@@ -22,6 +22,19 @@ API and budget format are in docs/api.md, "Budgets and regression checks".
   divided by √5. A baseline recorded again with a `weight` folds the new run in: each statistic
   becomes the weighted mean, and its noise becomes the standard deviation of the two-run mixture.
   The noise then grows by how far apart the runs were, which a single session can't show.
+- **Only like with like is compared.** A baseline recorded for another app, a statistic read from
+  raw samples against one read from rollups' means, or a host loaded (1-minute load over CPUs
+  above 1.0) when the baseline was recorded or the check ran: each makes a baseline rule
+  `not_evaluated` with the reason. A host-wide slowdown lowers every chunk of a window alike, so
+  a window's own noise can't tell it from a regression. An absolute rule is still judged on a
+  loaded host, and its breach says the host was loaded.
+- **Too little data decides nothing.** A rule needs `min_samples` (10, two a chunk) samples, and a
+  baseline rule needs a measured noise on both sides: unknown noise is `not_evaluated`, never
+  zero. Percentiles, rates, `stddev` and `growth` read from rollups (windows older than raw
+  retention) understate a tail, so they decide only when the caller passes `allow_inexact`.
+- **A baseline learns across runs.** Re-recording an unexpired baseline needs `weight` (fold in)
+  or `replace`, so one window never silently drops the run-to-run spread; until 3 runs are folded
+  in, a check's `notes` say its noise is within-run only.
 - **Baselines expire** (`ttl_d`, 30 days by default). An app changes, and an expired baseline is
   reported as `not_evaluated` with the reason, not trusted.
 - **Never a silent pass.** A rule with no samples, a metric the other platform records
@@ -52,6 +65,8 @@ are folded into the baseline.
 | Tolerance of baseline-only checks | 10% | The Chromium perf dashboard's `MIN_RELATIVE_CHANGE` |
 | Noise score | 3 | Perfherder treats |t| < 3 as low confidence |
 | Baseline TTL | 30 days | Long enough to span a release cycle; re-recording renews it |
+| `min_samples` | 10 | Two points a chunk of the five the noise is measured from |
+| Loaded host | Peak 1-minute load over CPUs in the window (`host.load_per_cpu`; the load at the call when none was sampled) above 1.0, `max_host_load` to change it. `simee serve` with `SIMEE_PERF_SAMPLE=on` records the series, one point a second per booted device (off by default; docs/api.md "Performance store"), so the window is judged however calm the host is later | More runnable tasks than CPUs: devices wait for a CPU (the benchmark gate, `scripts/bench/quiet.sh`, is stricter at 0.5 because it publishes numbers) |
 
 ## Sources
 

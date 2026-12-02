@@ -112,7 +112,7 @@ impl Worker {
                     shared.cancel.store(false, Ordering::SeqCst);
                     let (watch, progress) = (shared.clone(), shared.clone());
                     let hooks = CallHooks {
-                        cancelled: Box::new(move || watch.cancel.load(Ordering::SeqCst)),
+                        canceled: Box::new(move || watch.cancel.load(Ordering::SeqCst)),
                         progress: Box::new(move |p| {
                             if let Ok(mut slot) = progress.progress.lock() {
                                 *slot = Some(p.clone());
@@ -490,7 +490,9 @@ pub fn apply_enabled(m: &Tooling) -> bool {
 
 /// Whether the pane's data is on screen: chosen, in a visible window.
 pub fn showing(s: &State) -> bool {
-    s.visible && crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
+    s.visible
+        && (crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
+            || (s.layout == crate::layouts::Layout::Placed && s.layouts.page == Some(PaneId::Tooling)))
 }
 
 /// The main window's poll step; returns whether something on screen changed.
@@ -831,10 +833,10 @@ mod tests {
             "tooling_stage" => {
                 sim_api::call_step("staging", 0, 2, "platform-tools: downloading");
                 let until = Instant::now() + Duration::from_secs(10);
-                while !sim_api::call_cancelled() && Instant::now() < until {
+                while !sim_api::call_canceled() && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(json!({"done": 0, "results": [{"id": "platform-tools", "status": "cancelled", "reason": "cancelled while staging"}]}))
+                Ok(json!({"done": 0, "results": [{"id": "platform-tools", "status": "canceled", "reason": "canceled while staging"}]}))
             }
             "tooling_cleanup" if params["dry_run"] == false => {
                 Ok(json!({"status": "replanned", "note": "the plan changed", "plan_token": "ffff", "candidates": []}))
@@ -960,6 +962,30 @@ mod tests {
         assert_eq!(m.updates(), 1);
     }
 
+    /// #1412: under `placed` Tooling is a stage page while the inspector shows Tools; the window's
+    /// own poll (not `demo`) still reads the host, and a closed page reads nothing.
+    #[test]
+    fn the_placed_page_loads_its_data_through_the_window_poll() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        CALLS.lock().expect("calls").clear();
+        let mut rt = window(|s| {
+            s.layout = crate::layouts::Layout::Placed;
+            s.tooling = live();
+        });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(CALLS.lock().expect("calls").is_empty(), "no page, no tab: nothing is asked");
+        rt.update(|s, _| s.layouts.page = Some(PaneId::Tooling));
+        assert!(rt.state.visible && showing(&rt.state));
+        let end = Instant::now() + Duration::from_secs(5);
+        while rt.state.tooling.inventory.is_none() && Instant::now() < end {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rt.state.tooling.inventory.is_some(), "the page's first showing read the inventory");
+    }
+
     #[test]
     fn a_stage_shows_its_step_and_cancel_stops_it() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -973,7 +999,7 @@ mod tests {
         assert_eq!(CALLS.lock().expect("calls")[0].1["confirm"], json!(true), "the sheet's yes goes to the method");
         m.cancel();
         until(&mut m, false, |m| m.running.is_none() && !m.last.is_empty());
-        assert!(m.last[0].starts_with("cancelled platform-tools"), "{:?}", m.last);
+        assert!(m.last[0].starts_with("canceled platform-tools"), "{:?}", m.last);
     }
 
     #[test]

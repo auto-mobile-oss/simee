@@ -3,8 +3,12 @@
 
 pub mod adb_server;
 pub mod agtrace;
+pub mod android_image;
 pub mod androidmem;
+pub mod apple_cleanup;
+pub mod apple_setup;
 pub mod apple_tooling;
+pub mod backoff;
 pub mod body;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
@@ -20,14 +24,18 @@ pub mod contrast;
 pub mod debug;
 pub mod device;
 pub mod device_icons;
+pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
+pub mod environment;
 pub mod exe;
 pub mod ffmpeg;
+pub mod finish;
 pub mod fmp4;
+pub mod fmp4_read;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
@@ -37,27 +45,36 @@ pub mod fuzzy;
 pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
+pub mod grpc;
 pub mod hid;
 pub mod hinge;
+pub mod hinge_relay;
 pub mod hostfs;
 pub mod hprof;
 pub mod http_body;
 pub mod idle;
 pub mod indigo;
+pub mod ios_display;
 pub mod ios_memory;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod logline;
+pub mod logview;
 pub mod mark;
+// Not on wasm: it builds on the perf store's records.
+#[cfg(not(target_family = "wasm"))]
+pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
+pub mod netsim;
 pub mod network;
 pub mod overlay;
 pub mod pacing;
 pub mod park;
 pub mod paste;
+pub mod pasteboard;
 // Not on wasm: the store is files on the host.
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;
@@ -67,6 +84,7 @@ pub mod pixels;
 pub mod platform;
 pub mod plist;
 pub mod pointer;
+pub mod pointing;
 pub mod r8;
 // Not on wasm: the store is files on the host.
 #[cfg(not(target_family = "wasm"))]
@@ -74,20 +92,26 @@ pub mod recording;
 pub mod redact;
 pub mod reuse;
 pub mod rotation;
+pub mod runtime_label;
+pub mod scene;
 pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
+pub mod stopping;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod textedit;
 pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vhal;
 pub mod vision;
+pub mod wav;
 pub mod wear;
+pub mod wear_direct;
 pub mod webm;
 pub mod whep;
 pub mod window;

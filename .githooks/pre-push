@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs the checks before every push (enable with scripts/install-hooks.sh; skip once with
-# `git push --no-verify`): scripts/check.sh, or on Windows (Git for Windows runs hooks in its
-# bash) `cargo xtask check`, the same steps as a Rust program.
+# `git push --no-verify`): scripts/check.sh, then scripts/check-merge.sh (every workspace's
+# lockfile, and the branch built merged with origin/main); on Windows (Git for Windows runs hooks
+# in its bash) `cargo xtask check`, the same steps as check.sh as a Rust program.
 root=$(git rev-parse --show-toplevel)
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
     cd "$root" && exec cargo xtask check
     ;;
-  *) exec "$root/scripts/check.sh" ;;
+  *) "$root/scripts/check.sh" && exec "$root/scripts/check-merge.sh" ;;
 esac

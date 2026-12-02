@@ -85,7 +85,7 @@ fn dump() -> Dump {
 }
 
 fn run(d: Dump) -> Retained {
-    analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 10 }).expect("analysis")
+    analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 10, path_to: None }).expect("analysis")
 }
 
 fn retained_of(r: &Retained, id: u64) -> u64 {
@@ -227,7 +227,7 @@ fn only_the_biggest_dominators_are_listed() {
     node(&mut d, 0x1008, 10, &[0, 0]);
     node(&mut d, 0x1010, 10, &[0, 0]);
     root(&mut d, 0x1000);
-    let r = analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 2 }).expect("analysis");
+    let r = analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 2, path_to: None }).expect("analysis");
     assert_eq!(r.dominators.iter().map(|x| x.id).collect::<Vec<_>>(), [0x1000, 0x1008], "ties by id");
 }
 
@@ -248,7 +248,7 @@ fn a_heap_over_the_budget_is_refused_with_the_size() {
     let mut d = dump();
     node(&mut d, 0x1000, 10, &[0, 0]);
     root(&mut d, 0x1000);
-    let e = analyze(Cursor::new(d.finish()), &Options { max_bytes: 100, top: 1 }).expect_err("too big");
+    let e = analyze(Cursor::new(d.finish()), &Options { max_bytes: 100, top: 1, path_to: None }).expect_err("too big");
     assert!(e.contains("100 allowed") && e.contains("smaller heap"), "{e}");
 }
 
@@ -371,4 +371,79 @@ fn scale() {
         r.reachable
     );
     assert!(r.reachable > 0);
+}
+
+fn path_of(d: Dump, to: u64) -> LeakPath {
+    let opts = Options { max_bytes: 1 << 30, top: 10, path_to: Some(to) };
+    analyze(Cursor::new(d.finish()), &opts).expect("analysis").path.expect("path asked for")
+}
+
+#[test]
+fn the_shortest_path_from_a_root_is_found() {
+    // r → x → y → t is 3 hops, r → u → t is 2: the shorter is taken.
+    let mut d = dump();
+    node(&mut d, 0x1000, 10, &[0x1008, 0x1020]);
+    node(&mut d, 0x1008, 10, &[0x1010, 0]);
+    node(&mut d, 0x1010, 10, &[0x1018, 0]);
+    node(&mut d, 0x1018, 10, &[0, 0]);
+    node(&mut d, 0x1020, 10, &[0x1018, 0]);
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1018);
+    assert!(p.found && p.reachable);
+    let ids: Vec<u64> = p.steps.iter().map(|s| s.id).collect();
+    assert_eq!(ids, [0x1000, 0x1020, 0x1018]);
+    assert_eq!((p.steps[0].class.as_str(), p.steps[0].heap.as_str(), p.steps[0].shallow_bytes), ("com.example.Node", "app", 10));
+}
+
+#[test]
+fn a_root_is_its_own_path_and_unreachable_or_unknown_objects_say_so() {
+    let mut d = dump();
+    node(&mut d, 0x1000, 10, &[0, 0]);
+    node(&mut d, 0x1008, 10, &[0x1000, 0]);
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1000);
+    assert_eq!(p.steps.iter().map(|s| s.id).collect::<Vec<_>>(), [0x1000]);
+    let mut d = dump();
+    node(&mut d, 0x1000, 10, &[0, 0]);
+    node(&mut d, 0x1008, 10, &[0x1000, 0]);
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1008);
+    assert_eq!((p.found, p.reachable, p.steps.len()), (true, false, 0), "nothing roots it");
+    let p = path_of(dump(), 0x9999);
+    assert_eq!((p.found, p.reachable), (false, false));
+}
+
+#[test]
+fn a_very_long_path_lists_its_two_ends_and_counts_the_middle() {
+    let n = 1000u64;
+    let mut d = dump();
+    for i in 0..n {
+        let next = if i + 1 < n { 0x1000 + (i + 1) * 8 } else { 0 };
+        node(&mut d, 0x1000 + i * 8, 10, &[next, 0]);
+    }
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1000 + (n - 1) * 8);
+    assert_eq!((p.hops, p.steps.len() as u64, p.elided), (n, PATH_STEPS as u64, n - PATH_STEPS as u64));
+    assert_eq!((p.steps[0].id, p.steps[PATH_STEPS / 2 - 1].id), (0x1000, 0x1000 + (PATH_STEPS as u64 / 2 - 1) * 8));
+    assert_eq!(p.steps[PATH_STEPS - 1].id, 0x1000 + (n - 1) * 8, "the target ends it");
+    let p = path_of(
+        {
+            let mut d = dump();
+            node(&mut d, 0x1000, 10, &[0, 0]);
+            root(&mut d, 0x1000);
+            d
+        },
+        0x1000,
+    );
+    assert_eq!((p.hops, p.elided), (1, 0));
+}
+
+#[test]
+fn a_cycle_does_not_loop_the_search() {
+    let mut d = dump();
+    node(&mut d, 0x1000, 10, &[0x1008, 0]);
+    node(&mut d, 0x1008, 10, &[0x1000, 0]);
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1008);
+    assert_eq!(p.steps.iter().map(|s| s.id).collect::<Vec<_>>(), [0x1000, 0x1008]);
 }

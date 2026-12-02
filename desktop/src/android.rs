@@ -60,7 +60,7 @@ pub struct Screen {
     /// nothing, so a device that isn't shown never reports.
     console: Option<Worker<Lookup>>,
     /// The last job queued on `console`, when it is a stroke job: strokes typed behind it join
-    /// it (one console session) instead of queueing a session each.
+    /// it (one console session) instead of queuing a session each.
     tail: Mutex<Option<QueuedStrokes>>,
     max_width: u32,
     /// Whether the window shows the screen (what the last `hello` asked for).
@@ -177,7 +177,7 @@ impl Screen {
         *lock(&self.tail) = None;
     }
 
-    /// Pauses the frame stream while the window is hidden (minimised, or covered where the
+    /// Pauses the frame stream while the window is hidden (minimized, or covered where the
     /// system says so) and resumes it with the newest frame when it shows again.
     pub fn set_visible(&self, visible: bool) {
         if self.shown.swap(visible, Ordering::Relaxed) != visible {
@@ -267,11 +267,13 @@ impl Screen {
 
     /// A touch at device pixels.
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
+        crate::record::note_touch(&self.udid, x, y, phase);
         self.send(&Input::Touch { x, y, phase });
     }
 
     /// Presses and releases a key by console name or Linux keycode.
     pub fn key(&self, name: &str) {
+        crate::record::note_key(&self.udid, name);
         self.send(&Input::Key(name.to_owned()));
     }
 
@@ -582,8 +584,14 @@ mod tests {
         let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
         let (mut at, mut soak) = (Vec::new(), Vec::new());
         for n in 1..=8u32 {
+            let before = screen.pixels.signature().1;
             next.send(n).expect("send");
-            wait_until("the frame", || screen.pixels.size() == (w, h) && shown(&screen) == u64::from(n));
+            // Waits on the frame's generation, which reads no pixels: polling `shown` here would
+            // hold the previous frame's buffer while this frame replaced it, so it wouldn't come
+            // back and the next frame would need a new one. Once the generation moves, no frame
+            // arrives until the next send, so reading the pixels below races with nothing.
+            wait_until("the frame", || screen.pixels.signature().1 > before);
+            assert_eq!((screen.pixels.size(), shown(&screen)), ((w, h), u64::from(n)), "frame {n} shown");
             at.push(screen.pixels.with_rgba(|_, _, px| px.as_ptr() as usize).expect("a frame"));
             soak.push(Vec::<u8>::with_capacity(len));
         }

@@ -36,7 +36,7 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
 }
 
 /// No simulators to watch frames on.
-pub(crate) fn record_frames(_: &mut Session, _: u64, _: &dyn sim_core::frames::SeriesSink) -> usize {
+pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_core::frames::SeriesSink) -> usize {
     0
 }
 
@@ -72,6 +72,8 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "create" => Err(format!("cannot create an iOS device: {REASON}")),
         "boot_many" => Err(format!("cannot boot iOS devices: {REASON}")),
         "import" => Err(format!("cannot import an iOS device: {REASON}")),
+        // Read like the iOS backend does: its captures are a counter's ids, and none exist here.
+        "audio_capture_stop" => Err(format!("no capture `{}`", crate::params::need_str(p, "capture_id")?)),
         _ => {
             let q = str_param(p, "device").unwrap_or("booted");
             Err(format!("no device matches `{q}` ({REASON})"))

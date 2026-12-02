@@ -72,7 +72,7 @@ A second launchd profile, `automobile`, beside `slim`:
 Why a profile rather than a new method or a `provision` flag: AutoMobile's default is exactly a
 set of launchd labels written before the first boot, which is what simee's profiles are; a profile
 reuses the preset, read-back, undo and keep-list checks, and the CLI and MCP get it from the
-method table. Default behaviour is unchanged: without `profile`, nothing is written.
+method table. Default behavior is unchanged: without `profile`, nothing is written.
 
 ## Device evidence (2026-11-29, iOS 27.2, iPhone 17, Xcode 27.2)
 

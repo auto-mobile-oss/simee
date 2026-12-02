@@ -260,7 +260,7 @@ mod tests {
         let late = board(Some(slots::SEGMENT));
         assert!(position(&late, slots::SEGMENT) > position(&late, slots::NET));
         assert!(position(&late, slots::SEGMENT) > position(&late, 31), "after every slot");
-        // Neighbouring behaviour: every slot is still described once, and nothing else moved.
+        // Neighboring behavior: every slot is still described once, and nothing else moved.
         let text = String::from_utf8_lossy(&late).into_owned();
         assert_eq!(text.matches("virtio_mmio@").count(), VIRTIO_MMIO_SLOTS as usize);
         assert!(position(&late, 0) < position(&late, slots::NET) && position(&late, slots::NET) < position(&late, 31));

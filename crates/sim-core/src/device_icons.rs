@@ -30,7 +30,7 @@ pub const HINGE_INSET: f32 = 2.5;
 pub enum Icon {
     /// An SVG path (`d`) in the [`BOX`] view box, stroked with round caps.
     Drawn(&'static str),
-    /// The screen's outline, centred in the box.
+    /// The screen's outline, centered in the box.
     Screen {
         width: f32,
         height: f32,

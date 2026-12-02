@@ -1,6 +1,6 @@
 //! What the stone does while simee works. Each state is a pure function of time, so any frame can
 //! be drawn on its own (a test, a headless snapshot, a window that slept). The shape never
-//! changes and the stone is never given a face: speed, colour, position and roll carry the meaning.
+//! changes and the stone is never given a face: speed, color, position and roll carry the meaning.
 
 use std::f32::consts::{PI, TAU};
 
@@ -32,7 +32,7 @@ pub enum Motion {
     Warning,
     /// Ruby, and a hard shake that dies out.
     Error,
-    /// The device is off: smoke grey and still.
+    /// The device is off: smoke gray and still.
     Offline,
     /// The device turned: a quarter roll per change.
     Rotate,
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn states_carry_their_colours() {
+    fn states_carry_their_colors() {
         assert_eq!(Motion::Error.pose(1.0, 10, &STYLE).tone, Tone::Ruby);
         assert_eq!(Motion::Warning.pose(1.0, 10, &STYLE).tone, Tone::Citrine);
         assert_eq!(Motion::Offline.pose(1.0, 10, &STYLE).tone, Tone::Smoke);

@@ -178,7 +178,7 @@ pub struct Video {
     /// The first sample's `t`: the WebM's presentation time is `t - offset_ns`.
     #[serde(default)]
     pub offset_ns: u64,
-    /// Added to the segments' `tfdt` to get `t` (0 for takes).
+    /// Taken off the segments' `tfdt` to get `t`: a ring save's epoch is this far from its new origin (0 for takes).
     #[serde(default)]
     pub tfdt_base_ns: u64,
     #[serde(default)]
@@ -234,6 +234,18 @@ pub struct NetworkTrack {
     pub count: u64,
     #[serde(default)]
     pub bodies: bool,
+    /// What the flows are: `inspect` (the proxy decrypted them: one per request) or `proxy` (the
+    /// proxy's connections and tunnels, by host). Absent from a recording that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Flows that were meant for this recording and never reached it (a full queue, a failed
+    /// send, or still unsent when the recording stopped).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -300,6 +312,9 @@ pub struct Manifest {
     /// Whether quota pruning leaves it alone: true for takes, false for ring saves and triggers.
     #[serde(default)]
     pub keep: bool,
+    /// A name the person gave it (`recording {id, label}`); listings show it before the device's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// The recording was made with `transcode: "off"`: its video stays segments for good.
     #[serde(default)]
     pub transcode_off: bool,
@@ -337,6 +352,7 @@ impl Manifest {
             state: State::Recording,
             keep: origin.kind == OriginKind::Manual,
             origin,
+            label: None,
             transcode_off: false,
             span: Span::default(),
             clock,

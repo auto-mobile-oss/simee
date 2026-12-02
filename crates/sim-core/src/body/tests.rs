@@ -108,7 +108,7 @@ fn every_device_type_simee_lists_gets_a_body() {
 
 #[test]
 fn unknown_types_get_a_generic_body_from_the_screen_they_report() {
-    let ty = apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3);
+    let ty = apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3);
     let b = for_apple_type(&ty).expect("generic body");
     assert!(matches!(b.source, Source::Generic(_)));
     assert!(b.shows((1206, 2622)));
@@ -152,7 +152,7 @@ fn screens_match_the_screen_simee_reports() {
     }
     // The pixels are simee's own: reference profiles, foldable definitions, the iPhone Duo. The
     // screen drawn on the body has the shape simee reports (its aspect, and at the density a
-    // generic body assumes, its size in millimetres).
+    // generic body assumes, its size in millimeters).
     for f in bodied() {
         let p = kind(Platform::Android, f).profile();
         let b = for_profile(&p).expect("body");
@@ -293,7 +293,7 @@ fn part_bounds(m: &Mesh, part: &Part) -> ([f32; 3], [f32; 3]) {
 
 fn bodies_to_mesh() -> Vec<Arc<Body>> {
     let mut out = all().to_vec();
-    out.push(for_apple_type(&apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
+    out.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     let mut square = kind(Platform::Android, FormFactor::Watch).profile();
     square.shape = Shape::Rectangle;
     out.push(for_profile(&square).expect("square watch"));
@@ -520,7 +520,7 @@ fn check_fold(b: &Body, vertical: bool, range: (f32, f32)) {
     for panel in [0, 1] {
         assert!(m.parts.iter().any(|p| p.panel == panel && p.role == Role::Screen(Display::Inner)), "{id}: inner screen on {panel}");
     }
-    // A point of panel 1 at `z`, on the line through its centre across the hinge.
+    // A point of panel 1 at `z`, on the line through its center across the hinge.
     let on_axis = |z: f32| {
         let mut p = [0.0, 0.0, z];
         p[a] = p1.center[a];
@@ -692,7 +692,7 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
             h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    eat(format!("{b:?}").replace(", extras: []", "").as_bytes());
+    eat(format!("{b:?}").replace(", rings: []", "").replace(", extras: []", "").as_bytes());
     let m = mesh(b);
     for v in m.positions.iter().chain(&m.normals) {
         v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes()));
@@ -711,10 +711,12 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     // Every phone, tablet and foldable body and its mesh; the watches' own pin is in watch.rs.
     // #500 took these so that splitting the form factors into modules changed none of them;
     // #590 redrew every body (cover glass, band and back as separate parts, continuous corners,
-    // recessed keys, camera housings and lenses, finishes) and took them again. A change here is a
-    // change to how a device looks: update the values with the change.
+    // recessed keys, camera housings and lenses, finishes) and took them again; #1355 moved each
+    // Dynamic Island to where iOS reports it (ios_display.rs); #1469 rebuilt the Pixels (visors, colors from
+    // a table, the Pixel 9 Pro Fold) and the generic Android phone and tablet. A change here is a change to how a
+    // device looks: update the values with the change.
     let mut bodies: Vec<Arc<Body>> = all().to_vec();
-    bodies.push(for_apple_type(&apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
+    bodies.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     bodies.extend(unlisted_foldables());
     let by_id: HashMap<&str, u64> = bodies.iter().map(|b| (b.id.as_str(), fingerprint(b))).collect();
     let got: Vec<(&str, u64)> = PINS.iter().map(|&(id, _)| (id, by_id.get(id).copied().unwrap_or_default())).collect();
@@ -726,39 +728,41 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
 }
 
 #[cfg(target_os = "macos")]
-const PINS: [(&str, u64); 32] = [
-    ("iPhone-17-Pro", 0xca0a0d6c9521e870),
-    ("iPhone-17-Pro-Max", 0x7698a8e3ebff3738),
-    ("iPhone-17", 0x657139fbbe497d4c),
-    ("iPhone-Air", 0x942893c90ba10552),
-    ("iPhone-16e", 0x364b999549eb4069),
-    ("iPhone-16", 0xe818ebad5919768d),
-    ("iPhone-16-Plus", 0x4787173c7fa83d64),
-    ("iPhone-16-Pro", 0xdb358cd56b5c5b79),
-    ("iPhone-16-Pro-Max", 0x920b61a663f7f6bd),
-    ("iPhone-SE-3rd-generation", 0xb5d65a91bd6044a9),
-    ("pixel_9", 0x2f13072534d178fb),
-    ("pixel_9_pro", 0xa565a6b7a76afbc8),
-    ("pixel_9_pro_xl", 0x060993f484621e82),
-    ("pixel_8", 0x00f3a4bde1d1479b),
-    ("pixel_8_pro", 0x499c44f0c0e18daa),
-    ("iPad-Pro-11-inch-M4", 0x21975e421ee7da87),
-    ("iPad-Pro-13-inch-M4", 0x89f536e46813d227),
-    ("iPad-Air-11-inch-M3", 0x27fb16b5ea6d29f8),
-    ("iPad-Air-13-inch-M3", 0xfc472a2628495123),
-    ("iPad-mini-A17-Pro", 0xcf027e88962c73f3),
-    ("iPad-A16", 0x0888d186c787f319),
-    ("pixel_tablet", 0x884d8f071b5f5718),
-    ("pixel_fold", 0x29e96b0b0696bcf3),
-    ("surface_duo", 0x8ce4a577a69a6e72),
-    ("iPhone-Duo", 0x54cc21491a3fbdd7),
-    ("android-phone-720x1280-320dpi-rounded", 0xcf2b508a2dcbcd47),
-    ("android-tablet-2560x1600-320dpi-rounded", 0xc013074c610fa54b),
-    ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0x16b707d1b7bb7100),
-    ("ios-phone-1206x2622-3x-rounded", 0xf28f12e8c8255fe3),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-horizontal-hinge-0-180-gap0", 0x56fab0ac22312322),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-120-gap0", 0x5e144c8f1d1a9c87),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-360-gap84", 0xd52fb40c06a30960),
+const PINS: [(&str, u64); 34] = [
+    ("iPhone-17-Pro", 0x245c282e9d0bb6db),
+    ("iPhone-18-Pro", 0xfed94cdcf2ad7797),
+    ("iPhone-17-Pro-Max", 0x951235818041c068),
+    ("iPhone-17", 0x19f08eef32982fa4),
+    ("iPhone-Air", 0x8affc6bc1d97b9c),
+    ("iPhone-16e", 0x12681527c7db25d6),
+    ("iPhone-16", 0xfd540e7a95ada94c),
+    ("iPhone-16-Plus", 0xbdaa9add1617b58),
+    ("iPhone-16-Pro", 0xace4438f358366a),
+    ("iPhone-16-Pro-Max", 0x48334c46f91071e9),
+    ("iPhone-SE-3rd-generation", 0xe38a1e15b3a700c),
+    ("pixel_9", 0x324aa815ec80bfc2),
+    ("pixel_9_pro", 0x513fe76640883b31),
+    ("pixel_9_pro_xl", 0x9532b80ca3b5320c),
+    ("pixel_8", 0x4fcd605d8a31cd60),
+    ("pixel_8_pro", 0xf17b290d8d8a7694),
+    ("iPad-Pro-11-inch-M4", 0x51cab305242ef195),
+    ("iPad-Pro-13-inch-M4", 0xa6a0b35719ecef49),
+    ("iPad-Air-11-inch-M3", 0x990a5f893eb6ae0e),
+    ("iPad-Air-13-inch-M3", 0xb8ec8ed8f6b7e409),
+    ("iPad-mini-A17-Pro", 0xda3183231093a469),
+    ("iPad-A16", 0x7c4cbd8167aa47af),
+    ("pixel_tablet", 0xefab2d7ffa39559c),
+    ("pixel_fold", 0x513d166ee40566dd),
+    ("pixel_9_pro_fold", 0xba825dc287baa3ff),
+    ("surface_duo", 0x68c48349d0e94d4c),
+    ("iPhone-Duo", 0x3f8bf9031dd5cf46),
+    ("android-phone-720x1280-320dpi-rounded", 0xc5aa4a6b57cfe7cb),
+    ("android-tablet-2560x1600-320dpi-rounded", 0x2df1b79e4813e424),
+    ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0x795b5a2a69f93af5),
+    ("ios-phone-1206x2622-3x-rounded", 0x58db1bdc0790d36),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-horizontal-hinge-0-180-gap0", 0x362f1278b2ebbb1b),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-120-gap0", 0xbba097125b80bf8),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-360-gap84", 0xf00bceb2ff7fb87b),
 ];
 
 /// A module that sizes its generic body another way (`SIZES_BY_DPI` false: a TV by its diagonal, a
@@ -985,14 +989,83 @@ fn a_panels_skin_is_cover_glass_a_band_and_a_back() {
     let of_panel = |panel: usize| m.parts.iter().filter(|p| p.panel == panel).map(|p| p.role).take(3).collect::<Vec<_>>();
     assert_eq!(of_panel(0), [Role::Glass, Role::Shell, Role::Glass]);
     assert_eq!(of_panel(1), [Role::Glass, Role::Shell, Role::Back]);
-    // Every row says what it is made of, in colours a display can show.
+    // Every row says what it is made of, in colors a display can show.
     for b in all() {
         let f = b.finish;
-        assert!(f.frame_colour.iter().chain(&f.back_colour).all(|c| (0.0..=1.0).contains(c)), "{}", b.id);
+        assert!(f.frame_color.iter().chain(&f.back_color).all(|c| (0.0..=1.0).contains(c)), "{}", b.id);
     }
     assert_eq!(get("iPhone-16-Pro").expect("row").finish.frame, Surface::Titanium);
     assert_eq!(get("pixel_9_pro").expect("row").finish.back, Surface::MatteGlass);
-    assert_eq!(get("pixel_9").expect("row").finish.back, Surface::Glass);
+    // #1469: a Pixel 9 is satin aluminum round a matte glass back; a Pro's band is polished.
+    let nine = get("pixel_9").expect("row").finish;
+    assert_eq!((nine.frame, nine.back), (Surface::Aluminum, Surface::Glass));
+    assert_eq!(get("pixel_9_pro").expect("row").finish.frame, Surface::Polished);
+}
+
+/// #1469: each Pixel row is finished in the first of the colors Google sells it in, from one
+/// table a front end can offer the others from (#1471).
+#[test]
+fn pixel_rows_are_finished_from_their_color_table() {
+    let names = |id| colorways(id).iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names("pixel_9"), ["Porcelain", "Obsidian", "Wintergreen", "Peony"]);
+    for (id, first) in [
+        ("pixel_9", "Porcelain"),
+        ("pixel_9_pro", "Hazel"),
+        ("pixel_9_pro_xl", "Obsidian"),
+        ("pixel_8", "Obsidian"),
+        ("pixel_8_pro", "Porcelain"),
+        ("pixel_fold", "Porcelain"),
+        ("pixel_9_pro_fold", "Porcelain"),
+        ("pixel_tablet", "Porcelain"),
+    ] {
+        let b = get(id).unwrap_or_else(|| panic!("{id}: a row"));
+        let colors = colorways(id);
+        assert_eq!((colors[0].name, colors[0].finish), (first, b.finish), "{id}");
+        assert!(colors.len() >= 2, "{id}: more than one color");
+        for c in colors {
+            assert!(c.finish.frame_color.iter().chain(&c.finish.back_color).all(|v| (0.0..=1.0).contains(v)), "{id} {}", c.name);
+        }
+        // Every Pixel is drawn whole at any detail: no part a software renderer would shed.
+        assert!(!b.has_small_parts(), "{id}");
+    }
+    assert!(colorways("iPhone-17-Pro").is_empty());
+}
+
+/// #1469: a Pixel's visor is the band's metal with a polished rim round a satin top, its lenses
+/// in dark rings under one black glass window; a generic Android phone wears the same visor.
+#[test]
+fn pixel_visors_have_a_polished_rim_a_satin_top_and_ringed_lenses() {
+    let generic = for_profile(&kind(Platform::Android, FormFactor::Phone).profile()).expect("generic");
+    for b in ["pixel_9", "pixel_9_pro", "pixel_9_pro_xl", "pixel_8", "pixel_8_pro", "pixel_9_pro_fold"]
+        .map(|id| get(id).expect("row"))
+        .iter()
+        .chain([&generic])
+    {
+        let count = |role| b.extras.iter().filter(|x| x.role == role).count();
+        assert_eq!((count(Role::Polish), count(Role::Satin), count(Role::Lens)), (1, 1, 1), "{}", b.id);
+        assert_eq!(count(Role::LensRing), count(Role::Camera), "{}: a ring round each lens", b.id);
+        assert_eq!(count(Role::Flash), 1, "{}", b.id);
+    }
+    // An Apple generic phone keeps its own bar.
+    let apple = for_profile(&kind(Platform::Ios, FormFactor::Phone).profile()).expect("generic");
+    assert!(!apple.extras.iter().any(|x| x.role == Role::Polish), "{}", apple.id);
+}
+
+/// #1469: the Pixel 9 Pro Fold is a row: an AVD made for its definition gets it, with both
+/// screens at Google's sizes and the camera block in the back's top corner.
+#[test]
+fn the_pixel_9_pro_fold_is_a_row() {
+    let mut p = kind(Platform::Android, FormFactor::Foldable).profile().with_screen(2076, 2152, Density::Dpi(390));
+    if let Some(f) = &mut p.fold {
+        (f.folded_width, f.folded_height) = (1080, 2424);
+    }
+    let b = for_android("pixel_9_pro_fold", &p).expect("body");
+    assert_eq!((b.id.as_str(), b.size), ("pixel_9_pro_fold", [150.2, 155.2, 5.1]));
+    assert!(close(b.screen(Display::Inner).expect("inner").diagonal_inches(), 8.0, PUBLISHED));
+    assert!(close(b.screen(Display::Outer).expect("outer").diagonal_inches(), 6.3, PUBLISHED));
+    let block = b.bump.expect("camera block");
+    assert!(block.center[0] > b.size[0] / 4.0 && block.center[1] > 0.3 * b.size[1], "{block:?}");
+    assert_eq!(b.panel_at(block.center), 1, "the block is on the half without the cover screen");
 }
 
 #[test]
@@ -1013,7 +1086,7 @@ fn keys_are_machined_into_the_band_where_its_outline_is() {
             assert_eq!(wider, 2, "{}: the recess shows all round its key", b.id);
         }
     }
-    // A phone's keys stand a fraction of a millimetre proud of a flat side.
+    // A phone's keys stand a fraction of a millimeter proud of a flat side.
     let phone = get("iPhone-17-Pro").expect("row");
     assert!(phone.buttons.iter().all(|k| k.depth <= 0.4), "{:?}", phone.buttons);
     let m = mesh(&phone);
@@ -1134,4 +1207,26 @@ fn with_extras() -> Vec<Arc<Body>> {
         })
         .to_vec();
     vec![Arc::new(fold), Arc::new(watch)]
+}
+
+#[test]
+fn every_measured_iphone_cutout_has_a_body_with_that_cutout() {
+    // The overlay draws the cutout from ios_display; a type with no body row would draw it over a
+    // generic slab with none (#1409).
+    for d in crate::ios_display::TABLE.iter().filter(|d| d.cutout.is_some()) {
+        let b = get(d.id).unwrap_or_else(|| panic!("{} has a measured cutout but no body row", d.id));
+        let kind = d.cutout.map(|(k, _)| k);
+        assert_eq!(b.screens[0].cutout.map(|c| c.kind), kind, "{}", d.id);
+    }
+}
+
+#[test]
+fn the_iphone_18_pro_island_is_the_measured_one() {
+    let b = get("iPhone-18-Pro").expect("row");
+    let island = b.screens[0].cutout.expect("island");
+    let (_, _, size) = crate::ios_display::get("iPhone-18-Pro").and_then(|d| d.cutout_mm(460.0)).expect("measured");
+    assert_eq!(island.kind, CutoutKind::Island);
+    assert_eq!(island.size, size);
+    let wide = get("iPhone-17-Pro").expect("row").screens[0].cutout.expect("island");
+    assert!(island.size[0] < wide.size[0], "narrower than the 17 Pro's");
 }

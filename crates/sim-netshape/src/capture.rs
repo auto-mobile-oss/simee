@@ -554,6 +554,9 @@ pub fn now_ms() -> u64 {
 pub struct Exchange {
     pub started: Instant,
     pub started_ms: u64,
+    /// The host's monotonic clock (`sim_hostclock::mono_ns`) when it started: what a recording
+    /// places it with, where `started_ms` needs the wall-clock mapping.
+    pub started_mono_ns: u64,
     pub method: String,
     pub scheme: String,
     /// The host it named (`:authority` or `Host`), without the port; empty when it named none.
@@ -591,6 +594,7 @@ impl Exchange {
         Exchange {
             started: now,
             started_ms: now_ms(),
+            started_mono_ns: sim_hostclock::mono_ns(),
             method: String::new(),
             scheme: scheme.to_owned(),
             authority: String::new(),
@@ -659,7 +663,9 @@ impl Exchange {
         Flow {
             started: self.started_ms / 1000,
             started_ms: self.started_ms,
+            started_mono_ns: self.started_mono_ns,
             seq: 0,
+            proxy_id: 0,
             method: self.method,
             host: authority,
             port,
@@ -823,7 +829,7 @@ mod tests {
     }
 
     /// `author`, `authority`, an ordinary `*_key` and a non-OAuth `code` are shown; keys that
-    /// guard something, an OAuth `code`, and every neighbour of those stay redacted.
+    /// guard something, an OAuth `code`, and every neighbor of those stay redacted.
     #[test]
     fn query_parameters_that_are_not_secrets_are_shown() {
         assert_eq!(redact_url("/posts?author=ann&authority=x.test&authuser=1"), "/posts?author=ann&authority=x.test&authuser=1");

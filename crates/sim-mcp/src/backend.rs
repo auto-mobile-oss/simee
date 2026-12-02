@@ -38,8 +38,10 @@ impl ApiBackend {
         ApiBackend::with_sessions(sim_api::Session::default)
     }
 
-    /// Sessions made by `make` (a test's own SDK and AVD home, say).
+    /// Sessions made by `make` (a test's own SDK and AVD home, say). The process outlives each
+    /// call, so a pinch or pointer button one call holds can wait for the next, as on a server.
     pub fn with_sessions(make: impl Fn() -> sim_api::Session + Send + Sync + 'static) -> ApiBackend {
+        sim_api::set_long_lived();
         ApiBackend { make: Box::new(make) }
     }
 }
@@ -55,7 +57,7 @@ impl Backend for ApiBackend {
         SESSION.with(|slot| {
             let mut slot = slot.borrow_mut();
             let session = slot.get_or_insert_with(|| (self.make)());
-            sim_api::call_method(session, method, params)
+            sim_api::as_source("mcp", || sim_api::call_method(session, method, params))
         })
     }
 }
@@ -172,7 +174,7 @@ pub mod fake {
         pub gates: Mutex<HashMap<String, std::sync::Arc<Gate>>>,
         /// What a method tells its caller it waits on (as admission does), before its gate.
         pub says: Mutex<HashMap<String, String>>,
-        /// Whether the caller had cancelled each call once its gate opened: (method, cancelled).
+        /// Whether the caller had canceled each call once its gate opened: (method, canceled).
         pub saw_cancel: Mutex<Vec<(String, bool)>>,
         /// Each call's method once it took its answer, under the answers' lock, so no later
         /// [`Fake::answer`] can be what that call returned.
@@ -182,6 +184,11 @@ pub mod fake {
     impl Fake {
         pub fn answer(&self, method: &str, result: Result<Value, String>) {
             self.answers.lock().expect("answers").insert(method.to_owned(), result);
+        }
+
+        /// The answer to `method` when its params name `param`, ahead of [`Fake::answer`]'s.
+        pub fn answer_with_param(&self, method: &str, param: &str, result: Result<Value, String>) {
+            self.answer(&format!("{method}#{param}"), result);
         }
 
         pub fn gate(&self, method: &str) -> std::sync::Arc<Gate> {
@@ -227,10 +234,11 @@ pub mod fake {
             if let Some(gate) = gate {
                 gate.wait();
             }
-            self.saw_cancel.lock().expect("saw_cancel").push((method.to_owned(), sim_api::call_cancelled()));
+            self.saw_cancel.lock().expect("saw_cancel").push((method.to_owned(), sim_api::call_canceled()));
             let answers = self.answers.lock().expect("answers");
             self.answered.lock().expect("answered").push(method.to_owned());
-            answers.get(method).cloned().unwrap_or(Ok(Value::Null))
+            let by_param = params.as_object().and_then(|o| o.keys().find_map(|k| answers.get(&format!("{method}#{k}"))));
+            by_param.or_else(|| answers.get(method)).cloned().unwrap_or(Ok(Value::Null))
         }
     }
 }

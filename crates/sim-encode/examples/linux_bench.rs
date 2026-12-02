@@ -1,5 +1,5 @@
 //! Encodes synthetic phone screens with OpenH264 for a while through the real loop and prints one
-//! JSON line: frames, encode latency (median, p95, max), the colour conversion and scaling on
+//! JSON line: frames, encode latency (median, p95, max), the color conversion and scaling on
 //! their own, CPU, output bitrate and keyframe sizes. No device: the screens are pre-rendered so
 //! the measurement is the encoder's, not the generator's.
 //!

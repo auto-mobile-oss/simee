@@ -1058,9 +1058,9 @@ fn a_get_needs_a_session_and_a_cancel_names_a_sessions_own_request() {
     client.write_request("GET", &[], b"");
     assert_eq!(client.read_reply().status, 405);
     client.initialize("2025-11-25");
-    // Cancelling a request this session has no such id for is accepted and changes nothing.
+    // Canceling a request this session has no such id for is accepted and changes nothing.
     assert_eq!(client.post(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}})).status, 202);
-    // A held call, cancelled by its id: no answer comes, and the stream closes when the client does.
+    // A held call, canceled by its id: no answer comes, and the stream closes when the client does.
     let gate = rig.fake.gate("boot");
     let mut caller = Client::connect(rig.running.addr());
     caller.session = client.session.clone();

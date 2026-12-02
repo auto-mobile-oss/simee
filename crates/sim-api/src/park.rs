@@ -211,7 +211,7 @@ pub(crate) fn unpark_device<T: Tree>(t: &mut T, store: &Store, udid: &str) -> Re
 
 /// One sweep of `udid`'s ledger: stops what its `launchd_sim` started since. A ledger whose root
 /// isn't the device's running `launchd_sim` any more (the device shut down or rebooted, or the
-/// file names another process) is removed, and nothing is signalled.
+/// file names another process) is removed, and nothing is signaled.
 pub(crate) fn sweep_device<T: Tree>(t: &mut T, store: &Store, udid: &str) -> Result<(), String> {
     let _lock = store.lock(udid)?;
     let Some(mut ledger) = store.read(udid)? else { return Ok(()) };
@@ -252,7 +252,7 @@ fn parked_refusal(udid: &str, method: &str) -> String {
 /// refused instead. The caller waits for readiness ([`Prior::Unparked`]'s `wait`). A read the host
 /// answers says `parked` only while the ledger's root is still the device's running `launchd_sim`:
 /// a stale ledger (the device shut down or rebooted outside simee, with no sweeper to drop it) is
-/// removed instead, and nothing is signalled.
+/// removed instead, and nothing is signaled.
 pub(crate) fn before_call<T: Tree>(t: &mut T, store: &Store, udid: &str, method: &str, passive: bool) -> Result<Prior, String> {
     let before = park::before(method);
     if before == Before::Nothing {
@@ -441,7 +441,7 @@ struct Probe {
 }
 
 /// The readiness probes running, one per device at most. The probe (an in-device call) can't be
-/// cancelled, so a wait that times out leaves it running; the next wait on that device joins it
+/// canceled, so a wait that times out leaves it running; the next wait on that device joins it
 /// instead of starting another, so a device that never answers holds one thread, not one per
 /// call.
 pub(crate) struct Probes {
@@ -702,7 +702,7 @@ mod tests {
     fn a_device_call_unparks_a_device_with_a_ledger_and_a_read_leaves_it_parked() {
         let (_scratch, store) = Scratch::new("before");
         let mut host = Fake::device();
-        // No ledger: nothing is signalled, whatever the method.
+        // No ledger: nothing is signaled, whatever the method.
         for m in ["launch", "info", "shutdown"] {
             assert_eq!(before_call(&mut host, &store, UDID, m, false), Ok(Prior::Untouched), "{m}");
         }
@@ -726,7 +726,7 @@ mod tests {
             assert!(err.contains("is parked") && err.contains(&format!("`{m}`")), "{err}");
         }
         assert_eq!(before_call(&mut host, &store, UDID, "info", true), Ok(Prior::Parked));
-        assert!(host.sent.is_empty(), "nothing was signalled: {:?}", host.sent);
+        assert!(host.sent.is_empty(), "nothing was signaled: {:?}", host.sent);
         assert!(store.read(UDID).expect("read").is_some(), "still parked");
 
         // A device method continues the tree, removes the ledger and waits for readiness.
@@ -801,7 +801,7 @@ mod tests {
         host.root = Some(Proc { pid: 300, start: start(300) });
         assert_eq!(before_call(&mut host, &store, UDID, "screenshot", true), Ok(Prior::Untouched));
         assert_eq!(store.read(UDID), Ok(None));
-        assert!(host.sent.is_empty(), "nothing was signalled: {:?}", host.sent);
+        assert!(host.sent.is_empty(), "nothing was signaled: {:?}", host.sent);
     }
 
     #[test]
@@ -833,7 +833,7 @@ mod tests {
         let mut host = Fake::device();
         host.root = None;
         assert!(park_device(&mut host, &store, UDID).expect_err("not booted").contains("no launchd_sim"));
-        // The store can't be written: nothing is signalled.
+        // The store can't be written: nothing is signaled.
         let mut host = Fake::device();
         std::fs::create_dir_all(&scratch.0).expect("dir");
         std::fs::write(scratch.0.join(PARKED_DIR), "a file, not a directory").expect("block");
@@ -929,8 +929,8 @@ mod tests {
         }
         assert_eq!(lock(&host), [101, 102, 103, 104]);
         assert!(store.read(UDID).expect("read").expect("ledger").has(Proc { pid: 104, start: start(104) }));
-        let signalled: HashSet<i32> = host.lock().expect("host").sent.iter().map(|(p, _)| *p).collect();
-        assert!(!signalled.contains(&ROOT) && !signalled.contains(&300) && !signalled.contains(&1));
+        let signaled: HashSet<i32> = host.lock().expect("host").sent.iter().map(|(p, _)| *p).collect();
+        assert!(!signaled.contains(&ROOT) && !signaled.contains(&300) && !signaled.contains(&1));
         // Unparked: the ledger goes, and the sweeper with it.
         unpark_device(&mut *host.lock().expect("host"), &store, UDID).expect("unpark");
         let t = Instant::now();

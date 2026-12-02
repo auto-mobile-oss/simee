@@ -1,5 +1,5 @@
 //! A fake WHIP server on `std::net`: it records every request and answers through a handler. The
-//! WHIP flavour answers offers with a str0m receiver of its own on a loopback UDP socket, hands
+//! WHIP flavor answers offers with a str0m receiver of its own on a loopback UDP socket, hands
 //! the access units it receives to the test, and sends PLIs when asked.
 #![allow(dead_code)]
 

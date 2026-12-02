@@ -39,6 +39,31 @@ pub const IOS27_WIDTH: u32 = 720;
 /// The launchd job of the app that draws the car display (CarPlay.app).
 pub const CARPLAY_APP_JOB: &str = "com.apple.CarPlayApp";
 
+/// What `launchctl print system/com.apple.CarPlayApp` says about the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppJob {
+    /// The job has a running process (`state = running`).
+    pub running: bool,
+    /// That process's pid (`pid = N`), if any.
+    pub pid: Option<u32>,
+}
+
+/// Reads the job's state from `launchctl print` output. A job launchd doesn't know prints nothing
+/// useful and reads as not running.
+pub fn app_job(print: &str) -> AppJob {
+    let field = |key: &str| print.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(" = ")).map(str::trim);
+    AppJob { running: field("state") == Some("running"), pid: field("pid").and_then(|p| p.parse().ok()) }
+}
+
+impl AppJob {
+    /// Whether the process that was `before` (a running job's pid) has been stopped: the job isn't
+    /// running, or launchd already started another process in its place (CarPlayApp is kept alive
+    /// while CarPlay is enabled, so a kill is followed by a new pid, not a stopped job).
+    pub fn replaced(&self, before: Option<u32>) -> bool {
+        !self.running || (before.is_some() && self.pid != before)
+    }
+}
+
 /// The file name of the CarPlayApp shim's dylib as simee inserts it.
 pub const SHIM_NAME: &str = "libsimee-carplay.dylib";
 
@@ -67,6 +92,17 @@ pub fn plan(runtime_id: &str) -> Result<Plan, String> {
     } else {
         Plan { width: WIDTH, height: HEIGHT, shim: false }
     })
+}
+
+/// How simee attaches CarPlay to `device`: an iPhone's (or an iPhone Duo's) [`plan`]. Any other
+/// form factor is refused first, before anything about its runtime: an iPad on iOS 27 hears that
+/// CarPlay needs an iPhone, not about the shim its runtime would need.
+pub fn device_plan(device: &crate::device::DeviceInfo) -> Result<Plan, String> {
+    use crate::form_factor::FormFactor;
+    if !matches!(device.form_factor, Some(FormFactor::Phone | FormFactor::Foldable)) {
+        return Err(format!("CarPlay attaches to an iPhone; {} is {}", device.name, device.label()));
+    }
+    plan(&device.runtime_id)
 }
 
 /// Whether an iPhone on this runtime can show CarPlay: any iOS runtime ([`plan`]).
@@ -99,6 +135,20 @@ mod tests {
     }
 
     #[test]
+    fn the_job_state_and_pid_are_read_from_launchctl_print() {
+        let running = "system/com.apple.CarPlayApp = {\n\tstate = running\n\tpid = 92428\n\tjob state = running\n}\n";
+        assert_eq!(app_job(running), AppJob { running: true, pid: Some(92428) });
+        let stopped = "system/com.apple.CarPlayApp = {\n\tstate = not running\n\tjob state = exited\n}\n";
+        assert_eq!(app_job(stopped), AppJob { running: false, pid: None });
+        assert_eq!(app_job(""), AppJob { running: false, pid: None });
+        // `job state = running` alone isn't the process's state.
+        assert!(!app_job("\tjob state = running\n").running);
+        assert!(app_job(running).replaced(Some(1)) && !app_job(running).replaced(Some(92428)));
+        assert!(!app_job(running).replaced(None));
+        assert!(app_job(stopped).replaced(Some(1)) && app_job(stopped).replaced(None));
+    }
+
+    #[test]
     fn ios_27_gets_tvouts_mode_and_the_shim() {
         let rt = "com.apple.CoreSimulator.SimRuntime.";
         let plain = Plan { width: 800, height: 480, shim: false };
@@ -110,5 +160,32 @@ mod tests {
         assert_eq!(runtime_supports(&format!("{rt}iOS-27-2")), Ok(()));
         assert!(plan(&format!("{rt}watchOS-26-0")).expect_err("watch").contains("needs an iOS runtime"));
         assert!(plan(&format!("{rt}iOS-x")).is_err());
+    }
+
+    #[test]
+    fn only_an_iphone_gets_a_plan_whatever_its_runtime() {
+        use crate::device::{DeviceInfo, DeviceState};
+        use crate::form_factor::FormFactor;
+        use crate::platform::{AppleOs, Platform, SubPlatform};
+        let device = |name: &str, form_factor, sub_platform| DeviceInfo {
+            udid: "U".into(),
+            name: name.into(),
+            state: DeviceState::Booted,
+            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-27-2".into(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor,
+            sub_platform,
+            runner: None,
+        };
+        let ipad = device("iPad mini", Some(FormFactor::Tablet), Some(SubPlatform::Apple(AppleOs::IpadOs)));
+        let e = device_plan(&ipad).expect_err("an iPad");
+        assert!(e.starts_with("CarPlay attaches to an iPhone; iPad mini is "), "{e}");
+        assert!(device_plan(&device("?", None, None)).expect_err("unknown").contains("attaches to an iPhone"));
+        let iphone = device("iPhone 17 Pro", Some(FormFactor::Phone), Some(SubPlatform::Apple(AppleOs::Ios)));
+        assert_eq!(device_plan(&iphone), Ok(Plan { width: 720, height: 480, shim: true }));
+        let duo = device("iPhone Duo", Some(FormFactor::Foldable), Some(SubPlatform::Apple(AppleOs::Ios)));
+        assert!(device_plan(&duo).is_ok());
     }
 }

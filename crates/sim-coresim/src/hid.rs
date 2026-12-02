@@ -430,7 +430,7 @@ impl Hid {
         self.send(message)
     }
 
-    /// Moves the head of an Apple Vision Pro to `pose` (world metres): the camera message
+    /// Moves the head of an Apple Vision Pro to `pose` (world meters): the camera message
     /// Simulator.app's visionOS plugin sends for look-around, pan and orbit. Vision only, on a
     /// runtime in [`vision::VERIFIED_RUNTIMES`] ([`Error::Unavailable`] otherwise).
     pub fn vision_camera(&self, pose: Pose) -> Result<()> {

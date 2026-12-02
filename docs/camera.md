@@ -11,7 +11,7 @@ background is [research/audio-camera.md](research/audio-camera.md) §3.
 The camera feed (`feed`, #322; `ios_feed` is its old name) serves one device camera's linked
 source over a Unix socket: BGRA frames with size, frame number and link generation, paced by the
 source, one subscription per reader; `Feed::set_source` relinks live. Two readers speak it: the
-iOS simulator shim on `<data>/cam.sock` (see [ios.md "Camera"](ios.md#camera)), and emu's camera
+iOS simulator shim on `<data>/cam.sock` and `<data>/cam-front.sock` (see [ios.md "Camera"](ios.md#camera)), and emu's camera
 HAL through a `feed:<socket>` source, which is how an Android device gets another device's screen
 ([below](#another-devices-screen)). A source that fails (to open, or before its first frame) is
 tried again after 0.5 s, doubling to 8 s.
@@ -47,11 +47,11 @@ cargo test -p simee-camera lists_host_cameras -- --nocapture
 |---|---|
 | `webcam:<query>` | a host camera: its exact id, its exact name (any case), its index in the listing (`webcam:0`, or `webcam0` as the stock emulator says), or part of its name ignoring case, spaces and punctuation (`webcam:obs` finds "OBS Virtual Camera"). More than one match is an error listing them; none lists what exists. |
 | `<name>` | the same as `webcam:<name>` when the id has no `:` |
-| `pattern:testcard` | colour bars, a marker that moves each frame, and text with the frame number, size, rate and wall-clock time (UTC). A strip of 32 black and white cells across the top carries the frame number for machines: `synth::testcard_seq` reads it back, also from a scaled frame, so a consumer can measure pacing and latency. |
+| `pattern:testcard` | color bars, a marker that moves each frame, and text with the frame number, size, rate and wall-clock time (UTC). A strip of 32 black and white cells across the top carries the frame number for machines: `synth::testcard_seq` reads it back, also from a scaled frame, so a consumer can measure pacing and latency. |
 | `qr:<text>` | a QR code of the text (error correction M), black on white with a 4-module quiet zone, as large as fits |
-| `text:<text>` | the text in white on dark grey, centred, wrapped at spaces, as large as fits (`\n` breaks lines) |
+| `text:<text>` | the text in white on dark gray, centered, wrapped at spaces, as large as fits (`\n` breaks lines) |
 | `image:<path>` | a PNG or JPEG still, filling the frame (aspect kept, overflow cropped) |
-| `solid:<colour>` | one colour: a name (`red`, `grey`, `orange`, …) or hex (`#336699`, `#369`) |
+| `solid:<color>` | one color: a name (`red`, `gray`, `orange`, …) or hex (`#336699`, `#369`) |
 | `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
 | `device:<udid or name>[:x,y,w,h]` | another simee device's live screen, optionally cropped to a region in that device's pixels: an AVD name, or a simulator's UDID, name or `booted` (macOS). [Below](#another-devices-screen). |
 | `feed:<socket>` | a camera feed's socket (absolute path): what emu reads another device's screen from, served by simee. Not for linking by hand: `camera_link` refuses it (link `device:`). |
@@ -94,7 +94,7 @@ or a document that A shows (pairing and login flows, two-device tests). `crates/
   the first subscriber's size scaled up). A simulator's through its framebuffer
   `IOSurface`'s frame callback, copied out when the surface's seed says it changed, at most at the
   camera's rate. Each subscriber size is then drawn in one pass: the region cropped, scaled to fill
-  the size (aspect kept, overflow cropped from both sides, nearest neighbour), swizzled to BGRA.
+  the size (aspect kept, overflow cropped from both sides, nearest neighbor), swizzled to BGRA.
 - **Pacing follows A:** a capture tick takes the frame A presented since the last tick, waiting up
   to one tick for it, so B gets A's frames as they come up to its own rate; while A's screen is
   still, its last frame repeats at B's rate (shared, not redrawn).
@@ -121,7 +121,7 @@ or a document that A shows (pairing and login flows, two-device tests). `crates/
 ```bash
 simee open-url <A> https://example.com/qr                  # iOS; on Android: adb -s <serial> shell am start -a android.intent.action.VIEW -d <url>
 simee serve &                                              # captures A and serves the feed
-simee camera link <B> --back device:<A>                    # Android: emu relinked to the feed; iOS: both cameras
+simee camera link <B> --back device:<A>                    # Android: emu relinked to the feed; iOS: the back camera's feed
 simee camera link <B> --back device:<A>:0,600,1080,1080    # just the code
 ```
 
@@ -130,7 +130,7 @@ simee camera link <B> --back device:<A>:0,600,1080,1080    # just the code
 Frames are BGRA, top row first, tightly packed, or planar 4:2:0 (`Pixels::Yuv`: NV12 or I420
 with its matrix and range, from an NV12 or I420 webcam), behind an `Arc`: a frame fanned out to
 several consumers, and a still repeated every tick, is never copied. A planar frame is fitted to
-each subscriber's size as planes (nearest neighbour, each chroma sample from under its block's
+each subscriber's size as planes (nearest neighbor, each chroma sample from under its block's
 top-left pixel), and becomes BGRA only when a consumer calls `CameraFrame::bgra`: once per picture,
 shared by every holder. The Android camera HAL repacks a BT.601 limited-range planar frame into the
 guest's NV21, NV12, YV12 or YU12 without converting (`sim_core::yuv::from_planes`); its RGB32
@@ -165,7 +165,7 @@ then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STR
 
 - YUYV and MJPEG become BGRA when a subscriber asks for a frame; NV12 and I420 (`YU12`) are
   copied into tight planes and stay planar. YUV is taken as BT.601, limited range (the driver's
-  colourspace field isn't read, so an HD camera that sends BT.709 shows slightly off colours).
+  colorspace field isn't read, so an HD camera that sends BT.709 shows slightly off colors).
   Planar rows are read with the stride the driver reports (the Y plane's; I420's chroma rows are
   half of it). Of formats of equal size and rate, NV12 is preferred (it stays
   planar), then I420, YUYV and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
@@ -228,7 +228,7 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
   description saying what to build and that Motion JPEG and uncompressed movies still play:
   release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
-  files people have (turning it on is a licence and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
+  files people have (turning it on is a license and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
   what plays: there is no pure-Rust decoder for them to build on, and a system library would make
   the build depend on the host. Decoding is software: there is no VA-API or other GPU path.
 - **Containers:** MP4, M4V and MOV. WebM, Matroska and AVI files are refused at open by name
@@ -247,8 +247,8 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   frame is the keyframe's and the player decodes the rest over its next ticks (its catch-up,
   120 frames a tick, with no second jump before it gets there), so a jump into a long group of
   pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
-- **Colour:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
-  below, limited range: the stream's own colour signalling isn't read.
+- **Color:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
+  below, limited range: the stream's own color signaling isn't read.
 - **Rotation and mirror:** the track's matrix (`tkhd`), as its nearest quarter turn and whether it
   mirrors (a negative determinant: a mirror of x, then the turn), is applied as the frame is
   copied out, so a front camera's mirrored recording plays as it was shot (macOS applies the
@@ -333,27 +333,34 @@ the MCP server's `camera` toolset (docs/mcp.md):
 A simulator has no camera of its own: simee injects its capture shim (`shims/ios-camera`, see
 [ios.md "Camera"](ios.md#camera)) into the device's apps and feeds it from the linked source.
 
-- **One feed per device.** The shim's back and front cameras read one socket, so a link sets
-  both cameras (`--back` or `--front` alone links both, and `note` says so); `--camera-back` and
-  `--camera-front` on `boot` must give the same source. Unlinking one camera unlinks both.
-- **The server owns the feed.** A booted simulator's feed (`feed::Feed` on `<data>/cam.sock`)
-  runs inside the simee server (`simee serve`) for as long as it runs, one per device, and a
-  relink moves every connected app to the new source without a reconnect. A command that runs in
+- **One feed per camera** (#691). The back and front cameras link independently, as an AVD's
+  do: the back camera's feed is on `<data>/cam.sock`, the front's on `<data>/cam-front.sock`, and
+  `--back`, `--front` or both link those cameras alone; `--camera-back` and `--camera-front` on
+  `boot` may give different sources. The shim reads the feed of the camera an app has open, so
+  an app that switches cameras (a flip button swapping its session's input) reconnects to the
+  other camera's feed and shows its source. A camera with no link isn't there: the shim's
+  variable for it is `none`, and the app's discovery lists only the other camera. Unlinking one
+  camera leaves the other linked; unlinking the last takes the shim out.
+- **The server owns the feeds.** A booted simulator's feeds (`feed::Feed`, one per linked camera)
+  run inside the simee server (`simee serve`) for as long as it runs, and a relink moves every
+  connected app to the new source without a reconnect. A command that runs in
   its own process (`simee camera link` with no server running, or an MCP server) hands the call to
   a running server of the same build, or fails naming `simee serve` and saves nothing. Linking a
   shut-down simulator only saves the link, so it needs no server.
 - **The desktop owns a feed it serves.** The desktop window serves the API on
-  `$TMPDIR/simee-desktop.sock`, so a feed linked through it lives in the window. A command outside
+  `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a
+  socket), so a feed linked through it lives in the window. A command outside
   a server hands its call to `simee serve`, else to the desktop. A `simee serve` that finds the
-  device's `cam.sock` served by another process fails with "the simee desktop serves this device's
+  camera's socket served by another process fails with "the simee desktop serves this device's
   camera: change it there, or quit it"; its `camera unlink` asks the desktop to unlink (stopping
   its feed) or fails with the same words and changes nothing. The desktop and `simee serve` are
   different executables, so they reach each other by a peer handshake (the same build, a server
   on a socket this user owns) rather than the CLI's same-executable one; a forwarded call is
   never forwarded again, and a process never calls the socket it serves on itself. Quitting the
-  window stops its feeds and removes their `cam.sock`.
+  window stops its feeds and removes their sockets.
 - **Injection** is device-wide: `launchctl setenv DYLD_INSERT_LIBRARIES <shim> SIMEE_CAMERA_SOCKET
-  <socket>` in the device's launchd, joined with `:` to a library already inserted (the network
+  <back socket> SIMEE_CAMERA_SOCKET_FRONT <front socket>` (`none` for a camera with no link) in
+  the device's launchd, joined with `:` to a library already inserted (the network
   shaper's), and taken out again on unlink. Apps started afterwards get the camera; apps that were
   already running need a relaunch (`simee terminate`, then `simee launch`), and the first link's
   `note` says so. An app still needs its camera permission: `simee privacy <udid> grant camera
@@ -378,8 +385,8 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   outside simee also keeps its feed thread in the server until the device is linked again.
 - **Saved** like Android's, in the simulator's data directory (`<data>/simee/cameras.ini`; an
   erase removes it). A boot through simee (`simee boot`, the `boot` method) reapplies the saved
-  link: on a server it starts the feed and injects the shim; elsewhere it hands the link to a
-  running server. A shutdown, erase or delete through simee stops the feed.
+  links: on a server it starts their feeds and injects the shim; elsewhere it hands the links to a
+  running server. A shutdown, erase or delete through simee stops the feeds.
 - **States:** `linked` (served as saved), `relinked` (the feed serves something else; `live` says
   what), `shim missing` (a feed serves it, but `network_shape` or `network_clear` replaced the
   device's `DYLD_INSERT_LIBRARIES`: link again), `saved` (shut down; or booted with no feed in this server, after a boot outside simee or a
@@ -391,8 +398,8 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
 simee serve &                                   # owns the feeds
 shims/ios-camera/build.sh                       # once: target/ios-camera/libsimee-camera.dylib
 simee privacy <udid> grant camera <bundle id>
-simee camera link <udid> qr:hello               # both cameras; relaunch running apps
-simee camera link <udid> pattern:testcard       # live: no relaunch
+simee camera link <udid> --both qr:hello        # both cameras; relaunch running apps
+simee camera link <udid> --front pattern:testcard  # the front camera alone; the back keeps qr:hello
 simee boot <udid> --camera-back solid:orange    # saved, then applied at the boot
 simee camera unlink <udid>
 ```
@@ -425,9 +432,27 @@ Only `tcc::request_access` can show the prompt, and nothing calls it implicitly;
 the status and never prompt. Synthetic sources need no permission. The permission errors are
 tested with a fake status (`tcc::Authorizer`).
 
-A process started in the background by an app that has no camera usage string (an agent's shell,
-for example) never shows the prompt: `request_access` returns `not-determined` at once. Ask from
-Terminal or another app that can show it.
+### Which app holds the grant (#1346)
+
+The fix names the app macOS attributes the process to, read once per process
+(`tcc::responsible`: libsystem's `responsibility_get_pid_responsible_for_pid`, the app bundle
+around that process's binary, and its signature from `codesign -d`), and `camera_sources` reports
+it beside the status as `permission.responsible` (`name`, `bundle_id`, `path`, `is_self`) with an
+`action`: what the person can do here. `tcc::advise` is the pure decision:
+
+| Responsible app | Status | Fix and `action` |
+|---|---|---|
+| hardened runtime without `com.apple.security.device.camera` (Claude Code, an IDE helper, a CI runner's `node`) | `denied` or `not-determined` | macOS never asks it and System Settings never lists it (tccd logs "Prompting policy for hardened runtime"): start simee from simee.app or Terminal. `none` |
+| simee.app itself, ad-hoc signed | `denied` | its grant is pinned to the cdhash of the build that was allowed, so a rebuilt simee.app reads as denied while System Settings still shows simee on: `tccutil reset Camera dev.simee.desktop` and ask again. `reset-and-ask` |
+| any other app | `denied` | turn that app on in System Settings > Privacy & Security > Camera, or `tccutil reset Camera <its id>`. `open-settings` |
+| any, and this process's bundle has `NSCameraUsageDescription` | `not-determined` | allow it in the prompt. `ask` |
+| any, without a usage description (`cargo run`, the CLI) | `not-determined` | this process can't show the prompt: open simee.app (`scripts/desktop-app.sh --open`). `none` |
+
+The desktop's Camera pane shows the status with whose it is ("Camera access for simee
+(dev.simee.desktop): denied"), the fix, and the one button the `action` names: Allow camera
+access, Open Camera settings, or Reset and ask again (which runs the `tccutil reset` and then the
+prompt). Only simee.app's bundle carries the usage description (`assets/macos/Info.plist.in`), so
+it is the one simee process that can show the prompt.
 
 ### Live check (2026-11-27)
 
@@ -575,8 +600,8 @@ Camera links (#323):
 - iOS: `help` and docs/api.md still list `camera_link`, `camera_unlink` and `camera_links` as
   Android methods (the method table changes after #266). A server doesn't serve the feeds of
   simulators booted before it started (or booted outside simee) until they are linked again;
-  `boot_many` doesn't reapply saved links; separate back and front sources need a shim with one
-  socket per camera. Not yet run on a device: the checks are in docs/ios.md "Camera".
+  `boot_many` doesn't reapply saved links. Two sessions running at once on different cameras (multi-camera capture) both get the
+  camera started or reconfigured last: the shim reads one feed at a time.
 - `fps` and `size` on `camera_link`: an Android guest picks its camera's size itself (from the
   sizes `list` offers) and its rate, so they are not taken yet.
 - The source list as an MCP resource: the `camera_sources` tool only.

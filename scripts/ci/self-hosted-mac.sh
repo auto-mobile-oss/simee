@@ -16,7 +16,7 @@
 #                       in the owner's rustup, without installing anything; fails saying how to
 #                       install what is missing.
 #   cleanup             lists any process still running from the job's directories or its target
-#                       directory, without signalling it (the runner stops what its job started),
+#                       directory, without signaling it (the runner stops what its job started),
 #                       removes the job's home, and checks the cap again.
 #
 # Env: GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_JOB,

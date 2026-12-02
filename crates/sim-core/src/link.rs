@@ -120,23 +120,78 @@ pub const NET_FORWARD: &str = "net-forward";
 /// server and the guests hold the bridge, so it is rebuilt when either device boots.
 pub const ADB_FORWARD: &str = "adb-forward";
 
-/// The issue whose netsimd bridge Android XR glasses wait for: they pair with their phone over
-/// Bluetooth (docs/research/headset-pairing.md).
-pub const GLASSES_ISSUE: &str = "#435";
+/// The mechanism of a link whose members share a Bluetooth medium: each member's emu bridges its
+/// `bluetooth` port to one netsimd for the link (the link's id is the netsim group;
+/// `sim_core::netsim`), so the members discover and bond with each other through rootcanal, as
+/// stock emulators on one host do. A member joins at boot: a running member reboots to join.
+pub const BT_NETSIM: &str = "bt-netsim";
 
-/// The mechanism a `headset-phone` link between two devices of `platform` gets, or why none can
-/// carry it: `glasses` names a member that is a pair of Android XR glasses (an `ai-glasses` image),
-/// which stock pairs with its phone over Bluetooth, and emu's controller has no peers until
-/// netsimd's bridge exists.
+/// The mechanism a `headset-phone` link between two devices of `platform` gets: `glasses` names a
+/// member that is a pair of Android XR glasses (an `ai-glasses` image), which pairs with its phone
+/// over Bluetooth (`bt-netsim`, #435/#1455); an Android XR headset gets `net-forward`.
 pub fn headset_mechanism(platform: Platform, glasses: Option<&str>) -> Result<&'static str, String> {
     match (platform, glasses) {
         (Platform::Ios, _) => Ok(HOST_NETWORK),
         (Platform::Android, None) => Ok(NET_FORWARD),
-        (Platform::Android, Some(name)) => Err(format!(
-            "{name} is a pair of Android XR glasses: glasses pair with their phone over Bluetooth, which waits for emu's \
-             netsimd bridge ({GLASSES_ISSUE}); an Android XR headset links with net-forward"
-        )),
+        (Platform::Android, Some(_)) => Ok(BT_NETSIM),
     }
+}
+
+/// What a member of a `bt-netsim` link is: its name, whether it runs, and the netsim group its
+/// Bluetooth joined at this boot (`<avd>/simee/netsim.json`), if any.
+pub struct BtMember<'a> {
+    pub name: &'a str,
+    pub running: bool,
+    pub group: Option<&'a str>,
+}
+
+/// The state of a `bt-netsim` link whose members all run (`record_state` said `active`): pending
+/// until each member's Bluetooth joined the link's group (`group`, the link's id). emu joins at
+/// boot, so a member that was running when the link was made restarts to join.
+pub fn bt_netsim_state(group: &str, members: &[BtMember<'_>]) -> (LinkState, Option<String>) {
+    let outside: Vec<&str> = members.iter().filter(|m| m.running && m.group != Some(group)).map(|m| m.name).collect();
+    if outside.is_empty() {
+        return (LinkState::Active, None);
+    }
+    let (who, verb) = if outside.len() == 1 { (outside[0].to_string(), "runs") } else { (outside.join(" and "), "run") };
+    (
+        LinkState::Pending,
+        Some(format!(
+            "{who} {verb} without the link's Bluetooth: restart {} to join netsim group {group} (emu joins at boot)",
+            if outside.len() == 1 { "it" } else { "them" }
+        )),
+    )
+}
+
+/// The companion profile a phone's Glasses app associates a pair of glasses with.
+pub const GLASSES_PROFILE: &str = "android.app.role.COMPANION_DEVICE_GLASSES";
+
+/// Whether the phone's `dumpsys companiondevice` lists an association, not revoked, of the
+/// glasses profile with the Bluetooth address `address` (any case): the Glasses app paired them.
+///
+/// The address is matched in either byte order, so an association made before emu sent netsimd
+/// its address in HCI's order (the guest then saw `3B:9A:3B:BB:BB:BB`) still counts.
+pub fn glasses_associated(dump: &str, address: &str) -> bool {
+    let addr = address.to_ascii_lowercase();
+    let reversed: Vec<&str> = addr.split(':').rev().collect();
+    let macs = [format!("mdevicemacaddress={addr}"), format!("mdevicemacaddress={}", reversed.join(":"))];
+    dump.lines().map(str::trim).filter(|l| l.starts_with("Association{")).any(|l| {
+        let l = l.to_ascii_lowercase();
+        macs.iter().any(|m| l.contains(m.as_str()))
+            && l.contains(&format!("mdeviceprofile='{}'", GLASSES_PROFILE.to_ascii_lowercase()))
+            && l.contains("mrevoked=false")
+    })
+}
+
+/// What a person does on the phone to pair it with the glasses once both share the link's
+/// Bluetooth: the phone's Glasses app (`com.google.android.glasses.companion`, on the
+/// `ai_glasses_compatible` phone images, no Play Store or Google account involved).
+pub fn glasses_pairing_steps(glasses: &str) -> String {
+    format!(
+        "on the phone, open the Glasses app, tap Set up glasses, grant its permissions, tap Begin pairing, pick {glasses} (its Bluetooth \
+         name: \"Glasses Emulator\" on the ai-glasses image) and allow both requests; glasses still bonded to an earlier phone answer \
+         ERR_PAIRING until they forget it (wipe their data)"
+    )
 }
 
 /// A port a link forwards: `device` (a member's id) listens on `port`, and the host reaches it at
@@ -174,6 +229,11 @@ pub struct Params {
     /// `adb-forward`: the companion app package the pairing went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion: Option<String>,
+    /// `adb-forward`: paired account-free (`wear_direct`): the phone's Play services serves the
+    /// watch itself, so there is no companion app, and the phone holds a flag and a connection
+    /// row that unlinking the last such pair takes away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
     /// A tombstone: the link was removed while this member was shut down, and the member's guest
     /// still holds its half of the bridge. The member's next boot takes that down and drops the
     /// record. A tombstone is never a link.
@@ -591,11 +651,38 @@ mod tests {
     }
 
     #[test]
-    fn ios_headsets_share_the_host_network_android_headsets_forward_and_glasses_wait_for_bluetooth() {
+    fn bt_netsim_links_wait_for_every_member_to_join_the_group() {
+        let m = |name, running, group| BtMember { name, running, group };
+        let g = "lnk-0000abcd";
+        assert_eq!(bt_netsim_state(g, &[m("glasses", true, Some(g)), m("pixel", true, Some(g))]), (LinkState::Active, None));
+        let (s, why) = bt_netsim_state(g, &[m("glasses", true, Some(g)), m("pixel", true, None)]);
+        assert_eq!(s, LinkState::Pending);
+        assert_eq!(
+            why.expect("a reason"),
+            "pixel runs without the link's Bluetooth: restart it to join netsim group lnk-0000abcd (emu joins at boot)"
+        );
+        let (_, why) = bt_netsim_state(g, &[m("glasses", true, Some("other")), m("pixel", true, None)]);
+        assert!(why.expect("a reason").starts_with("glasses and pixel run without"));
+    }
+
+    #[test]
+    fn a_glasses_association_is_read_from_the_companion_dump() {
+        let dump = "Companion Device Associations: \n  Association{mId=1, mUserId=0, mPackageName='com.google.android.glasses.companion', \
+                    mDeviceMacAddress=bb:bb:bb:3b:9a:3b, mDisplayName='Glasses Emulator', mDeviceProfile='android.app.role.COMPANION_DEVICE_GLASSES', \
+                    mSelfManaged=false, mRevoked=false, mPending=false}\n  Association{mId=2, mDeviceMacAddress=null, \
+                    mDeviceProfile='android.app.role.COMPANION_DEVICE_NEARBY_DEVICE_STREAMING', mRevoked=false}\n";
+        assert!(glasses_associated(dump, "BB:BB:BB:3B:9A:3B"));
+        assert!(glasses_associated(dump, "3B:9A:3B:BB:BB:BB"), "either byte order");
+        assert!(!glasses_associated(dump, "BB:BB:BB:00:00:01"));
+        assert!(!glasses_associated(&dump.replace("mRevoked=false, mPending", "mRevoked=true, mPending"), "BB:BB:BB:3B:9A:3B"));
+        assert!(glasses_pairing_steps("glasses").contains("Begin pairing, pick glasses (its Bluetooth"));
+    }
+
+    #[test]
+    fn ios_headsets_share_the_host_network_android_headsets_forward_and_glasses_pair_over_bluetooth() {
         assert_eq!(headset_mechanism(Platform::Ios, None), Ok(HOST_NETWORK));
         assert_eq!(headset_mechanism(Platform::Android, None), Ok(NET_FORWARD));
-        let e = headset_mechanism(Platform::Android, Some("glasses")).expect_err("glasses");
-        assert!(e.starts_with("glasses is a pair of Android XR glasses") && e.contains("#435"), "{e}");
+        assert_eq!(headset_mechanism(Platform::Android, Some("glasses")), Ok(BT_NETSIM));
     }
 
     fn record(id: &str, rev: u64) -> Record {

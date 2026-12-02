@@ -154,6 +154,8 @@ fn options_are_checked_and_defaults_are_the_advertised_ones() {
             limit: 500,
             retained: false,
             top: 20,
+            path_to: None,
+            save: false,
             timeout_ignored: false
         }
     );
@@ -165,6 +167,7 @@ fn options_are_checked_and_defaults_are_the_advertised_ones() {
     assert!(!options("mem_leaks", &json!({"timeout_s": 120})).expect("leaks").timeout_ignored, "the default is no request");
     assert!(!options("mem_vmmap", &json!({"timeout_s": 300})).expect("vmmap").timeout_ignored);
     assert!(options("mem_heap", &json!({"raw": true})).expect("raw").raw);
+    assert!(options("mem_vmmap", &json!({"save": true})).expect("save").save);
     for (method, p, why) in [
         ("mem_vmmap", json!({"timeout_s": 0}), "from 1 to 3600"),
         ("mem_vmmap", json!({"timeout_s": 99999}), "from 1 to 3600"),
@@ -403,6 +406,30 @@ fn retained_sizes_and_dominators_come_with_the_histogram_when_asked() {
 }
 
 #[test]
+fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
+    let (mut s, root, adb, _emulator) = session("retained-path");
+    adb.put("hprof.sample", &graph_hprof());
+    let plain = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app"})).expect("heap");
+    let id = plain["record"]["id"].as_str().expect("id").to_owned();
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "0x110"})).expect("path");
+    let p = &r["retained"]["path"];
+    assert_eq!((p["target"].as_str(), p["found"].as_bool(), p["reachable"].as_bool()), (Some("0x110"), Some(true), Some(true)));
+    let ids: Vec<&str> = p["steps"].as_array().expect("steps").iter().map(|s| s["id"].as_str().expect("id")).collect();
+    assert_eq!(ids, ["0x100", "0x108", "0x110"]);
+    assert_eq!(p["steps"][0]["class"], "com.example.Leaky");
+    // The unreachable one and an id the dump lacks.
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "288"})).expect("decimal");
+    assert_eq!(r["retained"]["path"]["reachable"], false);
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "0x7777"})).expect("missing");
+    assert_eq!((r["retained"]["path"]["found"].as_bool(), r["retained"]["path"]["steps"].clone()), (Some(false), json!([])));
+    assert!(run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "zz"})).is_err());
+    let e = run(&mut s, "mem_heap", json!({"record": id, "path_to": "0x110"})).expect_err("without retained");
+    assert!(e.contains("needs `retained: true`"), "{e}");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn a_dump_the_graph_cant_read_still_answers_its_histogram() {
     let (mut s, root, adb, _emulator) = session("retained-bad");
     // Instances with no HEAP DUMP END are refused already; an unknown sub-record passes the histogram's
@@ -578,5 +605,53 @@ fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
     assert_eq!(kept["record"]["kind"], "hprof");
     // The budget is the store's `records_gb`, in bytes; a dump of exactly that fits.
     assert!(super::room(&root, 100, 100, 0).is_ok() && super::room(&root, 101, 100, 0).is_err());
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A memory artifact method on the tests' store (`call` would open the host's).
+fn art(method: &str, p: &Value) -> Result<Value, String> {
+    crate::perf::call_in(&super::store()?, method, p, 0, &mut |_| Ok(()))
+}
+
+#[test]
+fn a_heap_dump_is_listed_fetched_and_deleted_as_a_memory_artifact() {
+    let (mut s, root, adb, _emulator) = session("artifact");
+    adb.put("hprof.sample", &hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "gc_first": false})).expect("heap");
+    let id = r["record"]["id"].as_str().expect("id").to_owned();
+    assert_eq!((r["artifact"]["id"].as_str(), r["artifact"]["kind"].as_str()), (Some(id.as_str()), Some("hprof")));
+    let list = art("mem_artifacts", &json!({"device": device(), "bundle_id": "com.example.app"})).expect("list");
+    assert_eq!(list["artifacts"].as_array().map(Vec::len), Some(1), "{list}");
+    let a = &list["artifacts"][0];
+    assert_eq!(
+        (a["id"].as_str(), a["app"].as_str(), a["platform"].as_str(), a["kind"].as_str()),
+        (Some(id.as_str()), Some("com.example.app"), Some("android"), Some("hprof"))
+    );
+    assert!(a["bytes"].as_u64().is_some_and(|b| b > hprof().len() as u64));
+    let got = art("mem_artifact", &json!({"id": id, "max_bytes": 1_000_000})).expect("fetch");
+    let bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, got["base64"].as_str().expect("base64")).expect("decode");
+    assert_eq!(bytes, hprof());
+    assert!(art("mem_artifact_delete", &json!({"id": id})).is_ok());
+    assert!(!PathBuf::from(a["path"].as_str().expect("path")).exists());
+    let list = art("mem_artifacts", &json!({"device": device()})).expect("list");
+    assert_eq!(list["artifacts"], json!([]));
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn save_keeps_a_tools_report_as_a_memory_artifact() {
+    let (mut s, root, _adb, _emulator) = session("save");
+    let kept = run(&mut s, "mem_meminfo", json!({"bundle_id": "com.example.app", "save": true})).expect("meminfo");
+    assert_eq!((kept["artifact"]["kind"].as_str(), kept["artifact"]["tool"].as_str()), (Some("mem_report"), Some("dumpsys meminfo")));
+    let unsaved = run(&mut s, "mem_meminfo", json!({"bundle_id": "com.example.app"})).expect("meminfo");
+    assert!(unsaved.get("artifact").is_none());
+    let id = kept["artifact"]["id"].as_str().expect("id");
+    let got = art("mem_artifact", &json!({"id": id})).expect("fetch");
+    assert!(got["text"].as_str().is_some_and(|t| t.starts_with("Applications Memory Usage")), "{got}");
+    let list = art("mem_artifacts", &json!({"device": device(), "kind": "mem_report"})).expect("list");
+    assert_eq!(list["artifacts"].as_array().map(Vec::len), Some(1));
+    std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

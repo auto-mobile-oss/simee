@@ -1,6 +1,7 @@
 // CameraFixture: a plain AVFoundation camera app for checking simee's camera shim. It opens the
 // back camera (or the front with launch arguments `-position front`), shows the preview full
-// screen, and reports over it, and in Documents/camera-report.json, what the frames carry: the
+// screen, switches to the other camera on a tap (as a camera app's flip button does: the running
+// session's input swapped in one configuration), and reports over it, and in Documents/camera-report.json, what the frames carry: the
 // test card's frame number read back from the pixels of each sample buffer, the feed's own number
 // and link generation (attachments the shim sets), the frame rate, and QR codes from a metadata
 // output.
@@ -13,6 +14,7 @@
 
 @implementation FixtureController {
     AVCaptureSession *_session;
+    AVCaptureDeviceInput *_input;
     AVCaptureVideoPreviewLayer *_preview;
     UILabel *_status;
     dispatch_queue_t _frames;
@@ -65,13 +67,41 @@ static uint32_t StripSeq(CVPixelBufferRef pixels) {
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) {
         [self report];
     }];
+    [self.view addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(flip)]];
+}
+
+// The other camera, swapped into the running session.
+- (void)flip {
+    if (!_input) return;
+    NSString *next = [_position isEqualToString:@"front"] ? @"back" : @"front";
+    AVCaptureDevicePosition position = [next isEqualToString:@"front"] ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
+    AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
+                                                                 mediaType:AVMediaTypeVideo
+                                                                  position:position];
+    NSError *error;
+    AVCaptureDeviceInput *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:&error] : nil;
+    if (!input) {
+        _error = [NSString stringWithFormat:@"no %@ camera", next];
+        return;
+    }
+    [_session beginConfiguration];
+    [_session removeInput:_input];
+    [_session addInput:input];
+    [_session commitConfiguration];
+    @synchronized(self) {
+        _input = input;
+        _position = next;
+        _deviceName = device.localizedName;
+        _qr = nil;
+        _error = nil;
+    }
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     _preview.frame = self.view.bounds;
     CGRect b = self.view.bounds;
-    // Kept inside the bottom fifth of the screen, below the camera bench's centre box (the middle 60%
+    // Kept inside the bottom fifth of the screen, below the camera bench's center box (the middle 60%
     // of each axis, where its --point must fall), so the label never darkens a pixel the bench reads.
     CGFloat top = b.size.height * 0.8 + 2;
     _status.frame = CGRectMake(12, top, b.size.width - 24, b.size.height - self.view.safeAreaInsets.bottom - top - 2);
@@ -105,6 +135,7 @@ static uint32_t StripSeq(CVPixelBufferRef pixels) {
         _error = error.localizedDescription ?: @"can't add the camera input";
         return;
     }
+    _input = input;
     [_session beginConfiguration];
     [_session addInput:input];
     AVCaptureVideoDataOutput *video = [AVCaptureVideoDataOutput new];

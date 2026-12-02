@@ -105,7 +105,7 @@ Linux path.
   - Moves the guest hasn't started taking collapse into the newest (a stalled guest gets the
     current position, not a backlog); downs, ups and keys are never dropped or reordered. Events
     that arrive together go out with one interrupt.
-  - `d.cancelled()` sends a real cancel.
+  - `d.canceled()` sends a real cancel.
 - **Pinch.** `on_magnify` drives two synthetic contacts.
 - **Scroll.** `on_wheel` (`WheelEvent { dx, dy, precise, momentum }`) goes to `REL_WHEEL`/`REL_HWHEEL`;
   on Wear images it goes to the rotary encoder.

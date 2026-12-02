@@ -65,9 +65,13 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest).
-    for tool in
-        CONFIRM.iter().filter(|t| **t != "unlink" && **t != "recording_delete" && !t.starts_with("perf_") && !t.starts_with("tooling_"))
-    {
+    for tool in CONFIRM.iter().filter(|t| {
+        **t != "unlink"
+            && **t != "recording_delete"
+            && !t.starts_with("perf_")
+            && !t.starts_with("mem_artifact")
+            && !t.starts_with("tooling_")
+    }) {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }
     assert_eq!(device_param("unlink"), Some(false));
@@ -108,6 +112,66 @@ fn a_link_by_id_or_by_device_names_every_member_of_the_links_it_touches() {
     assert_eq!(udids("link", json!({"devices": ["ci-1", "ci-2"], "device": "prod"})), Ok(Vec::new()));
     assert_eq!(udids("links", json!({"device": "ci-1"})), Ok(Vec::new()));
     assert_eq!(udids("tap", json!({"link": "PAIR-A"})), Ok(Vec::new()));
+    // `boot {companions}` starts the devices linked to its device; without it only the device boots.
+    assert_eq!(udids("boot", json!({"device": "ci-1", "companions": true})), Ok(vec!["U-CI-2".to_owned(), "U-CI-1".to_owned()]));
+    assert_eq!(udids("boot", json!({"device": "ci-1"})), Ok(Vec::new()));
+    assert_eq!(udids("boot", json!({"device": "ci-1", "companions": false})), Ok(Vec::new()));
+}
+
+#[test]
+fn a_policy_refuses_boot_companions_when_a_linked_device_is_not_listed() {
+    // `ci-2` is linked to `ci-1` and to `prod-1`, which the policy doesn't list.
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1", "U-CI-2"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    let refused = guarded.call("boot", &json!({"device": "ci-2", "companions": true})).expect_err("prod-1 is unlisted");
+    assert!(refused.starts_with(REFUSED) && refused.contains("U-PROD"), "{refused}");
+    assert_eq!(
+        guarded.call("boot", &json!({"device": "ci-2"})),
+        Err("unexpected boot".into()),
+        "past the policy; without companions only the device boots"
+    );
+    assert_eq!(
+        guarded.call("boot", &json!({"device": "ci-1", "companions": true})),
+        Err("unexpected boot".into()),
+        "ci-1's link has only listed members"
+    );
+}
+
+#[test]
+fn boot_companions_come_from_the_device_whatever_link_says() {
+    // `PAIR-A` (ci-1, ci-2) is allowed; ci-2's other link, PAIR-B, holds `prod-1`, which is not.
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1", "U-CI-2"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    let steered = json!({"device": "ci-2", "companions": true, "link": "PAIR-A"});
+    // The members are the device's, as sim-api boots them: `link` doesn't pick PAIR-A.
+    let members: Vec<String> = linked_members(&Linked, "boot", &steered).expect("members").into_iter().map(|m| m.0.udid).collect();
+    assert_eq!(members.len(), 4, "both of ci-2's links: {members:?}");
+    assert!(members.contains(&"U-PROD".to_owned()), "{members:?}");
+    // And a client under a policy may not send a `link` to `boot` at all.
+    let refused = guarded.call("boot", &steered).expect_err("refused");
+    assert!(refused.starts_with(REFUSED) && refused.contains("no argument `link`"), "{refused}");
+    // Without it, the unlisted companion refuses the call.
+    let refused = guarded.call("boot", &json!({"device": "ci-2", "companions": true})).expect_err("prod-1 is unlisted");
+    assert!(refused.contains("U-PROD"), "{refused}");
+}
+
+#[test]
+fn a_guarded_client_may_send_only_the_arguments_a_tool_lists() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    for (tool, args, extra) in
+        [("boot", json!({"device": "ci-1", "bogus": 1}), "bogus"), ("shutdown", json!({"device": "ci-1", "link": "PAIR-A"}), "link")]
+    {
+        let refused = guarded.call(tool, &args).expect_err("refused");
+        assert!(refused.starts_with(REFUSED) && refused.contains(&format!("no argument `{extra}`")), "{tool}: {refused}");
+    }
+    // The ones every call may carry and the tool's own pass on to the backend.
+    assert_eq!(guarded.call("boot", &json!({"device": "ci-1", "set": "/s", "confirm": true})), Err("unexpected boot".into()));
+    // A read-only client is held to the same.
+    let read_only =
+        Arc::new(Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None)).guard(Arc::new(Linked), "agent");
+    let refused = read_only.call("links", &json!({"bogus": 1})).expect_err("refused");
+    assert!(refused.contains("no argument `bogus`"), "{refused}");
 }
 
 #[test]
@@ -192,6 +256,17 @@ fn the_policy_judges_a_named_device_in_the_set_the_call_acts_in() {
     let guarded = safety.guard(Arc::new(TwoSets), "agent");
     assert!(guarded.call("tap", &json!({"device": "phone", "x": 1, "y": 1})).is_ok());
     let refused = guarded.call("tap", &json!({"device": "phone", "set": "B", "x": 1, "y": 1})).expect_err("set B");
+    assert!(refused.starts_with(REFUSED), "{refused}");
+}
+
+/// #1396: `scene_set` names a device by `device`, so a device-restricted client can't turn a forbidden one.
+#[test]
+fn a_restricted_client_cannot_turn_a_forbidden_device_in_the_scene() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let safety = Arc::new(Safety::new(policy, None));
+    let guarded = safety.guard(Arc::new(TwoSets), "agent");
+    assert!(guarded.call("scene_set", &json!({"device": "phone", "flip": true})).is_ok());
+    let refused = guarded.call("scene_set", &json!({"device": "tablet", "flip": true})).expect_err("refused");
     assert!(refused.starts_with(REFUSED), "{refused}");
 }
 
@@ -348,6 +423,24 @@ fn a_cleanup_run_respects_a_clients_device_limit() {
     assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &bulk), Verdict::Confirm(..)));
 }
 
+/// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
+/// client is told what goes (runtimes and caches), not the SDK's text.
+#[test]
+fn an_ios_cleanup_run_is_refused_for_a_limited_client_and_described_for_others() {
+    let limited = Safety::new(Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy"), None);
+    let run = json!({"platform": "ios", "dry_run": false, "plan_token": "0123456789abcdef"});
+    match limited.check(&TwoSets, "agent", "tooling_cleanup", &run) {
+        Verdict::Refuse(why) => assert!(why.contains("platform: ios"), "{why}"),
+        _ => panic!("an iOS cleanup run must be refused for a limited client"),
+    }
+    let plan = json!({"platform": "ios"});
+    assert!(matches!(limited.check(&TwoSets, "agent", "tooling_cleanup", &plan), Verdict::Go(_)), "a plan only reads");
+    let Verdict::Confirm(c, _) = Safety::default().check(&TwoSets, "agent", "tooling_cleanup", &run) else {
+        panic!("a run must be confirmed")
+    };
+    assert!(c.message.contains("runtimes") && c.message.contains("caches") && !c.message.contains("from the SDK"), "{}", c.message);
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]
@@ -361,11 +454,39 @@ fn deleting_performance_history_is_confirmed() {
     assert!(c.message.contains("records_gb: 0"), "{}", c.message);
     // An agent's own `confirm: true` doesn't skip the question.
     assert!(matches!(safety.check(&TwoSets, "agent", "perf_retention", &json!({"raw_h": 1, "confirm": true})), Verdict::Confirm(..)));
+    // A kept memory artifact (#686) is deleted the same way; listing and fetching them don't ask.
+    let artifact = safety.check(&TwoSets, "agent", "mem_artifact_delete", &json!({"id": "hprof-1-abc"}));
+    let Verdict::Confirm(c, _) = artifact else { panic!("mem_artifact_delete must be confirmed") };
+    assert!(c.message.contains("`hprof-1-abc`") && c.message.contains("heap dump"), "{}", c.message);
+    assert!(may_confirm("mem_artifact_delete") && !tools::read_only("mem_artifact_delete"));
+    for m in ["mem_artifacts", "mem_artifact"] {
+        assert!(matches!(safety.check(&TwoSets, "agent", m, &json!({"id": "hprof-1-abc"})), Verdict::Go(..)), "{m}");
+    }
     // Reading the history doesn't ask.
     assert!(matches!(safety.check(&TwoSets, "agent", "perf_records", &json!({})), Verdict::Go(..)));
     assert!(may_confirm("perf_retention") && may_confirm("perf_record_delete") && !may_confirm("perf_record_open"));
     // Neither is a read, so a read-only client is refused both.
     assert!(!tools::read_only("perf_retention") && !tools::read_only("perf_record_delete"));
+}
+
+/// `recording_events` reads redacted rows like any read; `reveal: true` returns what was typed and
+/// sent, so it confirms and a read-only client is refused it, as `network_flows {reveal}` is.
+#[test]
+fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
+    let id = "rec-20261130T121500-a3f9";
+    let safety = Arc::new(Safety::default());
+    let rows = json!({"id": id, "track": "events"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "recording_events", &rows), Verdict::Go(..)));
+    let revealed = json!({"id": id, "track": "logs", "reveal": true});
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_events", &revealed) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted") && c.message.contains("`logs`") && c.message.contains(id), "{}", c.message);
+    assert!(may_confirm("recording_events") && confirm_sentence("recording_events").contains("reveal: true"));
+    assert!(tools::read_only("recording_events") && !tools::read_only_call("recording_events", &revealed));
+    assert!(tools::read_only_call("recording_frame", &json!({"id": id, "t_ns": 0})));
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "recording_events", &rows), Verdict::Go(..)));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_events", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
 }
 
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
@@ -506,5 +627,218 @@ fn installing_or_removing_a_ca_is_confirmed() {
     for tool in ["cert_install", "cert_remove"] {
         let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &json!({"device": "phone"})) else { panic!("{tool} must be refused") };
         assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    }
+}
+
+/// An iOS device and an AVD both named `x`, as `info` answers by `platform`; the iOS device is
+/// linked to a watch the AVD has no counterpart of.
+struct SameName;
+
+impl Backend for SameName {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "links" => Ok(json!([{"id": "PAIR", "members": [
+                {"device": "IOS-X", "name": "x", "running": false},
+                {"device": "IOS-WATCH", "name": "watch", "running": false},
+            ]}])),
+            "info" => {
+                let udid = if params["platform"] == "ios" { "IOS-X" } else { "AVD-X" };
+                Ok(json!({"device": {"udid": udid, "name": "x", "state": "Shutdown"}}))
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+}
+
+#[test]
+fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_share_a_name() {
+    let guard = |devices: &str| {
+        let policy = Policy::parse(&format!(r#"{{"default": {{"devices": [{devices}]}}}}"#)).expect("policy");
+        Arc::new(Safety::new(policy, None)).guard(Arc::new(SameName), "agent")
+    };
+    // `platform` reaches the check: the same `device` is IOS-X or AVD-X by it.
+    let only_avd = guard(r#""AVD-X""#);
+    let refused = only_avd.call("boot", &json!({"device": "x", "platform": "ios"})).expect_err("the iOS device isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-X"), "{refused}");
+    assert_eq!(only_avd.call("boot", &json!({"device": "x", "platform": "android"})), Err("unexpected boot".into()), "the AVD is");
+    // The companions are the picked device's links: the iOS device's watch is unlisted, the AVD has none.
+    let both = guard(r#""AVD-X", "IOS-X""#);
+    let refused = both.call("boot", &json!({"device": "x", "platform": "ios", "companions": true})).expect_err("the watch isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-WATCH"), "{refused}");
+    assert_eq!(
+        both.call("boot", &json!({"device": "x", "platform": "android", "companions": true})),
+        Err("unexpected boot".into()),
+        "the AVD's links are read, and it has none"
+    );
+    // A device tool's schema lists `platform`, so a guarded client may send it.
+    assert_eq!(tools::unknown_arguments("boot", &json!({"device": "x", "platform": "ios"})), None);
+    assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
+}
+
+/// One AVD, id `pixel` (display name `Studio Phone`), running as `emulator-5554`. Asked for
+/// `android`, `info` finds it by any case, by its serial and as `booted`, as the stock lookups do;
+/// asked for `ios`, every name is a simulator with its own UDID, and a `set` is a different
+/// device set whose simulators have other UDIDs; asked for no platform, `booted` is ambiguous
+/// while the AVD runs. A simulator is also named `Studio Phone`, like the AVD's display name.
+struct CameraSources;
+
+impl Backend for CameraSources {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "info" => {
+                let query = params["device"].as_str().unwrap_or("");
+                let avd = ["pixel", "emulator-5554", "booted"].iter().any(|n| query.eq_ignore_ascii_case(n));
+                let avd_row = json!({"udid": "pixel", "name": "Studio Phone", "state": "Booted"});
+                let sim = || {
+                    let custom = if params.get("set").is_some() { "CUSTOM-" } else { "" };
+                    json!({"udid": format!("{custom}SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"})
+                };
+                let device = match params["platform"].as_str() {
+                    Some("android") if avd => avd_row,
+                    // Android Studio's display name finds the AVD too, as `Android::device` does.
+                    Some("android") if query == "Studio Phone" => avd_row,
+                    Some("android") => return Err(format!("no AVD `{query}`")),
+                    Some(_) => sim(),
+                    None if query == "booted" => return Err("`booted` is ambiguous: an iOS simulator and an AVD run".into()),
+                    None if avd => avd_row,
+                    None => sim(),
+                };
+                Ok(json!({"device": device}))
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+}
+
+#[test]
+fn a_camera_source_is_an_avd_only_by_its_exact_id_as_sim_api_describes_it() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["pixel", "SIM-OWN"]}}"#).expect("policy");
+    let guard = Arc::new(Safety::new(policy, None)).guard(Arc::new(CameraSources), "agent");
+    for platform in [None, Some("android"), Some("ios")] {
+        let own = if platform == Some("ios") { "own" } else { "pixel" };
+        let call = |source: &str| {
+            let mut args = json!({"device": own, "source": source});
+            if let Some(platform) = platform {
+                args["platform"] = json!(platform);
+            }
+            guard.call("camera_link", &args)
+        };
+        // Only the exact-case AVD id is the AVD, whatever its display name is.
+        assert_eq!(call("device:pixel"), Err("unexpected camera_link".into()), "{platform:?}");
+        // Another case and an adb serial are the simulators sim-api films, which aren't listed.
+        for source in ["device:PIXEL", "device:emulator-5554"] {
+            let refused = call(source).expect_err("an unlisted simulator");
+            assert!(refused.starts_with(REFUSED) && refused.contains("SIM-"), "{platform:?} {source}: {refused}");
+        }
+        // `booted` is the simulator whatever the call's platform, and never refused as ambiguous.
+        let refused = call("device:booted").expect_err("the booted simulator isn't listed");
+        assert!(refused.starts_with(REFUSED) && refused.contains("SIM-BOOTED"), "{platform:?}: {refused}");
+    }
+}
+
+/// A renamed AVD is still the AVD by its id, and its display name is the simulator sim-api films.
+#[test]
+fn a_camera_source_naming_a_renamed_avd_by_its_display_name_is_the_simulator() {
+    let only_avd = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    // The id is the AVD, though its display name differs: allowed.
+    assert_eq!(only_avd.call("camera_link", &json!({"device": "own", "source": "device:pixel"})), Err("unexpected camera_link".into()));
+    // The display name is a simulator's name to sim-api: refused, not passed as the allowed AVD.
+    let refused = only_avd
+        .call("camera_link", &json!({"device": "own", "source": "device:Studio Phone"}))
+        .expect_err("the simulator named like the AVD isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-STUDIO PHONE"), "{refused}");
+    // Allowing the simulator's UDID is what lets that source through.
+    let sim = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "SIM-STUDIO PHONE"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    assert_eq!(sim.call("camera_link", &json!({"device": "own", "source": "device:Studio Phone"})), Err("unexpected camera_link".into()));
+}
+
+/// sim-api looks a source simulator up in the default set whatever the call's `set` says, so a
+/// same-named simulator in a custom set doesn't stand for it.
+#[test]
+fn a_camera_source_is_judged_in_the_default_device_set_not_the_calls() {
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "CUSTOM-SIM-TWIN"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    let refused = guard
+        .call("camera_link", &json!({"device": "own", "source": "device:twin", "set": "/tmp/custom"}))
+        .expect_err("the default set's simulator isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("(SIM-TWIN)"), "{refused}");
+}
+
+/// A saved kind decides the platform the policy judges, so an AVD named like an unlisted simulator
+/// can't stand for it: `ios:` is the simulator whatever AVD answers, `android:` the AVD.
+#[test]
+fn a_camera_source_with_a_kind_is_judged_as_that_kind() {
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    // The AVD's id, written as an AVD: allowed.
+    assert_eq!(
+        guard.call("camera_link", &json!({"device": "own", "source": "device:android:pixel"})),
+        Err("unexpected camera_link".into())
+    );
+    // Written as a simulator, it is judged as one (here an unlisted one), never as an AVD.
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": "device:ios:twin"})).expect_err("a simulator");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-TWIN"), "{refused}");
+    // Written as an AVD, a name the AVD side doesn't have isn't passed as a simulator.
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": "device:android:twin"})).expect_err("no AVD");
+    assert!(refused.contains("twin"), "{refused}");
+}
+
+/// A link saved while #1268 was live is a bare UDID: it is a simulator, judged as one, even when an
+/// AVD of that id exists (as the feed opens it).
+#[test]
+fn a_bare_udid_camera_source_is_judged_as_the_simulator_though_an_avd_has_the_id() {
+    const UDID: &str = "0000AAAA-1111-4222-8333-444455556666";
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": format!("device:{UDID}")})).expect_err("a simulator");
+    assert!(refused.starts_with(REFUSED) && refused.contains(&format!("SIM-{UDID}")), "{refused}");
+}
+
+/// A name an AVD and a simulator both answer to, written with no kind, is judged as both: allowing
+/// the AVD isn't allowing the simulator. An `android:` link is an exact AVD id or refused, so an AVD
+/// made later under a serial or display name can't take it over.
+#[test]
+fn a_bare_camera_source_both_kinds_answer_to_is_judged_as_both_and_android_needs_an_exact_id() {
+    struct Twin;
+    impl Backend for Twin {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            let (query, platform) = (params["device"].as_str().unwrap_or(""), params["platform"].as_str());
+            match (method, platform, query) {
+                ("info", Some("android"), "twin") => Ok(json!({"device": {"udid": "twin", "name": "Twin", "state": "Booted"}})),
+                // A serial is found by the console port's AVD, whose id differs.
+                ("info", Some("android"), "emulator-5554") => Ok(json!({"device": {"udid": "pixel", "name": "Pixel", "state": "Booted"}})),
+                ("info", Some("android"), q) => Err(format!("no AVD `{q}`")),
+                ("info", _, "twin") => Ok(json!({"device": {"udid": "SIM-TWIN", "name": "Sim Twin", "state": "Booted"}})),
+                ("info", _, q) => Ok(json!({"device": {"udid": q, "name": q, "state": "Booted"}})),
+                (other, ..) => Err(format!("unexpected {other}")),
+            }
+        }
+    }
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "twin", "pixel"]}}"#).expect("policy"), None))
+        .guard(Arc::new(Twin), "agent");
+    let call = |source: &str| guard.call("camera_link", &json!({"device": "own", "source": source}));
+    let refused = call("device:twin").expect_err("the simulator isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-TWIN"), "{refused}");
+    assert_eq!(call("device:android:twin"), Err("unexpected camera_link".into()));
+    // Resolved through the serial to another AVD, `android:emulator-5554` isn't an AVD's id.
+    let refused = call("device:android:emulator-5554").expect_err("not an exact id");
+    assert!(refused.starts_with(REFUSED) && refused.contains("emulator-5554"), "{refused}");
+}
+
+#[test]
+fn a_setup_confirmation_names_the_request_and_the_license() {
+    // A token no saved plan has: the request is still named, and the license the plan would accept.
+    let args = json!({"xcode": "26.4", "runtimes": ["iOS", "watchOS"], "select": true, "plan_token": "fedcba9876543210"});
+    let text = what_it_does("tooling_setup", &args, &[], None, &[]);
+    for want in [
+        "`fedcba9876543210`",
+        "Xcode 26.4.0",
+        "the iOS, watchOS runtimes",
+        "xcode-select pointed at it",
+        "YOU ACCEPT the Xcode and Apple SDKs Agreement",
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
     }
 }

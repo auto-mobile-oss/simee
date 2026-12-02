@@ -548,6 +548,10 @@ mod unavailable {
             match self.never {}
         }
 
+        pub fn carplay_touch(&self, _: f32, _: f32, _: Phase) {
+            match self.never {}
+        }
+
         pub fn button(&self, _: Button, _: Direction) {
             match self.never {}
         }

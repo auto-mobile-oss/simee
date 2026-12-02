@@ -499,7 +499,7 @@ fn a_helper_that_cant_load_or_exits_leaves_the_feed_on_the_files() {
     assert_eq!(feed2.next().map(|c| (c.1, c.3)), Some(("app_tick".to_owned(), long(61))));
     feed2.close();
     until("the feed to end", || feed2.ended.load(SeqCst));
-    assert!(!fake.stopped(), "a helper that exited isn't signalled (its pid may be another process's by now)");
+    assert!(!fake.stopped(), "a helper that exited isn't signaled (its pid may be another process's by now)");
 
     // A helper that followed the store and then died: the feed says so in one line, and the files
     // take over from the values it last reported (the file it left behind is older than them, and
@@ -517,7 +517,7 @@ fn a_helper_that_cant_load_or_exits_leaves_the_feed_on_the_files() {
     assert_eq!(feed3.next().map(|c| (c.2, c.3)), Some((long(62), long(63))));
     feed3.close();
     until("the feed to end", || feed3.ended.load(SeqCst));
-    assert!(!fake.stopped(), "a helper that exited isn't signalled");
+    assert!(!fake.stopped(), "a helper that exited isn't signaled");
     assert_eq!(feed3.notices().len(), 1, "one line: {:?}", feed3.notices());
     std::fs::remove_dir_all(root).ok();
 }

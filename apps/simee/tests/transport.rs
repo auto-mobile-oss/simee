@@ -53,6 +53,22 @@ impl Drop for Simee {
     }
 }
 
+impl Simee {
+    /// Waits for the subprocess to exit on its own. A test that has asked it to stop (closed its
+    /// stdin) waits here rather than reaching `Drop`: that kills a process still running, and one
+    /// shutting down is still writing its coverage profile, which the kill truncates (#758).
+    fn exit(&mut self) -> std::process::ExitStatus {
+        let until = Instant::now() + DEADLINE;
+        loop {
+            if let Some(status) = self.0.try_wait().expect("wait") {
+                return status;
+            }
+            assert!(Instant::now() < until, "simee didn't exit within {DEADLINE:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 fn command(at: &Endpoint, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_simee"));
     command
@@ -157,6 +173,10 @@ fn mcp_over_stdio_answers_initialize_and_lists_tools() {
     let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}));
     let tools = tools["result"]["tools"].as_array().expect("tools");
     assert!(tools.iter().any(|t| t["name"] == "devices"), "{tools:?}");
+    // Closing stdin is how a client ends the server: it exits by itself, not by a kill.
+    drop(ask);
+    drop(stdin);
+    assert!(server.exit().success(), "simee mcp exits cleanly when its stdin closes");
 }
 
 /// Another user can't connect: the pipe's access list has one entry, an allow for the account that

@@ -215,7 +215,7 @@ pub(crate) mod tests {
         out
     }
 
-    /// One YUYV pair: both pixels the same colour.
+    /// One YUYV pair: both pixels the same color.
     fn pair(y: u8, u: u8, v: u8) -> [u8; 4] {
         [y, u, y, v]
     }
@@ -225,7 +225,7 @@ pub(crate) mod tests {
         let cases = [
             (pair(16, 128, 128), [0, 0, 0, 255]),        // black
             (pair(235, 128, 128), [255, 255, 255, 255]), // white
-            (pair(126, 128, 128), [128, 128, 128, 255]), // mid grey
+            (pair(126, 128, 128), [128, 128, 128, 255]), // mid gray
             (pair(81, 90, 240), [0, 0, 255, 255]),       // red
             (pair(145, 54, 34), [0, 255, 0, 255]),       // green
             (pair(41, 240, 110), [255, 0, 0, 255]),      // blue
@@ -243,7 +243,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn yuyv_pairs_keep_their_own_luma_and_rows_honour_the_stride() {
+    fn yuyv_pairs_keep_their_own_luma_and_rows_honor_the_stride() {
         // 2x2 with 4 bytes of padding per row: black|white on the first row, white|black below.
         let mut src = vec![16, 128, 235, 128, 0xee, 0xee, 0xee, 0xee];
         src.extend_from_slice(&[235, 128, 16, 128]); // the last row may omit its padding
@@ -332,7 +332,7 @@ pub(crate) mod tests {
             let src = picture(layout, 3, 3, 4, |x, y| (16 + 20 * (x + y)) as u8, |_, _| (128, 128));
             let px = planar_to_bgra(&src, 3, 3, 4, layout, Matrix::Bt601, Range::Limited).unwrap_or_default();
             assert_eq!(px.len(), 3 * 3 * 4);
-            assert!(px.as_chunks::<4>().0.windows(2).all(|p| p[0][0] == p[0][1] && p[0][1] == p[0][2]), "grey stays grey");
+            assert!(px.as_chunks::<4>().0.windows(2).all(|p| p[0][0] == p[0][1] && p[0][1] == p[0][2]), "gray stays gray");
             assert_eq!(px[0], 0, "luma 16 is black");
             assert!(px[(2 * 3 + 2) * 4] > px[0], "luma grows to the corner");
             assert_eq!(

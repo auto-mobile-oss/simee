@@ -40,7 +40,7 @@ all). Details in [Recommended order](#recommended-order).
 
 The DHU is a host program that plays a head unit; the phone runs the Android Auto app, which runs
 the projected apps. Google documents two transports: USB accessory mode (`desktop-head-unit
---usb`, the recommended one for DHU 2.x) and ADB tunnelling. **[verified]** (DHU page)
+--usb`, the recommended one for DHU 2.x) and ADB tunneling. **[verified]** (DHU page)
 
 An emulated phone has no USB, so only the tunnel applies:
 
@@ -96,11 +96,11 @@ latency. That is the first thing to measure ([#438](https://github.com/kaeawc/si
 - **Install path**: `<sdk>/extras/google/auto/`; `chmod +x desktop-head-unit`; the bundled
   `libusb` stays beside it. Linux needs glibc 2.32 and `libc++1`, `libc++abi1`. **[verified]**
   (DHU page)
-- **Licence**: the manifest's `uses-license` is `android-sdk-license`, the same as platform-tools
-  and system images. The [SDK terms](https://developer.android.com/studio/terms) grant a licence
+- **License**: the manifest's `uses-license` is `android-sdk-license`, the same as platform-tools
+  and system images. The [SDK terms](https://developer.android.com/studio/terms) grant a license
   "solely to develop applications for compatible implementations of Android" (3.1) and say you
   may not "copy ..., modify, adapt, redistribute ... the SDK or any part of the SDK" (3.4), with
-  open source components under their own licences (3.5; `desktop-head-unit --licenses` lists the
+  open source components under their own licenses (3.5; `desktop-head-unit --licenses` lists the
   DHU's). **[verified]** (terms, manifest). This is a reading of the text, not legal advice.
 - **So**: simee does not bundle or mirror the DHU. It downloads it from Google's repository
   when the user asks, verifies size and sha1, and unpacks it into the SDK, which is how
@@ -223,7 +223,7 @@ broken), and the link is saved with both devices so it survives a reboot.
 | --- | --- |
 | No call audio | needs SCO through the other end's controller; **[inferred]** that rootcanal carries it, unchecked |
 | Cost | netsimd's CPU and memory per device are unmeasured (`bluetooth.md`); don't make it the default before they are |
-| The car image has never booted on emu | EVS, the cluster display and the rotary controller are not modelled |
+| The car image has never booted on emu | EVS, the cluster display and the rotary controller are not modeled |
 | Hardware profiles are Google-defined | AOSP's page says some limits are in the native stack (A2DP: one device) |
 
 Most car *apps* (media, navigation, templated apps) need no paired phone on Automotive: the
@@ -327,7 +327,7 @@ where to put its row in `docs/benchmarks.md`.
 Read 2026-11-28.
 
 - [Test using the Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu):
-  install, `--usb`, ADB tunnelling, flags, console commands, `.ini` options.
+  install, `--usb`, ADB tunneling, flags, console commands, `.ini` options.
 - [Test your app for cars](https://developer.android.com/training/cars/testing): the tools
   overview and Android Auto's developer mode.
 - [Android Automotive OS emulator](https://developer.android.com/training/cars/testing/emulator):
@@ -338,7 +338,7 @@ Read 2026-11-28.
   profiles, policy, phone-side requirements.
 - [Test Bluetooth audio on emulators (Wear OS)](https://developer.android.com/training/wearables/apps/test-bluetooth-audio):
   emulated Bluetooth, `-packet-streamer-endpoint`.
-- [Android SDK licence](https://developer.android.com/studio/terms): sections 3.1 to 3.5.
+- [Android SDK license](https://developer.android.com/studio/terms): sections 3.1 to 3.5.
 - [SDK repository manifest](https://dl.google.com/android/repository/repository2-3.xml):
   `extras;google;auto` r2.0 and r2.1 (the manifest only).
 - [Apple: Testing your app in CarPlay Simulator](https://developer.apple.com/documentation/carplay/testing-your-app-in-carplay-simulator):

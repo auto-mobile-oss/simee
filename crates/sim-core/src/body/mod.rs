@@ -1,7 +1,7 @@
 //! Device bodies for the desktop's 3D view (#151): what each device type looks like from the
 //! outside, as plain data, and the mesh generated from it ([`mesh`], cached by [`cached_mesh`]).
 //!
-//! A [`Body`] is in millimetres, in a right-handed frame with its origin at the body's centre: x
+//! A [`Body`] is in millimeters, in a right-handed frame with its origin at the body's center: x
 //! to the right and y up as the screen faces you in the device's natural orientation (portrait for
 //! phones, a foldable unfolded), z out of the front face. Items on the back (the camera bump, a
 //! foldable's outer screen) are placed by the same x and y, as seen from the front.
@@ -23,7 +23,7 @@
 //! A body also says what it is made of ([`Finish`]): the band round its sides, its back and how
 //! the cover glass meets the band. The mesh splits each panel's skin along those lines
 //! ([`Role::Glass`], [`Role::Shell`], [`Role::Back`]) so the scene shades glass as glass and
-//! metal as metal. A row's colours are close to a finish its maker sells; a generic body's are a
+//! metal as metal. A row's colors are close to a finish its maker sells; a generic body's are a
 //! neutral graphite.
 //!
 //! [`Kind::profile`]: crate::form_factor::Kind::profile
@@ -32,26 +32,32 @@
 
 mod arrange;
 mod car;
+mod colors;
 mod headset;
+mod interior;
 mod mesh;
 mod table;
 #[cfg(test)]
 mod tests;
 mod tv;
+mod vision;
 mod watch;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
-pub use mesh::{CUTOUT_LIFT, MIN_RADIUS, Mesh, Part, Role, cached_mesh, mesh};
+pub use car::PAIR_UNIT;
+pub use colors::{Colorway, colorways};
+pub use interior::CLUSTER_ASPECT;
+pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
-use crate::device::DeviceTypeInfo;
+use crate::device::{DeviceInfo, DeviceTypeInfo};
 use crate::fold::Hinge;
 use crate::form_factor::{Density, FormFactor, Profile, Shape};
 use crate::platform::Platform;
 
-/// Millimetres per inch.
+/// Millimeters per inch.
 pub const MM_PER_INCH: f32 = 25.4;
 
 /// Where a body's numbers come from.
@@ -103,49 +109,49 @@ pub const CONTINUOUS_REACH: f32 = 1.419_874;
 /// What a surface of the body is made of: what the scene shades it as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Surface {
-    /// Anodized aluminium: a satin metal.
-    Aluminium,
-    /// Polished aluminium or stainless steel: a mirror-bright metal.
+    /// Anodized aluminum: a satin metal.
+    Aluminum,
+    /// Polished aluminum or stainless steel: a mirror-bright metal.
     Polished,
     /// Brushed titanium: a darker satin metal.
     Titanium,
-    /// Glossy glass over a colour (a glass back).
+    /// Glossy glass over a color (a glass back).
     Glass,
-    /// Etched or frosted glass over a colour (a matte glass back).
+    /// Etched or frosted glass over a color (a matte glass back).
     MatteGlass,
     /// Ceramic and sapphire (a watch's back crystal): glossy, near white or black.
     Ceramic,
-    /// Moulded plastic: a TV's back, a head unit's housing.
+    /// Molded plastic: a TV's back, a head unit's housing.
     Plastic,
     /// Fabric over foam: a headset's body.
     Fabric,
 }
 
-/// What a body is made of. Colours are linear RGB.
+/// What a body is made of. Colors are linear RGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Finish {
     /// The band round the sides, and what the buttons, crown and camera housing are cut from.
     pub frame: Surface,
-    pub frame_colour: [f32; 3],
+    pub frame_color: [f32; 3],
     pub back: Surface,
-    pub back_colour: [f32; 3],
+    pub back_color: [f32; 3],
     /// The cover glass curves over the front edge down to the band (a watch's crystal); else it
     /// is flat and the band's rounded-over edge shows round it (a phone).
     pub glass_wraps: bool,
 }
 
 impl Finish {
-    /// Graphite satin aluminium with a glossy glass back: what a body with no known finish gets.
+    /// Graphite satin aluminum with a glossy glass back: what a body with no known finish gets.
     pub const GRAPHITE: Finish = Finish {
-        frame: Surface::Aluminium,
-        frame_colour: [0.105, 0.108, 0.115],
+        frame: Surface::Aluminum,
+        frame_color: [0.105, 0.108, 0.115],
         back: Surface::Glass,
-        back_colour: [0.030, 0.032, 0.036],
+        back_color: [0.030, 0.032, 0.036],
         glass_wraps: false,
     };
 
-    pub const fn new(frame: Surface, frame_colour: [f32; 3], back: Surface, back_colour: [f32; 3]) -> Finish {
-        Finish { frame, frame_colour, back, back_colour, glass_wraps: false }
+    pub const fn new(frame: Surface, frame_color: [f32; 3], back: Surface, back_color: [f32; 3]) -> Finish {
+        Finish { frame, frame_color, back, back_color, glass_wraps: false }
     }
 
     /// The same finish with the cover glass curving over the front edge.
@@ -192,7 +198,7 @@ pub enum CutoutKind {
     PunchHole,
 }
 
-/// A cutout: its kind, its centre relative to the screen's centre and its size, mm.
+/// A cutout: its kind, its center relative to the screen's center and its size, mm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cutout {
     pub kind: CutoutKind,
@@ -205,7 +211,7 @@ pub struct Cutout {
 pub enum Published {
     /// The diagonal, inches (phones, tablets, foldables).
     Diagonal(f32),
-    /// The display area, square millimetres (Apple Watch).
+    /// The display area, square millimeters (Apple Watch).
     Area(f32),
 }
 
@@ -231,7 +237,7 @@ pub struct Screen {
     pub px: (u32, u32),
     /// The panel's pixels per inch: the size of the screen on the body.
     pub ppi: f32,
-    /// The screen's centre, body coordinates (as seen from the front for a back-face screen).
+    /// The screen's center, body coordinates (as seen from the front for a back-face screen).
     pub center: [f32; 2],
     /// simee's screen outline for the type.
     pub shape: Shape,
@@ -263,7 +269,7 @@ impl Screen {
 /// The camera bump (or a watch's sensor dome) on the back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bump {
-    /// Its centre, as seen from the front, mm.
+    /// Its center, as seen from the front, mm.
     pub center: [f32; 2],
     pub size: [f32; 2],
     pub corner: Corner,
@@ -277,7 +283,7 @@ pub struct Bump {
 pub struct Button {
     pub name: &'static str,
     pub side: Side,
-    /// Its centre along the side: y on the left and right, x on the top and bottom, mm.
+    /// Its center along the side: y on the left and right, x on the top and bottom, mm.
     pub at: f32,
     /// Along the side, mm.
     pub length: f32,
@@ -378,12 +384,12 @@ impl FoldBody {
 
 /// A rounded box on the body that is none of the parts above: a strap, a stand, a knob, a lens, a
 /// light seal, a key strip. Drawn as its own part (a closed, outward-facing box), with the
-/// panel its centre is on; it may stand off the body (a TV's stand) or sink into it.
+/// panel its center is on; it may stand off the body (a TV's stand) or sink into it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Block {
     /// What it is, for its material: one of the solid roles, never `Shell`, `Screen` or `Cutout`.
     pub role: Role,
-    /// Its centre, body coordinates, mm.
+    /// Its center, body coordinates, mm.
     pub center: [f32; 3],
     /// Width (x), height (y) and depth (z), mm.
     pub size: [f32; 3],
@@ -403,7 +409,7 @@ impl Block {
     }
 
     /// A disc of `diameter` lying on the back face (`z` is the face it sits on, -t/2 or a bump's
-    /// top), its centre at `at` as seen from the front, standing `height` proud and sunk `sink`
+    /// top), its center at `at` as seen from the front, standing `height` proud and sunk `sink`
     /// into what it sits on.
     pub fn on_back(role: Role, at: [f32; 2], z: f32, diameter: f32, height: f32, sink: f32) -> Block {
         let bevel = (0.3 * height).min(0.3);
@@ -415,6 +421,25 @@ impl Block {
             bevel,
         )
     }
+}
+
+/// A torus on the body: a tube round a circle, standing in the x/y plane (a steering wheel's rim, a
+/// cup holder's ring, the bezel of a round vent). Drawn as a part of its own, before the
+/// [`Body::extras`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    /// What it is, for its material: one of the solid roles.
+    pub role: Role,
+    /// The circle's center, body coordinates, mm.
+    pub center: [f32; 3],
+    /// The circle's radius, mm, to the tube's middle.
+    pub radius: f32,
+    /// The tube's radius, mm.
+    pub tube: f32,
+    /// How far it leans back about its own x axis, radians (as [`Block::tilt`]).
+    pub tilt: f32,
+    /// [`Detail::Low`] leaves it out.
+    pub minor: bool,
 }
 
 /// A device type's body.
@@ -441,11 +466,30 @@ pub struct Body {
     pub fold: Option<FoldBody>,
     /// Parts beyond the above ([`Block`]): straps, a stand, a knob, lenses.
     pub extras: Vec<Block>,
+    /// Tori: a car interior's wheel and rings.
+    pub rings: Vec<Ring>,
     /// What it is made of.
     pub finish: Finish,
 }
 
 impl Body {
+    /// The glass border of a car head unit as a share of its display's width and height,
+    /// `[across, down]`: the even bezel of 3D (`car::BEZEL` mm on every side) seen face on, which
+    /// the flat view draws round the picture. `None` for any other body.
+    pub fn head_unit_bezel(&self) -> Option<[f32; 2]> {
+        let screen = self.screens.first().filter(|_| self.form_factor == FormFactor::Auto)?;
+        let [w, h] = screen.size();
+        Some([car::BEZEL / w, car::BEZEL / h])
+    }
+
+    /// Whether [`Detail::Low`] leaves anything out of this body: it has tori or [`Role::Detail`]
+    /// blocks (a car interior). A phone's Low differs only in corner points, which a software
+    /// renderer doesn't need dropped.
+    pub fn has_small_parts(&self) -> bool {
+        // The Vision Pro's crown, button, vents and Fit Dial, and its band's knit ribs.
+        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail) || vision::draws(self)
+    }
+
     /// The rigid parts: a foldable's two panels, else the whole body.
     pub fn panels(&self) -> Vec<Panel> {
         match &self.fold {
@@ -526,6 +570,37 @@ pub fn get(id: &str) -> Option<Arc<Body>> {
     all().iter().find(|b| b.answers_to(id)).cloned()
 }
 
+/// What a device that runs here tells about its screen: its profile and its AVD's own hinge.
+pub struct Live {
+    pub profile: Option<Profile>,
+    pub hinge: Option<Hinge>,
+}
+
+/// The body drawn for a listed device (the one rule the desktop's 3D view and `device_finish` share,
+/// so a color is offered where the body is drawn): an iOS device's type row, else a generic body
+/// for its screen; an Android device's hardware row when it doesn't run here, else the body its
+/// running screen and hinge (`live`) or its system image's reference screen make
+/// ([`for_android_image`]). `None` for a form factor with no body.
+pub fn for_device(d: &DeviceInfo, live: Option<&Live>) -> Option<Arc<Body>> {
+    match d.platform {
+        Platform::Ios => get(&d.device_type_id).or_else(|| for_profile(&d.kind()?.profile())),
+        Platform::Android => {
+            // `system-images;android-36;ai-glasses;arm64-v8a`: the image's tag.
+            let tag = d.runtime_id.split(';').nth(2).unwrap_or_default();
+            // A device not running here has no screen to check a row against: its hardware
+            // definition's row is its body (a `pixel_9` AVD is a Pixel 9).
+            if live.is_none()
+                && let Some(row) =
+                    get(&d.device_type_id).filter(|b| b.platform == Platform::Android && Some(b.form_factor) == d.form_factor)
+            {
+                return Some(row);
+            }
+            let profile = live.and_then(|l| l.profile.clone()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
+            for_android_image(&d.device_type_id, &profile, live.and_then(|l| l.hinge.as_ref()), tag)
+        }
+    }
+}
+
 /// The body for an Apple device type as simee lists it: the table's row when it knows the type and
 /// the row's screen is the one the type reports, else a generic body from that screen. None for a
 /// form factor with no body.
@@ -567,6 +642,17 @@ pub fn for_android_image(device_name: &str, profile: &Profile, hinge: Option<&Hi
         }
     });
     known.or_else(|| generic_for(profile, hinge, image_tag))
+}
+
+/// The body of an iPhone's CarPlay display of `px` pixels (what the simulator's car screen reports:
+/// [`crate::carplay::plan`]): the table's row when it has one for that size (800x480; iOS 27's
+/// 720x480), else a head unit round a display of that size at CarPlay's nominal density, so the
+/// screen is drawn at its own aspect ratio, never stretched to another size.
+pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
+    all().iter().find(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Auto && b.shows(px)).cloned().or_else(|| {
+        let profile = crate::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
+        for_profile(&profile.with_screen(px.0, px.1, Density::Scale(2)))
+    })
 }
 
 /// A generic body for a profile's screen (its density, shape and fold), cached by its key; the

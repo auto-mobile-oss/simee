@@ -90,10 +90,26 @@ impl Live {
     /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
+        crate::record::note_touch(&self.udid, x, y, phase);
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));
         let routed = self.route.lock().map(|mut r| r.route(target, at, phase)).unwrap_or_default();
+        self.send_touches(hid, routed);
+    }
+
+    /// Sends a touch at a point given in the CarPlay display's own pixels, whichever screen the
+    /// window shows: a head unit drawn beside the iPhone in the 3D view (#506, #1220) is that
+    /// display, and a tap on it is a touch on it.
+    pub fn carplay_touch(&self, x: f32, y: f32, phase: Phase) {
+        let Some(hid) = &self.hid else { return };
+        let size = Size::new(f64::from(sim_core::carplay::WIDTH), f64::from(sim_core::carplay::HEIGHT));
+        let at = size.normalize(Point::new(f64::from(x), f64::from(y)));
+        let routed = self.route.lock().map(|mut r| r.route(Target::CarPlay, at, phase)).unwrap_or_default();
+        self.send_touches(hid, routed);
+    }
+
+    fn send_touches(&self, hid: &Hid, routed: Vec<(Target, Point, Phase)>) {
         for (target, at, phase) in routed {
             let sent = match target {
                 Target::CarPlay => hid.carplay_touch(at, phase),
@@ -110,6 +126,7 @@ impl Live {
     /// Presses or releases a hardware button. Callers schedule the release so the UI never sleeps.
     pub fn button(&self, button: Button, direction: Direction) {
         let Some(hid) = &self.hid else { return };
+        crate::record::note_button(&self.udid, &format!("{button:?}").to_lowercase(), direction);
         if let Err(e) = hid.button(button, direction) {
             eprintln!("button: {e}");
         }
@@ -212,7 +229,7 @@ impl Live {
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        self.device.shutdown().map_err(|e| e.to_string())
+        sim_api::shutdown_device(&self.device)
     }
 }
 
@@ -746,7 +763,7 @@ mod tests {
         assert_eq!(carplay_switch(&shared, false, || false), Some(Switch::Attach));
     }
 
-    /// Neighbouring behaviour: a display that is still there is left alone, and the toggle's own
+    /// Neighboring behavior: a display that is still there is left alone, and the toggle's own
     /// off detaches.
     #[test]
     fn a_present_display_stays_and_the_toggle_still_attaches_and_detaches() {
@@ -905,7 +922,7 @@ mod tests {
         assert!(fake.wait(|f| f.presented.lock().unwrap().len() > shown), "presented again on show");
     }
 
-    /// Neighbouring behaviour: telling a shown window it shows, or a hidden one it hides, changes
+    /// Neighboring behavior: telling a shown window it shows, or a hidden one it hides, changes
     /// nothing, and a stopping thread leaves its hold.
     #[test]
     fn repeated_visibility_is_a_no_op_and_stop_ends_the_hold() {

@@ -40,7 +40,7 @@ rules = [
 "#;
 
 fn android() -> Against<'static> {
-    Against { baseline: None, platform: Platform::Android, now: 0 }
+    Against::new(Platform::Android, 0)
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn fail_on_picks_which_breaches_fail() {
 fn a_metric_the_platform_cannot_record_is_not_evaluated_with_why() {
     let rules =
         [parse_rule("native.android.jank_pct p50 <= 5").expect("rule"), parse_rule("native.ios.hitch_ms_per_s p50 <= 5").expect("rule")];
-    let ios = Against { baseline: None, platform: Platform::Ios, now: 0 };
+    let ios = Against::new(Platform::Ios, 0);
     let r = check(&rules, &Series::new(), ios, FailOn::Error);
     assert!(r.results[0].reason.as_deref().is_some_and(|w| w.contains("Android-only")), "{:?}", r.results[0]);
     assert!(r.results[1].reason.as_deref().is_some_and(|w| w.contains("no `native.ios.hitch_ms_per_s` samples")));
@@ -248,7 +248,7 @@ fn baseline_of(series: &Series, expires: i64) -> Baseline {
 fn a_baseline_comparison_needs_the_tolerance_and_the_noise_both() {
     let off = fixture(false);
     let base = baseline_of(&off, i64::MAX);
-    let at = Against { baseline: Some(&base), platform: Platform::Android, now: 1 };
+    let at = Against { baseline: Some(&base), ..Against::new(Platform::Android, 1) };
     let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
     // The same window again: no change.
     let same = evaluate(&fps, &off, at);
@@ -282,7 +282,7 @@ fn a_missing_stale_or_partial_baseline_is_not_evaluated() {
     let none = evaluate(&rule, &off, android());
     assert!(none.reason.as_deref().is_some_and(|r| r.contains("pass `baseline`")), "{none:?}");
     let stale = baseline_of(&off, 100);
-    let at = Against { baseline: Some(&stale), platform: Platform::Android, now: 100 };
+    let at = Against { baseline: Some(&stale), ..Against::new(Platform::Android, 100) };
     let expired = evaluate(&rule, &off, at);
     assert_eq!(expired.verdict, Verdict::NotEvaluated);
     assert!(expired.reason.as_deref().is_some_and(|r| r.contains("expired")), "{expired:?}");
@@ -314,7 +314,7 @@ fn a_baseline_alone_makes_regression_rules() {
     for r in &rules {
         assert_eq!(parse_rule(&r.text).as_ref(), Ok(r), "a made rule reads back as written");
     }
-    let at = Against { baseline: Some(&base), platform: Platform::Android, now: 1 };
+    let at = Against { baseline: Some(&base), ..Against::new(Platform::Android, 1) };
     assert_eq!(check(&rules, &off, at, FailOn::Error).verdict, Verdict::Pass);
     let on = check(&rules, &fixture(true), at, FailOn::Error);
     assert_eq!(on.verdict, Verdict::Fail);
@@ -333,4 +333,147 @@ fn the_report_serializes_as_the_api_returns_it() {
     assert_eq!(v["counts"]["warn"], 1);
     let none = serde_json::to_value(check(&rules, &Series::new(), android(), FailOn::Error)).expect("json");
     assert_eq!(none["verdict"], "not_evaluated");
+}
+
+#[test]
+fn too_few_samples_are_not_evaluated_and_record_nothing() {
+    // The sampler started 3 s before `to`, during a launch at 40 fps.
+    let mut s = Series::new();
+    s.insert("frames.fps".into(), (raw(&[40.0, 41.0, 39.0]), true));
+    let rules = [parse_rule("frames.fps p50 >= 55").expect("rule")];
+    let r = check(&rules, &s, android(), FailOn::Error);
+    assert_eq!(r.verdict, Verdict::NotEvaluated, "{:#?}", r.results);
+    assert!(
+        r.results[0].reason.as_deref().is_some_and(|w| w.contains("too few samples: 3") && w.contains("under 10")),
+        "{:?}",
+        r.results[0]
+    );
+    // A caller who means it lowers the floor.
+    let at = Against { min_samples: 3, ..android() };
+    assert_eq!(check(&rules, &s, at, FailOn::Error).verdict, Verdict::Fail);
+}
+
+#[test]
+fn unknown_noise_is_not_evaluated_not_zero() {
+    let off = fixture(false);
+    let base = baseline_of(&off, i64::MAX);
+    let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
+    // Five samples (the floor lowered to let them through): too few points to measure noise.
+    let mut short = Series::new();
+    short.insert("frames.fps".into(), (raw(&[40.0; 5]), true));
+    let at = Against { baseline: Some(&base), min_samples: 5, ..Against::new(Platform::Android, 1) };
+    let o = evaluate(&fps, &short, at);
+    assert_eq!(o.verdict, Verdict::NotEvaluated, "{o:?}");
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("noise") && w.contains("isn't known")), "{o:?}");
+    // A baseline without a noise estimate for the statistic is the same.
+    let mut blind = base.clone();
+    blind.metrics.get_mut("frames.fps").expect("fps").spread.clear();
+    let at = Against { baseline: Some(&blind), ..Against::new(Platform::Android, 1) };
+    assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::NotEvaluated);
+}
+
+#[test]
+fn a_baseline_compares_only_like_with_like() {
+    let off = fixture(false);
+    let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
+    let mut base = baseline_of(&off, i64::MAX);
+    base.app = Some("com.a".into());
+    let on = fixture(true);
+    // Another app's baseline.
+    let at = Against { baseline: Some(&base), app: Some("com.b"), ..Against::new(Platform::Android, 1) };
+    let o = evaluate(&fps, &on, at);
+    assert_eq!(o.verdict, Verdict::NotEvaluated);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("recorded for app com.a") && w.contains("com.b")), "{o:?}");
+    let at = Against { app: Some("com.a"), ..at };
+    assert_eq!(evaluate(&fps, &on, at).verdict, Verdict::Fail, "its own baseline");
+
+    // A baseline read from raw samples against a window of rollups (allowed to be inexact).
+    let rolled: Vec<Agg> = (0..12).map(|i| Agg { t: i * 10_000, min: 40.0, max: 46.0, mean: 43.0, p95: 46.0, count: 10 }).collect();
+    let mut s = Series::new();
+    s.insert("frames.fps".into(), (rolled, false));
+    let at = Against { allow_inexact: true, ..at };
+    let o = evaluate(&fps, &s, at);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("from raw samples") && w.contains("rollups")), "{o:?}");
+    assert_eq!(o.verdict, Verdict::NotEvaluated);
+    // The mean is exact either way, so it compares.
+    let mean = parse_rule("frames.fps mean >= 0.9x baseline").expect("rule");
+    assert_eq!(evaluate(&mean, &s, at).verdict, Verdict::Fail);
+}
+
+#[test]
+fn a_percentile_of_rollups_decides_nothing_unless_allowed() {
+    // A window older than raw retention: 10 s means, whose p95 understates the tail.
+    let rolled: Vec<Agg> = (0..12).map(|i| Agg { t: i * 10_000, min: 10.0, max: 40.0, mean: 15.0, p95: 38.0, count: 10 }).collect();
+    let mut s = Series::new();
+    s.insert("frames.interval_p95_ms".into(), (rolled, false));
+    let p95 = parse_rule("frames.interval_p95_ms p95 <= 18").expect("rule");
+    let o = evaluate(&p95, &s, android());
+    assert_eq!((o.verdict, o.exact), (Verdict::NotEvaluated, false));
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("allow_inexact")), "{o:?}");
+    let at = Against { allow_inexact: true, ..android() };
+    assert_eq!(evaluate(&p95, &s, at).verdict, Verdict::Pass, "judged on the means when asked");
+    // An exact statistic over rollups needs no permission.
+    let max = parse_rule("frames.interval_p95_ms max <= 18").expect("rule");
+    assert_eq!(evaluate(&max, &s, android()).verdict, Verdict::Fail);
+}
+
+#[test]
+fn a_loaded_host_is_said_and_regressions_are_not_judged() {
+    let off = fixture(false);
+    let base = baseline_of(&off, i64::MAX);
+    let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
+    let at = Against { baseline: Some(&base), host_load: Some(2.5), ..Against::new(Platform::Android, 1) };
+    let o = evaluate(&fps, &fixture(true), at);
+    assert_eq!(o.verdict, Verdict::NotEvaluated);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("loaded (2.50") && w.contains("this check ran")), "{o:?}");
+    // An absolute limit is still the app's limit, but its breach says the host was loaded.
+    let abs = evaluate(&parse_rule("frames.fps p50 >= 55").expect("rule"), &fixture(true), at);
+    assert_eq!(abs.verdict, Verdict::Fail);
+    assert!(abs.reason.as_deref().is_some_and(|w| w.contains("may be the host's")), "{abs:?}");
+    // A baseline recorded on a loaded host.
+    let mut busy = base.clone();
+    busy.host_load = Some(1.5);
+    let at = Against { baseline: Some(&busy), host_load: Some(0.2), ..at };
+    let o = evaluate(&fps, &fixture(true), at);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("the baseline was recorded")), "{o:?}");
+    // A quiet host judges.
+    let at = Against { baseline: Some(&base), ..at };
+    assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::Fail);
+    assert!(!loaded(Some(1.0), LOADED_HOST) && loaded(Some(1.01), LOADED_HOST) && !loaded(None, LOADED_HOST));
+}
+
+#[test]
+fn max_host_load_moves_the_threshold_and_the_window_peak_is_its_highest_point() {
+    let off = fixture(false);
+    let base = baseline_of(&off, i64::MAX);
+    let fps = parse_rule("frames.fps p50 >= 0.9x baseline").expect("rule");
+    let at = Against { baseline: Some(&base), host_load: Some(2.5), ..Against::new(Platform::Android, 1) };
+    assert_eq!(evaluate(&fps, &fixture(true), at).verdict, Verdict::NotEvaluated, "over the default 1.0");
+    // A dense farm that runs above 1.0 raises the limit, and the check judges.
+    let farm = Against { max_host_load: 3.0, ..at };
+    assert_eq!(evaluate(&fps, &fixture(true), farm).verdict, Verdict::Fail);
+    assert!(loaded(Some(3.1), 3.0) && !loaded(Some(3.0), 3.0));
+    assert_eq!(peak_load(&raw(&[0.2, 3.4, 0.9])), Some(3.4));
+    assert_eq!(peak_load(&[]), None);
+}
+
+#[test]
+fn a_baseline_of_unknown_exactness_is_still_judged() {
+    // Recorded before baselines kept `exact` (it loads as `None`): the auto-made rules still run.
+    let off = fixture(false);
+    let mut old = baseline_of(&off, i64::MAX);
+    for m in old.metrics.values_mut() {
+        m.exact = None;
+    }
+    let at = Against { baseline: Some(&old), ..Against::new(Platform::Android, 1) };
+    let rules = regression_rules(&old, DEFAULT_TOLERANCE);
+    assert_eq!(check(&rules, &off, at, FailOn::Error).verdict, Verdict::Pass);
+    let on = check(&rules, &fixture(true), at, FailOn::Error);
+    assert_eq!((on.verdict, on.counts["not_evaluated"]), (Verdict::Fail, 0), "{:#?}", on.results);
+    // A loaded baseline's reason says how to start it over.
+    let mut busy = baseline_of(&off, i64::MAX);
+    busy.host_load = Some(1.5);
+    let at = Against { baseline: Some(&busy), ..Against::new(Platform::Android, 1) };
+    let o = evaluate(&rules[0], &fixture(true), at);
+    assert!(o.reason.as_deref().is_some_and(|w| w.contains("`replace: true`")), "{o:?}");
 }

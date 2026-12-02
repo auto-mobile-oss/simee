@@ -77,18 +77,29 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A recording writes files under the state directory and encodes the screen (#1040); stopping
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
         "record_start" | "record_mark" => Act,
-        "record_stop" => Set,
-        "record_status" | "recordings" | "recording" => Read,
+        "record_stop" | "recording_attach" => Set,
+        // The ring (#1049) holds the screen in memory; arming it twice changes nothing. A save
+        // writes a new recording, as a start does.
+        "record_ring" => Set,
+        "record_save" => Act,
+        "record_status" | "recordings" | "recording" | "recording_frame" => Read,
+        // Rows leave redacted; `reveal` raises the call to Danger (`call_effect`, as `network_flows`).
+        "recording_events" => Read,
+        // Replaces whatever host file is at the caller's path (like `export`); `reveal` writes secrets too (`call_effect`).
+        "recording_export" => Danger,
         "recording_delete" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
-        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
+        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" | "mem_artifacts" | "mem_artifact" => Read,
         "perf_record_open" => Act,
-        "perf_retention" | "perf_record_delete" => Destroy,
+        "perf_retention" | "perf_record_delete" | "mem_artifact_delete" => Destroy,
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
         "farm_ceiling" => Set,
+        // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
+        "scene_get" => Read,
+        "scene_set" => Set,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -110,6 +121,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
         "tooling_cleanup" => Destroy,
+        // Guided Apple setup (#1357): the plan reads (it saves itself under its token in simee's own
+        // state, nothing of the host's); a run installs Homebrew, formulae, an Xcode and
+        // runtimes and accepts Apple's license, under the plan's token.
+        "tooling_setup_plan" => Read,
+        "tooling_setup" => Danger,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
@@ -129,7 +145,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "unlink" => Destroy,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "ca_debug" | "network_clear" | "audio_volume" | "audio_route"
-        | "audio_mute" | "fold" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
+        | "audio_mute" | "fold" | "environment" | "device_finish" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" => Set,
         // Reads; with a target, sizes the balloon and reads back what it holds.
@@ -138,7 +154,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "phone_call" | "sms" | "shake" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
         | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
-        | "stylus" | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
+        "repair_input" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
         // reboots the device), delivers a payload, writes a recording or a bundle to a path, drives
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
@@ -188,8 +206,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
-    // `recording` reads a manifest; with `keep` it pins or unpins the recording.
-    if method == "recording" && params.get("keep").is_some_and(|v| !v.is_null()) {
+    // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
+    if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
         return Some(Effect::Set);
     }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
@@ -202,9 +220,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
 /// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
-/// archives. Everything else stays on this machine.
+/// archives, and `tooling_setup` downloads Homebrew, formulae, an Xcode and runtimes. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply")
+    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply" | "tooling_setup")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -291,19 +309,20 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
-        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
+        | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
+        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
-        "tap" | "swipe" | "touch" | "button" | "type" | "key" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
-        | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" | "sensor" | "shake" => Input,
+        "tap" | "swipe" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
+        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "repair_input" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
-        | "car_stop" | "battery" | "phone_call" | "sms" => Settings,
+        | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"

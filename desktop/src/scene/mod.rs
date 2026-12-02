@@ -19,7 +19,7 @@
 //!
 //! The user moves the camera (#155, [`View`]): a drag beside the drawn screen orbits, ⇧-drag or a
 //! two-finger trackpad drag pans, a mouse wheel, ⌘-scroll or a pinch zooms. A drag that starts on
-//! the drawn screen is the device's (touches through the projection are #156) unless ⌥ is held;
+//! the drawn screen is the device's ([`pick`](mod@pick): the pointer's ray cast at the drawn screen, #1220) unless ⌥ is held;
 //! the pointer is an open hand wherever a drag moves the camera. Keys and the toolbar reach the
 //! saved views ([`Command`]), each an eased [`Motion`] of one [`Camera`] value; the device's own
 //! [`Turn`] (flipped, spun) moves the same way. Nothing runs while nothing moves: `poll` asks for
@@ -34,9 +34,13 @@
 #![cfg_attr(feature = "hot", allow(dead_code))]
 
 mod camera;
+pub mod environment;
+pub mod follow;
 mod gpu;
+mod gputime;
 mod layout;
 mod motion;
+mod pick;
 
 pub use sim_core::hinge;
 pub use sim_core::screen_hold;
@@ -49,7 +53,7 @@ use rune::{
     Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
     row, text,
 };
-use sim_core::body::{self, Body, Display, Face};
+use sim_core::body::{self, Body, Detail, Display, Face};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
@@ -57,9 +61,13 @@ use sim_core::rotation::Rotation;
 pub use camera::{Camera, Preset, Turn};
 use gpu::Mate;
 pub use gpu::Scene;
+#[cfg(test)]
+pub use gpu::project;
 pub use motion::{DURATION, Motion};
+pub use pick::Target;
+use pick::{Pick, Surface};
 
-use crate::State;
+use crate::{Input, State};
 
 /// The slot's `El::effect` mark.
 const MARK: u32 = 152;
@@ -68,15 +76,13 @@ const MARK: u32 = 152;
 pub const UNAVAILABLE: &str = "The 3D view needs the scene's compositor, which live Rust editing (the hot feature) runs without";
 /// What ⌘3 says once the view is on.
 pub const ON: &str = "3D view on: drag beside the device to orbit, ⇧-drag to pan, scroll or pinch to zoom; ⌘0 face on, \
-                      ⌘1 ⌘2 ⌘4 ⌘5 3/4, front, side, back, ⌘F flip, ⌘[ ⌘] turn. Touches on its screen come with #156";
-/// What a drag on the drawn screen says.
-pub const SCREEN_DRAG: &str = "Touches on the 3D screen come with #156: drag beside the device, or hold ⌥, to move the camera";
+                      ⌘1 ⌘2 ⌘4 ⌘5 3/4, front, side, back, ⌘F flip, ⌘[ ⌘] turn; touches on its screen reach the device, ⌥-drag there to orbit";
 /// The body row of an iPhone's CarPlay display (a car head unit, `sim_core::body`'s car rows):
 /// drawn while the display shows ([`body_for`]). Without that row the view stays flat.
 pub const CARPLAY_BODY: &str = "CarPlay-800x480";
 /// The id of the head unit that stands beside an iPhone in the `carplay-pair` scene (#506): the
-/// same row as [`CARPLAY_BODY`].
-pub const PAIR_BODY: &str = CARPLAY_BODY;
+/// [`CARPLAY_BODY`]'s unit without its cabin, which would make the phone a speck beside it.
+pub const PAIR_BODY: &str = body::PAIR_UNIT;
 /// What ⌘3 says for a device with no body: the form factors that have one ([`body::has_body`]).
 pub static NO_BODY: LazyLock<String> = LazyLock::new(|| no_body(body::has_body));
 
@@ -110,6 +116,36 @@ pub fn set_supported(on: bool) {
     SUPPORTED.store(on, Ordering::Relaxed);
 }
 
+/// Whether the compositor found it is drawing in software (a CPU adapter: Mesa's lavapipe, WARP),
+/// set when the GPU side starts. Software gets [`Detail::Low`] unless asked otherwise.
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_software(on: bool) {
+    SOFTWARE.store(on, Ordering::Relaxed);
+}
+
+/// How finely the scene meshes its bodies: what was asked for (`SIMEE_SCENE_DETAIL=low|high`, or a
+/// scene's own), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
+/// parts) when drawing in software, and [`Detail::High`] otherwise: a GPU draws them at 60 fps, a
+/// CPU does not, but a phone's corners cost a CPU nothing worth the change.
+pub fn detail(s: &State, body: &Body) -> Detail {
+    detail_for(s.view3d.detail, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// [`detail`] with its inputs: what was asked for, and whether the renderer is a CPU.
+fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
+    asked.unwrap_or(if software && body.has_small_parts() { Detail::Low } else { Detail::High })
+}
+
+/// `SIMEE_SCENE_DETAIL`: `low` or `high`; anything else leaves it to the renderer.
+pub fn parse_detail(v: Option<&str>) -> Option<Detail> {
+    match v?.trim().to_ascii_lowercase().as_str() {
+        "low" => Some(Detail::Low),
+        "high" => Some(Detail::High),
+        _ => None,
+    }
+}
+
 /// The 3D view's switch, and the view itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Toggle {
@@ -121,6 +157,8 @@ pub struct Toggle {
     pub preset: Preset,
     /// The camera and the device's turn, kept while the view is off.
     pub view: View,
+    /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
+    pub detail: Option<Detail>,
 }
 
 impl Toggle {
@@ -128,14 +166,16 @@ impl Toggle {
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
         let preset = Preset::parse(camera);
-        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset) };
+        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
     /// The process's own settings.
     pub fn from_process() -> (Toggle, Option<String>) {
         let var = |k| std::env::var(k).ok();
-        Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed))
+        let (toggle, status) =
+            Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed));
+        (Toggle { detail: parse_detail(var("SIMEE_SCENE_DETAIL").as_deref()), ..toggle }, status)
     }
 
     /// ⌘3: turns it on or off, or says why it can't.
@@ -191,7 +231,7 @@ enum Grab {
     /// The camera round the body, with the pointer travel already applied (points).
     Orbit([f32; 2]),
     Pan([f32; 2]),
-    /// It started on the drawn screen: the device's (#156), so the camera stays.
+    /// It started on the drawn screen: the device's (#1220), so the camera stays.
     Screen,
 }
 
@@ -211,9 +251,6 @@ pub struct View {
     grab: Option<Grab>,
     /// The slot's size, points (what a pan's points are a fraction of).
     pub slot: [f32; 2],
-    /// Where the live screen was drawn last frame, slot points; none when it faces away (or
-    /// nothing was drawn), so a drag anywhere moves the camera.
-    pub screen_quad: Option<[[f32; 2]; 4]>,
     /// The pointer is over the drawn screen (no open hand there).
     pub over_screen: bool,
     /// The screen shown faces -z, so the camera looks from behind at every yaw (a folded book's
@@ -293,34 +330,29 @@ impl View {
         self.camera.moving(self.clock) || self.flip.moving(self.clock) || self.spin.moving(self.clock)
     }
 
-    /// A press on the drawn screen, at slot point `p`.
-    fn on_screen(&self, p: [f32; 2]) -> bool {
-        self.screen_quad.is_some_and(|q| camera::in_quad(&q, p))
-    }
-
-    /// One phase of a drag on the slot (a [`Drag`]'s: the pointer `at` in slot points, its
-    /// `travel` since the press, the slot's `size`), with `mods` held, at clock `now`: a status
-    /// line for a press the camera leaves to the device.
-    pub fn drag(&mut self, phase: Phase, at: [f32; 2], travel: [f32; 2], size: [f32; 2], mods: Mods, now: f64) -> Option<&'static str> {
+    /// One phase of a drag on the slot (a [`Drag`]'s: the pointer's `travel` since the press in
+    /// slot points, the slot's `size`), with `mods` held, at clock `now`; `screen`
+    /// says a press began on the drawn screen. Whether the device has the drag: a press on its
+    /// screen, unless ⌥ or ⇧ is held, then every phase to its end; the camera stays.
+    pub fn drag(&mut self, phase: Phase, travel: [f32; 2], size: [f32; 2], mods: Mods, now: f64, screen: bool) -> bool {
         if phase == Phase::Down {
             let grab = if mods.shift {
                 Grab::Pan([0.0; 2])
-            } else if !mods.alt && self.on_screen(at) {
+            } else if !mods.alt && screen {
                 Grab::Screen
             } else {
                 Grab::Orbit([0.0; 2])
             };
             self.grab = Some(grab);
-            if grab == Grab::Screen {
-                return Some(SCREEN_DRAG);
-            }
             // A grab holds the camera where it is: a running change stops there, and so does a
-            // scroll's momentum.
+            // scroll's momentum. A device's drag keeps the mapping of the press, so the screen it
+            // maps through must not move under it.
             self.camera.set(self.camera.at(now));
             self.scrolling = false;
-            return None;
+            return grab == Grab::Screen;
         }
         let camera = self.camera.at(now);
+        let device = self.grab == Some(Grab::Screen);
         match self.grab {
             Some(Grab::Orbit(done)) => {
                 self.camera.set(camera.orbit(travel[0] - done[0], travel[1] - done[1]));
@@ -335,7 +367,7 @@ impl View {
         if phase == Phase::Up {
             self.grab = None;
         }
-        None
+        device
     }
 
     /// The camera is being dragged (the pointer is a closed hand).
@@ -380,6 +412,13 @@ impl View {
     }
 }
 
+/// The head unit round an iPhone's CarPlay display of `size` pixels: the row for that size, or a
+/// head unit built for it (an iOS 27 runtime's 720x480 is not the 800x480 row's screen: drawn on
+/// it, the picture would stretch). A size no body fits (zero pixels) gets the standard unit.
+fn carplay_body(size: (u32, u32)) -> Option<Arc<Body>> {
+    body::for_carplay(size).or_else(|| body::get(CARPLAY_BODY))
+}
+
 /// The selected device's body: the table's row for its device type (an Apple identifier, an
 /// AVD's `hw.device.name`) when it has one, else a generic body for its screen. An Android
 /// device not running here gets the reference screen of its system image (AI glasses' own). While
@@ -388,29 +427,19 @@ impl View {
 pub fn body_for(s: &State) -> Option<Arc<Body>> {
     let d = s.selected_info()?;
     if s.carplay_shown() {
-        return body::get(CARPLAY_BODY);
+        return carplay_body(s.screen_size());
     }
-    match d.platform {
-        Platform::Ios => body::get(&d.device_type_id).or_else(|| body::for_profile(&d.kind()?.profile())),
-        Platform::Android => {
-            let device = s.android.as_ref().filter(|a| a.info.udid == d.udid);
-            // `system-images;android-36;ai-glasses;arm64-v8a`: the image's tag.
-            let tag = d.runtime_id.split(';').nth(2).unwrap_or_default();
-            // A device not running here has no screen to check a row against: its hardware
-            // definition's row is its body (a `pixel_9` AVD is a Pixel 9).
-            if device.is_none()
-                && let Some(row) =
-                    body::get(&d.device_type_id).filter(|b| b.platform == Platform::Android && Some(b.form_factor) == d.form_factor)
-            {
-                return Some(row);
-            }
-            let profile = device.and_then(|a| a.profile().ok()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
-            // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
-            let config = device.and_then(|a| a.avd.as_ref());
-            let hinge = config.and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
-            body::for_android_image(&d.device_type_id, &profile, hinge.as_ref(), tag)
-        }
-    }
+    body_of(s, d)
+}
+
+/// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
+/// theirs, #1457).
+pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
+    let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
+    // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
+    let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
+    let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
+    body::for_device(d, live.as_ref())
 }
 
 /// The body to draw when the 3D view is on and the screen is showing.
@@ -426,11 +455,12 @@ pub fn shows_back(s: &State) -> bool {
 
 /// The slot laid over the stage while the 3D view is on: it covers the flat screen (still laid
 /// out where it always is, so Rune draws it into the backdrop copy) and takes the pointer, so a
-/// click on the 3D view doesn't land on the flat screen beneath (mapping touches through the
-/// projection is #156); drags, scrolls, pinches and rotations on it move the camera ([`View`]).
+/// click on the 3D view doesn't land on the flat screen beneath; a drag that starts on the drawn
+/// screen is the device's, mapped through the projection ([`pick`](mod@pick), #1220); any other drag,
+/// scrolls, pinches and rotations on it move the camera ([`View`]).
 /// It tells the compositor where that screen is in the same frame: the stage's padding (`inset`,
 /// points), the screen's aspect ratio and the body's [`bleed`], from which the view lays out the
-/// stage's margin and centres the screen in what's left ([`screen_rect_sides`]).
+/// stage's margin and centers the screen in what's left ([`screen_rect_sides`]).
 pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
     let cursor = if view.grabbing() {
         Cursor::Grabbing
@@ -446,22 +476,15 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
         .effect_data([inset, aspect, kx, ky])
         .cursor(cursor)
         .on_layout(|s: &mut State, r: [f32; 4]| s.view3d.view.slot = [r[2], r[3]])
-        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            let (at, travel, size) = ([d.x, d.y], [d.dx, d.dy], [d.w, d.h]);
-            if let Some(msg) = s.view3d.view.drag(d.phase, at, travel, size, tx.mods(), tx.clock()) {
-                s.status = Some(msg.into());
-            }
-        })
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| on_drag(s, d, tx.mods(), tx.clock()))
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
-            let over = s.view3d.view.on_screen([p.x, p.y]);
-            if over == s.view3d.view.over_screen {
+            if on_pointer(s, [p.x, p.y], p.pressing) {
                 tx.live_only();
             }
-            s.view3d.view.over_screen = over;
         })
         .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
-            if !inside && s.view3d.view.over_screen {
-                s.view3d.view.over_screen = false;
+            if !inside && (s.view3d.view.over_screen || s.pointer3d.hovering) {
+                leave(s);
             } else {
                 tx.live_only();
             }
@@ -479,6 +502,136 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
             s.view3d.view.rotate(&e, tx.clock());
             true
         })
+}
+
+/// The scene as it is drawn now, for a slot of `size` points: what the pointer's rays are cast
+/// into. None with the 3D view off.
+pub fn pick(s: &State, size: [f32; 2]) -> Option<Pick> {
+    gpu::pick(s, size)
+}
+
+/// A press on the drawn screen that the device has until it lets go: the scene as it was drawn
+/// at the press, so the drag keeps its mapping while it goes on.
+pub struct Touch {
+    pick: Pick,
+    target: Target,
+    /// The face it began on: a drag that leaves the screen goes on in its plane, clamped.
+    face: Surface,
+    /// The last point sent, as UV in the upright frame: where a sample with no point lands.
+    last: [f32; 2],
+}
+
+/// The 3D slot's pointer state, apart from the camera's [`View`] (it holds the scene, which
+/// isn't `Copy`).
+#[derive(Default)]
+pub struct Pointer {
+    /// The device's drag in progress, if the press began on its screen.
+    pub touch: Option<Touch>,
+    /// The stylus is hovering over the screen (so leaving it sends a `Leave`).
+    pub hovering: bool,
+}
+
+/// One phase of a drag on the slot: the camera's, or the device's when the press began on the
+/// drawn screen without ⌥ or ⇧ held, in which case it is `Input::Down`, `Move` and `Up` at the
+/// pixel the pointer's ray reaches (`Input::Companion` on a pair's head unit).
+pub(crate) fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
+    let (at, size) = ([d.x, d.y], [d.w, d.h]);
+    if d.phase == Phase::Down {
+        s.pointer3d.touch = None;
+        if !mods.alt
+            && !mods.shift
+            && let Some(hit) = pick(s, size).and_then(|k| k.at(at).map(|hit| (k, hit)))
+        {
+            let (pick, hit) = hit;
+            s.pointer3d.touch = Some(Touch { pick, target: hit.target, face: hit.face, last: hit.uv });
+        }
+    }
+    let device = s.view3d.view.drag(d.phase, [d.dx, d.dy], size, mods, now, s.pointer3d.touch.is_some());
+    if device {
+        send(s, d.phase, at);
+    }
+}
+
+/// One sample of the device's drag at slot point `at`: the screen under the pointer, else the
+/// press's face (clamped to its edges), else where the last one was.
+fn send(s: &mut State, phase: Phase, at: [f32; 2]) {
+    let Some(mut touch) = s.pointer3d.touch.take() else { return };
+    let uv = touch
+        .pick
+        .at(at)
+        .filter(|hit| hit.target == touch.target)
+        .map(|hit| hit.uv)
+        .or_else(|| touch.pick.on_face(touch.face, at))
+        .unwrap_or(touch.last);
+    touch.last = uv;
+    let size = match touch.target {
+        Target::Device => Some(s.screen_size()),
+        Target::Companion => s.companion.as_ref().map(|c| c.size),
+    };
+    // The ruler and the magnifier take the pointer from the device, here as in the flat view
+    // (#190): the pixel the ray reaches measures or picks.
+    if touch.target == Target::Device
+        && crate::overlays::takes_pointer(s)
+        && let Some(size) = size
+    {
+        crate::overlays::on_point(s, phase, pick::pixel(uv, size));
+    } else if let Some(size) = size.filter(|_| !crate::overlays::takes_pointer(s)) {
+        let (x, y) = pick::pixel(uv, size);
+        s.inputs.push(match (touch.target, phase) {
+            (Target::Device, Phase::Down) => Input::Down(x, y),
+            (Target::Device, Phase::Move) => Input::Move(x, y),
+            (Target::Device, Phase::Up) => Input::Up(x, y),
+            (Target::Companion, Phase::Down) => Input::Companion(x, y, sim_core::gesture::Phase::Down),
+            (Target::Companion, Phase::Move) => Input::Companion(x, y, sim_core::gesture::Phase::Move),
+            (Target::Companion, Phase::Up) => Input::Companion(x, y, sim_core::gesture::Phase::Up),
+        });
+    }
+    if phase != Phase::Up {
+        s.pointer3d.touch = Some(touch);
+    }
+}
+
+/// The pointer at slot point `at` with no drag: whether it is over a drawn screen (the cursor),
+/// and with the stylus on, the pen hovering over the device's. True when `over_screen` stayed as
+/// it was (the frame needs no redraw).
+fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
+    let size = s.view3d.view.slot;
+    let hit = pick(s, size).and_then(|k| k.at(at));
+    let over = hit.is_some();
+    let same = over == s.view3d.view.over_screen;
+    s.view3d.view.over_screen = over;
+    // The magnifier's loupe follows the pointer over the drawn screen, and goes with it.
+    let loupe = s.overlays.pointer;
+    match hit.filter(|h| h.target == Target::Device) {
+        Some(h) => crate::overlays::on_hover(s, pick::pixel(h.uv, s.screen_size())),
+        None => crate::overlays::on_leave(s),
+    }
+    // With the stylus on, the pointer over the screen is the pen hovering, not over the ruler.
+    if s.stylus && !pressing && !crate::overlays::takes_pointer(s) {
+        match hit.filter(|h| h.target == Target::Device) {
+            Some(h) => {
+                let (x, y) = pick::pixel(h.uv, s.screen_size());
+                s.inputs.push(Input::Hover(x, y));
+                s.pointer3d.hovering = true;
+            }
+            None => leave_pen(s),
+        }
+    }
+    // The loupe moving is drawn by the view: only then is the frame not live-only.
+    same && s.overlays.pointer == loupe
+}
+
+/// The pointer left the slot or the screen: the pen goes out of range.
+fn leave(s: &mut State) {
+    s.view3d.view.over_screen = false;
+    crate::overlays::on_leave(s);
+    leave_pen(s);
+}
+
+fn leave_pen(s: &mut State) {
+    if std::mem::take(&mut s.pointer3d.hovering) && s.stylus {
+        s.inputs.push(Input::Leave);
+    }
 }
 
 /// The second device of a pair (#506): the screen of the head unit that stands beside the
@@ -513,12 +666,13 @@ fn mate(s: &State) -> Option<Mate> {
     active(s)?;
     let body = body::get(c.body)?;
     let placement = place(&body, c.size, Rotation::Deg0)?;
-    Some(Mate::new(body, placement, aspect(c.size)))
+    let level = detail(s, &body);
+    Some(Mate::new(body, placement, aspect(c.size), level))
 }
 
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
 /// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
-/// rect of the screen's aspect inside the stage's margin, centred, as the view lays it out. The
+/// rect of the screen's aspect inside the stage's margin, centered, as the view lays it out. The
 /// margin on each side is the stage's padding (`inset`, points) or the body's bleed past the
 /// screen face on at 1:1 ([`bleed`], a share of the screen's width or height), whichever is
 /// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
@@ -537,7 +691,7 @@ pub fn screen_rect_sides(rect: [f32; 4], scale: f32, [inset, aspect, left, up]: 
 }
 
 /// The flat screen of a pair's second device ([`Companion`]): the largest rect of its `aspect`
-/// inside the stage's right margin, centred, as the view lays it out (`view::right_margin` is
+/// inside the stage's right margin, centered, as the view lays it out (`view::right_margin` is
 /// the margin's one child). The scene samples this rect for the second body's screen, so it is the
 /// view's own layout, not a second guess at it; a test holds the two together.
 pub fn companion_rect(rect: [f32; 4], scale: f32, [inset, _, left, up]: [f32; 4], right: f32, aspect: f32) -> [f32; 4] {
@@ -565,7 +719,7 @@ pub fn inner_right(right: f32) -> f32 {
 }
 
 /// The largest rect of `aspect` (width over height, the area's own when it isn't a ratio) inside
-/// `area` (`[x, y, w, h]`), centred.
+/// `area` (`[x, y, w, h]`), centered.
 fn fit([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { w / h };
@@ -607,6 +761,11 @@ pub fn reach(s: &State) -> [f32; 3] {
     gpu::bleed(body, placement, mate(s))
 }
 
+/// [`reach`] for a body alone at `placement`: a split view's other 3D panes (#1457).
+pub fn reach_of(body: Arc<Body>, placement: Placement) -> [f32; 3] {
+    gpu::bleed(body, placement, None)
+}
+
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what
 /// the window fit budgets for each side), a pair's left.
 pub fn bleed(s: &State) -> [f32; 2] {
@@ -627,7 +786,7 @@ pub fn fit_bleed(s: &State) -> [f32; 2] {
     [(left + right) / 2.0, up]
 }
 
-/// What the scene is cleared to: the stage's colour (the window is always dark).
+/// What the scene is cleared to: the stage's color (the window is always dark).
 pub fn background() -> Color {
     rune::tok::theme(true).bg
 }
@@ -745,7 +904,9 @@ fn inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
 fn folding(s: &State) -> Option<(body::HingeAxis, &'static hinge::Profile, Placement)> {
     let body = active(s)?;
     let axis = body.fold.as_ref()?.hinge;
-    Some((axis, hinge::profile(&body.id), place(&body, s.screen_size(), s.screen_rotation())?))
+    // An iPhone Duo takes any angle where its continuous hinge is verified, else postures.
+    let runtime = s.selected_info().map(|d| d.runtime_id.as_str()).unwrap_or_default();
+    Some((axis, hinge::profile_on(&body.id, runtime), place(&body, s.screen_size(), s.screen_rotation())?))
 }
 
 /// Where a new track rests: as the screen shown says (`place`: shut, or flat), flat being where
@@ -1056,14 +1217,19 @@ pub fn held(s: &State) -> screen_hold::Show {
     s.hinge.hold.show()
 }
 
-/// The API's `fold` parameters that send `angle` to `dest`: the angle itself, or the nearest
-/// posture's name for a device that only takes postures. `None` without a posture to name.
+/// The API's `fold` parameters that send `angle` to `dest`: the angle itself (on iOS, an iPhone
+/// Duo's, through its hinge relay: `continuous`), or the nearest posture's name for a device that
+/// only takes postures. `None` without a posture to name.
 pub fn fold_params(dest: &Dest, angle: f32) -> Option<serde_json::Value> {
     let mut params = serde_json::json!({"device": dest.device});
     if dest.android {
         params["platform"] = "android".into();
     }
     match dest.sync {
+        hinge::Sync::Angles if !dest.android => {
+            params["angle"] = angle.into();
+            params["continuous"] = true.into();
+        }
         hinge::Sync::Angles => params["angle"] = angle.into(),
         hinge::Sync::Postures(postures) => params["posture"] = hinge::nearest(angle, postures)?.0.into(),
     }
@@ -1154,6 +1320,14 @@ fn poll_device(s: &State) {
 pub const SLIDER_W: f32 = 180.0;
 /// The hinge controls' inset from the stage's bottom-left corner, points.
 pub const HINGE_INSET: f32 = 8.0;
+/// The hinge controls' row: its height with its padding (22 + 2 × 5), and a gap above it.
+const HINGE_ROW: f32 = 32.0;
+
+/// The bottom inset of what else sits in the stage's bottom-left corner (the frame-time HUD): above
+/// the hinge controls when they are shown, else the corner's own inset.
+pub fn hud_bottom(s: &State) -> f32 {
+    if active(s).is_some() && track(s).is_some() { HINGE_INSET + HINGE_ROW + HINGE_INSET } else { HINGE_INSET }
+}
 
 /// The hinge controls over the stage's bottom-left corner while the 3D view shows a foldable: the
 /// open/closed toggle, the slider across the body's whole hinge range, and the angle with its
@@ -1229,8 +1403,8 @@ pub fn hinge_controls(s: &State) -> Option<El> {
 }
 
 /// Where the body UV `uv` of the screen face falls in the upright frame, with the body rolled
-/// `quarters` clockwise: what the shader's `turned` does, kept here to test.
-#[cfg(test)]
+/// `quarters` clockwise: what the shader's `turned` does; the pointer takes its inverse
+/// ([`pick`](mod@pick)) to the frame's pixel.
 pub fn frame_uv([u, v]: [f32; 2], quarters: u32) -> [f32; 2] {
     match quarters % 4 {
         0 => [u, v],
@@ -1244,12 +1418,28 @@ pub fn frame_uv([u, v]: [f32; 2], quarters: u32) -> [f32; 2] {
 mod tests {
     use super::*;
 
+    /// Software rendering drops only a body with small parts to low detail (#1441): a phone keeps
+    /// its 16 points per corner, a head unit's cabin goes low, and what was asked for wins.
+    #[test]
+    fn software_lowers_only_bodies_with_small_parts() {
+        let phone = body::get("iPhone-17-Pro").expect("a phone");
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        assert!(!phone.has_small_parts() && unit.has_small_parts());
+        assert_eq!(detail_for(None, true, &phone), Detail::High);
+        assert_eq!(detail_for(None, true, &unit), Detail::Low);
+        assert_eq!(detail_for(None, false, &unit), Detail::High);
+        assert_eq!(detail_for(Some(Detail::Low), false, &phone), Detail::Low);
+        assert_eq!(detail_for(Some(Detail::High), true, &unit), Detail::High);
+        let corner = |d| body::cached_mesh_at(&phone, d).positions.len();
+        assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
+    }
+
     #[test]
     fn toggle_starts_from_the_environment_and_explains_a_missing_compositor() {
         let still = |p| View::new(p);
         assert_eq!(
             Toggle::from_env(None, None, true),
-            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter) }, None)
+            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter), detail: None }, None)
         );
         assert!(Toggle::from_env(Some("3d"), None, true).0.on);
         assert!(Toggle::from_env(Some("3D"), Some("side"), true).0.on);
@@ -1329,9 +1519,9 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_rect_is_the_flat_screen_centred_in_the_stage() {
+    fn the_screen_rect_is_the_flat_screen_centered_in_the_stage() {
         // A 1000x800 slot at (100, 50), 2 px a point, 10 points of padding: a 1:2 screen fills
-        // the 760 px high content box and is centred across its 960 px.
+        // the 760 px high content box and is centered across its 960 px.
         assert_eq!(screen_rect([100.0, 50.0, 1000.0, 800.0], 2.0, [10.0, 0.5, 0.0, 0.0]), [410.0, 70.0, 380.0, 760.0]);
         // A wide screen fills the width instead.
         assert_eq!(screen_rect([0.0, 0.0, 400.0, 400.0], 1.0, [0.0, 2.0, 0.0, 0.0]), [0.0, 100.0, 400.0, 200.0]);
@@ -1461,40 +1651,37 @@ mod tests {
 
     const SLOT: [f32; 2] = [600.0, 800.0];
 
-    /// A drag from `at` by `by` points, in two moves, with `mods`.
-    fn drag(v: &mut View, at: [f32; 2], by: [f32; 2], mods: Mods) -> Option<&'static str> {
-        let msg = v.drag(Phase::Down, at, [0.0; 2], SLOT, mods, 0.0);
+    /// A drag by `by` points, in two moves, with `mods`, from a press on the drawn screen or
+    /// not: whether the device had it, every phase.
+    fn drag(v: &mut View, on_screen: bool, by: [f32; 2], mods: Mods) -> bool {
+        let down = v.drag(Phase::Down, [0.0; 2], SLOT, mods, 0.0, on_screen);
         let half = [by[0] / 2.0, by[1] / 2.0];
-        v.drag(Phase::Move, at, half, SLOT, mods, 0.0);
-        assert!(v.grabbing() || msg.is_some());
-        v.drag(Phase::Up, at, by, SLOT, mods, 0.0);
+        let moved = v.drag(Phase::Move, half, SLOT, mods, 0.0, on_screen);
+        assert!(v.grabbing() || down);
+        let up = v.drag(Phase::Up, by, SLOT, mods, 0.0, on_screen);
         assert!(!v.grabbing());
-        msg
+        assert!(down == moved && moved == up, "one owner from press to release");
+        down
     }
 
     #[test]
     fn a_drag_beside_the_screen_orbits_and_with_shift_pans() {
         let mut v = View::new(Preset::Front);
-        v.screen_quad = Some([[200.0, 100.0], [400.0, 100.0], [400.0, 700.0], [200.0, 700.0]]);
-        assert_eq!(drag(&mut v, [50.0, 400.0], [100.0, -40.0], Mods::default()), None);
+        assert!(!drag(&mut v, false, [100.0, -40.0], Mods::default()));
         assert_eq!(v.camera_now(), Camera::preset(Preset::Front).orbit(100.0, -40.0), "the moves add up to the drag");
         let before = v.camera_now();
         let shift = Mods { shift: true, ..Mods::default() };
-        drag(&mut v, [300.0, 400.0], [80.0, 40.0], shift);
+        assert!(!drag(&mut v, true, [80.0, 40.0], shift));
         assert_eq!(v.camera_now(), before.pan_by(80.0, 40.0, SLOT), "⇧ pans, on the screen too");
     }
 
     #[test]
     fn a_drag_on_the_drawn_screen_is_the_devices_unless_option_is_held() {
         let mut v = View::new(Preset::Front);
-        v.screen_quad = Some([[200.0, 100.0], [400.0, 100.0], [400.0, 700.0], [200.0, 700.0]]);
-        assert_eq!(drag(&mut v, [300.0, 400.0], [100.0, 0.0], Mods::default()), Some(SCREEN_DRAG));
+        assert!(drag(&mut v, true, [100.0, 0.0], Mods::default()));
         assert_eq!(v.camera_now(), Camera::preset(Preset::Front), "the camera stayed");
-        drag(&mut v, [300.0, 400.0], [100.0, 0.0], Mods { alt: true, ..Mods::default() });
+        assert!(!drag(&mut v, true, [100.0, 0.0], Mods { alt: true, ..Mods::default() }));
         assert_eq!(v.camera_now(), Camera::preset(Preset::Front).orbit(100.0, 0.0));
-        // With the screen turned away there's nothing to touch: anywhere orbits.
-        v.screen_quad = None;
-        assert_eq!(drag(&mut v, [300.0, 400.0], [10.0, 0.0], Mods::default()), None);
     }
 
     #[test]
@@ -1502,9 +1689,23 @@ mod tests {
         let mut v = View::new(Preset::Front);
         v.command(Command::View(Preset::Side), 0.0);
         let mid = v.camera.at(0.1);
-        v.drag(Phase::Down, [10.0, 10.0], [0.0; 2], SLOT, Mods::default(), 0.1);
+        v.drag(Phase::Down, [0.0; 2], SLOT, Mods::default(), 0.1, false);
         assert_eq!(v.camera.at(0.5), mid);
         assert!(!v.camera.moving(0.1));
+    }
+
+    #[test]
+    fn a_grab_of_the_screen_stops_a_running_change_too() {
+        let mut v = View::new(Preset::Front);
+        v.command(Command::View(Preset::Side), 0.0);
+        let mid = v.camera.at(0.1);
+        assert!(v.drag(Phase::Down, [0.0; 2], SLOT, Mods::default(), 0.1, true), "the device has the drag");
+        // The press-time mapping stays true: the camera is where the press saw it, through the drag.
+        assert!(v.drag(Phase::Move, [30.0, 0.0], SLOT, Mods::default(), 0.3, true));
+        assert_eq!(v.camera.at(0.5), mid);
+        assert!(!v.camera.moving(0.3));
+        assert!(v.drag(Phase::Up, [30.0, 0.0], SLOT, Mods::default(), 0.4, true));
+        assert_eq!(v.camera_now(), mid);
     }
 
     #[test]
@@ -1702,8 +1903,22 @@ mod tests {
             rt
         }
 
+        /// The iPhone Duo on iOS 27.2: its continuous hinge takes any angle.
         fn duo(device: &str) -> Runtime<State> {
             foldable(crate::duo_scene, device, false)
+        }
+
+        /// The Duo scene's device on a runtime its continuous hinge isn't verified on.
+        fn duo_postures_scene(s: &mut State) {
+            crate::duo_scene(s);
+            for d in s.devices.iter_mut().filter(|d| d.udid == "H8") {
+                d.runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-27-1".into();
+            }
+        }
+
+        /// The iPhone Duo where it takes postures only (the display tool).
+        fn duo_postures(device: &str) -> Runtime<State> {
+            foldable(duo_postures_scene, device, false)
         }
 
         fn target(rt: &Runtime<State>) -> f32 {
@@ -1727,7 +1942,9 @@ mod tests {
 
         #[test]
         fn the_api_gets_an_angle_or_a_posture_name_for_the_device_it_was_meant_for() {
-            let duo = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO.sync };
+            let continuous = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO.sync };
+            assert_eq!(fold_params(&continuous, 61.5), Some(json!({"device": "D1", "angle": 61.5, "continuous": true})));
+            let duo = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO_POSTURES.sync };
             assert_eq!(fold_params(&duo, 60.0), Some(json!({"device": "D1", "posture": "half-opened"})));
             assert_eq!(fold_params(&duo, 40.0), Some(json!({"device": "D1", "posture": "closed"})));
             assert_eq!(fold_params(&duo, 177.0), Some(json!({"device": "D1", "posture": "opened"})));
@@ -1735,6 +1952,30 @@ mod tests {
             assert_eq!(fold_params(&fold, 72.5), Some(json!({"device": "pixel_fold", "platform": "android", "angle": 72.5})));
             let none = Dest { sync: hinge::Sync::Postures(&[]), ..duo };
             assert_eq!(fold_params(&none, 60.0), None, "no posture to name");
+        }
+
+        /// The iPhone Duo on iOS 27.2 gets angles as a drag goes (`continuous`), at most one every
+        /// [`hinge::SEND_EVERY`], and where it is let go is where it stays: no posture snap.
+        #[test]
+        fn a_drag_on_a_continuous_duo_streams_its_angles() {
+            let device = "duo-continuous";
+            let mut rt = duo(device);
+            assert_eq!(rt.state.hinge.track.as_ref().expect("a track").profile.sync, hinge::Sync::Angles);
+            let (mut x, y) = drag(&mut rt, 170.0, 150.0);
+            for _ in 0..30 {
+                x -= 4.0;
+                rt.pointer_move(x, y);
+                rt.frame(1.0 / 60.0);
+            }
+            let held = target(&rt);
+            let mid = wait_calls(device, 3);
+            assert!(mid.iter().all(|p| p["continuous"] == true && p["angle"].is_number() && p.get("posture").is_none()), "{mid:?}");
+            assert!(mid.len() <= 1 + (31.0 / 60.0 / hinge::SEND_EVERY).ceil() as usize, "throttled: {} calls", mid.len());
+            rt.pointer_up(x, y);
+            run(&mut rt, 1.0);
+            assert!((target(&rt) - held).abs() < 1e-3, "rests where let go: {} vs {held}", target(&rt));
+            let last = calls(device).last().and_then(|p| p["angle"].as_f64()).expect("an angle");
+            assert!((last - f64::from(held)).abs() < 1e-3, "the last angle sent is where it rests: {last}");
         }
 
         /// Owner's ask: the guest's posture matches the drawn angle. Let go at 60° the Duo is sent
@@ -1747,7 +1988,7 @@ mod tests {
                 [(170.0, 60.0, Some("half-opened"), 100.0), (170.0, 40.0, Some("closed"), 0.0), (90.0, 150.0, Some("opened"), 177.0)]
             {
                 let device = format!("duo-release-{at}");
-                let mut rt = duo(&device);
+                let mut rt = duo_postures(&device);
                 let (x, y) = drag(&mut rt, from, at);
                 run(&mut rt, 0.5);
                 assert!((target(&rt) - at).abs() < 2.0, "{at}: the hand's angle while held: {}", target(&rt));
@@ -1786,7 +2027,7 @@ mod tests {
             ];
             for (n, (at, dir, to, sent)) in cases.into_iter().enumerate() {
                 let device = format!("duo-step-{n}");
-                let mut rt = duo(&device);
+                let mut rt = duo_postures(&device);
                 // The device is at `at` (a posture it was sent): the first one in a different place sends.
                 rt.state.hinge.track.as_mut().expect("a track").sweep(at, 0.0);
                 rt.state.hinge.throttle.seen(at);
@@ -1808,7 +2049,7 @@ mod tests {
         #[test]
         fn a_run_of_steps_on_a_duo_sends_the_last_posture_once() {
             let device = "duo-steps";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             for _ in 0..2 {
                 let (now, at) = (rt.state.view3d.view.clock, target(&rt));
                 step_hinge(&mut rt.state, at - hinge::STEP, now);
@@ -1828,7 +2069,7 @@ mod tests {
         fn a_duo_at_the_book_when_3d_comes_on_opens_from_the_slider() {
             let device = "duo-book-on";
             let mut s = crate::init();
-            crate::duo_scene(&mut s);
+            duo_postures_scene(&mut s);
             s.api = record;
             s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
             s.hinge.known = Some(("H8".into(), 100.0));
@@ -1855,7 +2096,7 @@ mod tests {
         fn a_stale_known_posture_never_swallows_a_release() {
             let device = "duo-stale";
             let mut s = crate::init();
-            crate::duo_scene(&mut s);
+            duo_postures_scene(&mut s);
             s.api = record;
             s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
             s.hinge.known = Some(("H8".into(), 177.0));
@@ -1879,7 +2120,7 @@ mod tests {
         #[test]
         fn a_duo_of_unknown_posture_is_sent_the_first_release() {
             let device = "duo-unknown";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             let (x, y) = drag(&mut rt, 170.0, 160.0);
             rt.pointer_up(x, y);
             rt.frame(1.0 / 60.0);
@@ -1941,7 +2182,7 @@ mod tests {
         #[test]
         fn a_refused_fold_is_retried_once_then_shown() {
             let device = "fail-duo";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             let now = rt.state.view3d.view.clock;
             toggle_hinge(&mut rt.state, now);
             rt.frame(1.0 / 60.0);

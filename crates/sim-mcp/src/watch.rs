@@ -112,7 +112,7 @@ struct Item {
     due: Instant,
     seen: Option<Option<u64>>,
     /// A network feed's newest `seq` seen; `None` until read, and again while it can't be.
-    cursor: Option<u64>,
+    cursor: Option<crate::resources::Cursor>,
 }
 
 /// What is watched and when each is next read, apart from any thread or clock: the schedule is
@@ -169,13 +169,15 @@ impl Schedule {
                 Some(Target::Network(device)) => Some(device),
                 _ => None,
             });
+            let mut reset = false;
             let changed = if let Some(device) = feed {
                 // Only a request logged after the last one seen is a change: inspection turning on
                 // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
                 // log read when it comes back is a new baseline.
                 let polled = resources::network_poll(backend, &device, item.cursor);
                 item.cursor = polled.map(|(cursor, _)| cursor);
-                polled.is_some_and(|(_, newer)| newer)
+                reset = polled.is_some_and(|(_, change)| change == resources::Change::Reset);
+                polled.is_some_and(|(_, change)| change.changed())
             } else {
                 let print = match &item.uri {
                     Some(uri) => resources::fingerprint(backend, uri),
@@ -190,7 +192,8 @@ impl Schedule {
                     emit("notifications/resources/list_changed", json!({}));
                 }
                 for name in &item.names {
-                    emit("notifications/resources/updated", json!({"uri": name}));
+                    let params = if reset { json!({"uri": name, "_meta": {"simee/reset": true}}) } else { json!({"uri": name}) };
+                    emit("notifications/resources/updated", params);
                 }
             }
             item.due = clock() + item.period;
@@ -415,6 +418,28 @@ mod tests {
         let calls = fake.called("network_flows");
         assert!(calls[0].get("since").is_none(), "{calls:?}");
         assert_eq!(calls.last().expect("a read")["since"], 4);
+    }
+
+    #[test]
+    fn a_proxy_restart_is_announced_once_with_a_reset_and_an_aged_out_cursor_is_not() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([{"seq": 5, "proxy_id": 7}])));
+        let mut run = Stepped::new(Pace::default(), spec(&[NETWORK], false));
+        run.run(&fake, 1000, |_| {});
+        // The proxy restarted and has logged 9 flows: numbers past the cursor, but from another proxy instance.
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "proxy_id": 8}, {"seq": 9, "proxy_id": 8}])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "proxy_id": 8}])));
+        run.run(&fake, 2000, |_| {});
+        let resets = |run: &Stepped| {
+            run.sent.iter().filter(|(_, m, p)| m == "notifications/resources/updated" && p["_meta"]["simee/reset"] == true).count()
+        };
+        assert_eq!(resets(&run), 1, "{:?}", run.sent);
+        // Heavy traffic: the cursor's flow 9 aged out of a log now holding 40 and 60.
+        fake.answer("network_flows", Ok(json!([{"seq": 40, "proxy_id": 8}, {"seq": 60, "proxy_id": 8}])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([])));
+        run.run(&fake, 3000, |_| {});
+        assert_eq!(run.updates(NETWORK), [2000, 3000], "still announced as new requests");
+        assert_eq!(resets(&run), 1, "but not as a reset");
     }
 
     #[test]

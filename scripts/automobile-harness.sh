@@ -4,12 +4,17 @@
 # (scripts/automobile-farm.sh), so no other AutoMobile daemon on the machine is touched.
 #
 # Usage: scripts/automobile-harness.sh <udid> [auto-mobile checkout]
-# The checkout defaults to ../auto-mobile. It runs from source (bun src/index.ts), so a stale dist/
+# The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile. It runs from source (bun src/index.ts), so a stale dist/
 # build never matters.
 set -euo pipefail
 udid=${1:?usage: scripts/automobile-harness.sh <udid> [auto-mobile checkout]}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-am_dir=$(cd "${2:-$repo/../auto-mobile}" && pwd)
+# shellcheck source=am-checkout.sh
+. "$repo/scripts/am-checkout.sh"
+# shellcheck source=xcode-env.sh
+. "$repo/scripts/xcode-env.sh"
+am_require_xcode
+am_dir=$(am_checkout "${2:-}")
 
 # shellcheck source=automobile-daemon.sh
 . "$repo/scripts/automobile-daemon.sh"

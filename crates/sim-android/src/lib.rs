@@ -36,6 +36,8 @@ pub mod state;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod wear;
+pub mod wear_debug;
+pub mod wear_direct;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -56,11 +58,12 @@ use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeI
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
-use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyStroke, keystroke, linux_keycode};
+use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyEvent, KeyStroke, keystroke, linux_keycode};
 use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
+use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::vhal;
 use sim_core::xr::XrCommand;
 
@@ -80,13 +83,11 @@ impl Default for Android {
     }
 }
 
-/// Ctrl+V as one console command (KEY_LEFTCTRL 29, KEY_V 47).
-const PASTE_KEYS: &str = "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0";
-/// How long `type_text` waits for the guest to take the text to paste before Ctrl+V.
+/// How long `type_text` waits for the guest to take the text to paste before pressing Paste.
 const CLIP_WAIT: Duration = Duration::from_secs(2);
 /// How often that wait asks emu.
 const CLIP_POLL: Duration = Duration::from_millis(20);
-/// The default wait between the last Ctrl+V and putting the old clipboard back. The guest gives the
+/// The default wait between the last paste and putting the old clipboard back. The guest gives the
 /// host no sign that the app read the clip, so this is a guess: raise it for a slow app.
 pub const PASTE_SETTLE: Duration = Duration::from_millis(500);
 
@@ -148,6 +149,21 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     child.kill().map_err(|e| e.to_string())?;
     child.wait().map(|_| ()).map_err(|e| e.to_string())
 }
+
+/// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
+/// the moment it exits (#1462). Unreaped, it stays a zombie of a long-lived caller (the desktop,
+/// `simee serve`), which signal 0 still finds: a shutdown waited out its whole 15 s for a process
+/// that had exited at once, then said it was still running.
+fn reap_when_done(mut child: std::process::Child) {
+    let spawned = std::thread::Builder::new().name("simee-emu-reaper".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    // No thread: the child is dropped unreaped, as before.
+    drop(spawned);
+}
+
+/// How often a shutdown checks whether the emulator has gone.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
 
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
@@ -336,7 +352,7 @@ impl Android {
         sim_core::device::resolve_serial(&self.running_serials(), query)
     }
 
-    /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
+    /// Every AVD, labeled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
         let running = self.running_among(&avds);
@@ -490,6 +506,8 @@ impl Android {
             (f, _) => f,
         };
         let sysdir = sysdir_path(system_image)?;
+        let installed: Vec<String> = self.runtimes().into_iter().map(|r| r.identifier).collect();
+        sim_core::android_image::check_installed(&sysdir, &installed)?;
         let tag = sysdir.split('/').nth(2).unwrap_or_default().to_owned();
         let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
         let wanted = form_factor.unwrap_or(image);
@@ -835,13 +853,27 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 /// beside `exe` that is not a debug build's, `target/release/emu`, an `emu` beside `exe`, then
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
+    choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
+}
+
+/// [`choose_emu`] for the program naming of `os`: `emu.exe` on Windows, `emu` elsewhere (#1368).
+/// The bare PATH fallback stays `emu`: the host's process spawn and [`sim_core::exe::find`] add
+/// the extension.
+pub fn choose_emu_for(
+    os: sim_core::exe::Os,
+    explicit: Option<PathBuf>,
+    exe: Option<&Path>,
+    target: &Path,
+    is_file: impl Fn(&Path) -> bool,
+) -> PathBuf {
     if let Some(p) = explicit {
         return p;
     }
-    let beside = exe.map(|e| e.with_file_name("emu")).filter(|p| is_file(p));
+    let name = sim_core::exe::file_name("emu", os);
+    let beside = exe.map(|e| e.with_file_name(&name)).filter(|p| is_file(p));
     let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
-    let release = target.join("release").join("emu");
-    let debug = target.join("debug").join("emu");
+    let release = target.join("release").join(&name);
+    let debug = target.join("debug").join(&name);
     if let Some(b) = beside.clone().filter(|_| !beside_is_debug) {
         return b;
     }
@@ -849,6 +881,44 @@ pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, 
         return release;
     }
     beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
+}
+
+/// The file `bin` is when it is a bare name: what `Command::new` runs on `os`, which on Windows
+/// is only `<name>.exe` (no PATHEXT, so an `emu.cmd` on the PATH is not `emu`). `None` when `bin`
+/// has a directory (it is that file or nothing). `path` is the `PATH` value, `is_file` the probe.
+pub fn resolve_bare_emu(bin: &Path, os: sim_core::exe::Os, path: &str, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let name = sim_core::exe::file_name(bin.to_str()?, os);
+    sim_core::exe::split_path(path, os).into_iter().map(|d| d.join(&name)).find(|p| is_file(p))
+}
+
+/// What starting `bin` will run on `os`: its staged `<dir>/emulator/<emu>` (see [`emulator_path`];
+/// a Windows release ships `emulator\emu.exe` beside `emu.exe`) when `is_current(staged, bin)`
+/// says it is what staging would leave, else `bin` itself (a stale or missing one is restaged by
+/// the launch, from `bin`). A bare name has no staged path and runs as is.
+pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Path, &Path) -> bool) -> PathBuf {
+    let staged = emulator_path(bin).map(|p| match p.file_name().and_then(|n| n.to_str()) {
+        Some(n) => p.with_file_name(sim_core::exe::file_name(n, os)),
+        None => p,
+    });
+    staged.filter(|p| is_current(p, bin)).unwrap_or_else(|| bin.to_path_buf())
+}
+
+/// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
+/// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
+pub fn emu_launch_preview() -> Option<PathBuf> {
+    preview_launch(emu_binary())
+}
+
+fn preview_launch(bin: PathBuf) -> Option<PathBuf> {
+    use sim_core::exe::Os;
+    if bin.components().count() > 1 {
+        // The launch stages beside the real file (a symlinked emu is resolved first on unix).
+        #[cfg(unix)]
+        let bin = std::fs::canonicalize(&bin).unwrap_or(bin);
+        return bin.is_file().then(|| launch_target(&bin, Os::HOST, staged_is_current));
+    }
+    // A bare name is run by `Command` as found on the PATH, never staged.
+    resolve_bare_emu(&bin, Os::HOST, &std::env::var("PATH").ok()?, Path::is_file)
 }
 
 /// Where `emu` runs from so its path contains `emulator`, or `None` when `bin` already does (an SDK
@@ -870,24 +940,19 @@ pub fn emulator_path(bin: &Path) -> Option<PathBuf> {
 /// filesystem): the running-instance keeper (#989) then restores what stock removes.
 #[cfg(unix)]
 pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
-    use sim_core::hostfs::MetadataExt;
     // A symlinked `emu` is resolved first: a hard link to the symlink itself would be another
     // symlink, dangling when it is relative.
     let real = std::fs::canonicalize(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let bin = real.as_path();
     let Some(link) = emulator_path(bin) else { return Ok(bin.to_path_buf()) };
-    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    if std::fs::metadata(&link).is_ok_and(|m| (m.dev(), m.ino()) == (src.dev(), src.ino())) {
+    if staged_is_current(&link, bin) {
         return Ok(link);
     }
     let dir = link.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Linked beside, then renamed over: a running emu keeps its file, a concurrent launch sees
     // the old link or the new one, never none.
-    // Unique per call: `boot_many` stages from several threads of one process at once.
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".emu.{}.{call}", std::process::id()));
+    let tmp = unique_tmp(dir);
     let _ = std::fs::remove_file(&tmp);
     std::fs::hard_link(bin, &tmp).map_err(|e| format!("linking {} to {}: {e}", bin.display(), tmp.display()))?;
     std::fs::rename(&tmp, &link).map_err(|e| {
@@ -895,6 +960,62 @@ pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
         format!("{}: {e}", link.display())
     })?;
     Ok(link)
+}
+
+/// A staging temp file in `dir`, unique per call: `boot_many` stages from several threads of one
+/// process at once.
+fn unique_tmp(dir: &Path) -> PathBuf {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".emu.{}.{call}", std::process::id()))
+}
+
+/// Whether the staged `link` is what staging would leave for `src`: the same inode where staging
+/// hard-links (unix), else the same length and not older (a copy).
+fn staged_is_current(link: &Path, src: &Path) -> bool {
+    let (Ok(have), Ok(want)) = (std::fs::metadata(link), std::fs::metadata(src)) else { return false };
+    #[cfg(unix)]
+    {
+        use sim_core::hostfs::MetadataExt;
+        (have.dev(), have.ino()) == (want.dev(), want.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        copy_is_current(&have, &want)
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn copy_is_current(have: &std::fs::Metadata, want: &std::fs::Metadata) -> bool {
+    have.len() == want.len() && have.modified().ok() >= want.modified().ok()
+}
+
+/// [`stage_emulator_path`] for hosts without hard-link inodes to compare (Windows): the shipped
+/// `emulator\emu.exe` when it is as long and at least as new as `bin`, else a copy of `bin` there
+/// (beside, then renamed over). A copy in use by a running emu can't be replaced; that is the
+/// error, and the caller starts `bin` as is.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn stage_emulator_copy(bin: &Path) -> Result<PathBuf, String> {
+    let name = bin.file_name().and_then(|n| n.to_str()).map(|n| sim_core::exe::file_name(n, sim_core::exe::Os::Windows));
+    let bin = &match (emulator_path(bin), name) {
+        (Some(p), Some(n)) => (bin.to_path_buf(), p.with_file_name(n)),
+        _ => return Ok(bin.to_path_buf()),
+    };
+    let (bin, link) = (&bin.0, &bin.1);
+    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    if std::fs::metadata(link).is_ok_and(|have| copy_is_current(&have, &src)) {
+        return Ok(link.clone());
+    }
+    let dir = link.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = unique_tmp(dir);
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(bin, &tmp).map_err(|e| format!("copying {} to {}: {e}", bin.display(), tmp.display()))?;
+    std::fs::rename(&tmp, link).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", link.display())
+    })?;
+    Ok(link.clone())
 }
 
 /// [`stage_emulator_path`], falling back to `bin` with a note on stderr (once).
@@ -914,7 +1035,16 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
         }
     }
     #[cfg(not(unix))]
-    bin.to_path_buf()
+    stage_emulator_copy(bin).unwrap_or_else(|e| {
+        static NOTED: std::sync::Once = std::sync::Once::new();
+        NOTED.call_once(|| {
+            eprintln!(
+                "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                bin.display()
+            )
+        });
+        bin.to_path_buf()
+    })
 }
 
 /// The note to print when `emu` is older than the newest source in `checkout` that builds it
@@ -991,6 +1121,13 @@ fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Opti
         (_, _, true) => Some(format!("x86_64 images run in simee only on an x86_64 Linux host, not {os} on {arch}")),
         (_, _, false) => Some(format!("arm64 images run in simee only on Apple silicon or an arm64 Linux host, not {os} on {arch}")),
     }
+}
+
+/// The boots ([`Device::boot_key`]) whose guest this process has run
+/// [`sim_core::memory::LOAD_DRIVER`] on, and so set the reporting order of.
+fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
+    static BOOTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    BOOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Device {
@@ -1071,7 +1208,8 @@ impl Device {
     /// `virtio_balloon` themselves, so this loads it over adb as root
     /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
     /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
-    /// shell, no module) reports `no_driver` rather than waiting for good.
+    /// shell, no module) reports `no_driver` rather than waiting for good. A balloon that is
+    /// active already gets the same command once per boot, for the reporting order (#997).
     pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
         use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
         let command = match target_mib {
@@ -1079,11 +1217,26 @@ impl Device {
             None => "memory".to_owned(),
         };
         let mut report = self.memory_report(command)?;
-        if report.balloon != Balloon::Waiting {
-            return Ok(report);
+        match report.balloon {
+            Balloon::Waiting => {}
+            // A driver bound before this boot's first look (loaded by the image or an earlier
+            // simee) still gets the reporting order, once per boot.
+            Balloon::Active => {
+                if let Some(key) = self.boot_key().filter(|k| !ordered_boots().contains(k))
+                    && let Ok(adb) = self.adb(android)
+                    && adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query).is_ok_and(|(_, out)| DriverLoad::parse(&out).is_some())
+                {
+                    ordered_boots().push(key);
+                }
+                return Ok(report);
+            }
+            _ => return Ok(report),
         }
         let Ok(adb) = self.adb(android) else { return Ok(report) };
         let Ok((_, out)) = adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query) else { return Ok(report) };
+        if let (Some(key), Some(DriverLoad::Bound | DriverLoad::Loaded)) = (self.boot_key(), DriverLoad::parse(&out)) {
+            ordered_boots().push(key);
+        }
         match DriverLoad::parse(&out) {
             Some(load) if load.should_poll() => {
                 let deadline = Instant::now() + BALLOON_START;
@@ -1096,6 +1249,11 @@ impl Device {
             None => {}
         }
         Ok(report)
+    }
+
+    /// Names this boot of the device: its emu process, ports and AVD.
+    fn boot_key(&self) -> Option<String> {
+        Some(format!("{:?}", self.running().ok()?))
     }
 
     /// One console `memory` (or `memory target`) and its report.
@@ -1166,7 +1324,9 @@ impl Device {
     /// `sys.boot_completed` is 1 when adb is available, else until the display has a frame.
     /// The emulator's own output goes to `<avd>/simee/emu.log`. With `audio` the device plays
     /// on the host's default output; without it (what tools and farms want) it is silent
-    /// (`-no-audio`) and opens no host audio device.
+    /// (`-no-audio`) and opens no host audio device. emu's gRPC service (stock's audio methods,
+    /// what AutoMobile's audio tools use) stays off unless the caller asks with
+    /// `SIMEE_EMU_GRPC=1` ([`emu_avd::GRPC_VAR`]) in its environment, which the launch passes on.
     pub fn boot(&self, android: &Android, timeout: Duration, audio: bool) -> Result<(), String> {
         self.boot_asking(android, timeout, audio, &|| Ok(()))
     }
@@ -1188,6 +1348,18 @@ impl Device {
         // so a range that can't be read is refused here, before it launches anything.
         let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
         d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
+    }
+
+    /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
+    /// with `flags` added to emu's command line: `-debug-boot` for [`wear_debug`]'s setup boot.
+    pub fn boot_with_flags(&self, android: &Android, timeout: Duration, port: Option<u16>, flags: &[&str]) -> Result<(), String> {
+        let launching = || emu_avd::emu_ports().map(|_| ());
+        let command = || {
+            let mut cmd = self.launch_command(port, false);
+            cmd.args(flags);
+            cmd
+        };
+        self.boot_launching(android, timeout, command, &launching)
     }
 
     /// This AVD as it runs now, when this `Device` (read earlier) says it isn't running but an
@@ -1302,6 +1474,9 @@ impl Device {
                 if let Some(r) = find()
                     && booted(&r, adb.as_deref())
                 {
+                    if let Some(c) = child.take() {
+                        reap_when_done(c);
+                    }
                     return Ok(());
                 }
             }
@@ -1342,7 +1517,7 @@ impl Device {
             // confirm it is still a qemu running this AVD: never signal a reused PID.
             if !emu_avd::process_runs_avd(r.pid, &r.avd_name) {
                 return Err(format!(
-                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signalling it",
+                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signaling it",
                     self.info.name, r.pid
                 ));
             }
@@ -1350,7 +1525,7 @@ impl Device {
         }
         let deadline = Instant::now() + Duration::from_secs(15);
         while r.alive() && Instant::now() < deadline {
-            sleep(Duration::from_millis(200));
+            sleep(SHUTDOWN_POLL);
         }
         if r.alive() { Err(format!("{} is still running after `kill`", self.info.name)) } else { Ok(()) }
     }
@@ -1564,28 +1739,118 @@ impl Device {
         self.console(&[format!("event send EV_KEY:{code}:{}", u8::from(direction == Direction::Down))]).map(drop)
     }
 
-    /// Types text. What the US keyboard has keys for goes as key events; anything else (accents,
-    /// other scripts, emoji) is pasted: the clipboard is set to the text byte for byte, emu is
-    /// asked until the guest has taken it (`clipboard status` says `delivered`, at most
-    /// `CLIP_WAIT`), and Ctrl+V pastes it. The clipboard keeps the pasted text, unless
-    /// `restore_clipboard`: then the contents from before are saved first and put back `settle`
-    /// after the last paste. Returns whether it restored the clipboard.
+    /// Types text. What the US keyboard has keys for goes as key events, one stroke every
+    /// [`textedit::ANDROID_KEY_GAP`]; anything else (accents, other scripts, emoji) is pasted: the
+    /// clipboard is set to the text byte for byte, emu is asked until the guest has taken it
+    /// (`clipboard status` says `delivered`, at most `CLIP_WAIT`), and KEYCODE_PASTE is injected
+    /// over adb ([`textedit::android_paste_command`]), which returns once the app has handled it.
+    /// The clipboard keeps the pasted text, unless `restore_clipboard`: then the contents from
+    /// before are saved first and put back `settle` after the last paste. Returns whether it
+    /// restored the clipboard.
     ///
     /// `delivered` means the transport wrote the text into the guest's receive buffers; the agent
-    /// reads it a moment later and puts it on the guest clipboard, which the host can't see. And
-    /// nothing says when the app has read the clip, so a restore after `settle` can still beat a
-    /// slow app (which then pastes the old contents). Pasting needs simee's emu and a focused
-    /// field that takes a paste.
-    pub fn type_text(&self, text: &str, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
-        self.type_text_within(text, restore_clipboard, settle, CLIP_WAIT)
+    /// reads it a moment later and puts it on the guest clipboard, which the host can't see (the
+    /// guest doesn't echo a clip the host set). Starting adb takes longer than that. Pasting needs
+    /// simee's emu, adb, and a focused field that takes a paste.
+    pub fn type_text(&self, android: &Android, text: &str, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
+        self.type_text_as(android, text, TypeMode::Auto, restore_clipboard, settle)
     }
 
-    fn type_text_within(&self, text: &str, restore_clipboard: bool, settle: Duration, wait: Duration) -> Result<bool, String> {
-        let runs = paste::split_runs(text);
+    /// [`Self::type_text`] with `mode` choosing the way in: `keys` presses every character (a
+    /// character with no US key is an error before anything is sent), `paste` pastes all of it,
+    /// `auto` presses what the US layout covers and pastes the rest.
+    pub fn type_text_as(
+        &self,
+        android: &Android,
+        text: &str,
+        mode: TypeMode,
+        restore_clipboard: bool,
+        settle: Duration,
+    ) -> Result<bool, String> {
+        self.type_text_within(android, text, mode, restore_clipboard, settle, CLIP_WAIT)
+    }
+
+    /// Refuses `text` up front when typing it would paste and pasting can't work here (the stock
+    /// emulator, or no adb to press Paste), so a caller can check before it clears the field.
+    pub fn check_type(&self, android: &Android, text: &str, mode: TypeMode) -> Result<(), String> {
+        if !mode.runs(text).iter().any(|r| matches!(r, Run::Pasted(_))) {
+            return Ok(());
+        }
+        self.running_simee("pasting text")?;
+        self.adb(android).map(|_| ()).map_err(|e| format!("pasting text needs adb (to press Paste): {e}"))
+    }
+
+    /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
+    /// [`sim_core::goldfish::keyboard_has_ctrl`]). The level is the AVD's image's; when that is
+    /// unknown, the running guest's `ro.build.version.sdk` over adb; with neither, no Ctrl.
+    fn api_level(&self, android: &Android) -> Option<u32> {
+        self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok())
+    }
+
+    /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
+    /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
+    pub fn clear_text(&self, android: &Android) -> Result<(), String> {
+        self.key_events(&textedit::clear_events(sim_core::goldfish::keyboard_has_ctrl(self.api_level(android))))
+    }
+
+    /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
+    /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
+    /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
+    pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
+        let level = self.api_level(android);
+        let events = textedit::select_events(extent, count, sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
+            if level.is_some() {
+                e
+            } else {
+                "selecting by word needs Ctrl, and this device's API level couldn't be determined (its image doesn't say and adb didn't answer), so its keyboard is taken to have none; select left or right by characters".into()
+            }
+        })?;
+        self.key_events(&events)
+    }
+
+    /// Sends key reports in one console session, one `event send` per report, so a held
+    /// modifier stays down across the keys after it; paced like typed keys.
+    fn key_events(&self, events: &[KeyEvent]) -> Result<(), String> {
+        let commands = events
+            .iter()
+            .map(|e| {
+                let code = linux_keycode(e.usage).ok_or_else(|| format!("HID usage {:#x} has no Android key", e.usage))?;
+                Ok(format!("event send EV_KEY:{code}:{}", u8::from(e.direction == Direction::Down)))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.paced(&commands)
+    }
+
+    /// Sends `commands` in one console session, each answered before the next, with
+    /// [`textedit::ANDROID_KEY_GAP`] after each: a burst written at once loses text in Gboard
+    /// (#1410).
+    fn paced(&self, commands: &[String]) -> Result<(), String> {
+        if commands.is_empty() {
+            return Ok(());
+        }
+        let mut session = console::Session::open(self.running()?.console_port)?;
+        for c in commands {
+            session.command(c)?;
+            sleep(textedit::ANDROID_KEY_GAP);
+        }
+        Ok(())
+    }
+
+    fn type_text_within(
+        &self,
+        android: &Android,
+        text: &str,
+        mode: TypeMode,
+        restore_clipboard: bool,
+        settle: Duration,
+        wait: Duration,
+    ) -> Result<bool, String> {
+        let runs = mode.runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
             return self.type_keys(text).map(|()| false);
         }
-        self.running_simee("pasting non-ASCII text")?;
+        self.running_simee("pasting text")?;
+        let adb = self.adb(android).map_err(|e| format!("pasting text needs adb (to press Paste): {e}"))?;
         let saved = if restore_clipboard { Some(self.clipboard_hex()?) } else { None };
         let mut result = Ok(());
         for (done, run) in runs.iter().enumerate() {
@@ -1596,7 +1861,7 @@ impl Device {
                     self.console(&[format!("clipboard set-hex {hex}")])
                         .map_err(|e| self.clipboard_error(e))
                         .and_then(|_| self.await_delivery(wait))
-                        .and_then(|()| self.console(&[PASTE_KEYS.into()]).map(drop))
+                        .and_then(|()| adb.shell(&textedit::android_paste_command(), adb.deadlines.query).map(drop))
                 }
             };
             if let Err(e) = step {
@@ -1671,7 +1936,8 @@ impl Device {
         self.strokes(&strokes)
     }
 
-    /// Presses each key stroke (HID usage, with shift if set), in one console session.
+    /// Presses each key stroke (HID usage, with shift if set), in one console session, paced
+    /// ([`textedit::ANDROID_KEY_GAP`]).
     pub fn strokes(&self, strokes: &[KeyStroke]) -> Result<(), String> {
         let shift = linux_keycode(KEY_LEFT_SHIFT).unwrap_or(42);
         let mut commands = Vec::with_capacity(strokes.len());
@@ -1683,7 +1949,7 @@ impl Device {
                 format!("event send EV_KEY:{code}:1 EV_KEY:{code}:0")
             });
         }
-        self.console(&commands).map(drop)
+        self.paced(&commands)
     }
 
     /// Simulated location.
@@ -1950,7 +2216,7 @@ fn own_uid() -> Option<u32> {
 
 /// Whether `v` is a camera source emu takes (`-camera-back`): none, a stock value, `webcamN`, or
 /// `<kind>:<rest>` of a simee source kind (`device:` is passed as its feed, [`camera_arg`]). emu
-/// checks the rest (a colour, a path) itself.
+/// checks the rest (a color, a path) itself.
 fn camera_source_ok(v: &str) -> bool {
     if matches!(v, "none" | "emulated" | "virtualscene") {
         return true;
@@ -2248,9 +2514,11 @@ mod tests {
         // (104 bytes on macOS), and macOS's $TMPDIR alone takes about 50.
         let root = PathBuf::from("/tmp").join(format!("sa-{tag}-{}", std::process::id()));
         let sdk = root.join("sdk");
-        for (dir, api, image_tag) in
-            [("android-36/google_apis/arm64-v8a", 36, "google_apis"), ("android-34/android-wear/arm64-v8a", 34, "android-wear")]
-        {
+        for (dir, api, image_tag) in [
+            ("android-36/google_apis/arm64-v8a", 36, "google_apis"),
+            ("android-34/android-wear/arm64-v8a", 34, "android-wear"),
+            ("android-33/google_apis/arm64-v8a", 33, "google_apis"),
+        ] {
             let d = sdk.join("system-images").join(dir);
             std::fs::create_dir_all(&d).expect("image dir");
             std::fs::write(d.join("system.img"), b"s").expect("system.img");
@@ -2291,6 +2559,30 @@ mod tests {
     }
 
     #[test]
+    fn windows_looks_for_emu_exe() {
+        use sim_core::exe::Os;
+        let target = Path::new("/repo/target");
+        let has = |files: &'static [&'static str]| move |p: &Path| files.iter().any(|f| Path::new(f) == p);
+        let win = |exe: &str, files: &'static [&'static str]| choose_emu_for(Os::Windows, None, Some(Path::new(exe)), target, has(files));
+        // Beside an installed simee.exe.
+        assert_eq!(
+            win("/opt/simee/bin/simee.exe", &["/opt/simee/bin/emu.exe", "/opt/simee/bin/emu"]),
+            PathBuf::from("/opt/simee/bin/emu.exe")
+        );
+        // A bare `emu` beside it isn't a Windows program.
+        assert_eq!(win("/opt/simee/bin/simee.exe", &["/opt/simee/bin/emu"]), PathBuf::from("emu"));
+        // The checkout's builds, release first.
+        let both = &["/repo/target/debug/emu.exe", "/repo/target/release/emu.exe"];
+        assert_eq!(win("/repo/target/debug/simee.exe", both), PathBuf::from("/repo/target/release/emu.exe"));
+        assert_eq!(win("/repo/target/debug/simee.exe", &["/repo/target/debug/emu.exe"]), PathBuf::from("/repo/target/debug/emu.exe"));
+        // Unix naming is unchanged.
+        let unix = choose_emu_for(Os::Unix, None, Some(Path::new("/opt/simee/bin/simee")), target, has(&["/opt/simee/bin/emu"]));
+        assert_eq!(unix, PathBuf::from("/opt/simee/bin/emu"));
+        // Staged as `emulator/emu.exe`.
+        assert_eq!(emulator_path(Path::new("/opt/simee/bin/emu.exe")), Some(PathBuf::from("/opt/simee/bin/emulator/emu.exe")));
+    }
+
+    #[test]
     fn emu_runs_from_a_path_containing_emulator() {
         assert_eq!(emulator_path(Path::new("/repo/target/release/emu")), Some(PathBuf::from("/repo/target/release/emulator/emu")));
         assert_eq!(emulator_path(Path::new("/opt/simee/bin/emu")), Some(PathBuf::from("/opt/simee/bin/emulator/emu")));
@@ -2299,6 +2591,91 @@ mod tests {
         assert_eq!(emulator_path(Path::new("/repo/target/release/emulator/emu")), None);
         // A bare name from the PATH has no directory to stage in.
         assert_eq!(emulator_path(Path::new("emu")), None);
+    }
+
+    #[test]
+    fn windows_launch_names_and_lookup() {
+        use sim_core::exe::Os;
+        let present = |want: &'static [&'static str]| move |p: &Path| want.iter().any(|w| p == Path::new(w));
+        let current = |want: &'static [&'static str]| move |p: &Path, _: &Path| want.iter().any(|w| p == Path::new(w));
+        // The shipped emulator/emu.exe wins; without it, or when stale, emu.exe as is.
+        let bin = Path::new("C:/simee/bin/emu.exe");
+        assert_eq!(
+            launch_target(bin, Os::Windows, current(&["C:/simee/bin/emulator/emu.exe"])),
+            PathBuf::from("C:/simee/bin/emulator/emu.exe")
+        );
+        assert_eq!(launch_target(bin, Os::Windows, |_, _| false), bin);
+        // A bare `emu` has no staged path: it runs as found.
+        assert_eq!(launch_target(Path::new("emu"), Os::Windows, |_, _| true), PathBuf::from("emu"));
+        assert_eq!(
+            launch_target(Path::new("/x/emu"), Os::Windows, current(&["/x/emulator/emu.exe"])),
+            PathBuf::from("/x/emulator/emu.exe")
+        );
+        // Bare lookup is emu.exe only: an emu.cmd on the PATH is not found.
+        let path = "C:/a;C:/b";
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Windows, path, present(&["C:/a/emu.cmd"])), None);
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Windows, path, present(&["C:/b/emu.exe"])), Some(PathBuf::from("C:/b/emu.exe")));
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Unix, "/a:/b", present(&["/b/emu"])), Some(PathBuf::from("/b/emu")));
+    }
+
+    #[test]
+    fn staging_temp_names_are_unique_per_call() {
+        let dir = Path::new("/x/emulator");
+        assert_ne!(unique_tmp(dir), unique_tmp(dir));
+    }
+
+    #[test]
+    fn a_stale_staged_copy_is_not_what_runs() {
+        let root = std::env::temp_dir().join(format!("sa-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu.exe");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_copy(&bin).expect("staged");
+        let (have, want) = (std::fs::metadata(&staged).expect("m"), std::fs::metadata(&bin).expect("m"));
+        assert!(copy_is_current(&have, &want));
+        std::fs::write(&bin, b"rebuilt").expect("rebuilt");
+        let want = std::fs::metadata(&bin).expect("m");
+        assert!(!copy_is_current(&have, &want));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relinked_emu_leaves_the_old_link_stale() {
+        let root = std::env::temp_dir().join(format!("sa-relink-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_path(&bin).expect("staged");
+        let canon = std::fs::canonicalize(&bin).expect("canon");
+        assert!(staged_is_current(&staged, &canon));
+        assert_eq!(launch_target(&canon, sim_core::exe::Os::Unix, staged_is_current), staged);
+        // cargo replaces the file: a new inode, the link still points at the old one.
+        std::fs::remove_file(&bin).expect("rm");
+        std::fs::write(&bin, b"two").expect("rebuilt");
+        assert!(!staged_is_current(&staged, &canon));
+        assert_eq!(launch_target(&canon, sim_core::exe::Os::Unix, staged_is_current), canon);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_staging_makes_emulator_emu_exe_and_follows_a_rebuild() {
+        let root = std::env::temp_dir().join(format!("sa-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu.exe");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_copy(&bin).expect("staged");
+        assert_eq!(staged, root.join("emulator").join("emu.exe"));
+        assert_eq!(std::fs::read(&staged).expect("read"), b"one");
+        assert_eq!(stage_emulator_copy(&bin).expect("again"), staged);
+        // A rebuilt emu of another length is copied over.
+        std::fs::write(&bin, b"three").expect("rebuilt");
+        stage_emulator_copy(&bin).expect("recopied");
+        assert_eq!(std::fs::read(&staged).expect("read"), b"three");
+        // Already under emulator/: as is.
+        assert_eq!(stage_emulator_copy(&staged).expect("as is"), staged);
+        assert!(stage_emulator_copy(&root.join("none.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -2333,6 +2710,8 @@ mod tests {
         std::os::unix::fs::symlink("../emu", linked.join("emu")).expect("symlink");
         let via = stage_emulator_path(&linked.join("emu")).expect("via symlink");
         assert_eq!(via, staged);
+        // Doctor's preview of the symlinked emu is the path the launch stages.
+        assert_eq!(preview_launch(linked.join("emu")), Some(staged.clone()));
         assert_eq!(std::fs::read(&via).expect("runs"), b"two");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -2436,8 +2815,8 @@ mod tests {
         let alive = other.try_wait().expect("wait").is_none();
         let _ = other.kill();
         let _ = other.wait();
-        assert!(alive, "the unrelated process was not signalled");
-        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signalling"), "{err}");
+        assert!(alive, "the unrelated process was not signaled");
+        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
     }
 
     #[test]
@@ -2489,8 +2868,15 @@ mod tests {
         let f = fixture("runtimes");
         let rts = f.android.runtimes();
         let ids: Vec<&str> = rts.iter().map(|r| r.identifier.as_str()).collect();
-        assert_eq!(ids, ["system-images;android-34;android-wear;arm64-v8a", "system-images;android-36;google_apis;arm64-v8a"]);
-        assert_eq!((rts[1].name.as_str(), rts[1].version.as_str(), rts[1].platform), ("Android 36 (google_apis)", "36", Platform::Android));
+        assert_eq!(
+            ids,
+            [
+                "system-images;android-33;google_apis;arm64-v8a",
+                "system-images;android-34;android-wear;arm64-v8a",
+                "system-images;android-36;google_apis;arm64-v8a"
+            ]
+        );
+        assert_eq!((rts[2].name.as_str(), rts[2].version.as_str(), rts[2].platform), ("Android 36 (google_apis)", "36", Platform::Android));
     }
 
     #[test]
@@ -2511,7 +2897,7 @@ mod tests {
     }
 
     #[test]
-    fn created_avds_list_as_labelled_android_devices() {
+    fn created_avds_list_as_labeled_android_devices() {
         let f = fixture("create");
         let phone = f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         assert_eq!(
@@ -2546,6 +2932,18 @@ mod tests {
     }
 
     #[test]
+    fn create_refuses_an_image_that_isnt_installed_and_writes_nothing() {
+        let f = fixture("missing");
+        let err = f.android.create("smoke-a", "system-images;android-99;google_apis;arm64-v8a", None).expect_err("not installed");
+        assert!(err.contains("isn't installed") && err.contains("emu -provision 99 -tag google_apis"), "{err}");
+        assert!(f.android.devices().is_empty());
+        let entries = |p: &Path| std::fs::read_dir(p).map(|d| d.flatten().count()).unwrap_or(0);
+        assert_eq!(entries(&f.android.env.avd_home), 0, "no .ini and no .avd directory");
+        let err = f.android.create("smoke-b", "system-images;android-36;google_apis;x86_64", None).expect_err("wrong abi");
+        assert!(err.contains("for API 36 google_apis: system-images;android-36;google_apis;arm64-v8a"), "{err}");
+    }
+
+    #[test]
     fn stopped_devices_refuse_running_only_operations() {
         let f = fixture("stopped");
         f.android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
@@ -2563,61 +2961,149 @@ mod tests {
     fn non_ascii_text_is_pasted_through_the_clipboard() {
         let f = fixture("paste");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        assert_eq!(d.type_text("a\u{e9}b", false, Duration::ZERO), Ok(false));
-        let ctrl_v = "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0";
+        // Text with a character the keys can't type is pasted whole (#1410), but for its control keys.
+        assert_eq!(d.type_text(&f.android, "a\u{e9}b\n", false, Duration::ZERO), Ok(false));
         assert_eq!(
-            wait_for(&fake.console, 6),
-            [
-                "event send EV_KEY:30:1 EV_KEY:30:0",
-                "clipboard set-hex c3a9",
-                "clipboard status",
-                ctrl_v,
-                "event send EV_KEY:48:1 EV_KEY:48:0",
-            ],
+            wait_for(&fake.console, 3),
+            ["clipboard set-hex 61c3a962", "clipboard status", "event send EV_KEY:28:1 EV_KEY:28:0"],
             "the pasted text stays on the clipboard: no save, no restore"
         );
+        // Paste is KEYCODE_PASTE injected over adb (API 31-33's keyboard has no Ctrl), once.
+        assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         // Plain ASCII never touches the clipboard.
-        assert_eq!(d.type_text("a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
+        assert_eq!(d.type_text(&f.android, "a", true, Duration::ZERO), Ok(false), "nothing pasted, nothing restored");
         assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
+    }
+
+    #[test]
+    fn mode_chooses_keys_or_paste_and_clear_and_select_send_chords() {
+        let f = fixture("type-mode");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        // keys: a character with no key fails before anything is sent.
+        let err = d.type_text_as(&f.android, "a\u{e9}", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
+        assert!(err.contains("no key for"), "{err}");
+        assert!(fake.console.lock().expect("log").is_empty());
+        // paste: ASCII goes through the clipboard too.
+        assert_eq!(d.type_text_as(&f.android, "hi", TypeMode::Paste, false, Duration::ZERO), Ok(false));
+        let log = wait_for(&fake.console, 2);
+        assert_eq!(log, ["clipboard set-hex 6869", "clipboard status"]);
+        assert_eq!(adb.calls(), ["shell input keyevent 279"]);
+        fake.console.lock().expect("log").clear();
+        d.clear_text(&f.android).expect("clear");
+        let log = wait_for(&fake.console, 6);
+        assert_eq!(log[0], "event send EV_KEY:29:1");
+        assert_eq!(log[1], "event send EV_KEY:30:1");
+        assert_eq!(log[5], "event send EV_KEY:111:0", "Delete");
+        fake.console.lock().expect("log").clear();
+        d.select_text(&f.android, Extent::Left, 2).expect("select");
+        let log = wait_for(&fake.console, 6);
+        assert_eq!(log[0], "event send EV_KEY:42:1");
+        assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
+        assert_eq!(log[5], "event send EV_KEY:42:0");
+    }
+
+    /// The Linux key codes `d.clear_text` and `d.select_text` sent, from the fake emulator's log.
+    fn sent_codes(log: &[String]) -> Vec<u16> {
+        log.iter().filter_map(|l| l.strip_prefix("event send EV_KEY:")?.split(':').next()?.parse().ok()).collect()
+    }
+
+    const KEY_CTRL: u16 = 29;
+    const KEY_ALT: u16 = 56;
+    const KEY_HOME: u16 = 102;
+    const KEY_END: u16 = 107;
+
+    #[test]
+    fn below_api_34_clear_and_select_take_the_alt_path() {
+        let f = fixture("alt-path");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("api 33");
+        let _adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "old");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        d.clear_text(&f.android).expect("clear");
+        // Alt+Down, Shift+Alt+Up, Backspace: 4 + 6 + 2 reports, one `event send` each.
+        let log = wait_for(&fake.console, 12);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&111), "{codes:?}");
+        fake.console.lock().expect("log").clear();
+        for extent in [Extent::All, Extent::LineStart, Extent::LineEnd] {
+            d.select_text(&f.android, extent, 1).expect("select");
+        }
+        let log = wait_for(&fake.console, 20);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&KEY_HOME) && !codes.contains(&KEY_END), "{codes:?}");
+        assert!(d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl").contains("needs Ctrl"));
+    }
+
+    #[test]
+    fn an_unknown_image_level_asks_the_guest_and_without_an_answer_takes_the_alt_path() {
+        let f = fixture("alt-unknown");
+        f.android.create("odd", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let adb = crate::testing::fake_adb(&f.android);
+        let platform_tools = f.root.join("sdk/platform-tools");
+        // The image no longer says its level (a missing source.properties).
+        std::fs::remove_file(f.root.join("sdk/system-images/android-36/google_apis/arm64-v8a/source.properties")).expect("rm");
+        let fake = fake_emulator(&f.android, "odd");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        let clear_codes = |n: usize| {
+            fake.console.lock().expect("log").clear();
+            d.clear_text(&f.android).expect("clear");
+            sent_codes(&wait_for(&fake.console, n))
+        };
+        // The guest says API 33: no Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "33\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL), "{codes:?}");
+        assert!(adb.calls().iter().any(|c| c == "shell getprop ro.build.version.sdk"), "{:?}", adb.calls());
+        // The guest says API 36: Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "36\n").expect("sdk");
+        assert!(clear_codes(4).contains(&KEY_CTRL));
+        // Neither knows: Alt, never a Ctrl chord that would type its letter.
+        std::fs::write(platform_tools.join("sdk"), "unknown\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL) && codes.contains(&KEY_ALT), "{codes:?}");
+        // A word step then says the level is unknown, not that the image is older than API 34.
+        let err = d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl");
+        assert!(err.contains("couldn't be determined") && !err.contains("before API 34"), "{err}");
     }
 
     #[test]
     fn restore_clipboard_puts_the_old_contents_back_after_the_paste() {
         let f = fixture("paste-restore");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.console(&["clipboard set-hex 6869".into()]).expect("seed");
-        assert_eq!(d.type_text("\u{e9}", true, Duration::ZERO), Ok(true));
+        assert_eq!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO), Ok(true));
         let log = wait_for(&fake.console, 6);
-        assert_eq!(
-            log[1..],
-            [
-                "clipboard get-hex",
-                "clipboard set-hex c3a9",
-                "clipboard status",
-                "event send EV_KEY:29:1 EV_KEY:47:1 EV_KEY:47:0 EV_KEY:29:0",
-                "clipboard set-hex 6869",
-            ]
-        );
+        assert_eq!(log[1..], ["clipboard get-hex", "clipboard set-hex c3a9", "clipboard status", "clipboard set-hex 6869",]);
+        assert_eq!(adb.calls(), ["shell input keyevent 279"], "pasted before the restore");
     }
 
     #[test]
-    fn ctrl_v_waits_for_the_guest_to_take_the_text_and_says_why_it_gave_up() {
+    fn paste_waits_for_the_guest_to_take_the_text_and_says_why_it_gave_up() {
         let f = fixture("paste-pending");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         let short = Duration::from_millis(100);
         for (status, why) in [("pending", "the guest hasn't taken it"), ("no-guest", "clipboard agent isn't connected")] {
             *fake.clipboard_status.lock().expect("status") = status.into();
-            let err = d.type_text_within("\u{e9}", true, Duration::ZERO, short).expect_err("not delivered");
+            let err = d.type_text_within(&f.android, "\u{e9}", TypeMode::Auto, true, Duration::ZERO, short).expect_err("not delivered");
             assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("wasn't pasted"), "{err}");
             // The paste never happened, and the old clipboard went back.
             let log = fake.console.lock().expect("log").clone();
-            assert!(!log.iter().any(|l| l.contains("EV_KEY:47")), "no Ctrl+V: {log:?}");
+            assert!(adb.calls().is_empty(), "no paste: {log:?}");
             assert_eq!(log.last().map(String::as_str), Some("clipboard set-hex"), "restored");
             fake.console.lock().expect("log").clear();
         }
@@ -2628,19 +3114,22 @@ mod tests {
             sleep(Duration::from_millis(80));
             *flip.lock().expect("status") = "delivered".into();
         });
-        d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_secs(5)).expect("delivered in time");
-        assert!(fake.console.lock().expect("log").iter().any(|l| l.contains("EV_KEY:47")), "then it pasted");
+        d.type_text_within(&f.android, "\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_secs(5)).expect("delivered in time");
+        assert_eq!(adb.calls(), ["shell input keyevent 279"], "then it pasted");
     }
 
     #[test]
     fn a_failed_paste_and_a_failed_restore_are_both_reported() {
         let f = fixture("paste-both");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let _adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         *fake.clipboard_status.lock().expect("status") = "pending".into();
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
-        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
+        let err = d
+            .type_text_within(&f.android, "\u{e9}", TypeMode::Auto, true, Duration::ZERO, Duration::from_millis(50))
+            .expect_err("both fail");
         assert!(err.contains("wasn't delivered") && err.contains("also, the clipboard wasn't restored"), "{err}");
     }
 
@@ -2648,12 +3137,17 @@ mod tests {
     fn a_later_paste_that_times_out_says_what_was_already_typed() {
         let f = fixture("paste-partial");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let _adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         *fake.clipboard_status.lock().expect("status") = "pending".into();
-        let err = d.type_text_within("a\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        let err = d
+            .type_text_within(&f.android, "\n\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_millis(50))
+            .expect_err("not delivered");
         assert!(err.contains("the first 1 of 2 parts were already typed"), "{err}");
-        let err = d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        let err = d
+            .type_text_within(&f.android, "\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_millis(50))
+            .expect_err("not delivered");
         assert!(!err.contains("already typed"), "nothing was typed before: {err}");
     }
 
@@ -2661,10 +3155,13 @@ mod tests {
     fn a_failed_restore_alone_says_the_text_was_typed() {
         let f = fixture("paste-restore-only");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let _adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
-        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_secs(5)).expect_err("restore fails");
+        let err = d
+            .type_text_within(&f.android, "\u{e9}", TypeMode::Auto, true, Duration::ZERO, Duration::from_secs(5))
+            .expect_err("restore fails");
         assert!(err.starts_with("the text was typed, but the clipboard wasn't restored"), "{err}");
     }
 
@@ -2672,11 +3169,12 @@ mod tests {
     fn pasting_on_a_stock_emulator_says_it_needs_simee() {
         let f = fixture("paste-stock");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let _adb = crate::testing::fake_adb(&f.android);
         let _fake = fake_stock_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        assert!(d.type_text("\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting non-ASCII text needs simee's emu"));
-        assert!(d.type_text("\u{e9}", true, Duration::ZERO).expect_err("refused").contains("needs simee's emu"));
-        d.type_text("ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
+        assert!(d.type_text(&f.android, "\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting text needs simee's emu"));
+        assert!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO).expect_err("refused").contains("needs simee's emu"));
+        d.type_text(&f.android, "ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
     }
 
     #[test]
@@ -2689,7 +3187,7 @@ mod tests {
         let r = d.running.clone().expect("running");
         assert!(booted(&r, None), "console answers and the display has frames");
 
-        d.type_text("Hi", false, Duration::ZERO).expect("type");
+        d.type_text(&f.android, "Hi", false, Duration::ZERO).expect("type");
         d.button(Button::Home, Direction::Down).expect("home down");
         d.button(Button::Back, Direction::Up).expect("back up");
         d.key(0x28, Direction::Down).expect("return");
@@ -2982,14 +3480,18 @@ esac
     }
 
     #[test]
-    fn memory_of_a_running_balloon_never_reaches_adb() {
+    fn memory_of_a_running_balloon_sets_the_reporting_order_once_per_boot() {
         let f = fixture("balloonup");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let _fake = fake_emulator(&f.android, "phone");
-        balloon_adb(&f, "loaded");
+        balloon_adb(&f, "bound");
         let d = f.android.device("phone").expect("running");
-        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
-        assert!(!f.root.join("adb-log").exists(), "adb isn't run for a balloon that runs");
+        for _ in 0..3 {
+            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+        }
+        let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran for the order");
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("page_reporting_order"), "{log}");
     }
 
     fn adb_runs(counter: &Path) -> usize {
@@ -3286,6 +3788,10 @@ esac
         let silent = |audio| d.launch_command(None, audio).get_args().any(|a| a == "-no-audio");
         assert!(silent(false), "tools and farms: no host audio stream per device");
         assert!(!silent(true), "a person watching hears it");
+        // The gRPC service is opt-in (SIMEE_EMU_GRPC, inherited): no launch grabs a port for it.
+        for audio in [false, true] {
+            assert!(!d.launch_command(None, audio).get_args().any(|a| a == "-grpc"), "no -grpc unless asked");
+        }
     }
 
     #[test]
@@ -3494,6 +4000,33 @@ esac
         assert!(err.starts_with("emu exited") && err.contains("no hypervisor"), "{err}");
         assert!(t.elapsed() < Duration::from_secs(5), "not the 60 s timeout");
         assert_eq!(adb_runs(&runs), 0);
+    }
+
+    /// An emulator this process booted is reaped once it exits (#1462): a zombie of a long-lived
+    /// caller answers signal 0, and a shutdown waited out its whole limit for it.
+    #[test]
+    fn a_booted_emulator_is_reaped_when_it_exits() {
+        let f = fixture("reaped");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let pid_file = f.root.join("phone.pid");
+        let script = format!("echo $$ > {}; echo 'emu: boot completed in 0.1s'; sleep 0.3", pid_file.display());
+        d.boot_with(&f.android, Duration::from_secs(30), sh(&script)).expect("boots");
+        let pid: i32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("pid");
+        let start = Instant::now();
+        let gone = loop {
+            let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().expect("kill -0");
+            if !alive.success() {
+                break true;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                break false;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        assert!(gone, "pid {pid} exited but was never reaped");
     }
 
     #[test]

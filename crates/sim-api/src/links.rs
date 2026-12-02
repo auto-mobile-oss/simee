@@ -264,9 +264,21 @@ impl RecordHost for Hosts<'_> {
     fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {
         self.adb(dev)?.listening()
     }
+    fn bt_joined(&mut self, dev: &Dev) -> Option<sim_core::netsim::Joined> {
+        if dev.platform != Platform::Android || !dev.running {
+            return None;
+        }
+        // emu removes the file at every boot and writes it when it joins, so a running device's
+        // file is this boot's.
+        let dir = self.state_dir(dev).ok()?;
+        sim_core::netsim::parse_joined(&std::fs::read_to_string(dir.join(sim_core::netsim::JOINED_FILE)).ok()?)
+    }
+    fn companion_dump(&mut self, phone: &Dev) -> Result<String, String> {
+        self.adb(phone)?.companion_dump()
+    }
     fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
         let adb = self.adb(dev)?;
-        let play_store = adb.package_version("com.android.vending")?.installed();
+        let play_store = adb.has_play_store()?;
         Ok(wear::WearFacts { api: adb.api_level()?, play_store, gms: adb.play_services_version()? })
     }
     fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
@@ -277,19 +289,63 @@ impl RecordHost for Hosts<'_> {
         let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
         sim_android::wear::handshake(&phone_adb, &phone.name, &watch_adb, &watch.name, wait, |_| {})
     }
-    fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
+    fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
         let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
         let forward = phone.forwards()?.contains(&(port, sim_core::wear::COMPANION_PORT));
         let reverse = watch.reverse_tunnels()?.iter().any(|t| t.listen == sim_core::wear::COMPANION_PORT && t.target == port);
-        let companion_installed = watch.companion().and_then(|c| phone.package_version(&c.package)).ok().map(|v| v.installed());
         let watch_status = watch.pairing_status().ok();
-        Ok(wear::WearSeen {
-            forward,
-            reverse,
-            companion_installed,
-            watch_node: watch_status.and_then(|s| s.local),
-            status: phone.pairing_status().ok(),
-        })
+        // An account-free pair has no companion, and its phone says what it is connected to in the
+        // Wearable service's dump.
+        let (companion_installed, status) = if direct {
+            (None, phone.wearable_status().ok())
+        } else {
+            (watch.companion().and_then(|c| phone.package_version(&c.package)).ok().map(|v| v.installed()), phone.pairing_status().ok())
+        };
+        Ok(wear::WearSeen { forward, reverse, companion_installed, watch_node: watch_status.and_then(|s| s.local), status })
+    }
+    fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+        self.adb(dev)?.direct_facts()
+    }
+    fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
+        sim_android::wear_direct::prepare(&self.adb(phone)?, sim_android::wear_direct::Pace::default())
+    }
+    fn wear_direct_verify(&mut self, phone: &Dev, watch: &Dev) -> Result<String, String> {
+        let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
+        let node = watch_adb.pairing_status()?.local.ok_or_else(|| {
+            format!(
+                "the watch {} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting)",
+                watch.name
+            )
+        })?;
+        sim_android::wear_direct::verify(
+            &phone_adb,
+            &phone.name,
+            &watch_adb,
+            &watch.name,
+            &node,
+            sim_android::wear_direct::Pace::default(),
+        )?;
+        Ok(node)
+    }
+    fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
+        sim_android::wear_direct::remove(&self.adb(phone)?, false)
+    }
+    fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+        let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
+        let companion = watch_adb.companion()?.package;
+        let android = self.0.android.backend();
+        let sysdir = android.device(&phone.id)?.avd.map(|a| a.sysdir);
+        let pace = sim_android::wear_direct::Pace { wait: std::time::Duration::from_secs(5), ..Default::default() };
+        sim_android::wear_debug::play_facts(&phone_adb, &companion, sysdir.as_deref(), pace)
+    }
+    fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
+        let android = self.0.android.backend();
+        let device = android.device(&phone.id)?;
+        let avd = device.avd.as_ref().ok_or_else(|| format!("{}: its AVD can't be read", phone.name))?;
+        let sqlite = sim_android::wear_debug::sqlite_for(&avd.sysdir, &emu_avd::state_dir(&avd.dir))?;
+        let mut reboots = sim_android::wear_debug::AvdReboots::new(android, &device)?;
+        let pace = sim_android::wear_direct::Pace { wait: std::time::Duration::from_secs(120), ..Default::default() };
+        sim_android::wear_debug::prepare_play(&device.adb(android)?, &sqlite, &mut reboots, pace)
     }
     fn wear_unbridge(
         &mut self,
@@ -359,6 +415,11 @@ pub(crate) fn companions<H: PairHost + RecordHost>(
     h: &mut H,
     main: &(Platform, String),
 ) -> Result<(Vec<Companion>, Vec<Companion>), String> {
+    // An iOS name stays a name where `resolve` has no AVD to tell it from (a host with none): the
+    // pairs and records speak UDIDs.
+    let named = main;
+    let udid = if named.0 == Platform::Ios { PairHost::device(h, &named.1)?.map(|sim| sim.udid) } else { None };
+    let main = &(named.0, udid.unwrap_or_else(|| named.1.clone()));
     // (platform, id, role) of every peer, and `main`'s own role in the link it shares with it.
     let mut peers: Vec<(Platform, String, String, bool)> = Vec::new();
     if let Some(dev) = RecordHost::device(h, main.0, &main.1)? {
@@ -400,7 +461,7 @@ pub(crate) fn companions_of(s: &mut Session, main: &(Platform, String)) -> Resul
 
 /// `boot` with its companions, in dependency order: `before` first, then `main`, then `after`
 /// (not at all when `main` failed: they depend on it). A companion that fails is reported in the
-/// result's `companions` and never fails the boot.
+/// result's `companions` and never fails the boot; each one's `admission` is reported with it.
 pub(crate) fn boot_around(
     before: &[Companion],
     after: &[Companion],
@@ -411,7 +472,12 @@ pub(crate) fn boot_around(
     let mut one = |c: &Companion, boot: &mut dyn FnMut(&Companion) -> Result<Value, String>| {
         let mut r = json!({"device": c.id, "name": c.name, "platform": c.platform.as_str(), "role": c.role});
         match boot(c) {
-            Ok(_) => r["booted"] = json!(true),
+            Ok(done) => {
+                r["booted"] = json!(true);
+                if let Some(a) = done.get("admission") {
+                    r["admission"] = a.clone();
+                }
+            }
             Err(e) => {
                 r["booted"] = json!(false);
                 r["error"] = json!(e);
@@ -433,6 +499,74 @@ pub(crate) fn boot_around(
         o.insert("companions".into(), Value::Array(report));
     }
     Ok(result)
+}
+
+/// `delete` on the call's session, every link of the device removed first ([`delete_unlinking`]).
+/// A device that doesn't resolve goes straight to `delete`, which says why.
+pub(crate) fn delete(s: &mut Session, p: &Value, delete: impl FnOnce(&mut Session) -> Result<Value, String>) -> Result<Value, String> {
+    let Ok(device) = crate::methods::resolve(s, p) else { return delete(s) };
+    delete_unlinking(&mut Hosts(s), &device, |h| delete(h.0))
+}
+
+/// `delete` of `device` (owner decision 4, docs/design/device-links.md "Lifecycle"): every link
+/// it is in goes first, CoreSimulator's pairs and simee's records with each peer's copy, so no
+/// broken link is left behind; then `delete` runs. A device that runs, or that can't be read, goes
+/// straight to `delete` with its links as they are (a running device is refused there, and a
+/// broken AVD must stay deletable). An unlink that fails refuses the delete. When links were
+/// removed the result carries `unlinked` (their ids) and `teardown`, as `unlink` returns them.
+pub(crate) fn delete_unlinking<H: PairHost + RecordHost>(
+    h: &mut H,
+    device: &(Platform, String),
+    delete: impl FnOnce(&mut H) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let dev = match RecordHost::device(h, device.0, &device.1) {
+        Ok(Some(dev)) if !dev.running => dev,
+        _ => return delete(h),
+    };
+    let out = unlink_any(h, &json!({"device": dev.id}), Some(&(dev.platform, dev.id.clone())))
+        .map_err(|e| format!("{} wasn't deleted: removing its links failed: {e}", dev.name))?;
+    let unlinked: Vec<String> = out["unlinked"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    if let Some(e) = out["error"].as_str() {
+        let done = if unlinked.is_empty() { String::new() } else { format!("; it was unlinked from {} first", unlinked.join(", ")) };
+        return Err(format!("{} wasn't deleted: removing its links failed: {e}{done}", dev.name));
+    }
+    let mut result = delete(h)
+        .map_err(|e| if unlinked.is_empty() { e } else { format!("{e} (its links {} were removed first)", unlinked.join(", ")) })?;
+    if !unlinked.is_empty() {
+        if result.is_null() {
+            result = json!({});
+        }
+        if let Some(o) = result.as_object_mut() {
+            o.insert("unlinked".into(), out["unlinked"].clone());
+            o.insert("teardown".into(), out["teardown"].clone());
+        }
+    }
+    Ok(result)
+}
+
+/// `create {companion}`'s companion, resolved before anything is created.
+pub(crate) fn companion(s: &mut Session, query: &str, p: &Value) -> Result<(Platform, String), String> {
+    resolve(s, query, p).map_err(|e| format!("companion `{query}`: {e}; nothing was created"))
+}
+
+/// `create {companion}`'s link of the new device `made` and `companion`, on the call's session.
+pub(crate) fn link_new(s: &mut Session, made: &(Platform, String), companion: &(Platform, String), p: &Value) -> Result<Value, String> {
+    link_pair(&mut Hosts(s), made, companion, p)
+}
+
+/// `link {devices: [made, companion], kind?}`, the devices already resolved: the link object.
+fn link_pair<H: PairHost + RecordHost>(
+    h: &mut H,
+    made: &(Platform, String),
+    companion: &(Platform, String),
+    p: &Value,
+) -> Result<Value, String> {
+    let devices = [made.clone(), companion.clone()];
+    let mut q = json!({"devices": [made.1, companion.1]});
+    if let Some(kind) = p.get("kind").filter(|k| !k.is_null()) {
+        q["kind"] = kind.clone();
+    }
+    dispatch(h, "link", &q, &devices, None).map(|r| r["link"].clone())
 }
 
 /// The record device `(platform, id)`, or the error naming it.
@@ -1176,14 +1310,38 @@ mod tests {
         fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
             self.rec.wear_facts(dev)
         }
+        fn bt_joined(&mut self, dev: &Dev) -> Option<sim_core::netsim::Joined> {
+            self.rec.bt_joined(dev)
+        }
+        fn companion_dump(&mut self, phone: &Dev) -> Result<String, String> {
+            self.rec.companion_dump(phone)
+        }
         fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
             self.rec.wear_bridge(phone, watch, saved, taken)
         }
         fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, wait: std::time::Duration) -> Result<sim_android::wear::Handshake, String> {
             self.rec.wear_handshake(phone, watch, wait)
         }
-        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
-            self.rec.wear_observe(phone, watch, port)
+        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
+            self.rec.wear_observe(phone, watch, port, direct)
+        }
+        fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+            self.rec.wear_direct_facts(dev)
+        }
+        fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
+            self.rec.wear_direct_prepare(phone)
+        }
+        fn wear_direct_verify(&mut self, phone: &Dev, watch: &Dev) -> Result<String, String> {
+            self.rec.wear_direct_verify(phone, watch)
+        }
+        fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
+            self.rec.wear_direct_remove(phone)
+        }
+        fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+            self.rec.wear_play_facts(phone, watch)
+        }
+        fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
+            self.rec.wear_play_prepare(phone)
         }
         fn wear_unbridge(
             &mut self,
@@ -1287,6 +1445,94 @@ mod tests {
         assert_eq!(on(&mut h, "links", json!({"device": "xr"})).expect("of xr"), json!([link]));
         assert_eq!(on(&mut h, "links", json!({"device": "pixel2"})).expect("none"), json!([]));
         assert_eq!(on(&mut h, "links", json!({"kind": "watch-phone"})).expect("kind"), json!([]));
+    }
+
+    /// `delete` of `device` through [`delete_unlinking`], the deleter recording that it ran.
+    fn delete_on(h: &mut Both, device: (Platform, &str), deleted: &mut bool) -> Result<Value, String> {
+        delete_unlinking(h, &(device.0, device.1.to_owned()), |_| {
+            *deleted = true;
+            Ok(Value::Null)
+        })
+    }
+
+    #[test]
+    fn delete_unlinks_a_stopped_member_everywhere_first_and_reports_it() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        h.rec.dev_mut("pixel").running = false;
+        let mut deleted = false;
+        let r = delete_on(&mut h, (Platform::Android, "pixel"), &mut deleted).expect("deleted");
+        assert!(deleted);
+        assert_eq!(r["unlinked"], json!(["lnk-00000001"]), "{r}");
+        assert_eq!(r["teardown"][0]["id"], "lnk-00000001", "{r}");
+        assert!(h.rec.copy(Platform::Android, "xr").is_empty(), "the peer's copy went with it");
+        assert_eq!(on(&mut h, "links", json!({})).expect("links"), json!([]), "no broken link is left");
+    }
+
+    #[test]
+    fn delete_of_a_device_in_no_link_returns_what_delete_does() {
+        let mut h = both();
+        let mut deleted = false;
+        assert_eq!(delete_on(&mut h, (Platform::Android, "pixel2"), &mut deleted), Ok(Value::Null));
+        assert!(deleted);
+        // A device simee can't read (or doesn't know) goes straight to `delete`, which says why.
+        let mut deleted = false;
+        assert_eq!(delete_on(&mut h, (Platform::Android, "gone"), &mut deleted), Ok(Value::Null));
+        assert!(deleted);
+    }
+
+    #[test]
+    fn delete_of_a_running_member_keeps_its_links_for_delete_to_refuse() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked");
+        let r = delete_unlinking(&mut h, &(Platform::Android, "pixel".into()), |_| Err("pixel is running; shut it down first".into()));
+        assert_eq!(r, Err("pixel is running; shut it down first".into()));
+        assert_eq!(h.rec.copy(Platform::Android, "pixel").len(), 1, "the link stays");
+    }
+
+    #[test]
+    fn delete_unpairs_an_ios_watch_and_refuses_when_coresimulator_wont() {
+        let mut h = both();
+        let pair = on(&mut h, "link", json!({"devices": [WATCH2, PHONE2]})).expect("paired")["link"]["id"].clone();
+        h.set.refuse_unpair = Some("busy".into());
+        let mut deleted = false;
+        let e = delete_on(&mut h, (Platform::Ios, WATCH2), &mut deleted).expect_err("refused");
+        assert!(e.starts_with("Apple Watch Ultra 3 wasn't deleted: removing its links failed: unlink failed:"), "{e}");
+        assert!(!deleted, "nothing was deleted");
+        assert_eq!(h.set.pairs.len(), 1);
+
+        h.set.refuse_unpair = None;
+        let r = delete_on(&mut h, (Platform::Ios, WATCH2), &mut deleted).expect("deleted");
+        assert!(deleted);
+        assert_eq!(r["unlinked"], json!([pair]), "{r}");
+        assert!(h.set.pairs.is_empty());
+    }
+
+    #[test]
+    fn a_delete_that_fails_after_unlinking_says_the_links_went() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked");
+        h.rec.dev_mut("xr").running = false;
+        let e = delete_unlinking(&mut h, &(Platform::Android, "xr".into()), |_| Err("the AVD is locked".into())).expect_err("failed");
+        assert_eq!(e, "the AVD is locked (its links lnk-00000001 were removed first)");
+    }
+
+    #[test]
+    fn a_new_device_links_to_its_companion_with_the_kind_inferred_or_given() {
+        let mut h = both();
+        let link = link_pair(&mut h, &(Platform::Ios, WATCH2.into()), &(Platform::Ios, PHONE2.into()), &json!({})).expect("paired");
+        assert_eq!(link["kind"], "watch-phone", "{link}");
+        assert_eq!(h.set.pairs.len(), 1);
+
+        let link =
+            link_pair(&mut h, &(Platform::Android, "xr".into()), &(Platform::Android, "pixel2".into()), &json!({"kind": "headset-phone"}))
+                .expect("linked");
+        assert_eq!((link["kind"].as_str(), link["mechanism"].as_str()), (Some("headset-phone"), Some("net-forward")));
+
+        // A pair the member rules refuse fails before anything changes; `create` then deletes the device.
+        let e = link_pair(&mut h, &(Platform::Ios, IPAD.into()), &(Platform::Ios, PHONE.into()), &json!({})).expect_err("refused");
+        assert!(!e.is_empty());
+        assert_eq!(h.set.pairs.len(), 1);
     }
 
     fn reconcile(h: &mut Both) -> Vec<String> {
@@ -1552,13 +1798,52 @@ mod tests {
     }
 
     #[test]
-    fn glasses_are_refused_until_the_bluetooth_bridge() {
+    fn glasses_link_over_bluetooth_once_both_join_the_links_netsim_group() {
         let mut h = both();
-        let e = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect_err("glasses");
-        assert!(e.starts_with("glasses is a pair of Android XR glasses") && e.contains("#435"), "{e}");
-        let e = on(&mut h, "link", json!({"devices": ["pixel", "glasses"], "kind": "headset-phone"})).expect_err("glasses");
-        assert!(e.contains("#435"), "{e}");
-        assert!(h.rec.calls.is_empty() && h.rec.files.is_empty(), "nothing changed");
+        let e = on(&mut h, "link", json!({"devices": ["glasses", "pixel"], "ports": {"glasses": [8080]}})).expect_err("ports");
+        assert!(e.contains("leave out `ports`"), "{e}");
+        let l = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect("link")["link"].clone();
+        let id = l["id"].as_str().expect("test").to_string();
+        assert_eq!((l["kind"].as_str(), l["mechanism"].as_str()), (Some("headset-phone"), Some("bt-netsim")));
+        // Both were running with the built-in controller: they restart to join.
+        assert_eq!(l["state"], "pending");
+        assert_eq!(
+            l["reason"],
+            format!("pixel and glasses run without the link's Bluetooth: restart them to join netsim group {id} (emu joins at boot)")
+        );
+        assert_eq!(l["bluetooth"]["group"], id.as_str());
+        assert!(h.rec.forwards.is_empty(), "nothing is forwarded");
+        // After the restarts both joined; the phone hasn't paired yet.
+        let joined = |addr: &str| sim_core::netsim::Joined {
+            group: id.clone(),
+            instance: sim_core::netsim::instance_for_group(&id),
+            pid: 42,
+            tcp_port: 6000,
+            address: addr.into(),
+            emu_pid: 7,
+            started: false,
+        };
+        h.rec.joined.insert("pixel".into(), joined("BB:BB:BB:00:00:01"));
+        h.rec.joined.insert("glasses".into(), joined("BB:BB:BB:00:00:02"));
+        h.rec.companion.insert("pixel".into(), "Companion Device Associations: \n".into());
+        let l = on(&mut h, "links", json!({"device": "glasses"})).expect("links")[0].clone();
+        assert_eq!(l["state"], "active");
+        assert_eq!(l["bluetooth"]["paired"], false);
+        assert!(l["needs"].as_str().expect("test").contains("open the Glasses app"), "{}", l["needs"]);
+        assert_eq!(l["bluetooth"]["members"][1]["address"], "BB:BB:BB:00:00:02");
+        // The Glasses app paired them.
+        h.rec.companion.insert(
+            "pixel".into(),
+            "  Association{mId=1, mDeviceMacAddress=bb:bb:bb:00:00:02, mDeviceProfile='android.app.role.COMPANION_DEVICE_GLASSES', mRevoked=false}\n".into(),
+        );
+        let s = on(&mut h, "link_status", json!({"link": id})).expect("status");
+        assert_eq!(s["link"]["bluetooth"]["paired"], true);
+        assert!(s["link"]["needs"].is_null());
+        assert!(s["checks"].as_array().expect("test").iter().any(|c| c["name"] == "glasses on the link's Bluetooth" && c["ok"] == true));
+        // A member that comes back without the group says so.
+        h.rec.joined.remove("pixel");
+        let s = on(&mut h, "link_status", json!({"link": id})).expect("status");
+        assert_eq!(s["link"]["state"], "pending");
     }
 
     #[test]
@@ -1832,6 +2117,9 @@ mod tests {
         assert_eq!(after[1].name, "Apple Watch Series 11");
         let (before, after) = of(&mut h, Platform::Ios, IPAD);
         assert!(before.is_empty() && after.is_empty(), "an unlinked device has none");
+        // A name (what `resolve` leaves on a host with no AVDs) finds the same pair as the UDID.
+        let (before, after) = of(&mut h, Platform::Ios, "Apple Watch Series 11");
+        assert_eq!((ids(&before), ids(&after)), (vec![PHONE], Vec::<&str>::new()));
     }
 
     #[test]
@@ -1841,7 +2129,7 @@ mod tests {
         let log = std::cell::RefCell::new(Vec::<String>::new());
         let boot = |x: &Companion| {
             log.borrow_mut().push(x.id.clone());
-            if x.id == "wear" { Err("no space".to_owned()) } else { Ok(Value::Null) }
+            if x.id == "wear" { Err("no space".to_owned()) } else { Ok(json!({"admission": {"verdict": "admit"}})) }
         };
         let main = || {
             log.borrow_mut().push("main".into());
@@ -1854,6 +2142,8 @@ mod tests {
         assert_eq!((report[1]["device"].as_str(), report[1]["booted"].as_bool()), (Some("wear"), Some(false)));
         assert_eq!(report[1]["error"], "no space", "a companion that failed is reported, not fatal");
         assert_eq!(report[2]["booted"], true);
+        assert_eq!(report[0]["admission"]["verdict"], "admit", "each companion's admission is reported with it");
+        assert!(report[1].get("admission").is_none());
 
         // The device itself failing is the call's error, and nothing depending on it boots.
         log.borrow_mut().clear();

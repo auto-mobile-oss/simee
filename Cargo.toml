@@ -8,7 +8,7 @@ members = ["crates/*", "apps/simee", "apps/emu", "xtask"]
 exclude = ["desktop"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -21,31 +21,32 @@ homepage = "https://github.com/kaeawc/simee"
 # The workspace crates, published to crates.io as `simee-*` (scripts/publish.sh), each library
 # named after its package (`simee_core`). The keys keep the old names, so dependents say
 # `sim_core::`; the `=` pins move with the workspace version (scripts/release.sh).
-sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.2.0" }
-sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.2.0" }
-sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.2.0" }
-sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.2.0" }
-sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.2.0" }
-sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.2.0" }
-sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.2.0" }
-sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.2.0" }
-sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.2.0" }
-sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.2.0" }
-sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.2.0" }
-sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.2.0" }
-sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.2.0" }
-emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.2.0" }
-emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.2.0" }
-emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.2.0" }
-emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.2.0" }
-emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.2.0" }
-emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.2.0" }
-emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.2.0" }
-emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.2.0" }
-emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.0" }
-emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
-sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.2.0" }
-sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.2.0" }
+sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.3.0" }
+sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.3.0" }
+sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.3.0" }
+sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.3.0" }
+sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.3.0" }
+sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.3.0" }
+sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.3.0" }
+sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.3.0" }
+sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.3.0" }
+sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.3.0" }
+sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.3.0" }
+sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.3.0" }
+sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.3.0" }
+emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.3.0" }
+emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.3.0" }
+emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.3.0" }
+emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.3.0" }
+emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.3.0" }
+emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.3.0" }
+emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.3.0" }
+emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.3.0" }
+emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.3.0" }
+emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.3.0" }
+emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.3.0" }
+sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.3.0" }
+sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.3.0" }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
 sim-whep-tests = { package = "simee-whep-tests", path = "crates/sim-whep-tests" }
 
@@ -75,14 +76,15 @@ getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
-rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "process", "std", "thread", "time"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "std", "thread", "time"] }
 # Windows named pipes for the device API (sim-api's `transport`, #246): safe, blocking pipes and
 # the SDDL parser that gives a pipe an owner-only access list. Windows only, no async runtime.
 interprocess = { version = "2", default-features = false }
 widestring = { version = "1", default-features = false, features = ["std"] }
-# The Win32 calls `sim-winpipe` makes (the only unsafe on Windows): token and pipe identity, the
-# client open's security level, a pipe's access list. Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
+# The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
+# identity, the client open's security level, a pipe's access list; the Windows Hypervisor
+# Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Hypervisor", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
@@ -109,6 +111,8 @@ unicode-normalization = { version = "0.1", default-features = false }
 # extended grapheme cluster (UAX #29: a decomposed accent, a keycap, an emoji ZWJ sequence). Pure
 # Rust tables, no dependencies.
 unicode-segmentation = { version = "1", default-features = false }
+# `logview`: the desktop Logs pane's find box and highlight rules (plain text or a regex, case folding).
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "perf"] }
 # Host audio for emu's virtio-snd card (CoreAudio on macOS; emu-vmm only, macOS only).
 cpal = { version = "0.18", default-features = false }
 # Linux KVM (emu-kvm only): the rust-vmm ioctl wrappers Firecracker and Cloud Hypervisor use,
@@ -149,7 +153,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
-# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-gfxstream (the renderer),
+# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
+# Hypervisor Platform), emu-gfxstream (the renderer),
 # sim-winpipe (Windows named-pipe identity and access lists),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
 # `fcntl(F_PUNCHHOLE)` call on macOS, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`

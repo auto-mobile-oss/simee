@@ -61,6 +61,11 @@ options:
                     at 4 MiB)
   -verbose          diagnostics, including vCPU exit counts at shutdown
   -no-boot-anim     skip the boot animation
+  -debug-boot       this boot only, make a user-build (Play Store) image debuggable so `adb root`
+                    works: appends a debug ramdisk with the userdebug SELinux policy of the
+                    google_apis image of the same API level (emu -provision API -tag google_apis)
+                    and reports the boot as unlocked (verifiedbootstate orange). The next boot
+                    without it is a normal user build again
   -accel MODE       software mode (x86_64 Linux): auto (default: KVM when /dev/kvm is usable,
                     else QEMU's TCG), on (KVM or fail), off (TCG); -no-accel is -accel off
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
@@ -80,6 +85,8 @@ options:
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
                     isn't given; the flag wins.
   -no-audio         the sound card stays silent and no host audio device is opened (-audio none)
+  -grpc <port>      serve the gRPC service (audio only) on <port>; off without it, unless
+                    SIMEE_EMU_GRPC=1 (the first free port from 8554) or =<port>
   -allow-host-audio the guest records from the host's default microphone (otherwise silence)
   -netspeed S       initial network speed: gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo, 5g,
                     full (default), <kbps> or <up>:<down>; `network status` reports it, traffic
@@ -92,11 +99,16 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon only
+  -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
+                    pair with each other, as stock emulators on one host do. emu joins the group's
+                    netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
+                    last device leaves. Also SIMEE_BT_NETSIM=GROUP, and a bt-netsim link names its
+                    own. Without a group (the default) Bluetooth is a controller with no peers
   -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
                     stay free and emu gives them back to the host, so an idle device shrinks
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
-                    text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
+                    text:TEXT, image:PATH, solid:COLOR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
   -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
                     AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'
@@ -122,7 +134,6 @@ const SOFTWARE_MODE: bool = cfg!(soft);
 /// Flags that take a value and that we don't act on (yet).
 const IGNORED_WITH_VALUE: &[&str] = &[
     "ports",
-    "grpc",
     "packet-streamer-endpoint",
     "feature",
     "virtualscene-poster",
@@ -178,11 +189,16 @@ pub struct Opts {
     pub logcat_output: Option<String>,
     pub verbose: bool,
     pub no_boot_anim: bool,
+    /// `-debug-boot`: this boot appends `emu_avd::debug_boot`'s ramdisk (a user image made
+    /// debuggable for one boot).
+    pub debug_boot: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
     /// `-allow-host-audio`: the sound card records from the host's microphone.
     pub allow_host_audio: bool,
+    /// `-grpc PORT`: the gRPC service's port (else the first free one from 8554).
+    pub grpc: Option<u16>,
     /// `-gpu MODE`: `off`/`none` disables host rendering; anything else uses gfxstream.
     pub gpu: Option<String>,
     /// `-gpu metal`: the host renderer (`gpu` is `host`), with the Metal present path on.
@@ -191,6 +207,8 @@ pub struct Opts {
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// `-bt-netsim GROUP`: the netsim group the `bluetooth` port joins (#435).
+    pub bt_netsim: Option<String>,
     /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
     pub balloon: bool,
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
@@ -282,10 +300,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "logcat-output" => o.logcat_output = Some(value(flag)?),
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
+            "debug-boot" => o.debug_boot = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "no-audio" => o.no_audio = true,
             "allow-host-audio" => o.allow_host_audio = true,
+            "grpc" => o.grpc = Some(value(flag)?.parse()?),
             // `-audio BACKEND`: QEMU's audio driver; only `none` means anything here.
             "audio" => o.no_audio |= value(flag)? == "none",
             "gpu" => {
@@ -310,6 +330,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "netfast" => o.network = Default::default(),
             "balloon" => o.balloon = true,
+            "bt-netsim" => {
+                let v = value(flag)?;
+                sim_core::netsim::check_group(&v).map_err(|e| anyhow::anyhow!("invalid -bt-netsim value: {e}"))?;
+                o.bt_netsim = Some(v);
+            }
             "net-segment" => {
                 let v = value(flag)?;
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
@@ -498,8 +523,13 @@ mod tests {
         assert_eq!(o.avd.as_deref(), Some("pixel"));
         assert_eq!(o.port, Some(5570));
         assert!(o.no_window && o.no_boot_anim && o.no_audio);
+        assert!(!o.debug_boot, "off unless asked");
+        let d = p("-avd pixel -debug-boot -port 5570");
+        assert!(d.debug_boot && d.ignored.is_empty());
+        assert_eq!(d.port, Some(5570), "-debug-boot takes no value");
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
-        assert!(o.ignored.iter().any(|i| i == "-grpc 8554"));
+        assert_eq!(o.grpc, Some(8554));
+        assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);
     }
 
     #[test]
@@ -591,6 +621,14 @@ mod tests {
         assert!(!p("-avd pixel").network.is_shaped());
         assert!(parse(["-netspeed".to_string(), "warp".to_string()]).is_err());
         assert!(parse(["-netdelay".to_string(), "slow".to_string()]).is_err());
+    }
+
+    #[test]
+    fn bt_netsim_names_a_group() {
+        assert_eq!(p("-avd pixel -bt-netsim lnk-0011aabb").bt_netsim.as_deref(), Some("lnk-0011aabb"));
+        assert!(p("-avd pixel").bt_netsim.is_none(), "the built-in controller by default");
+        let err = parse(["-bt-netsim".to_string(), "a b".to_string()]).expect_err("bad name").to_string();
+        assert!(err.contains("invalid -bt-netsim value"), "{err}");
     }
 
     #[test]

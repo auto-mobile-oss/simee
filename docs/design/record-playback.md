@@ -490,7 +490,7 @@ into `video.webm` and removes them.
 | --- | --- |
 | libvpx linked into simee (`vpx` FFI crate) | Needs a C build and a new `unsafe` crate in AGENTS.md's allowlist (an owner call), for an encoder that is only used offline. Process isolation, cancel by kill and `nice` all come free with a subprocess. Not chosen. |
 | the host's own `ffmpeg` (`SIMEE_FFMPEG`, else `PATH`; `sim_core::ffmpeg`) | **Chosen** (owner decision, 2026-11-30). One tool does the H.264 demux, the VP9 and Opus encode and the WebM mux, and progress is machine-readable (`-progress pipe:1`). simee neither ships nor downloads one. |
-| `ffmpeg` pinned and provisioned by `emu-sdk` (verified download, like `tracing.rs`) | Built and dropped: hosting and licence-checking a build per host is a burden the user's own install avoids (#1047, #1076). Not chosen. |
+| `ffmpeg` pinned and provisioned by `emu-sdk` (verified download, like `tracing.rs`) | Built and dropped: hosting and license-checking a build per host is a burden the user's own install avoids (#1047, #1076). Not chosen. |
 | Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
 
 **Finding it.** An explicit path (`SIMEE_FFMPEG`) wins and is the only one tried; else the first
@@ -506,8 +506,8 @@ is missing or lacks an encoder they say so with the host's install command (`bre
 `apt install ffmpeg`, `winget install ffmpeg`) and leave the recording as playable H.264, a correct if
 larger recording.
 
-**Licence.** simee doesn't distribute ffmpeg, so whichever build the user installed is their choice
-and simee doesn't check its licence (owner decision, 2026-11-30: no LGPL enforcement).
+**License.** simee doesn't distribute ffmpeg, so whichever build the user installed is their choice
+and simee doesn't check its license (owner decision, 2026-11-30: no LGPL enforcement).
 
 **Settings** (`transcode.preset`, default `size`):
 
@@ -532,7 +532,15 @@ during a transcode.
 `ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, first presentation time 0 within 1 ms and last `span - video.offset_ns` within one frame interval, the
 same check as section 2), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
 `video/` and `audio/` removed. On failure the segments stay and `warnings` gets
-`transcode_failed:<reason>`. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
+`transcode_failed:<reason>`. ffmpeg runs in its own process group, so a Ctrl-C at the terminal
+doesn't reach it. When simee shuts down (SIGINT or SIGTERM) it kills ffmpeg's whole group and puts the
+recording back to `segments`, with a `transcode_interrupted:<reason>` warning, for the next worker; the fifth
+interruption fails it. An ffmpeg that a signal ended on its own (a segfault, the out-of-memory killer) is
+a crash: `failed` with `transcode_failed:ffmpeg_signal_<n>`. A worker that finds an ffmpeg its killed
+predecessor left behind (`video.tmp/ffmpeg.pgid`) stops its group first. A process with no ffmpeg takes
+the host lock before marking the queue `transcode_off`, so it never marks what another process is encoding. With no usable ffmpeg the queue is marked `transcode_off` with
+`transcode_off:<install hint>` in `warnings`, and no longer counts toward the backlog. The WebM and its
+directory entry are fsynced before the manifest says `webm`, and `video/` goes only after that. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
 long-lived front end scans for them at startup ([Ownership](#one-transcode-queue-per-host)). `record_stop` and `record_save` return as soon as the manifest is written with
 `video.state: "segments"`; **they do not wait for the transcode**. `record_status` / `recording`
 report its state and progress.
@@ -555,9 +563,9 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `record_mark` | same | `id` or `device`, `label` | `{t_ns}` | `Act` (`device` marks every take and the ring on it, so a marker is in any clip saved later) |
 | `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
-| `recording` | same | `id`, `keep?` | the full manifest | `Read`; `Set` when `keep` is given |
+| `recording` | same | `id`, `keep?`, `label?` | the full manifest | `Read`; `Set` when `keep` or `label` is given |
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
-| `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`), with `t_ns` of the frame actually shown | `Read` |
+| `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
 | `recording_delete` | same | `id` | `{deleted}` | `Destroy` |
@@ -566,8 +574,9 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
   `lease_token`; **only `record_status {id, lease_token}` renews it** (`record_status {device}` and any
   call without the token read and never renew; see Ownership), so a client that crashed does not record
   forever and a poller cannot keep a take alive. A recording with `lease_s: 0`
-  (the desktop's button, the CLI's foreground `simee record`) has no lease and ends on `record_stop`
-  or the process's exit. A ring has no lease; it runs until `record_ring {seconds: 0}` or its owner exits.
+  (the desktop's button) has no lease and ends on `record_stop` or the process's exit. The CLI's
+  foreground `simee record start` takes a 30 s lease and renews it every 10 s, so when another
+  process owns the device and the take runs there, a killed CLI leaves it for 30 s at most. A ring has no lease; it runs until `record_ring {seconds: 0}` or its owner exits.
 - **What `device` addresses.** A device can have a ring and any number of takes at once. Takes are
   addressed by **`id`** (`record_stop`, `record_status {id}`); the ring by **`device`**
   (`record_ring`, `record_save`); `record_status {device}` and `record_mark {device}` cover both.
@@ -622,12 +631,12 @@ The canvas holds the device alone today (`view.rs`: picker, screen and controls,
 framerate HUD overlaid in its top-left corner (`hud.rs`). The record control is the same kind of
 overlay:
 
-- **Button**: bottom of the stage, centred under the screen: a circle (record), becoming a rounded
+- **Button**: bottom of the stage, centered under the screen: a circle (record), becoming a rounded
   square with elapsed time while recording; click toggles `record_start` / `record_stop`. Shift-
   click starts with audio. Keyboard: ⌘⌥R. It is on **every platform and form factor** that has a
   display (the same rule the toolbar follows in `controls.rs`), and in pop-outs.
 - **Ring indicator**: when a ring is armed for the device, a small steady dot beside the button (the
-  mark's activity colours; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**
+  mark's activity colors; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**
   affordance on the dot calls `record_save`; the toast says where the recording is.
 - Both read `record_status` through the existing once-a-second feed the HUD uses (`hud.rs`'s
   `Feed`), nothing new polls while neither is on.
@@ -645,7 +654,7 @@ canvas into **playback mode**:
 
 - **Screen**: the decoded frame at the playhead, in the same surface the live device uses
   (`surface.rs` zero-copy on macOS; a CPU upload elsewhere). The device's bezel and rotation at that
-  time come from the recorded rotation/fold events. Live controls are disabled and labelled.
+  time come from the recorded rotation/fold events. Live controls are disabled and labeled.
 - **Decode**: a persistent decoder thread. macOS: VideoToolbox through `sim-coresim`'s existing
   boundary. VP9 for the WebM; H.264 (`Decoder`) for segments not yet transcoded. Whether VideoToolbox
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
@@ -659,7 +668,7 @@ canvas into **playback mode**:
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows
-  as ranges, coloured by status); logs (density, errors as ticks); perf (`frames.fps`, long frames,
+  as ranges, colored by status); logs (density, errors as ticks); perf (`frames.fps`, long frames,
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
@@ -703,7 +712,7 @@ selected as the other panes follow.
 | `desktop/src/record.rs` (new) | record button, elapsed time, ring indicator, save; state from `record_status`; actions |
 | `desktop/src/player.rs` (new) | playback mode: transport, decoder thread, frame handoff to the surface |
 | `desktop/src/timeline.rs` (new) | the track lanes, hover, range select, zoom, markers; draws from `sim_core::timeline` |
-| `desktop/src/recordings.rs` (new) | the Recordings pane: list, open, rename, delete, export, attach |
+| `desktop/src/recordings.rs` (new) | the Recordings pane: list, open (emits `Action::OpenRecording`; until the player exists it only selects), keep, rename (`recording {id, label}`) and delete (asks first); its calls go through the debug panel's API worker and name no device. Export and attach follow |
 | `desktop/src/events.rs` (new) | the Events pane, live and recorded |
 | `desktop/src/main.rs` | one `PlaybackSession` (with its `Cursor`) per open recording, recording-mode state, actions, poll, tests (headless `--snap` scenes `record`, `playback`) |
 | `desktop/src/view.rs`, `hud.rs` | the overlay slot and the record control beside the framerate HUD |
@@ -733,7 +742,7 @@ Then:
 
 | Track | On export |
 | --- | --- |
-| Events | `args` through `redact(tool, args)` (secret keys masked; content arguments such as `type`'s text become `[redacted (N bytes)]`, as the audit log writes them). `key` events keep their time and `type`, and their key name is masked: a key sequence is typed text |
+| Events | `args` through `redact(tool, args)` (secret keys masked; content arguments such as `type`'s text, an `sms` body and a `console` command become `[redacted (N bytes)]`, as the audit log writes them). `key` events keep their time and `type`, and their key name is masked: a key sequence is typed text |
 | Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
 | Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
 | Perf | none: numbers |
@@ -767,7 +776,7 @@ merge in; an issue lists what it needs.
 
 | # | Issue | Labels | Needs |
 | --- | --- | --- | --- |
-| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and licence per host (do first) | needs-local:device | - |
+| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
 | 1 | [#1034](https://github.com/kaeawc/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
 | 2 | [#1035](https://github.com/kaeawc/simee/issues/1035) record: recording manifest and directory store (sim_core::recording) | cloud-ready | #1034 |
 | 3 | [#1036](https://github.com/kaeawc/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |

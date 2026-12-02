@@ -129,7 +129,7 @@ pub struct Queue {
     next_used: u16,
     event_idx: bool,
     /// `used.idx` at the last interrupt, for event-idx suppression.
-    signalled_used: Option<u16>,
+    signaled_used: Option<u16>,
     /// Notifications off while the device drains (`disable_notify`).
     quiet: bool,
     /// The last indirect table read, kept for its allocation.
@@ -149,7 +149,7 @@ impl Queue {
             next_avail: 0,
             next_used: 0,
             event_idx,
-            signalled_used: None,
+            signaled_used: None,
             quiet: false,
             indirect: Vec::new(),
             #[cfg(test)]
@@ -354,7 +354,7 @@ impl Queue {
         }
         let used_event_addr = self.cfg.avail + 4 + u64::from(self.cfg.size) * 2;
         let used_event = mem.read_u16(used_event_addr).unwrap_or(0);
-        let old = self.signalled_used.replace(new);
+        let old = self.signaled_used.replace(new);
         match old {
             None => true,
             // vring_need_event(): notify if used_event lies in (old, new].
@@ -412,7 +412,7 @@ pub(crate) mod tests {
             self.avail_idx = self.avail_idx.wrapping_add(1);
             // Buffers, descriptors and ring entry before the index that publishes them (the
             // driver's virtio_wmb): a device that rechecks the ring without a kick reads them
-            // with no other synchronisation.
+            // with no other synchronization.
             fence(Ordering::Release);
             mem.write_u16(self.cfg.avail + 2, self.avail_idx).expect("idx");
             head

@@ -36,7 +36,7 @@ use crate::tools::{self, VIEW_TOOL};
 /// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
 /// lets whoever holds its key read the device's TLS, or take one away, (`network_replay`) send a captured request again with the device's
 /// credentials, or delete performance history nothing replaces (`perf_record_delete`
-/// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
+/// a record and its artifact, `mem_artifact_delete` a kept heap dump or report, `perf_retention` whatever a shorter retention drops, every record
 /// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
     "delete",
@@ -54,11 +54,15 @@ pub const CONFIRM: &[&str] = &[
     "cert_remove",
     "network_replay",
     "perf_record_delete",
+    "mem_artifact_delete",
     "recording_delete",
     "perf_retention",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
+    // Guided Apple setup (#1357): installs Homebrew, formulae, an Xcode and runtimes, and accepts
+    // Apple's license, under the reviewed plan's token. An agent never accepts a license alone.
+    "tooling_setup",
 ];
 
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
@@ -68,13 +72,25 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
-/// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
+/// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
+/// with `reveal: true` (a recording's rows unredacted), `recording_export` with `reveal: true`
+/// (the same, written to a file), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` with `dry_run: false` (the plan itself only reads).
-pub const CONFIRM_SOMETIMES: &[&str] =
-    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin", "tooling_cleanup"];
+pub const CONFIRM_SOMETIMES: &[&str] = &[
+    "prefs_batch",
+    "console",
+    "network_flows",
+    "recording_events",
+    "recording_export",
+    "network_har",
+    "farm_ceiling",
+    "tooling_policy",
+    "tooling_pin",
+    "tooling_cleanup",
+];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -94,6 +110,12 @@ pub fn confirm_sentence(tool: &str) -> String {
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "recording_events" => {
+            "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
+        }
+        "recording_export" => {
+            "with `reveal: true` (typed text, tokens, credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
+        }
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         "tooling_policy" => {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
@@ -233,6 +255,17 @@ impl Safety {
                 "{REFUSED}`tooling_cleanup` with `all_devices` deletes every device the plan lists, which this client's device policy doesn't allow: name the devices in `devices` (docs/mcp-safety.md)"
             ));
         }
+        // An iOS cleanup clears the caches of every simulator that isn't running and deletes
+        // runtimes the whole host shares: it names no device a limit could be checked against.
+        if tool == "tooling_cleanup"
+            && policy.devices.is_some()
+            && sim_api::cleanup_executes(args)
+            && args.get("platform").and_then(Value::as_str) == Some("ios")
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`tooling_cleanup` with `platform: ios` clears the caches of every simulator that isn't running and deletes runtimes every device shares, which this client's device policy doesn't allow (docs/mcp-safety.md)"
+            ));
+        }
         let mut changed: Option<Value> = None;
         if ADMITTED.contains(&tool)
             && let Err(refusal) = self.admit(&policy, tool, args, &mut changed)
@@ -260,7 +293,7 @@ impl Safety {
         // In the call's set: a name or alias is another device (another UDID) in each set.
         let set = call_set(args);
         let resolved: Vec<(String, Result<Resolved, String>)> = if wants_state {
-            device_queries(tool, args).into_iter().map(|q| (q.clone(), resolve_in(backend, &q, set))).collect()
+            device_queries(tool, args).into_iter().map(|q| (q.clone(), resolve_in(backend, &q, set, call_platform(args)))).collect()
         } else {
             Vec::new()
         };
@@ -486,14 +519,23 @@ fn call_set(params: &Value) -> Option<&Value> {
     params.get("set").filter(|s| !s.is_null())
 }
 
+/// The platform a call picks its device from (`ios` or `android`), where it says one: the same
+/// name can be an iOS device and an AVD, and the API resolves `device` among the platform's own.
+fn call_platform(params: &Value) -> Option<&Value> {
+    params.get("platform").filter(|p| !p.is_null())
+}
+
 /// The device `query` names (a UDID, a name, `booted`) in the device set `set`, by the API's own
 /// lookup (a device has a different UDID in each set); `None` is the default lookup.
 ///
 /// Passive (`sim_api::PASSIVE`): it runs before a confirmation is asked and for every call a
 /// device-limited client makes, so it never unparks a parked device (#653); `info` answers from
 /// the host either way.
-fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>) -> Result<Resolved, String> {
+fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<Resolved, String> {
     let mut params = json!({"device": query, sim_api::PASSIVE: true});
+    if let Some(platform) = platform {
+        params["platform"] = platform.clone();
+    }
     if let Some(set) = set {
         params["set"] = set.clone();
     }
@@ -548,8 +590,13 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// it asks to show on a camera (`camera_link`'s `source`, `boot`'s `camera_back` and
 /// `camera_front`, as `device:<name>`). Linking a forbidden device's screen to an allowed device's
 /// camera hands the allowed device the forbidden one's screen.
-fn named_devices(tool: &str, args: &Value) -> Vec<String> {
-    let mut named = device_queries(tool, args);
+///
+/// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
+/// call's `platform` (`camera_device::describe`: a saved `android:` or `ios:` kind, else an
+/// exact-case AVD id first, otherwise the simulator, `booted` included), so the policy must too (`Guard::permit_source`).
+fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
+    let named = device_queries(tool, args);
+    let mut shown = Vec::new();
     let sources: &[&str] = match tool {
         "camera_link" => &["source"],
         "boot" | "boot_many" => &["camera_back", "camera_front"],
@@ -557,22 +604,26 @@ fn named_devices(tool: &str, args: &Value) -> Vec<String> {
     };
     for key in sources {
         if let Some(device) = args.get(*key).and_then(Value::as_str).and_then(sim_api::source_device) {
-            named.push(device);
+            shown.push(device);
         }
     }
-    named
+    (named, shown)
 }
 
-/// The members of the links a link method acts on that the call doesn't name: the link `link` (an
+/// The members of the links a link method (or a `boot {companions}`) acts on that the call doesn't name: the link `link` (an
 /// id) names, and for `unlink` and `link_status` by `device`, every link of that device (an `unlink`
 /// removes them all, and a status shows the other member). They are read from `links` in the call's
 /// set, since an id says no device. An id that isn't among them can't be checked, so it is an error.
 fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result<Vec<(Resolved, String)>, String> {
-    if !matches!(method, "link" | "unlink" | "link_status") {
+    // `boot {companions}` starts the devices linked to its device, which the call doesn't name.
+    let companions = method == "boot" && params.get("companions") == Some(&Value::Bool(true));
+    if !companions && !matches!(method, "link" | "unlink" | "link_status") {
         return Ok(Vec::new());
     }
-    let id = params.get("link").and_then(Value::as_str);
+    // `boot` has no `link` (sim-api reads none): its companions are those of `device`, whatever `link` says.
+    let id = params.get("link").and_then(Value::as_str).filter(|_| !companions);
     let device = params.get("device").and_then(Value::as_str).filter(|_| method != "link");
+    let device = if companions { device.or(Some("booted")) } else { device };
     if id.is_none() && device.is_none() {
         return Ok(Vec::new());
     }
@@ -596,7 +647,7 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
         }
         (None, Some(query)) => {
             // In the call's set, where the links were read: a device has another UDID in each set.
-            let udid = resolve_in(backend, query, set)?.udid;
+            let udid = resolve_in(backend, query, set, call_platform(params))?.udid;
             rows.iter().filter(|r| member_ids(r).contains(&udid)).collect()
         }
         (None, None) => Vec::new(),
@@ -657,6 +708,7 @@ fn what_it_does(
         },
         "rm" => format!("remove `{}` from the data of {on}: files are deleted", text("path")),
         "perf_record_delete" => format!("delete the performance record `{}` and its artifact (a trace, a heap dump)", text("id")),
+        "mem_artifact_delete" => format!("delete the kept memory artifact `{}` (a heap dump or a report) from this host", text("id")),
         "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
                              `records_gb: 0` deletes every record"
             .to_owned(),
@@ -688,6 +740,19 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "tooling_cleanup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
+            let only = match args.get("only").and_then(Value::as_array) {
+                Some(o) if !o.is_empty() => format!("the planned items {}", text("only")),
+                Some(_) => "none of the plan's items".to_owned(),
+                None => "everything in that plan".to_owned(),
+            };
+            format!(
+                "run the iOS cleanup plan with token `{}`: delete {only}: the caches (`Library/Caches` and `tmp` in each app container) of \
+                 simulator devices that aren't running, and simulator runtimes no device or installed Xcode needs (`simctl runtime delete`, \
+                 gigabytes each). Documents and preferences stay. Nothing runs if the plan changed since it was reviewed",
+                text("plan_token")
+            )
+        }
         "tooling_cleanup" => {
             let devices = sim_api::cleanup_devices(args);
             let which = if args.get("all_devices") == Some(&Value::Bool(true)) {
@@ -729,6 +794,7 @@ fn what_it_does(
                  refused while a running device uses it unless `when` is `idle`, which waits for it"
             )
         }
+        "tooling_setup" => sim_api::setup_consent(args),
         "tooling_rollback" => format!(
             "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
             text("item")
@@ -780,6 +846,16 @@ fn what_it_does(
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }
+        "recording_events" => format!(
+            "read the `{}` track of recording `{}` unredacted: text typed on the device, tokens, passwords and credential headers as they were recorded",
+            text("track"),
+            text("id")
+        ),
+        "recording_export" => format!(
+            "write recording `{}` to `{}` (mode 0600) unredacted: typed text, tokens, credential headers and secret query values as they were recorded",
+            text("id"),
+            text("path")
+        ),
         "network_har" => {
             let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
                 (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
@@ -925,10 +1001,44 @@ impl Guard {
 }
 
 impl Guard {
+    /// Whether this client may touch the device a camera `source` shows, judged as sim-api's
+    /// `camera_device::describe` finds it: an AVD only when `query` is exactly an AVD's id
+    /// (`Env::has_avd`: its UDID, not its display name; `booted`, another case and an adb serial
+    /// are not), otherwise an iOS simulator. sim-api looks a simulator up in the default device
+    /// set whatever the call's `set` says, so the policy does too.
+    fn permit_source(&self, method: &str, query: &str) -> Result<(), String> {
+        let (kind, name) = sim_api::source_kind(query);
+        // A saved kind is the one sim-api opens, whatever else answers to the name.
+        let exact_avd = |name: &str| {
+            !name.eq_ignore_ascii_case("booted")
+                && resolve_in(&*self.inner, name, None, Some(&json!("android"))).is_ok_and(|d| d.udid == name)
+        };
+        let platform = match kind {
+            // The link opens an AVD with exactly this id or none: a display name, a serial or another
+            // case would be judged as the AVD that answers to it, and then open a later AVD of the name.
+            Some(sim_api::DeviceKind::Android) if !exact_avd(name) => {
+                return Err(unresolved_refusal(method, &format!("no AVD has the id `{name}`")));
+            }
+            Some(sim_api::DeviceKind::Android) => "android",
+            Some(sim_api::DeviceKind::Ios) => "ios",
+            None if exact_avd(name) => {
+                // sim-api refuses a link both kinds answer to, and opens the AVD only when no
+                // simulator answers: until then both are judged, so allowing the AVD alone never lets
+                // the simulator's screen through.
+                if resolve_in(&*self.inner, name, None, Some(&json!("ios"))).is_ok() {
+                    self.permit(method, name, None, Some(&json!("ios")))?;
+                }
+                "android"
+            }
+            None => "ios",
+        };
+        self.permit(method, name, None, Some(&json!(platform)))
+    }
+
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
     /// the error that says why not.
-    fn permit(&self, method: &str, query: &str, set: Option<&Value>) -> Result<(), String> {
-        let device = resolve_in(&*self.inner, query, set).map_err(|e| unresolved_refusal(method, &e))?;
+    fn permit(&self, method: &str, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<(), String> {
+        let device = resolve_in(&*self.inner, query, set, platform).map_err(|e| unresolved_refusal(method, &e))?;
         if self.safety.may_touch(&self.client, &self.policy, &device) {
             Ok(())
         } else {
@@ -944,10 +1054,18 @@ impl Guard {
         if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
         }
+        // A guarded client names only arguments the tool has: one it doesn't (a `link` on `boot`)
+        // is read by nobody, or by a different layer than the policy was checked against.
+        if let Some(extra) = tools::unknown_arguments(method, params) {
+            return Err(format!(
+                "{REFUSED}`{method}` takes no argument `{extra}`; a client under a policy may send only the arguments a tool lists \
+                 (docs/mcp-safety.md)"
+            ));
+        }
         if self.policy.devices.is_none() {
             return Ok(());
         }
-        let mut queries = named_devices(method, params);
+        let (mut queries, mut sources) = named_devices(method, params);
         if matches!(method, "clone" | "create" | "import" | "rename") {
             // A device made here is the client's to touch only if its name allows or created counts.
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -962,6 +1080,8 @@ impl Guard {
         }
         queries.sort();
         queries.dedup();
+        sources.sort();
+        sources.dedup();
         if matches!(method, "streams" | "camera_links") && params.get("device").is_none_or(Value::is_null) {
             return Err(format!(
                 "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
@@ -969,7 +1089,10 @@ impl Guard {
         }
         let set = call_set(params);
         for query in queries {
-            self.permit(method, &query, set)?;
+            self.permit(method, &query, set, call_platform(params))?;
+        }
+        for source in sources {
+            self.permit_source(method, &source)?;
         }
         // A link is named by its id, and an unlink by device removes every link of it: each member
         // of each is judged.
@@ -990,18 +1113,29 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
-                self.permit(method, device, set)?;
+                self.permit(method, device, set, None)?;
             }
         }
         // A recording is named by its id too, and judged by the device it records, which its manifest
         // says. One that can't be read can't be checked, so the call is refused.
         if self.policy.devices.is_some()
-            && matches!(method, "record_status" | "record_stop" | "record_mark" | "recording" | "recording_delete")
+            && matches!(
+                method,
+                "record_status"
+                    | "record_stop"
+                    | "record_mark"
+                    | "recording"
+                    | "recording_events"
+                    | "recording_frame"
+                    | "recording_attach"
+                    | "recording_export"
+                    | "recording_delete"
+            )
             && let Some(id) = params.get("id").and_then(Value::as_str)
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
-            self.permit(method, device, set)?;
+            self.permit(method, device, set, None)?;
         }
         Ok(())
     }

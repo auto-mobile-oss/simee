@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for lib.sh's process identity, with no device and no emulator: a tracked PID is signalled
+# Tests for lib.sh's process identity, with no device and no emulator: a tracked PID is signaled
 # only while it is still the process that was started (its start time and, where one was given,
-# its command), so a PID macOS hands to another process is never signalled, and the scripts that
+# its command), so a PID macOS hands to another process is never signaled, and the scripts that
 # track no identity behave as before.
 #
 #   scripts/bench/test-lib.sh
@@ -133,10 +133,10 @@ check "bench_untrack drops by PID and keeps the others" "$(
 )"
 BENCH_PIDS=()
 
-# --- Stopping: a reused PID is never signalled ---
+# --- Stopping: a reused PID is never signaled ---
 
 bench_stop_pid "$live" 1
-check "bench_stop_pid: an untracked PID is signalled as before" "$(no_if alive "$live")"
+check "bench_stop_pid: an untracked PID is signaled as before" "$(no_if alive "$live")"
 
 spawn
 reused=$spawned

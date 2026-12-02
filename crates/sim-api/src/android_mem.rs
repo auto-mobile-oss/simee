@@ -12,6 +12,8 @@
 //!   with the record's id and path; `mem_heap {record}` reads one again. `perf_records` lists and
 //!   deletes them; there is no listing or deleting method here. The store's retention (`records_gb`)
 //!   and permissions (0700 directories, 0600 manifests) apply; the hprof is made 0600 here.
+//! - `save: true` on the others keeps their report as a `mem_report` record (`crate::mem_artifacts`),
+//!   which `mem_artifacts` lists with the dumps and `mem_artifact` fetches.
 //! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
 //!
 //! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
@@ -66,6 +68,11 @@ pub(crate) struct Options {
     pub retained: bool,
     /// The dominators `mem_heap {retained}` lists.
     pub top: usize,
+    /// `mem_heap {retained}`: the shortest path from a GC root to this object id (#700).
+    pub path_to: Option<u64>,
+    /// Keep the report as a memory artifact (#686): `mem_artifacts` lists it. The hprof of `mem_heap`
+    /// is kept whatever this says.
+    pub save: bool,
     /// `mem_leaks` was given a `timeout_s`, which the scan's fixed 30 s makes meaningless.
     pub timeout_ignored: bool,
 }
@@ -81,9 +88,29 @@ fn count(p: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>, String
     }
 }
 
+/// An object id as the dump prints it: `0x1a2b` or decimal.
+fn object_id(p: &Value, key: &str) -> Result<Option<u64>, String> {
+    let bad = |v: &Value| format!("`{key}` must be an object id such as 0x12c0a4e8 (as `dominators` lists them), not {v}");
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| bad(v))?.trim();
+            let n = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                Some(h) => u64::from_str_radix(h, 16),
+                None => s.parse(),
+            };
+            n.ok().filter(|n| *n != 0).map(Some).ok_or_else(|| bad(v))
+        }
+    }
+}
+
 /// The optional parameters of `method`, checked before anything runs.
 pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
     let timeout = count(p, "timeout_s", 1, MAX_TIMEOUT_S)?;
+    let path_to = object_id(p, "path_to")?;
+    if path_to.is_some() && !opt_bool(p, "retained")?.unwrap_or(false) {
+        return Err("`path_to` needs `retained: true`: the path is found in the heap's object graph".into());
+    }
     Ok(Options {
         raw: opt_bool(p, "raw")?.unwrap_or(false),
         timeout: Duration::from_secs(timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
@@ -92,6 +119,8 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
         limit: usize::try_from(count(p, "limit", 1, 1_000_000)?.unwrap_or(DEFAULT_LIMIT)).unwrap_or(usize::MAX),
         retained: opt_bool(p, "retained")?.unwrap_or(false),
         top: usize::try_from(count(p, "top", 1, 1000)?.unwrap_or(DEFAULT_TOP)).unwrap_or(usize::MAX),
+        path_to,
+        save: opt_bool(p, "save")?.unwrap_or(false),
         // The default is what an omitted one means, so only another value is worth a warning.
         timeout_ignored: method == "mem_leaks" && timeout.is_some_and(|t| t != DEFAULT_TIMEOUT_S),
     })
@@ -195,7 +224,10 @@ fn capture(android: &Android, d: &Device, target: &Target, opts: &Options, store
             "hprof_version": dumped.header.version, "id_size": dumped.header.id_size}),
     };
     match store.commit_record(manifest) {
-        Ok(m) => Ok((m, to, dumped.said)),
+        Ok(m) => {
+            crate::record::auto_attach(store.root(), &m);
+            Ok((m, to, dumped.said))
+        }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
             Err(format!("can't keep the dump: {e}"))
@@ -221,6 +253,24 @@ fn header(t: &Target) -> Map<String, Value> {
     m
 }
 
+/// With `save`, keeps `text` (what `tool` printed about `t`) as a memory artifact of `d` and answers
+/// it as `artifact`.
+fn keep(m: &mut Map<String, Value>, d: &Device, t: &Target, opts: &Options, tool: &str, text: &str) -> Result<(), String> {
+    if !opts.save {
+        return Ok(());
+    }
+    let report = crate::mem_artifacts::Report {
+        device: &d.info.udid,
+        platform: Platform::Android,
+        app: t.package.as_deref(),
+        tool,
+        pid: i64::from(t.pid),
+        text,
+    };
+    m.insert("artifact".into(), crate::mem_artifacts::keep_report(&store()?, &report)?);
+    Ok(())
+}
+
 fn finish(mut m: Map<String, Value>, raw: Option<String>) -> Value {
     if let Some(raw) = raw {
         m.insert("raw".into(), raw.into());
@@ -243,6 +293,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             if let Some(rollup) = rollup {
                 m.insert("rollup".into(), json!(smaps::rollup(&rollup)));
             }
+            keep(&mut m, d, &t, &opts, "smaps", &text)?;
             Ok(finish(m, opts.raw.then_some(text)))
         }
         "mem_meminfo" => {
@@ -257,6 +308,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 m.insert("dalvik_details".into(), json!(details));
             }
             m.insert("objects".into(), Value::Object(info.objects.into_iter().map(|(k, v)| (k, v.into())).collect()));
+            keep(&mut m, d, &t, &opts, "dumpsys meminfo", &text)?;
             Ok(finish(m, opts.raw.then_some(text)))
         }
         "mem_leaks" => {
@@ -270,6 +322,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                     json!(["`timeout_s` is ignored on Android: the activity manager waits 30 s for the scan whatever is asked"]),
                 );
             }
+            keep(&mut m, d, &t, &opts, "dumpsys meminfo --unreachable", &text)?;
             Ok(finish(m, opts.raw.then_some(text)))
         }
         _ => heap(android, d, p, &opts, &store()?),
@@ -336,6 +389,7 @@ fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
 
 /// `mem_heap`: a fresh dump of the app (kept as a record), or with `record` a kept one.
 fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store) -> Result<Value, String> {
+    let mut kept = None;
     let (mut m, manifest, artifact, raw) = match str_param(p, "record") {
         Some(id) => {
             if str_param(p, "bundle_id").is_some() || p.get("pid").is_some_and(|v| !v.is_null()) {
@@ -365,6 +419,8 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         None => {
             let t = target(android, d, p)?;
             let (manifest, artifact, said) = capture(android, d, &t, opts, store)?;
+            // Listed as a memory artifact, and the oldest ones go if it takes the total over the budget.
+            kept = Some(crate::mem_artifacts::finish(store, &manifest));
             (header(&t), manifest, artifact, said)
         }
     };
@@ -388,9 +444,21 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         json!(h.heaps.iter().map(|r| json!({"heap": r.heap, "nodes": r.nodes, "bytes": r.bytes})).collect::<Vec<_>>()),
     );
     m.insert("record".into(), record_json(&manifest, &artifact));
+    match kept {
+        Some(Ok(v)) => {
+            m.insert("artifact".into(), v);
+        }
+        Some(Err(e)) => {
+            m.insert("artifact_error".into(), format!("the dump is kept but not budgeted: {e}").into());
+        }
+        None => {}
+    }
     if opts.retained {
         let analysis = std::fs::File::open(&artifact).map_err(|e| e.to_string()).and_then(|f| {
-            sim_core::hprof::analyze(std::io::BufReader::new(f), &sim_core::hprof::Options { top: opts.top, ..Default::default() })
+            sim_core::hprof::analyze(
+                std::io::BufReader::new(f),
+                &sim_core::hprof::Options { top: opts.top, path_to: opts.path_to, ..Default::default() },
+            )
         });
         match analysis {
             Ok(r) => {
@@ -410,7 +478,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
 /// `mem_heap`'s `retained`: the graph's totals, `limit` classes and the biggest dominators.
 fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
     let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
-    json!({
+    let mut v = json!({
         "reachable": r.reachable,
         "reachable_bytes": r.reachable_bytes,
         "unreachable": r.unreachable,
@@ -422,7 +490,13 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
         "dominators": r.dominators.iter().map(|d| json!({"id": format!("0x{:x}", d.id), "class": d.class, "heap": d.heap,
             "shallow_bytes": d.shallow_bytes, "retained_bytes": d.retained_bytes, "dominated": d.dominated,
             "percent": percent(d.retained_bytes)})).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(p) = &r.path {
+        v["path"] = json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable,
+            "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
+                "shallow_bytes": s.shallow_bytes})).collect::<Vec<_>>()});
+    }
+    v
 }
 
 #[cfg(all(test, unix))]

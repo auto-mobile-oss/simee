@@ -29,8 +29,10 @@ pub mod apple;
 pub mod change;
 pub mod check;
 pub mod cleanup;
+pub mod cleanup_ios;
 pub mod policy;
 pub mod registry;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -51,6 +53,8 @@ pub const METHODS: &[&str] = &[
     "tooling_apply",
     "tooling_rollback",
     "tooling_cleanup",
+    "tooling_setup_plan",
+    "tooling_setup",
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
@@ -131,6 +135,18 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         }
         "tooling_cleanup" => {
             let o = cleanup::options(p)?;
+            if o.ios {
+                return cleanup_ios::cleanup(
+                    &cleanup_ios::AppleView {
+                        state: &state_dir()?,
+                        inventory: Box::new(|sizes| apple::inventory(None, sizes)),
+                        delete_runtime: &apple::delete_runtime,
+                        minute: change::local_minute(),
+                        now: std::time::SystemTime::now(),
+                    },
+                    &o,
+                );
+            }
             let (view, sdk, _) = changing(s)?;
             let Some(sdk) = sdk else { return Ok(no_sdk("tooling_cleanup")) };
             let env = view.env.clone();
@@ -144,6 +160,12 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 },
                 &o,
             )
+        }
+        "tooling_setup_plan" | "tooling_setup" => {
+            let o = setup::options(p)?;
+            let state = state_dir()?;
+            let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
+            if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) }
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
@@ -180,7 +202,7 @@ fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk
             let mut sdk = emu_sdk::Sdk::new(root).map_err(|e| e.to_string())?;
             sdk.quiet = true;
             sdk.history = view.state.join(registry::DIR).join("history.jsonl");
-            sdk.hooks = emu_sdk::Hooks { cancelled: Some(std::sync::Arc::new(crate::progress::call_cancelled)), progress: None };
+            sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
             Some(sdk)
         }
         None => None,

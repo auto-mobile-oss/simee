@@ -20,6 +20,8 @@ pub enum Step {
     Compact,
     /// Remove a directory.
     Delete,
+    /// Empty some directories and keep them: an iOS device's per-app cache and temp directories.
+    Clear,
 }
 
 impl Step {
@@ -27,19 +29,31 @@ impl Step {
         match self {
             Step::Compact => "compact",
             Step::Delete => "delete",
+            Step::Clear => "clear",
         }
     }
 }
 
 /// The kinds a plan may name, in the order they run: least destructive first.
-pub const ORDER: &[&str] =
-    &["system_image_compact", "downloads", "staged", "previous", "orphan_avd_dir", "golden", "renderer", "system_image", "avd"];
+pub const ORDER: &[&str] = &[
+    "system_image_compact",
+    "downloads",
+    "sim_cache",
+    "staged",
+    "previous",
+    "orphan_avd_dir",
+    "golden",
+    "renderer",
+    "system_image",
+    "sim_runtime",
+    "avd",
+];
 
 /// One thing a cleanup would change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub step: Step,
-    /// An inventory kind, or `staged`, `previous` (the rollback copies) and `partial_download`.
+    /// An inventory kind, `sim_cache` (an iOS device's caches), or `staged`, `previous` (the rollback copies) and `partial_download`.
     pub kind: String,
     /// What a call's `only` names it by (a package id, an AVD's name, a directory name).
     pub id: String,

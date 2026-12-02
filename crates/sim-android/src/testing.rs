@@ -28,6 +28,8 @@ pub struct FakeEmulator {
     /// The NAT's conditions, as `network status` reports them: a test can seed them (a loss the
     /// API's integer percent can't ask for).
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// The NAT's connection starts, as simee's `network flows` reports them: a test seeds them.
+    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// What `clipboard status` answers (`delivered`, `pending`, `no-guest`); starts `delivered`.
     pub clipboard_status: Arc<Mutex<String>>,
     /// Once this many `clipboard set-hex` commands have been answered, the next ones fail with `KO`
@@ -44,9 +46,12 @@ pub struct FakeEmulator {
 pub const FAKE_FRAME_STATS: &str = "fps=59.80 frames=299 window_s=5.000 p50_ms=16.67 p95_ms=17.20 p99_ms=34.10 long=2 \
                                     idle_s=0.000 idle=0 vsync_hz=60 total=12000 since_s=200.000";
 
+/// The tone the fake emulator's guest plays into an `audio capture`.
+pub const FAKE_TONE_HZ: f64 = 1000.0;
+
 /// Starts a fake emulator for AVD `avd` and advertises it in `android`'s running dir, so the AVD
 /// lists as booted. `screenshot <path>` writes a 2x1 PNG; `car get`/`car list` answer with
-/// vehicle HAL readings.
+/// vehicle HAL readings; `audio capture stop` writes half a second of [`FAKE_TONE_HZ`].
 pub fn fake_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, false)
 }
@@ -96,6 +101,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     // `network speed|delay|status`, shared by every console session as the emulator's NAT is.
     let network: Arc<Mutex<sim_core::network::Conditions>> = Arc::default();
     let shared_network = network.clone();
+    let nat_flows: Arc<Mutex<sim_core::network::NatFlows>> = Arc::default();
+    let shared_flows = nat_flows.clone();
     let loss_fails: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let loss_broken = loss_fails.clone();
     // The battery, radio, calls and sensors (`power`, `gsm`, `sensor`), shared as the emulator's are.
@@ -108,6 +115,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let clipboard_fails_after: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
     let clipboard_sets: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
     let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
+    // The sound card's tap (`audio capture`): the file a running capture writes, shared by every session.
+    let capture: Arc<Mutex<Option<String>>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -126,10 +135,11 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
-            let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
+            let (links, fails, network, flows) = (links.clone(), fails.clone(), network.clone(), nat_flows.clone());
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
+            let capture = capture.clone();
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -210,7 +220,11 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
                         // simee's own: stock's console has no such sub-command.
-                        ["network", "loss", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "loss" | "flows", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "flows"] => match flows.lock().expect("flows").report() {
+                            r if r.is_empty() => "OK".to_owned(),
+                            r => format!("{}\r\nOK", r.replace('\n', "\r\n")),
+                        },
                         ["network", "loss", ..] if loss_broken.load(std::sync::atomic::Ordering::SeqCst) => {
                             "KO: network loss failed".to_owned()
                         }
@@ -225,6 +239,31 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
                         }
+                        // emu's playback tap; the guest "plays" FAKE_TONE_HZ for half a second while it runs.
+                        ["audio", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["audio", "capture", "start", path, "wav"] => {
+                            let mut running = capture.lock().expect("capture");
+                            if running.is_some() {
+                                "KO: already capturing; stop it first".to_owned()
+                            } else {
+                                match std::fs::File::create(path) {
+                                    Ok(_) => {
+                                        *running = Some((*path).to_owned());
+                                        "OK".to_owned()
+                                    }
+                                    Err(e) => format!("KO: cannot open {path}: {e}"),
+                                }
+                            }
+                        }
+                        ["audio", "capture", "stop"] => match capture.lock().expect("capture").take() {
+                            None => "KO: no capture is running".to_owned(),
+                            Some(path) => {
+                                let tone = sim_core::wav::tone_s16(FAKE_TONE_HZ, 48_000, 2, 0.5, 0.25);
+                                std::fs::write(&path, sim_core::wav::encode_s16(48_000, 2, &tone)).expect("capture file");
+                                "capture: stopped\r\nformat: 48000 Hz 2 ch s16\r\nframes captured: 24000\r\nframes dropped: 0\r\nOK"
+                                    .to_owned()
+                            }
+                        },
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -273,6 +312,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         cameras,
         camera_link_fails,
         network: shared_network,
+        nat_flows: shared_flows,
         loss_fails,
         balloon_driver,
         clipboard_status,
@@ -451,7 +491,7 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// `pidof`, `com.example.leaky` has two launcher activities (LeakCanary's alias second), and
 /// `am force-stop com.example.hang` never returns (it writes its PID to `hang.pid` beside the
 /// script first). `ps` lists a guest's processes (init, zygote, system_server, the native daemons,
-/// apps); `kill` succeeds (logged only: no host process is signalled) except on pids 520
+/// apps); `kill` succeeds (logged only: no host process is signaled) except on pids 520
 /// (surfaceflinger) and 530 (cameraserver), which need `su 0` (present for `-9`, missing for 530's
 /// `-15`); an `exec` line, and its stop, run on the host's `sh`; and the audio commands keep a
 /// media stream (index 5 of 0..25, unmuted at first) that `dumpsys audio` reports
@@ -630,6 +670,17 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
     }
 
+    /// Removes `wear.<what>.<serial>`: a guest state that a reboot ends (`root`, `gms.listen`).
+    pub fn wear_clear(&self, what: &str, serial: &str) {
+        let _ = std::fs::remove_file(self.log.with_file_name(format!("wear.{what}.{serial}")));
+    }
+
+    /// Whether `wear.<what>.<serial>` exists: a switch a test set, or a state the fake's guest made
+    /// (`flag`, `row`, `gms.listen`).
+    pub fn wear_has(&self, what: &str, serial: &str) -> bool {
+        self.log.with_file_name(format!("wear.{what}.{serial}")).exists()
+    }
+
     /// [`FakeAdb::wear`]`("status", ..)` as Play services prints it: the guest's own node (none
     /// when `local` is `None`: Play services isn't ready) and its peers `(node, connected,
     /// enabled)`.
@@ -690,7 +741,7 @@ impl FakeAdb {
     }
 
     /// Makes the fake answer as another kind of image from now on: `api34` (its `cmd audio` has
-    /// no `adj-mute`), `old-media` (no `cmd media_session volume`: only the `media` tool, as on
+    /// no `adj-mute`, and only root's `cmd media_session volume --set` applies), `old-media` (no `cmd media_session volume`: only the `media` tool, as on
     /// API 29), `fixed-volume` (a volume set is ignored), `mute-ignored` (so is a mute).
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
@@ -807,7 +858,14 @@ volume_ctrl() {
         printf '[V] will set volume\n[V] will get volume\n[V] Connecting to AudioService\n'
         echo "Error: invalid volume index $n for stream 3 (should be in [0..25])" >&2; return 0
       fi
-      [ -e "$here/fixed-volume" ] || echo "$n" > "$here/music.volume"; printf '[V] will set volume\n';;
+      # API 34's AudioService refuses the shell's VolumeCtrl (it notes AUDIO_MEDIA_VOLUME for the
+      # package com.android.server.media on uid 2000, which fails) and logs it; root's goes through.
+      # An index of 0 mutes the stream and any other unmutes it, as AudioService does.
+      if [ ! -e "$here/fixed-volume" ] && { [ ! -e "$here/api34" ] || [ "$root" = 1 ]; }; then
+        echo "$n" > "$here/music.volume"
+        if [ "$n" = 0 ]; then touch "$here/music.muted"; else rm -f "$here/music.muted"; fi
+      fi
+      printf '[V] will set volume\n';;
     *) echo "fake adb: unhandled volume: $1" >&2; return 2;;
   esac
   printf '[V] will get volume\n[V] Connecting to AudioService\n[V] volume is %s in range [0..25]\n' "$(music_volume)"
@@ -885,7 +943,7 @@ net_sockets() {
   if [ "$ss" = 1 ]; then
     printf '%s\n' '@net:ss' \
 'ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->' \
-'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60'
+'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1901 bytes_received:51200 segs_out:20 segs_in:60'
   fi
   printf '%s\n' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
 '/proc/4321/fd:' 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 57 -> socket:[18002]' \
@@ -1038,6 +1096,13 @@ pull)
     [ -e "$d/slowpull" ] && sleep 10
     echo "$2: 1 file pulled, 0 skipped."
   else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
+# sim_android::wear_debug on a debug-booted Play phone: `root` restarts adbd as root (`wear.root`
+# beside the script; `wear.noroot` refuses, as a user build does), `push` copies nothing.
+root)
+  if [ -e "$d/wear.noroot.$serial" ]; then echo "adbd cannot run as root in production builds"; exit 0; fi
+  touch "$d/wear.root.$serial"; echo "restarting adbd as root";;
+wait-for-device) ;;
+push) touch "$d/wear.pushed.$serial"; echo "$2: 1 file pushed, 0 skipped.";;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
@@ -1051,6 +1116,15 @@ shell)
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
     "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation get-pairing-status")
       echo "Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }"
+      # Wakes Play services: with the flag set the table exists, and with the row too it listens.
+      # `wear.needsrestart`: Wear reads the flag only when Play services starts (a force-stop first).
+      if [ -e "$d/wear.upgrading.$serial" ] && [ ! -e "$d/wear.upgrade.stuck.$serial" ]; then
+        rm -f "$d/wear.upgrading.$serial"; touch "$d/wear.upgraded.$serial"
+      fi
+      if [ -e "$d/wear.flag.$serial" ] && [ ! -e "$d/wear.needsrestart.$serial" ]; then
+        rm -f "$d/wear.nodb.$serial"
+        [ -e "$d/wear.row.$serial" ] && touch "$d/wear.gms.listen.$serial"
+      fi
       if [ -e "$d/wear.status.$serial" ]; then cat "$d/wear.status.$serial"
       else echo "Broadcast completed: result=1, data=\"Local:[node-$serial]\""; fi;;
     "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection")
@@ -1064,6 +1138,54 @@ shell)
       if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
       elif [ "$pkg" = com.google.android.gms ]; then printf '    versionCode=240000000 minSdk=26 targetSdk=34\n    versionName=24.00.00 (190400-1)\n'
       else exit 1; fi;;
+    # sim_android::wear_direct: a rooted google_apis phone that serves a watch itself. The flag, the
+    # server row and whether Play services listens are files beside the script (`wear.flag`,
+    # `wear.row`, `wear.gms.listen`, per serial); the flag and the row make it listen once Play
+    # services is nudged (the pairing-status broadcast) after a stop. Switches: `wear.noroot`,
+    # `wear.nosqlite`, `wear.nomodule`, `wear.nodb` (no connection table until the first nudge with
+    # the flag set), `wear.dump` (the WearableService dump).
+    "pm path com.android.vending")
+      if [ -e "$d/wear.pmfail.$serial" ]; then echo "Error: system server is busy" >&2; exit 1; fi
+      if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
+      else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
+    "su 0 id -u")
+      if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      echo 0;;
+    "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
+    "dumpsys package com.google.android.gms | grep -c WearableService")
+      if [ -e "$d/wear.nomodule.$serial" ]; then echo 0; exit 1; fi; echo 3;;
+    "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
+    "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
+    "sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*|"sh -c 'if [ -f "*"then /data/local/tmp/simee-sqlite3 "*)
+      # Without root (adbd restarted by `root`), a Play phone can do neither.
+      if [ ! -e "$d/wear.root.$serial" ]; then echo "Permission denied"; exit 1; fi
+      case "$2" in
+        *FLAG_OVERRIDE*) touch "$d/wear.flag.$serial"; echo "Broadcast completed: result=0";;
+        *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;
+        *"insert into"*) touch "$d/wear.row.$serial";;
+      esac;;
+    "su 0 sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*)
+      # `wear.upgrade`: the first override on a fresh Play services starts a Phenotype upgrade that
+      # a nudge finishes (`wear.upgrade.stuck`: never) and the override is lost with it.
+      if [ -e "$d/wear.upgrade.$serial" ] && [ ! -e "$d/wear.flag.$serial" ] && [ ! -e "$d/wear.upgraded.$serial" ]; then
+        touch "$d/wear.upgrading.$serial"
+      else
+        case "$2" in *"values false"*) rm -f "$d/wear.flag.$serial";; *) touch "$d/wear.flag.$serial";; esac
+      fi
+      printf 'Broadcasting: Intent { act=com.google.android.gms.phenotype.FLAG_OVERRIDE }\nBroadcast completed: result=0\n';;
+    "am force-stop com.google.android.gms") rm -f "$d/wear.gms.listen.$serial" "$d/wear.needsrestart.$serial";;
+    "su 0 sh -c 'if [ -f "*"then sqlite3 "*)
+      case "$2" in *pragma_table_info*)
+        if [ -e "$d/wear.upgrading.$serial" ]; then echo 0; else echo 1; fi; exit 0;;
+      esac
+      if [ -e "$d/wear.nodb.$serial" ]; then echo "Error: unable to open database file"; exit 0; fi
+      case "$2" in
+        *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;
+        *"insert into"*) touch "$d/wear.row.$serial";;
+        *"delete from"*) rm -f "$d/wear.row.$serial" "$d/wear.gms.listen.$serial";;
+      esac;;
+    "dumpsys activity service com.google.android.gms/com.google.android.gms.wearable.service.WearableService")
+      if [ -e "$d/wear.dump.$serial" ]; then cat "$d/wear.dump.$serial"; else echo "No services match"; fi;;
     "pm clear "*) echo Success;;
     "am start -n "*"/.EmulatorActivity --es emulator-name "*)
       comp=${2#am start -n }; comp=${comp%%/*}
@@ -1143,6 +1265,11 @@ shell)
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;
     "su 0 kill -9 520"|"su 0 kill -9 530") ;;
     "su 0 kill -15 530") echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127;;
+    # Where API 34 and older keep the media index a mute replaced (sim_android::audio), ahead of
+    # mem's `rm -f /data/local/tmp/simee-*`.
+    "echo "*" > /data/local/tmp/simee-media-mute") n=${2#echo }; echo "${n%% *}" > "$here/media-mute";;
+    "cat /data/local/tmp/simee-media-mute") cat "$here/media-mute" 2>/dev/null || { echo "cat: /data/local/tmp/simee-media-mute: No such file or directory" >&2; exit 1; };;
+    "rm -f /data/local/tmp/simee-media-mute") rm -f "$here/media-mute";;
     # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
     # the script, `hprof.sample` as its content) and its removal.
     "f=/proc/"*) proc_memory "$2";;
@@ -1179,10 +1306,13 @@ shell)
     # The audio methods: VolumeCtrl through `cmd media_session` (API 30 on) or the `media` tool.
     "cmd media_session volume "*)
       if [ -e "$here/old-media" ]; then echo "No shell command implementation."; exit 255; fi
-      volume_ctrl "${2#cmd media_session volume }";;
+      root=0 volume_ctrl "${2#cmd media_session volume }";;
+    "su 0 cmd media_session volume "*)
+      if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      root=1 volume_ctrl "${2#su 0 cmd media_session volume }";;
     "media volume "*)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
-      volume_ctrl "${2#media volume }";;
+      root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
     "getprop ro.build.version.sdk") if [ -e "$here/sdk" ]; then cat "$here/sdk"; elif [ -e "$here/api34" ]; then echo 34; else echo 36; fi;;
     # `cmd audio adj-mute` arrived in API 35. AOSP 13 and 14's AudioManagerShellCommand has no
@@ -1287,7 +1417,11 @@ shell)
       case "$2" in *"echo @net:ss;"*) ss=1;; *) ss=0;; esac
       net_sockets;;
     # sim_android::net's listening ports: the same tables (8080 listens on IPv6).
-    "echo @net:tcp; cat /proc/net/tcp; "*) net_sockets;;
+    "echo @net:tcp; cat /proc/net/tcp; "*)
+      # wear.gms.listen: Play services listens on 5601 (0x15E1), as `wear_direct` waits for.
+      if [ -e "$d/wear.gms.listen.$serial" ]; then
+        net_sockets | awk '{print} /^@net:tcp$/ {print "   9: 0100007F:15E1 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 18009 1 0"}'
+      else net_sockets; fi;;
     *"mAppUidStatsMap"*) net_traffic;;
     # exec's argv line runs on the host's sh, as the guest's would run it, in a child that outlives
     # this adb (as adbd's shell outlives an adb client that is stopped). With `exec.slow` beside the
@@ -1297,6 +1431,8 @@ shell)
       /bin/sh -c "$2" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
+    "input keyevent "*) ;;
     *) echo "fake adb: unhandled: $2" >&2; exit 2;;
   esac;;
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;

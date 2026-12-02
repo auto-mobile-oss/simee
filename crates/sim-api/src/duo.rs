@@ -25,7 +25,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// How long to wait for SpringBoard's pose log to start before moving the hinge anyway.
 const LOG_READY: Duration = Duration::from_secs(1);
 /// How long after SpringBoard's reply its lines may still say where the fold ended: a tent's
-/// transition is cancelled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
+/// transition is canceled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
 /// loaded host. Lines that say it sooner end the wait sooner.
 const POSE_WAIT: Duration = Duration::from_secs(3);
 /// How long a request whose lines show only its sweep's start (`absoluteSweeping`) may stay quiet
@@ -185,6 +185,50 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
 pub fn rotate(device: &Device, orientation: Orientation) -> Result<(), String> {
     let tool = tool(device)?;
     turn(device, &tool, orientation).map_err(|e| format!("rotate: {e}"))
+}
+
+/// The display tool's options, which `fold {continuous: true}` doesn't take: the relay moves the
+/// hinge to an angle the way Xcode's hinge slider does, with its own 0.3 s interpolation.
+const NOT_CONTINUOUS: &[&str] = &["folded", "posture", "motion", "duration", "profile", "band", "orientation"];
+
+/// The angle of `fold {angle, continuous: true}`: a number of degrees, with none of the display
+/// tool's options.
+pub fn continuous_angle(p: &Value) -> Result<f64, String> {
+    if let Some(name) = NOT_CONTINUOUS.iter().find(|n| p.get(**n).is_some_and(|v| !v.is_null())) {
+        return Err(format!("`{name}` is the display tool's: `continuous` takes `angle` alone (0-180)"));
+    }
+    match p.get("angle") {
+        Some(v) => v.as_f64().filter(|a| a.is_finite()).ok_or_else(|| format!("`angle` must be a number of degrees, not {v}")),
+        None => Err("`continuous` needs `angle` (0-180)".into()),
+    }
+}
+
+/// The hinge relay program for the device's simulator SDK, built on first use and cached by its
+/// source (entitlements included), as the display tool is; then started on `device` (an iPhone
+/// Duo of a verified runtime: checked before anything is built).
+pub fn relay(device: &Device) -> Result<sim_coresim::HingeRelay, String> {
+    let info = device.info();
+    if !duo::folds(&info.device_type_id) {
+        return Err(format!("folding needs an iPhone Duo (two built-in screens); {} is {}", info.name, info.label()));
+    }
+    if let Some(why) = sim_core::hinge_relay::refusal(&info.runtime_id) {
+        return Err(format!("unavailable: {why}"));
+    }
+    let sdk = sim_netshape::Sdk::for_runtime(&info.runtime_id)?;
+    let dir = sim_netshape::cache_dir();
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let plist = dir.join("hingerelay.entitlements");
+    std::fs::write(&plist, sim_coresim::RELAY_ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
+    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
+    let source = format!("{}\n/* entitlements:\n{}*/\n", sim_coresim::RELAY_SOURCE, sim_coresim::RELAY_ENTITLEMENTS);
+    let path = sim_netshape::objc_tool(sdk, "hingerelay", &source, &["-framework", "Foundation", &section])?;
+    sim_coresim::HingeRelay::start(device, &path).map_err(err)
+}
+
+/// `fold {continuous: true}`'s answer: the whole degrees sent (`angle`), the angle asked for
+/// (`target`) and the posture `angle` names.
+pub fn continuous_answer(target: f64, degrees: u32) -> Value {
+    json!({"angle": degrees, "target": target, "posture": duo::posture(f64::from(degrees)), "continuous": true})
 }
 
 /// The running SpringBoard of a device: its pid and start time, what a kept pose is for.
@@ -408,7 +452,7 @@ impl PoseLog {
         gather(&mut self.lines, &self.incoming, tool_pid, deadline, quiet)
     }
 
-    /// Stops the stream. Its pid is signalled only while its reader still runs: a stream that
+    /// Stops the stream. Its pid is signaled only while its reader still runs: a stream that
     /// exited (its output closed, so the reader finished) may have had its pid reused.
     fn stop(self) {
         if !self.reader.is_finished() {
@@ -467,7 +511,29 @@ mod tests {
     use sim_core::duo::{BOOK, Band, CLOSED, Fold, Motion, OPEN, Profile, Screen, TENT, logged_angle, logged_screen};
     use sim_core::hid::Orientation;
 
-    use super::{gather, request, rest, stale_settings};
+    use super::{NOT_CONTINUOUS, continuous_angle, continuous_answer, gather, request, rest, stale_settings};
+
+    #[test]
+    fn a_continuous_fold_takes_an_angle_alone() {
+        assert_eq!(continuous_angle(&json!({"device": "d", "angle": 30, "continuous": true})), Ok(30.0));
+        assert_eq!(continuous_angle(&json!({"angle": 120.5, "posture": null})), Ok(120.5), "a null option is no option");
+        assert!(continuous_angle(&json!({"continuous": true})).expect_err("no angle").contains("needs `angle`"));
+        assert!(continuous_angle(&json!({"angle": "flat"})).expect_err("text").contains("number of degrees"));
+        for name in NOT_CONTINUOUS {
+            let mut p = json!({"angle": 90});
+            p[*name] = json!("x");
+            let e = continuous_angle(&p).expect_err(name);
+            assert!(e.starts_with(&format!("`{name}` is the display tool's")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_continuous_answer_names_the_degrees_sent_and_their_posture() {
+        let a = continuous_answer(29.6, 30);
+        assert_eq!(a, json!({"angle": 30, "target": 29.6, "posture": "half-opened", "continuous": true}));
+        assert_eq!(continuous_answer(-5.0, 0)["posture"], "closed");
+        assert_eq!(continuous_answer(500.0, 180)["posture"], "opened");
+    }
 
     #[test]
     fn a_bare_fold_keeps_its_old_parameters_and_gets_the_realistic_defaults() {

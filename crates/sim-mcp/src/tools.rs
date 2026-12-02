@@ -22,11 +22,15 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
+    "type",
     "boot",
     "boot_many",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
+    "repair_input",
     "create",
     "clone",
     "install",
@@ -36,6 +40,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A Wear OS or Bluetooth pairing takes many seconds (docs/design/device-links.md).
     "link",
     "shutdown",
+    // `on` waits up to 12 s for CarPlayApp, kickstarts it and waits 12 s again, after the attach itself.
+    "carplay",
     "export",
     "import",
     "mem_leaks",
@@ -45,6 +51,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "stream_start",
     // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
     "record_start",
+    // Arming waits for the encoder's first IDR, as `record_start` does.
+    "record_ring",
     // An iPhone Duo's turn may read SpringBoard's whole log once: about 6 s per day of uptime.
     "rotate",
     // It may fetch the SDK's repository manifests.
@@ -55,6 +63,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_rollback",
     // A plan reads every image once when it compacts, and a run deletes gigabytes.
     "tooling_cleanup",
+    // Guided Apple setup (#1357): an Xcode is gigabytes, then its runtimes.
+    "tooling_setup",
+    // A recording's export may transcode or copy a long recording (design: record-playback.md, section 6).
+    "recording_export",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
 ];
@@ -182,6 +194,24 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          screen as scanned out; screen: the size its guest lays out for)",
     ),
     (
+        "recording_frame",
+        "path",
+        "The screen at a time in a recording, as an image in the result: PNG by default (max_size, scale, format jpeg and quality \
+         shrink it, as for screenshot). `t_ns` is the time of the frame actually shown, the last one at or before the requested time \
+         (the first for an earlier time, the last for a later one); `requested_t_ns` and `source` (segments or webm) say where it came \
+         from. H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the \
+         host's ffmpeg; without one the answer is `unsupported` and says what to install",
+    ),
+    (
+        "recording_attach",
+        "path",
+        "Attach a perf record's capture to a recording: its artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, \
+         `ui_updates.json`, a heap dump, a memgraph, a budget breach) is linked or copied into the recording's `attachments/` under `name` and \
+         listed in its manifest with `kind` (default: the record's) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the \
+         record's own, through the recording's clock; an end past the recording is cut to it). The same record twice is one attachment. Works on a \
+         running recording; records the perf store commits during one are attached on their own. A file on the host isn't offered over MCP",
+    ),
+    (
         "wait_idle",
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
@@ -194,7 +224,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "path",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
-         two colours and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
+         two colors and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
          which on iOS checks the light and the dark UI, then leaves the device in `restore`; Android can't switch appearance yet). Text over \
          a photo or a busy background has no one background and isn't judged. region is {x, y, width, height} in pixels; scale is pixels per \
          point (default: the device's, else 1)",
@@ -344,6 +374,19 @@ fn input(method: &str) -> Value {
     schema
 }
 
+/// The first argument in `args` that `tool` doesn't list in its input schema (`confirm`, paging
+/// and `set`, which every call may carry, and the server's own `_passive` on its reads, aside). `None` when all are listed, or the tool's schema
+/// lists none to compare against.
+pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
+    let fields = args.as_object()?;
+    let schema = input(tool);
+    let known = schema["properties"].as_object()?;
+    fields
+        .keys()
+        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | sim_api::PASSIVE))
+        .cloned()
+}
+
 /// What a tool's `structuredContent` is, before the client's revision has its say: the method's
 /// result as `sim-api` describes it (nullable where the method may return nothing), with the
 /// shapes the tool changes.
@@ -360,6 +403,14 @@ fn output(tool: &str) -> Value {
             "image_width": number, "image_height": number}, "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
+    if tool == "recording_frame"
+        && let Some(properties) = schema["properties"].as_object_mut()
+    {
+        // The frame is an image block, and `path` isn't offered.
+        properties.remove("png");
+        properties.remove("jpeg");
+        properties.remove("path");
+    }
     if tool == "contrast_check" {
         // Each PNG is an image block, which `image` (its place among them) and `image_of` name.
         if let Some(properties) = schema["properties"].as_object_mut() {
@@ -445,7 +496,13 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
     let (mut params, mut doc) = (params.to_string(), doc.to_string());
     if let Some((_, name, text)) = WITHHELD.iter().find(|(m, ..)| *m == method) {
         doc = (*text).to_owned();
-        params = params.split(", ").filter(|t| t != name && !t.starts_with(&format!("{name}?"))).collect::<Vec<_>>().join(", ");
+        params = params
+            .split(", ")
+            .filter(|t| t != name && !t.starts_with(&format!("{name}?")))
+            // An alternative (`record_id? | path?`) keeps the other side.
+            .map(|t| t.strip_suffix(&format!(" | {name}?")).unwrap_or(t))
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     let mut tool = json!({
         "name": method,
@@ -691,6 +748,18 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
+        let meta = Value::Object(meta);
+        return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
+            {"type": "text", "text": meta.to_string()}], "structuredContent": meta});
+    }
+    if name == "recording_frame"
+        && let Some((data, mime)) = screenshot_image(&value)
+    {
+        let meta: serde_json::Map<String, Value> =
+            ["width", "height", "format", "image_width", "image_height", "t_ns", "requested_t_ns", "source"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
+                .collect();
         let meta = Value::Object(meta);
         return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
             {"type": "text", "text": meta.to_string()}], "structuredContent": meta});

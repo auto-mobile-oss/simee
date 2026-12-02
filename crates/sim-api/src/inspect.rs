@@ -110,13 +110,16 @@ pub(crate) fn state(key: &str) -> (bool, Vec<String>) {
 
 /// Whether a call asks for secrets: a `network_flows` listing of decrypted bodies and credential
 /// headers as they were sent (`reveal: true`), or a `network_har` that writes either to a file
-/// (`bodies: true` or `reveal: true`). The MCP server classes such a call as more than a read, and
+/// (`bodies: true` or `reveal: true`), or a `recording_events` with `reveal: true`. The MCP server classes such a call as more than a read, and
 /// asks it through this one rule (`catalog::call_effect`), so a new secret-bearing parameter is added here.
 pub fn reveals_secrets(method: &str, p: &Value) -> bool {
     let set = |k: &str| p.get(k).is_some_and(|v| v != &Value::Bool(false) && !v.is_null());
     match method {
         "network_flows" => set("reveal"),
         "network_har" => set("reveal") || set("bodies"),
+        // A recording's rows as they were recorded: arguments typed, log messages, credential headers.
+        "recording_events" => set("reveal"),
+        "recording_export" => set("reveal"),
         _ => false,
     }
 }
@@ -138,7 +141,7 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let flows: Vec<sim_netshape::proxy::Flow> = match seq {
-            Some(n) => px.flow(n).into_iter().collect(),
+            Some(n) => px.flow_view(n, reveal).into_iter().collect(),
             None => px.flows_since(since, bodies),
         };
         let flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
@@ -158,9 +161,9 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
     let (flows, stats) = with_proxies(|m| m.get(key).map(|px| px.export(opts.bodies))).ok_or_else(|| missing.to_owned())?;
     let har = sim_netshape::har::build(&flows, &stats, device, env!("CARGO_PKG_VERSION"), opts);
     // The bodies are held once more by the proxy's export and by the HAR: free the export, and
-    // serialise into the file instead of a third copy in memory.
+    // serialize into the file instead of a third copy in memory.
     drop(flows);
-    let bytes = write_owner_only(std::path::Path::new(path), &har)?;
+    let bytes = write_owner_only(std::path::Path::new(path), &har, true)?;
     let s = &har.log.simee;
     let mut out = json!({
         "path": path, "bytes": bytes, "entries": s.entries, "tunnels_skipped": s.tunnels_skipped,
@@ -239,17 +242,25 @@ fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape
 /// `network_mock` for the proxy at `key`: `rules` (a list, `[]` clears) are checked and written
 /// to simee's own file for the device, or `file` names one the caller keeps; the proxy follows it
 /// from now on. Connections open now close when there are rules, so the app meets them.
+///
+/// `expect` (with `rules`) makes the set a compare-and-set: the rules the caller built its list
+/// from. When the proxy follows other rules by now (another client changed them, or the caller's
+/// listing was stale), nothing is written and the answer says to list them again.
 pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
     let file = p.get("file").and_then(Value::as_str);
     let rules = p.get("rules").filter(|v| !v.is_null());
-    let path = match (file, rules) {
+    let expect = p.get("expect").filter(|v| !v.is_null());
+    if expect.is_some() && rules.is_none() {
+        return Err("`expect` goes with `rules`: the rules the new list was built from".into());
+    }
+    let (path, checked) = match (file, rules) {
         (Some(_), Some(_)) => return Err("give `rules` or `file`, not both".into()),
         (Some(f), None) => {
             let path = PathBuf::from(f);
             if !path.is_absolute() {
                 return Err(format!("file must be an absolute path: `{f}`"));
             }
-            Some(path)
+            (Some(path), None)
         }
         (None, Some(v)) => {
             let list: Vec<sim_netshape::mock::Rule> =
@@ -258,22 +269,26 @@ pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String>
             if let Some(r) = checked.rules.iter().find(|r| mock_files(r).any(|f| f.is_relative())) {
                 return Err(format!("rule `{}`: a body_file given inline must be an absolute path", r.id));
             }
-            if checked.is_empty() {
-                None
-            } else {
-                let path = mocks_path(key)?;
-                if let Some(d) = path.parent() {
-                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-                }
-                // Rules can carry credentials in their answers: owner-only, like a HAR file.
-                write_owner_only(&path, &checked.rules)?;
-                Some(path)
-            }
+            let path = if checked.is_empty() { None } else { Some(mocks_path(key)?) };
+            (path, Some(checked))
         }
         (None, None) => return Err("give `rules` (a list of mock rules; [] clears them) or `file` (a rules file simee follows)".into()),
     };
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        // Under the proxies' lock, so the check and the write see the same rules.
+        if let Some(want) = expect
+            && serde_json::to_value(&px.mocks().0.rules).map_err(|e| e.to_string())? != *want
+        {
+            return Err("the mock rules changed since they were read: list them again (network_mocks) and redo the change".into());
+        }
+        if let (Some(path), Some(checked)) = (&path, &checked) {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            // Rules can carry credentials in their answers: owner-only, like a HAR file.
+            write_owner_only(path, &checked.rules, true)?;
+        }
         let rules = px.set_mocks(path.clone())?;
         let mut out = json!({"rules": rules.rules.len(), "file": path, "inspecting": px.inspecting()});
         if !px.inspecting() && !rules.is_empty() {
@@ -374,19 +389,60 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
 
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
 /// a file already at `path` is replaced, never written through with its own (wider) mode, and
-/// a reader never sees half a file. `value` is serialised straight into the file; the result is
-/// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
-/// access its directory gives new files.
-fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
+/// a reader never sees half a file. `value` is serialized straight into the file; the result is
+/// the file's size. With `replace: false` a file already at `path` is refused (`already exists`),
+/// never renamed over, even when it appears while this one is written. Windows has no creation
+/// modes ([`sim_core::hostfs`]): there the file has the access its directory gives new files.
+pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize, replace: bool) -> Result<u64, String> {
+    write_file_owner_only(path, replace, |w| serde_json::to_writer_pretty(w, value).map_err(std::io::Error::from))
+}
+
+/// [`write_owner_only`] for bytes already built.
+pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<u64, String> {
+    write_file_owner_only(path, replace, |w| std::io::Write::write_all(w, bytes))
+}
+
+/// A temp name beside `path` no other call in any process uses: pid and a per-process counter.
+/// Open it with `create_new` and never delete one first, so concurrent writers to one `path`
+/// can't touch each other's half-written file.
+pub(crate) fn temp_beside(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
+    name.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    Ok(path.with_file_name(name))
+}
+
+/// Puts the finished `tmp` at `path`: renamed over what is there, or with `replace: false` linked
+/// there (which fails if anything is, atomically) and `tmp` removed.
+pub(crate) fn publish(tmp: &std::path::Path, path: &std::path::Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return std::fs::rename(tmp, path);
+    }
+    std::fs::hard_link(tmp, path)?;
+    let _ = std::fs::remove_file(tmp);
+    Ok(())
+}
+
+/// Refuses an existing `path` for a write that must not replace it.
+pub(crate) fn refuse_existing(path: &std::path::Path, replace: bool) -> Result<(), String> {
+    if !replace && path.symlink_metadata().is_ok() {
+        return Err(format!("{} already exists: pick another name, or pass `replace: true`", path.display()));
+    }
+    Ok(())
+}
+
+fn write_file_owner_only(
+    path: &std::path::Path,
+    replace: bool,
+    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> Result<u64, String> {
     use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     if path.is_dir() {
         return Err(format!("{} is a directory: name the file to write", path.display()));
     }
-    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let _ = std::fs::remove_file(&tmp);
+    refuse_existing(path, replace)?;
+    let tmp = temp_beside(path)?;
     let done = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -394,17 +450,22 @@ fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Re
         .open(&tmp)
         .and_then(|f| {
             let mut w = std::io::BufWriter::new(f);
-            serde_json::to_writer_pretty(&mut w, value).map_err(std::io::Error::from)?;
+            fill(&mut w)?;
             w.flush()?;
             let f = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
             f.sync_all()?;
             f.metadata().map(|m| m.len())
         })
-        .and_then(|len| std::fs::rename(&tmp, path).map(|()| len));
+        .and_then(|len| publish(&tmp, path, replace).map(|()| len));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.map_err(|e| format!("writing {}: {e}", path.display()))
+    done.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists if !replace => {
+            format!("{} already exists: pick another name, or pass `replace: true`", path.display())
+        }
+        _ => format!("writing {}: {e}", path.display()),
+    })
 }
 
 /// Stops inspecting on `key`'s proxy (its decrypted connections close, its bodies and its mock
@@ -586,7 +647,7 @@ pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
 }
 
 /// Whether process `pid` exists (signal 0). Where that can't be asked, it is taken to.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // Another user's process answers EPERM: it exists.
@@ -872,6 +933,16 @@ pub(crate) mod tests {
         let out = super::mock("mock-dev", &json!({"rules": []}), "no proxy").expect("clear");
         assert_eq!((out["rules"].as_u64(), out["file"].is_null()), (Some(0), true));
         assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([]));
+        // `expect` is a compare-and-set: a list built from rules the proxy no longer follows is
+        // refused and writes nothing, one built from the current rules goes through.
+        let seen = super::mocks("mock-dev", "no proxy").expect("list")["rules"].clone();
+        let a = json!({"id": "a", "respond": {"status": 500}});
+        super::mock("mock-dev", &json!({"rules": [a], "expect": seen}), "no proxy").expect("fresh listing");
+        let stale = super::mock("mock-dev", &json!({"rules": [], "expect": seen}), "no proxy").expect_err("stale listing");
+        assert!(stale.contains("changed since"), "{stale}");
+        assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([a]), "a refused set leaves the rules");
+        assert!(err(json!({"expect": []})).contains("goes with `rules`"));
+        super::mock("mock-dev", &json!({"rules": [], "expect": [a]}), "no proxy").expect("clear against what is there");
         // `/dev/zero` as the rules file is refused, not read without end.
         #[cfg(unix)]
         {

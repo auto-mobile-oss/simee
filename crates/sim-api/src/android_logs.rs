@@ -80,8 +80,9 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     let live = match (stream, &d.running) {
         (true, Some(running)) => d.adb(android).ok().and_then(|adb| {
             let (serial, source) = (running.serial(), AdbSource(adb));
-            let (tail, fresh) = with_streams(|streams| streams.acquire(&serial, running.pid, &source)).ok()?;
-            answer(&tail, fresh, &serial, last, rest).ok()
+            let (tail, fresh, clock) =
+                with_streams(|streams| streams.acquire(&serial, running.pid, &source).map(|(t, f)| (t, f, streams.clock.clone()))).ok()?;
+            answer(&tail, fresh, &serial, last, rest, &clock).ok()
         }),
         _ => None,
     };
@@ -97,7 +98,7 @@ static STREAMS: Mutex<Option<Streams>> = Mutex::new(None);
 
 fn with_streams<T>(f: impl FnOnce(&mut Streams) -> T) -> T {
     let mut guard = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
-    f(guard.get_or_insert_with(|| Streams::new(RING_BYTES, IDLE)))
+    f(guard.get_or_insert_with(|| Streams::new(RING_BYTES, IDLE, Arc::new(Instant::now))))
 }
 
 /// Ends every stream of this process, so a test leaves no `adb logcat` behind.
@@ -160,6 +161,9 @@ impl Ring {
     }
 }
 
+/// The time the streams' deadlines read; a test moves it, so a timing test asserts on order.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// One device's stream: its ring, and what stops it.
 struct Tail {
     ring: Ring,
@@ -202,11 +206,12 @@ struct Streams {
     capacity: usize,
     idle: Duration,
     silent: Duration,
+    clock: Clock,
 }
 
 impl Streams {
-    fn new(capacity: usize, idle: Duration) -> Streams {
-        Streams { kept: HashMap::new(), capacity, idle, silent: SILENT }
+    fn new(capacity: usize, idle: Duration, clock: Clock) -> Streams {
+        Streams { kept: HashMap::new(), capacity, idle, silent: SILENT, clock }
     }
 
     /// The newest `n` lines of the window `last` from `serial`'s stream, starting it (and ending one
@@ -216,7 +221,7 @@ impl Streams {
     #[cfg(all(test, unix))]
     fn lines(&mut self, serial: &str, boot: i32, last: Duration, n: usize, source: &impl Source) -> Result<Vec<String>, String> {
         let (tail, fresh) = self.acquire(serial, boot, source)?;
-        answer(&tail, fresh, serial, last, n)
+        answer(&tail, fresh, serial, last, n, &self.clock)
     }
 
     /// `serial`'s running stream for this boot, and whether it was started by this call.
@@ -226,11 +231,11 @@ impl Streams {
             if kept.boot == boot {
                 if !t.ended {
                     // Under the lock: the idle stop can't end it between this check and the read.
-                    t.used = Instant::now();
+                    t.used = (self.clock)();
                     return Ok((kept.tail.clone(), false));
                 }
                 if let Some((until, why)) = t.refuse
-                    && Instant::now() < until
+                    && (self.clock)() < until
                 {
                     return Err(format!("`adb logcat` on {serial} {why}"));
                 }
@@ -251,7 +256,7 @@ impl Streams {
     /// is ended (its `adb logcat` killed and reaped) before the error is returned.
     fn start_with(&self, source: &impl Source, spawn: &Spawner) -> Result<SharedTail, String> {
         let Pipe { reader, stop } = source.open()?;
-        let now = Instant::now();
+        let now = (self.clock)();
         let tail = Arc::new(Mutex::new(Tail {
             ring: Ring::new(self.capacity),
             ended: false,
@@ -260,9 +265,10 @@ impl Streams {
             started: now,
             stop: Some(stop),
         }));
-        let reading = tail.clone();
+        let (reading, clock) = (tail.clone(), self.clock.clone());
+        let timed = clock.clone();
         let (watched, idle, silent) = (tail.clone(), self.idle, self.silent);
-        let started = spawn("simee-logcat", Box::new(move || read_log(reader, &reading))).and_then(|()| {
+        let started = spawn("simee-logcat", Box::new(move || read_log(reader, &reading, &*clock))).and_then(|()| {
             spawn(
                 "simee-logcat-idle",
                 Box::new(move || {
@@ -273,14 +279,14 @@ impl Streams {
                         if t.ended {
                             return;
                         }
-                        if t.used.elapsed() >= idle {
+                        if timed().saturating_duration_since(t.used) >= idle {
                             t.end();
                             return;
                         }
                         // Reading it doesn't keep a stream that has printed nothing: it is not
                         // showing anything, and a poll would keep it forever.
-                        if t.ring.lines.is_empty() && t.started.elapsed() >= silent {
-                            t.refuse = Some((Instant::now() + SILENT_RETRY, "printed nothing for a while"));
+                        if t.ring.lines.is_empty() && timed().saturating_duration_since(t.started) >= silent {
+                            t.refuse = Some((timed() + SILENT_RETRY, "printed nothing for a while"));
                             t.end();
                             return;
                         }
@@ -299,7 +305,7 @@ impl Streams {
 /// The newest `n` lines of the window `last` in `tail`. A new stream's first call waits for its
 /// first line (adb answers within a moment). `Err`: it ended with nothing read, or hasn't printed
 /// anything yet, on this call and on every later one until it does (or is stopped for it).
-fn answer(tail: &SharedTail, fresh: bool, serial: &str, last: Duration, n: usize) -> Result<Vec<String>, String> {
+fn answer(tail: &SharedTail, fresh: bool, serial: &str, last: Duration, n: usize, clock: &Clock) -> Result<Vec<String>, String> {
     if fresh {
         let deadline = Instant::now() + FIRST_LINE;
         loop {
@@ -311,7 +317,7 @@ fn answer(tail: &SharedTail, fresh: bool, serial: &str, last: Duration, n: usize
             sleep(Duration::from_millis(10));
         }
     }
-    let now = Instant::now();
+    let now = clock();
     let mut t = lock(tail);
     if t.ended && t.ring.lines.is_empty() {
         return Err(format!("`adb logcat` on {serial} ended"));
@@ -329,7 +335,7 @@ fn answer(tail: &SharedTail, fresh: bool, serial: &str, last: Duration, n: usize
 
 /// Reads a stream's lines into its ring until its output closes, then ends it (which stops and
 /// reaps the process if it is still there).
-fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail) {
+fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail, clock: &(dyn Fn() -> Instant + Send + Sync)) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     loop {
@@ -343,7 +349,7 @@ fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail) {
         if t.ended {
             return;
         }
-        t.ring.push(Instant::now(), line);
+        t.ring.push(clock(), line);
     }
     let mut t = lock(tail);
     if !t.ended {

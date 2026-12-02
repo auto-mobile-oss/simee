@@ -48,6 +48,34 @@ pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     [[f / aspect, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]]
 }
 
+/// The inverse of `m`, none when it has none (Gauss-Jordan in f64: a projection's far/near
+/// ratio is large).
+pub fn invert(m: &Mat4) -> Option<Mat4> {
+    // Rows of `m` beside the identity.
+    let mut a = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = f64::from(m[c][r]);
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let pivot = (col..4).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        let p = a[col][col];
+        a[col].iter_mut().for_each(|v| *v /= p);
+        let pivot_row = a[col];
+        for row in a.iter_mut().enumerate().filter(|(r, _)| *r != col).map(|(_, row)| row) {
+            let f = row[col];
+            row.iter_mut().zip(pivot_row).for_each(|(v, p)| *v -= f * p);
+        }
+    }
+    Some(std::array::from_fn(|c| std::array::from_fn(|r| a[r][4 + c] as f32)))
+}
+
 /// `m` applied to point `p`, divided through by w.
 pub fn apply(m: &Mat4, [x, y, z]: [f32; 3]) -> [f32; 3] {
     let v: [f32; 4] = std::array::from_fn(|r| m[0][r] * x + m[1][r] * y + m[2][r] * z + m[3][r]);
@@ -96,8 +124,8 @@ pub const PITCH_LIMIT: f32 = 80.0 * PI / 180.0;
 /// Zoom, stops (powers of two) either side of the framing.
 pub const ZOOM_LIMIT: f32 = 2.0;
 /// How far a pan may take the look-at point from the framing's, in slot heights at zoom 0
-/// (half the slot: the body's centre stays on screen).
-pub const PAN_LIMIT: f32 = 0.5;
+/// (half the slot: the body's center stays on screen).
+pub const PAN_LIMIT: f32 = sim_core::scene::PAN_LIMIT_Y;
 /// Orbit per point dragged, radians: a drag across a 400-point stage turns the body ~230°.
 pub const ORBIT_PER_POINT: f32 = 0.01;
 
@@ -145,10 +173,10 @@ pub struct Camera {
     pub pitch: f32,
     /// Stops in (positive) or out from the framing, within [`ZOOM_LIMIT`].
     pub zoom: f32,
-    /// Where the body sits off the framing's centre, x right and y down, in slot heights at
-    /// zoom 0: a pan follows the pointer at any zoom, and zooming keeps what's centred centred.
+    /// Where the body sits off the framing's center, x right and y down, in slot heights at
+    /// zoom 0: a pan follows the pointer at any zoom, and zooming keeps what's centered centered.
     pub pan: [f32; 2],
-    /// 0 frames the whole body (its bounding sphere, centred); 1 frames the live screen so it
+    /// 0 frames the whole body (its bounding sphere, centered); 1 frames the live screen so it
     /// lands exactly where the flat view draws it, one backdrop pixel per window pixel; between
     /// blends the two, so face-on and any 3D view move into each other smoothly.
     pub one_to_one: f32,
@@ -194,7 +222,7 @@ impl Camera {
     pub fn pan_by(self, dx: f32, dy: f32, [w, h]: [f32; 2]) -> Camera {
         let h = h.max(1.0);
         let k = 1.0 / (h * self.zoom.exp2());
-        let x_limit = PAN_LIMIT * (w / h).max(1.0);
+        let x_limit = sim_core::scene::pan_x_limit(w / h);
         let pan = [(self.pan[0] + dx * k).clamp(-x_limit, x_limit), (self.pan[1] + dy * k).clamp(-PAN_LIMIT, PAN_LIMIT)];
         Camera { pan, ..self }
     }
@@ -224,11 +252,17 @@ impl Camera {
     /// Projection times view for one frame of `f` in a slot of `size` device pixels, and the
     /// eye (world mm). `back`: the screen shown faces -z, so every yaw is from behind.
     pub fn solve(&self, f: &Framing, size: (u32, u32), back: bool) -> (Mat4, [f32; 3]) {
-        let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.solve_in(f, (size.0 as f32, size.1 as f32), back)
+    }
+
+    /// [`Camera::solve`] for a slot of `size` in any unit (the framing's `flat` in the same one):
+    /// the picture is the same in points as in the device pixels the compositor draws.
+    pub fn solve_in(&self, f: &Framing, size: (f32, f32), back: bool) -> (Mat4, [f32; 3]) {
+        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
         let aspect = w / h;
         let t = (FOVY / 2.0).tan();
         let rotation = self.rotation(back);
-        // How far back from the box's centre every corner is inside FILL of the slot.
+        // How far back from the box's center every corner is inside FILL of the slot.
         let fit = {
             let ty = t * FILL;
             let tx = ty * aspect;
@@ -246,7 +280,7 @@ impl Camera {
         // short (a slot laid out without it, a body spun across it), and only as far as keeps
         // the whole body inside the slot.
         let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(edge(f, &rotation, blend, (w, h)));
-        // Pans and the flat screen's offset from the slot's centre, as world mm at the target.
+        // Pans and the flat screen's offset from the slot's center, as world mm at the target.
         let per_height = 2.0 * base * t;
         let px = (self.pan[0] + blend * f.flat[0] / h) * per_height;
         let py = (self.pan[1] + blend * f.flat[1] / h) * per_height;
@@ -262,12 +296,12 @@ impl Camera {
     }
 }
 
-/// The least distance back from the framing's aim point (the box's centre blended toward the
+/// The least distance back from the framing's aim point (the box's center blended toward the
 /// screen by `blend`, before any pan) at which every corner of the box, turned into view by
-/// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's centre
+/// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's center
 /// counts: the pan it adds grows with the distance. Each corner bounds the distance from below
 /// at each of the slot's four edges (in view a corner is `x + a d` across with `(d - z) tan` of
-/// room, linear in `d`). Measured from where the camera looks, not from the box's centre, it backs
+/// room, linear in `d`). Measured from where the camera looks, not from the box's center, it backs
 /// off exactly when the body would cross an edge, never earlier.
 fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
     let ty = (FOVY / 2.0).tan();
@@ -289,7 +323,7 @@ fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
 /// The least distance back from `target` along `toward_eye` (a unit vector) that keeps the eye
 /// outside the body's bounding sphere, [`CLEARANCE`] beyond it: the far side of where that ray
 /// crosses the sphere, and where it misses no nearer than the foot of the perpendicular from the
-/// centre (a few mm at most: the target is near the body). The two meet at a tangent ray, so it
+/// center (a few mm at most: the target is near the body). The two meet at a tangent ray, so it
 /// follows the angle and the target continuously: a zoom or an orbit that meets it slides along
 /// the sphere instead of jumping.
 fn outside(f: &Framing, target: [f32; 3], toward_eye: [f32; 3]) -> f32 {
@@ -304,13 +338,13 @@ fn outside(f: &Framing, target: [f32; 3], toward_eye: [f32; 3]) -> f32 {
 /// [`Turn`]), and where the flat view draws the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framing {
-    /// The body's box (centre, half extents): the camera orbits its centre and fits it.
+    /// The body's box (center, half extents): the camera orbits its center and fits it.
     pub center: [f32; 3],
     pub half: [f32; 3],
-    /// The live screen's centre, and its height (along world y, as the frame reads upright).
+    /// The live screen's center, and its height (along world y, as the frame reads upright).
     pub screen: [f32; 3],
     pub screen_h: f32,
-    /// The flat screen's centre off the slot's centre (x right, y down) and its height, device
+    /// The flat screen's center off the slot's center (x right, y down) and its height, device
     /// pixels.
     pub flat: [f32; 3],
 }
@@ -355,14 +389,14 @@ impl Turn {
     }
 
     /// The model transform about `center`: rolled, then turned over about the vertical through
-    /// the centre (the roll is about the view axis, so a flipped device rolls the same way).
+    /// the center (the roll is about the view axis, so a flipped device rolls the same way).
     pub fn matrix(&self, center: [f32; 3]) -> Mat4 {
         let about = mul(&rot_z(self.spin), &rot_y(self.flip));
         mul(&mul(&translate(center), &about), &translate(center.map(|c| -c)))
     }
 }
 
-/// The box around `points` (centre, half extents), or a unit box at the origin for none.
+/// The box around `points` (center, half extents), or a unit box at the origin for none.
 pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in points {
@@ -375,22 +409,6 @@ pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
         return ([0.0; 3], [1.0; 3]);
     }
     (std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0), std::array::from_fn(|k| (hi[k] - lo[k]) / 2.0))
-}
-
-/// Whether `p` is inside the quad `q` (corners in order, either winding, convex).
-pub fn in_quad(q: &[[f32; 2]; 4], [x, y]: [f32; 2]) -> bool {
-    let mut sign = 0.0f32;
-    for i in 0..4 {
-        let (a, b) = (q[i], q[(i + 1) % 4]);
-        let cross = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-        if cross != 0.0 {
-            if sign != 0.0 && cross.signum() != sign {
-                return false;
-            }
-            sign = cross.signum();
-        }
-    }
-    sign != 0.0
 }
 
 #[cfg(test)]
@@ -473,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn an_off_centre_body_is_looked_at_and_orbited_about_its_centre() {
+    fn an_off_center_body_is_looked_at_and_orbited_about_its_center() {
         let f = Framing {
             center: [50.0, 0.0, 0.0],
             half: [10.0, 10.0, 1.0],
@@ -488,8 +506,8 @@ mod tests {
         }
     }
 
-    /// Where the flat view draws a 1000-px screen, centred 30 px right of and 20 px below the
-    /// centre of a 1600x1200 slot.
+    /// Where the flat view draws a 1000-px screen, centered 30 px right of and 20 px below the
+    /// center of a 1600x1200 slot.
     const FLAT: [f32; 3] = [30.0, 20.0, 1000.0];
 
     /// Window pixels of a world point, in a `size` slot.
@@ -504,7 +522,7 @@ mod tests {
         let f = phone(FLAT);
         let (vp, _) = Camera::preset(Preset::Face).solve(&f, size, false);
         // The screen's top and bottom edges, 140 mm apart, are the flat screen's 1000 px apart,
-        // centred where it is: 800 + 30 across, 600 + 20 down.
+        // centered where it is: 800 + 30 across, 600 + 20 down.
         let top = pixel(&vp, [0.0, 70.0, 4.0], size);
         let bottom = pixel(&vp, [0.0, -70.0, 4.0], size);
         assert!((bottom[1] - top[1] - 1000.0).abs() < 0.05, "{top:?} {bottom:?}");
@@ -536,8 +554,8 @@ mod tests {
         let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 0.0, 1700.0]), size, false);
         let (top, bottom) = (pixel(&vp, [0.0, 75.0, 4.0], size)[1], pixel(&vp, [0.0, -75.0, 4.0], size)[1]);
         assert!(top.abs() < 0.05 && (bottom - 1800.0).abs() < 0.05, "{top} {bottom}");
-        // Off centre the aim point counts: a flat screen 40 px below the centre backs off as soon
-        // as the body's bottom reaches the slot's, 40 px sooner than a centred one.
+        // Off center the aim point counts: a flat screen 40 px below the center backs off as soon
+        // as the body's bottom reaches the slot's, 40 px sooner than a centered one.
         let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 40.0, 1650.0]), size, false);
         let bottom = pixel(&vp, [0.0, -75.0, 4.0], size)[1];
         assert!((bottom - 1800.0).abs() < 0.05, "{bottom}");
@@ -627,7 +645,7 @@ mod tests {
         assert!((cw.spin + PI / 2.0).abs() < 1e-6, "clockwise is negative");
         assert!((cw.spin_by(-1).spin).abs() < 1e-6);
         assert_eq!(Turn { spin: 0.3, flip: 0.0 }.spin_by(0).spin, 0.0, "snaps to the nearest quarter");
-        // Flipped about the vertical through the centre: the front face's normal points back.
+        // Flipped about the vertical through the center: the front face's normal points back.
         let m = Turn { flip: PI, spin: 0.0 }.matrix([10.0, 0.0, 0.0]);
         assert!(close(apply(&m, [10.0, 0.0, 4.0]), [10.0, 0.0, -4.0]));
         assert!(close(apply(&m, [12.0, 0.0, 0.0]), [8.0, 0.0, 0.0]));
@@ -637,18 +655,20 @@ mod tests {
     }
 
     #[test]
-    fn a_point_is_in_a_quad_of_either_winding() {
-        let q = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]];
-        assert!(in_quad(&q, [5.0, 5.0]));
-        assert!(!in_quad(&q, [11.0, 5.0]));
-        assert!(!in_quad(&q, [5.0, -1.0]));
-        let mut r = q;
-        r.reverse();
-        assert!(in_quad(&r, [5.0, 19.0]));
-        // A skewed (projected) quad.
-        let s = [[0.0, 0.0], [10.0, 2.0], [9.0, 12.0], [1.0, 10.0]];
-        assert!(in_quad(&s, [5.0, 6.0]));
-        assert!(!in_quad(&s, [9.9, 0.5]));
-        assert!(!in_quad(&[[0.0; 2]; 4], [0.0, 0.0]), "a degenerate quad holds nothing");
+    fn a_matrix_times_its_inverse_is_the_identity() {
+        let (vp, _) = Camera { yaw: 0.6, pitch: -0.3, ..Camera::default() }.solve(
+            &Framing { center: [0.0; 3], half: [40.0, 80.0, 4.0], screen: [0.0; 3], screen_h: 160.0, flat: [0.0, 0.0, 400.0] },
+            (600, 800),
+            false,
+        );
+        let inv = invert(&vp).expect("a camera is invertible");
+        let id = mul(&vp, &inv);
+        for (c, col) in id.iter().enumerate() {
+            for (r, v) in col.iter().enumerate() {
+                let want = if c == r { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-3, "{c},{r}: {v}");
+            }
+        }
+        assert_eq!(invert(&[[0.0; 4]; 4]), None, "a zero matrix has none");
     }
 }

@@ -1,7 +1,7 @@
 name: KVM arm64
 
 # The arm64 KVM backend on real hardware: a self-hosted arm64 Linux runner with /dev/kvm,
-# labelled `kvm-arm64` (GitHub's hosted arm64 runners have no KVM; see #54). This workflow
+# labeled `kvm-arm64` (GitHub's hosted arm64 runners have no KVM; see #54). This workflow
 # doesn't run on pull requests, but that alone doesn't keep a fork's code off the machine: a
 # fork's pull request can edit ci.yml to ask for `[self-hosted, kvm-arm64]`. What does is the
 # repository's fork approval setting (docs/development.md "Self-hosted macOS runners", owner

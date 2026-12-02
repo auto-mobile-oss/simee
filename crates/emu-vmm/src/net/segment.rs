@@ -165,12 +165,14 @@ fn listed(owner: io::Result<u32>) -> io::Result<Option<u32>> {
 
 /// Makes sure `dir` is this user's own private directory, as it was made or found, with only
 /// trusted parents and entries, and returns its resolved path (no links in it), the one to use.
+/// `label` names the directory in a refusal ("the segment directory"). Other per-user state
+/// directories emu makes (netsimd's logs) are checked with it too.
 #[cfg(unix)]
-fn secure_dir(dir: &std::path::Path) -> io::Result<std::path::PathBuf> {
+pub fn secure_dir(dir: &std::path::Path, label: &str) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let refuse = |what: &std::path::Path, why: String| {
-        io::Error::new(ErrorKind::PermissionDenied, format!("the segment directory {}: {} {why}", dir.display(), what.display()))
+        io::Error::new(ErrorKind::PermissionDenied, format!("{label} {}: {} {why}", dir.display(), what.display()))
     };
     let me = rustix::process::geteuid().as_raw();
     // The leaf first, before it is resolved: a link there is refused, not followed.
@@ -252,7 +254,7 @@ impl SegmentPort {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&spec.dir)?;
         // From here on the resolved path, which no link in a parent can redirect; it can be longer
         // than the one given (`/tmp` is `/private/tmp` on a Mac), so it is checked again.
-        let spec = &SegmentSpec { dir: secure_dir(&spec.dir)?, ..spec.clone() };
+        let spec = &SegmentSpec { dir: secure_dir(&spec.dir, "the segment directory")?, ..spec.clone() };
         spec.validate().map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
         let path = spec.socket();
         let sock = match UnixDatagram::bind(&path) {
@@ -811,7 +813,7 @@ mod tests {
     #[test]
     fn a_parent_of_another_user_is_refused_even_when_nobody_else_can_write_it() {
         if !as_root() {
-            return; // handing a directory to another uid needs root; the judgement itself is tested above
+            return; // handing a directory to another uid needs root; the judgment itself is tested above
         }
         let p = parent("uparent", 0o755);
         chown(&p, 12345);

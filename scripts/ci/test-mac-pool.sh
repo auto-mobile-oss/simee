@@ -279,7 +279,7 @@ left=$!
 sleep 1
 cleanup_step
 check "cleanup: a process started from the target dir is listed" "$(is test -n "$(grep '::warning' <<<"$out")")"
-check "cleanup: it is listed, not signalled" "$(is kill -0 "$left")"
+check "cleanup: it is listed, not signaled" "$(is kill -0 "$left")"
 pkill -P "$left" 2>/dev/null
 kill "$left" 2>/dev/null
 wait "$left" 2>/dev/null

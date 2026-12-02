@@ -8,7 +8,7 @@ all of it is on without a flag except the limits on devices and tools, which you
 
 | Default | What it does | How to change it |
 | --- | --- | --- |
-| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` with `dry_run: false`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
+| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `network_replay`, `cert_install`, `cert_remove`, `perf_record_delete`, `mem_artifact_delete`, `recording_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_setup`, `tooling_cleanup` with `dry_run: false`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `recording_events` or `recording_export` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
 | Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
 | No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
@@ -81,12 +81,15 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `network_inspect` (on or off) | Adds this host's simee root CA to the device and decrypts its HTTPS (or takes both away) |
 | `cert_install`, `cert_remove` | Adds a root CA to the device (on Android, by default to the system store every app trusts, until reboot), so whoever holds its key can read and change the device's TLS; or takes one away. The `cert_install` prompt names the CA: its subject, SHA-256 and target store, parsed from the PEM |
 | `recording_delete` | A recording and every file in its directory (its video segments, markers, manifest): not recovered. Asked on every call |
-| `perf_record_delete`, `perf_retention` | A performance record and its artifact (a trace, a heap dump), or whatever a shorter retention drops: `records_gb: 0` deletes every record. Asked on every call, a read of the retention too |
+| `perf_record_delete`, `mem_artifact_delete`, `perf_retention` | A performance record or a kept memory artifact and its file (a trace, a heap dump, a report), or whatever a shorter retention drops: `records_gb: 0` deletes every record. Asked on every call, a read of the retention too |
 | `tooling_stage`, `tooling_apply`, `tooling_rollback` | Download a package update (gigabytes for a system image) into the SDK's download area, switch it in over the installed one, or restore the rollback copy. Asked on every call, whatever the tooling policy says: the policy's `ask` needs a person's yes, which this confirmation is, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). A switch is refused while a running device uses the package, with `when: idle` it waits; a pin or `never` refuses whatever was confirmed. A read-only client can make none of them |
-| `tooling_cleanup` with `dry_run: false` | Deletes what a reviewed cleanup plan named: unused system images, old renderer revisions, rollback copies, partial downloads, goldens whose image is gone, and, only when the call names them, AVDs with everything on them. The default call is a plan and only reads (a read-only client may make it); running it needs the `plan_token` of a plan whose candidates still match, so what is deleted is what was reviewed, and each item is checked again right before it goes (a device that started, a pin, the lock file, a stage or apply holding the package). The prompt says whether devices go: `devices` names each one, `all_devices` says all the plan lists. Asked on every run, whatever the tooling policy says, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). A client limited to some devices is judged per device: each name in `devices` must be one it may touch (in the call's set), and `all_devices` is refused. A read-only client can't run one |
+| `tooling_cleanup` with `dry_run: false` | Deletes what a reviewed cleanup plan named: unused system images, old renderer revisions, rollback copies, partial downloads, goldens whose image is gone, with `platform: ios` the caches of simulator devices that aren't running and runtimes nothing needs, and, only when the call names them, AVDs with everything on them. The default call is a plan and only reads (a read-only client may make it); running it needs the `plan_token` of a plan whose candidates still match, so what is deleted is what was reviewed, and each item is checked again right before it goes (a device that started, a pin, the lock file, a stage or apply holding the package). The prompt says whether devices go: `devices` names each one, `all_devices` says all the plan lists. Asked on every run, whatever the tooling policy says, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). A client limited to some devices is judged per device: each name in `devices` must be one it may touch (in the call's set), and `all_devices` is refused; a run with `platform: ios` (caches of every idle simulator, runtimes every device shares) is refused too. A read-only client can't run one |
+| `tooling_setup` | Runs a reviewed Apple setup plan on the Mac: it may install Homebrew (its official installer), xcodes and aria2 from homebrew/core, an Xcode and simulator runtimes, and accepts the Xcode and Apple SDKs Agreement (`sudo xcodebuild -license accept`) for the user. The plan (`tooling_setup_plan`) installs and runs nothing: it reads, lists every command and license, and saves the plan under its token; running it needs that plan's `plan_token`, and a plan that changed since runs nothing. Asked on every call, so an agent never installs or accepts a license on its own. The question names the Xcode, the runtimes and whether `xcode-select` changes, and from the saved plan its target, how many commands run and every license accepted with its version (or says no plan with that token is saved). One run at a time. simee never handles an Apple ID: a sign-in stops the run. A read-only client can't run one |
 | `farm_ceiling` with a `ceiling`, from a client limited to some devices | The farm's ceiling holds every boot of this user's simee processes on the host, not only this client's devices. A read of the ceiling doesn't ask, nor does a client allowed every device |
 | `tooling_policy` unless it only tightens, and `tooling_pin` with `unpin` | Loosens the approval policy. Anything but a class set to `never` or a cleared window may: `auto` (updates or cleanup of that class then run without asking anyone, once a lock file names the exact revisions), `ask` (lifts a `never`), a `window` (an apply may then run while a device uses the target), a `lock` file or `snapshot_lock` (what lets `auto` take effect), and an unpin (updates and cleanup can reach the package again). A read of the policy, a pin, and a pure tightening don't ask. A read-only client can set none of them |
 | `network_flows` with `reveal: true` | Returns decrypted bodies and credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) as sent. Not a read: a read-only client is refused it. Without `reveal`, a listing has those headers as `[redacted]` and no bodies, and is a read |
+| `recording_events` with `reveal: true` | Returns a recording's rows as recorded: text typed on the device, key presses, tokens and passwords in arguments and log messages, credential headers and secret query values of flows. Not a read: a read-only client is refused it. Without `reveal`, the same rows come back redacted (`sim_core::redact`, and the HAR rules for flows), and `q` searches the redacted text |
+| `recording_export` with `reveal: true` | Writes a recording's flows (`har`) or whole timeline (`perfetto`) to a file (mode 0600) as recorded: credential headers and secret query values, and for `perfetto` also typed text, tokens and passwords in event arguments and log messages. Not a read: a read-only client is refused it. Without `reveal` they read `[redacted]` (the rules of `recording_events`; `redact: false` is refused). The file goes wherever the server's user can write, so every export is `Danger` |
 | `network_har` with `bodies: true` or `reveal: true` | Writes decrypted bodies, or credential headers as sent, to a HAR file on the host (mode 0600; Windows has no modes, so the file has its directory's access). Without them the file has those headers as `[redacted]` and no bodies, and isn't asked about; a read-only client can't write one either way |
 
 | Doesn't confirm | Why not, and what to do |
@@ -145,13 +148,19 @@ How `devices` is applied:
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
   device's screen on the camera: that device is checked too, however the source id is spelt. A
-  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
-  A capture (`audio_capture_stop`) is named by an id that is a counter and says no device, so a
-  client with a device list may stop only the captures it started. A link (`link`, `unlink`,
+  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
+  A capture (`audio_capture_stop`) is named by an id (a counter on iOS, `android-<avd>` on
+  Android), so a client with a device list may stop only the captures it started. A link (`link`, `unlink`,
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;
   an id that isn't there can't be checked, so it is refused. `unlink` and `link_status` by `device`
   are judged by every link of that device too, and `links` leaves out a link with a member the
-  client may not see.
+  client may not see. `boot` with `companions` is judged by every device linked to its `device`, as
+  sim-api boots them; a `link` argument doesn't choose which link (and `boot` refuses it, below).
+- A client under a policy (a device list or `--read-only`) may send a tool only the arguments it
+  lists, plus `set`, `confirm`, and paging's `limit` and `cursor`; any other is refused, since it
+  could steer the check without steering the call. `platform` is one of them: a device tool takes
+  it to pick between an iOS device and an AVD of the same name, and the check resolves `device`
+  (and the links of a `boot` with `companions`) with the same `platform` the call carries.
 - The check is in the backend every tool, resource and subscription reads through, so
   `simee://devices/...` resources and change notifications hide a device the same way `devices` does.
 - A long list a client pages through (`processes`, `logs`, `connections`, `devices_usage`) is
@@ -249,7 +258,7 @@ for a tool that doesn't exist is logged as refused with the name the client gave
   and the user and password of a URL, are masked;
 - a string longer than 256 characters is cut, saying how long it was.
 
-That is a list of what's recognised, not a guarantee: a secret in a free-form string that doesn't
+That is a list of what's recognized, not a guarantee: a secret in a free-form string that doesn't
 look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials in tool arguments.
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
@@ -297,11 +306,11 @@ does ([api.md](api.md), "Stopping a server"):
 
 1. It stops taking tool calls. Every `tools/call` from then on, on a connection already open or one
    made during the shutdown, isn't run: it is answered with a tool error saying
-   `cancelled: server shutting down`, and filed in the audit log as refused. Other requests
+   `canceled: server shutting down`, and filed in the audit log as refused. Other requests
    (`tools/list`, resource reads) are still answered until the process exits.
 2. The calls in flight, tasks included, stop at their next safe point and get up to 10 s
    (the bound `simee serve` uses). A call that ends in an error meanwhile says the
-   shutdown cancelled it (`cancelled: server shutting down (<its error>)`). A question waiting for the
+   shutdown canceled it (`canceled: server shutting down (<its error>)`). A question waiting for the
    user's answer to a confirmation is dropped the same way, so the call is refused.
 3. Each reply is sent before the wait for its call ends, so a client reads the answer before it sees
    the process exit. Calls still running after 10 s are abandoned, with a line on stderr.

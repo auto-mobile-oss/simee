@@ -1,0 +1,169 @@
+# The x86_64 machine model and its hypervisor seam
+
+Status: foundation ([#247](https://github.com/kaeawc/simee/issues/247)). The backend-neutral pieces
+in `crates/emu-vmm/src/x86/` and the `crates/emu-whpx` skeleton exist and are unit-tested; no guest
+boots on them yet. This document says what the rest is and in what order it lands.
+
+Owner decision (2026-12-01, #247): a native WHPX backend in `emu-vmm` for x86_64 guests, with the
+x86 machine model built backend-neutral so Intel Macs ([#242](https://github.com/kaeawc/simee/issues/242))
+reuse it on Hypervisor.framework's VMX. First milestone: a minimal guest (a kernel to a console
+prompt) boots under WHPX on Windows, with the boot time measured.
+
+## What exists today
+
+| Host | x86_64 guest | How |
+| --- | --- | --- |
+| Linux x86_64 | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (KVM or TCG) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
+| Windows x86_64 | no | nothing runs a guest |
+| Intel Mac | no | |
+
+Software mode needs a QEMU. This design replaces QEMU for the CPU and the board with emu's own
+machine, so the same devices (`virtio/`, `pipe/`, `devices/`) serve the guest in-process, as they do
+on arm64.
+
+## The machine
+
+Everything below is what a guest kernel sees. The stock board is `pc` (i440FX); the layout and the
+choices that deviate from it are in `emu-vmm/src/x86/layout.rs`, and
+[reference/stock-board.md](../reference/stock-board.md) is the evidence for the stock side.
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| CPU topology | N CPUs, APIC IDs `0..N` (at most 254) | a one-byte ID in the MADT's local APIC entries; 0xff is broadcast |
+| Local APIC | the hypervisor's, at `0xfee00000` | WHPX emulates it (`WHvPartitionPropertyCodeLocalApicEmulationMode`, xAPIC or x2APIC); VMX has no APIC emulation, so the Intel Mac backend needs a VMM one (below) |
+| IOAPIC | emu's, at `0xfec00000`, 24 inputs | neither WHPX nor VMX emulates one; it is ~200 lines: the register file, the redirection table, and delivering a line as an MSI-style message through the hypervisor's interrupt injection |
+| PIC (8259) | emu's, masked after boot | the FADT declares legacy devices (IAPC `LEGACY_DEVICES`); Linux probes it, then runs on the IOAPIC |
+| Timers | PIT (8254) at ports `0x40`–`0x43` for early calibration, HPET at `0xfed00000` (3 comparators), the local APIC timer, TSC | the kernel calibrates the TSC from the PIT or HPET, and the HPET table is in the ACPI set |
+| RTC | CMOS RTC at `0x70`/`0x71`, exposing the PL031-equivalent time | the FADT's `FIX_RTC` leaves the RTC to the legacy driver |
+| Power | ACPI PM1a event `0x600`, control `0x604`, 32-bit PM timer `0x608` (3.579545 MHz), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
+| PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared |
+| Firmware | none: the VMM is the boot loader | below |
+| RAM | below 2 GiB, then a device hole to 4 GiB (APIC, HPET, PCI BARs), the rest from 4 GiB | the guest reads the e820 map, so the cut is emu's choice (`LOW_RAM_END`) |
+
+### ACPI tables (`x86/acpi.rs`)
+
+RSDP (revision 2) → XSDT → FADT (revision 6), FACS, DSDT, MADT and HPET, at `0xe0000` in the BIOS
+area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by scanning.
+
+- No RSDT: a revision 2 RSDP points at the XSDT alone, which every ACPI 2.0+ kernel reads.
+- The FADT is not hardware-reduced: the PM1 blocks above are real devices, as on stock, so the guest's
+  poweroff, reset and PM-timer paths are the ones the images were tested with. A hardware-reduced
+  FADT would drop the PM timer and PM1 emulation, at the price of sleep-control registers and a
+  different shutdown path; revisit if the PM1 device proves costly.
+- The MADT carries one enabled local APIC per CPU, the IOAPIC, the ISA IRQ 0 → GSI 2 override (the
+  PIT's wire into the IOAPIC), IRQ 9 as the SCI (level, active high) and a local APIC NMI on LINT1.
+- `AcpiConfig::extra` appends tables to the XSDT. The goldfish pipe's SSDT (`crate::acpi`) is the
+  first user: native mode serves the pipe's registers as an MMIO device in the hole, with no vfio-user
+  carrier, so its `_CRS` becomes a fixed `Memory32Fixed` and an interrupt on a GSI.
+- Not yet described: the PCI root bridge (`PNP0A03` with `_CRS` windows and `_PRT` interrupt routing
+  for the virtio-pci functions' INTx, which on stock goes through the PIIX3 PIRQ routes) and the
+  per-device `_CRS` of anything legacy. The first boot (below) needs `_PRT`; a guest that uses MSI-X
+  for every virtio function does not.
+
+### Boot path for Android x86_64 images (`x86/boot.rs`)
+
+There is no firmware, no bootloader and no BIOS: emu is the loader, as it is on arm64
+(`boot.rs`), using the 64-bit Linux boot protocol
+([kernel.org: x86 boot](https://www.kernel.org/doc/html/latest/arch/x86/boot.html)).
+
+1. Read the `kernel` file of the system image (a bzImage; Android's x86_64 `kernel-ranchu` is one)
+   with `parse_bzimage`: protocol 2.12 or later, `XLF_KERNEL_64` set.
+2. Choose addresses: the kernel at its preferred address (`kernel_load_addr`), the initrd as high as
+   `initrd_addr_max` and low RAM allow (`initrd_addr`), the command line at `0x20000`, the ACPI tables
+   at `0xe0000`, the zero page at `0x7000`, the GDT at `0x500`, the page tables at `0x9000`.
+3. Copy the protected-mode kernel (from `kernel_offset`) to its address, the initrd after it in
+   memory, the command line (`cmdline_bytes`), the tables (`acpi::build_for_board`), the GDT
+   (`gdt_bytes`) and the identity map of the first 4 GiB (`identity_page_tables`).
+4. Fill the zero page (`zero_page`): the kernel's own setup header with `cmd_line_ptr`,
+   `ramdisk_image/size` (and their `ext_` high halves), `acpi_rsdp_addr` and the e820 map (`e820`:
+   conventional RAM below the video window, the window reserved, the ACPI tables, RAM from 1 MiB, RAM
+   above the hole).
+5. Set every vCPU's state from `entry_state(load)`: long mode, paging on, `cr3` at the tables,
+   `cs` = `__BOOT_CS`, `ds/es/ss/fs/gs` = `__BOOT_DS`, `rip` = load + `0x200`, `rsi` = the zero page.
+   The boot CPU runs; the others wait for the local APIC's INIT/SIPI (the platform's APIC emulation
+   handles it, and the VMM sees `ApicInitSipi` exits where it is asked to).
+
+The command line is the one the arm64 path builds (`androidboot.*` from `bootconfig`, `instance.rs`),
+plus the x86 board's `androidboot.boot_devices` (`layout::x86::BOOT_DEVICES`). Android's x86
+`ramdisk` is the generic ramdisk with the first-stage init; `bootconfig` goes in as the trailing
+`bootconfig` block of the initrd, as on stock.
+
+## The hypervisor seam
+
+`emu-vmm/src/hv/` is one backend per host, each owning its vCPU run loop and sharing the device
+dispatch and stop protocol in `vcpu.rs` (see `hv/mod.rs`). The arm64 contract is GIC-shaped
+(`create_gic`, `spi`, `start_vcpus(entry, dtb)`). The x86 contract is the same shape with the
+interrupt controller and boot state swapped:
+
+| arm64 | x86 |
+| --- | --- |
+| `create_gic(dist, redist) -> GicInfo` | `interrupt_controller() -> ApicInfo`: whether the local APIC is the hypervisor's, and the base the VMM's IOAPIC and HPET raise through |
+| `spi(intid) -> Arc<dyn IrqLine>` | `gsi(n) -> Arc<dyn IrqLine>`: a line into the VMM's IOAPIC, which injects a message through `inject(vector, dest)` |
+| `start_vcpus(cpus, entry, dtb)` | `start_vcpus(cpus, state: &LongModeState)` |
+| `map_ram(&GuestRam)` | `map_ram(&GuestRam)` over `boot::ram_regions` (two regions around the hole) |
+| MMIO exits as a syndrome | MMIO and port-I/O exits, decoded by the backend; the VMM serves both through `bus.rs` (port I/O is a second bus) |
+
+The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64) and `hv_vmx` (Intel macOS) next to
+`hv_hvf` and `hv_kvm`, set by `build.rs`. `hv` (any backend) is not enabled for them until the run
+loop exists, because `machine.rs` is the arm64 machine; an x86 machine (`x86/machine.rs`) is the
+first consumer.
+
+### WHPX (`crates/emu-whpx`)
+
+[Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform):
+partitions, GPA mappings and vCPUs behind `winhvplatform.dll`.
+
+- The DLL is looked up at runtime (`LoadLibraryW`, `GetProcAddress`): it exists only with the optional
+  "Windows Hypervisor Platform" feature, and a static import would stop `emu.exe` from starting
+  without it. A missing platform is `Error::Unavailable` with the fix, as `AGENTS.md` requires of every
+  private-API boundary.
+- Partition properties (processor count, local APIC mode, extended exits, the CPUID exit list) are
+  set before `WHvSetupPartition`
+  ([WHvSetPartitionProperty](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/funcs/whvsetpartitionproperty)).
+- The platform emulates the local APIC only. The IOAPIC, PIC, PIT, HPET, RTC and PM block are emu's,
+  as they are in QEMU's WHPX accelerator (`target/i386/whpx`), which is the nearest published design:
+  the local APIC in the platform, everything else in the VMM.
+- Guest RAM is host memory mapped with `WHvMapGpaRange` (the crate's `Partition::map`, `unsafe`
+  because the host range must outlive the mapping). On Windows `emu-hvf`'s `GuestRam` is `VirtualAlloc`.
+- Exits: `HLT`, port I/O and unmapped memory are decoded (`Exit`); MSR, CPUID and exception exits come
+  with the first boot. Interrupt injection uses `WHvRequestInterrupt` (MSI-style: the IOAPIC's output).
+- A stop request reaches a vCPU inside the guest through `WHvCancelRunVirtualProcessor`.
+
+Not in this crate yet: register get/set (`LongModeState` into `WHvSetVirtualProcessorRegisters`),
+interrupt injection, MSR and CPUID policy, partition reset, and the XSAVE state a snapshot needs.
+
+### VMX on Hypervisor.framework (Intel Macs, #242)
+
+The x86 half of Hypervisor.framework is the VMX API (`hv_vm_create`, `hv_vm_map`, `hv_vcpu_create`,
+`hv_vcpu_run`, `hv_vmx_vcpu_read_vmcs`/`write_vmcs`). It has no interrupt controller, so unlike
+WHPX the VMM also emulates the local APIC (an APIC page per vCPU, timer, ICR/IPIs, EOI) and injects
+through VMCS event injection. `x86/` keeps the local APIC behind the same interface the IOAPIC uses
+(`inject(vector, dest)`), so a VMM APIC can be added without touching the IOAPIC, HPET or tables.
+`Segment::attrs` is the layout both VMX access rights and WHPX's segment attributes use for that
+reason. This is unverified until #242 runs on hardware: it is the plan the seam is shaped for, not a
+claim about that backend.
+
+## Order of work
+
+1. Done here: this document, `x86/layout.rs`, `x86/acpi.rs`, `x86/boot.rs`, `emu-whpx`'s probe,
+   partition, memory and vCPU skeleton.
+2. Port-I/O bus and the legacy devices on it (PIT, PIC, CMOS RTC, PM1, reset, the 16550 console),
+   unit-tested on Linux, as `devices/` are.
+3. IOAPIC and HPET as pure models over an injection trait; the PCI host bridge and virtio-pci
+   transport over the existing virtio queues.
+4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy; the x86 machine and `hv_whpx`.
+5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
+   host or CI runner (GitHub's `windows-latest` has no nested virtualization, so likely a documented
+   host first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
+   comparison the benchmark rules ask for.
+6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
+7. #242 on the same model, with a VMM local APIC.
+
+## Sources
+
+- Windows Hypervisor Platform API: [overview](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform),
+  [WHvSetPartitionProperty](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/funcs/whvsetpartitionproperty).
+- The Linux x86 boot protocol, 64-bit entry and zero page:
+  [kernel.org](https://www.kernel.org/doc/html/latest/arch/x86/boot.html).
+- ACPI 6.5 (FADT, MADT, FACS, RSDP/XSDT, AML encoding) and the IA-PC HPET Specification 1.0a.
+- QEMU's WHPX accelerator (`target/i386/whpx`): local APIC in the platform, the rest in the VMM.

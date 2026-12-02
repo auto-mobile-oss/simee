@@ -468,6 +468,13 @@ pub fn runtime_fits(platform: Platform, form_factor: FormFactor, runtime: &str) 
     }
 }
 
+/// An Apple OS name, lowercased, under the name runtimes are listed by: identifiers say `xrOS`
+/// where runtime names say `visionOS` ([`runtime_fits`] accepts both).
+pub fn apple_os_alias(os: &str) -> String {
+    let os = os.to_ascii_lowercase();
+    if os == "xros" { "visionos".to_owned() } else { os }
+}
+
 /// The hardware profile (the SDK's `ai_glasses_device`) that only an `ai-glasses` image boots.
 pub const ANDROID_GLASSES_DEVICE: &str = "ai_glasses_device";
 
@@ -665,7 +672,7 @@ mod tests {
         assert_eq!(avd(&[("tag.id", "android-tv")]).kind.form_factor, FormFactor::Tv);
         assert_eq!(avd(&[("tag.ids", "android-automotive-playstore")]).kind.sub_platform.as_str(), "automotive");
         assert_eq!(avd(&[]).kind.form_factor, FormFactor::Phone);
-        // Tags auto-mobile recognises: signed and China Wear OS images, 16 KB page-size Google TV.
+        // Tags auto-mobile recognizes: signed and China Wear OS images, 16 KB page-size Google TV.
         assert_eq!(avd(&[("tag.id", "android-wear-signed")]).kind.form_factor, FormFactor::Watch);
         assert_eq!(avd(&[("tag.id", "android-wear-cn")]).kind.form_factor, FormFactor::Watch);
         assert_eq!(avd(&[("tag.id", "google-tv-ps16k")]).kind.form_factor, FormFactor::Tv);
@@ -740,7 +747,7 @@ mod tests {
         assert!(fits("xr_headset_device", headset) && !fits("xr_headset_device", glasses));
         assert!(fits(ANDROID_GLASSES_DEVICE, glasses) && !fits(ANDROID_GLASSES_DEVICE, headset));
         assert!(!fits("xr_headset_device", apis), "the form factor still decides first");
-        // Neighbours: other profiles follow their form factor.
+        // Neighbors: other profiles follow their form factor.
         assert!(runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", apis));
         assert!(!runtime_fits_profile(Platform::Android, FormFactor::Foldable, "pixel_fold", glasses));
     }

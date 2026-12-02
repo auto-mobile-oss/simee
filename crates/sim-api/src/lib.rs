@@ -38,7 +38,11 @@ mod certs;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
+mod environment;
+pub use environment::Store as EnvironmentStore;
+pub use finish::Store as FinishStore;
 mod farm;
+mod finish;
 mod forward;
 pub mod frames;
 mod inspect;
@@ -49,6 +53,7 @@ mod ios;
 mod ios;
 mod launchd_env;
 mod links;
+mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
@@ -61,12 +66,14 @@ mod perf;
 pub mod prefs;
 mod progress;
 mod record;
+pub mod scene;
 mod schema;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod stream;
 mod tooling;
+mod transcode;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
@@ -89,12 +96,16 @@ use serde_json::Value;
 use transport::{Listener, Stream};
 
 pub use camera::{source_device, stop_feeds};
+pub use camera_device::source_kind;
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
-#[cfg(target_os = "macos")]
-pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
+#[cfg(target_os = "macos")]
+pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
+pub use perf::StoreSink;
+pub use record::{as_source, note_input};
+pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
 /// answers still answers, with `parked: true`, and a method that needs a parked device running
@@ -128,12 +139,19 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
-pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
+pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{pin_loosens, policy_loosens, update_hint};
+
+/// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
+/// and `xcode-select` asked for, and from the plan saved under its token the step count and every
+/// license it accepts (#1357).
+pub fn setup_consent(args: &serde_json::Value) -> String {
+    tooling::setup::consent(state_dir().as_deref(), args)
+}
 
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
@@ -151,9 +169,29 @@ pub fn default_socket() -> PathBuf {
     std::env::temp_dir().join("simee.sock")
 }
 
-/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`, or on a host where that
+/// is too long for a Unix socket (#1206) `/tmp/simee-desktop-<hash of $TMPDIR>.sock`, so every
+/// process with the same `$TMPDIR` still agrees on it.
 pub fn desktop_socket() -> PathBuf {
-    std::env::temp_dir().join("simee-desktop.sock")
+    fit_socket(&std::env::temp_dir(), "simee-desktop", Path::new("/tmp"))
+}
+
+/// `dir/<name>.sock`, or when that is over the socket path limit `short_dir/<name>-<hash>.sock`,
+/// the hash (FNV-1a, stable across releases) of `dir` so different directories keep different
+/// sockets. Windows pipes have no such limit.
+fn fit_socket(dir: &Path, name: &str, short_dir: &Path) -> PathBuf {
+    let path = dir.join(format!("{name}.sock"));
+    #[cfg(unix)]
+    if transport::check_socket_path(&path).is_err() {
+        let hash = dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+        return short_dir.join(format!("{name}-{hash:08x}.sock"));
+    }
+    let _ = short_dir;
+    path
 }
 
 /// What [`no_server_error`] starts with.
@@ -419,6 +457,35 @@ impl Threads {
     }
 }
 
+/// The startup scan of a long-lived front end (`simee serve`, the desktop): recordings waiting for
+/// the transcode (`segments`, or `transcoding` from a crash; never `transcode_off`) get a worker
+/// thread when no process holds the host's `recordings/transcode.lock`. Doesn't wait.
+pub fn record_startup_scan() {
+    record::startup_scan();
+}
+
+/// Gives a line this process saw (`track`: `events`) to whoever records `device`: this process's
+/// recorders, or the owner's in another process (`record_feed`, through a bounded queue that never
+/// makes the caller wait; a full one drops its oldest line and the recording says `gap:<track>`).
+/// `line` is the line's object without `t`; `mono_ns` is when it happened on the host's monotonic
+/// clock (`sim_hostclock::mono_ns`), which each recording maps to its own time. Whether anyone
+/// records the device.
+pub fn feed_recording(device: &str, track: &str, mono_ns: u64, line: Value) -> bool {
+    record::feed_line(device, track, mono_ns, line)
+}
+
+/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process.
+pub fn run_transcode_worker() -> Result<i32, String> {
+    record::run_transcode_worker()
+}
+
+/// Starts `exe transcode-worker` detached, at background priority, when recordings wait and no
+/// worker holds the lock: what the foreground `simee record start` does after it stops its take.
+/// Whether a worker was started.
+pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
+    record::spawn_transcode_worker(exe)
+}
+
 /// Stops every running stream, each sending its WHIP DELETE, and every recording, finishing its
 /// files: call it before the process exits.
 pub fn stop_streams() {
@@ -433,18 +500,20 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 
 /// Listens on `path` (replacing a stale socket) and serves connections until SIGINT or SIGTERM
 /// (#388). Then it shuts down in order: calls in flight get up to 10 s (each stops at its next
-/// safe point, answering `cancelled: server shutting down`), and every call from then on, on a
+/// safe point, answering `canceled: server shutting down`), and every call from then on, on a
 /// connection already open or one made during the shutdown, is answered so without running. It
 /// stops every stream with its WHIP DELETE, removes its socket (listening on it until then, so no
 /// other server takes the path meanwhile), and returns the exit code: 130 for SIGINT, 143 for
 /// SIGTERM. A second signal exits at once ([`shutdown::watch`]).
 ///
-/// Once a signal arrives, [`call_cancelled`] is true for every call in this process, as a watched
+/// Once a signal arrives, [`call_canceled`] is true for every call in this process, as a watched
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily();
+    perf::start_sampler();
+    record::startup_scan();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -455,6 +524,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily();
+    perf::start_sampler();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
@@ -575,6 +645,24 @@ pub(crate) fn serving() -> bool {
     SERVING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether this process runs calls in process and outlives each one (an MCP server's backend),
+/// though it serves no socket: what one call holds for the next (a pinch held by `vision`, a
+/// pointer button held by `pointer`) means something here too. Set by [`set_long_lived`].
+static LONG_LIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says this process outlives each call it runs in process (an MCP server), so a held pinch or
+/// pointer button may wait for the next call, as on a server.
+pub fn set_long_lived() {
+    LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
+/// server, or a long-lived in-process caller ([`set_long_lived`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn holds_across_calls() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn bind(path: &Path) -> std::io::Result<Listener> {
     // A path no socket can have is refused before anything starts, saying why (#725).
     transport::check_socket_path(path)?;
@@ -681,6 +769,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_state_dir_gets_a_short_desktop_socket_keyed_by_the_dir() {
+        let long = Path::new(
+            "/var/folders/zz/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/T/a-very-long-sandbox-name/more/and/more/and/more/and/more",
+        );
+        let short = fit_socket(long, "simee-desktop", Path::new("/tmp"));
+        assert!(transport::check_socket_path(&short).is_ok(), "{}", short.display());
+        assert!(short.starts_with("/tmp"), "{}", short.display());
+        assert_eq!(short, fit_socket(long, "simee-desktop", Path::new("/tmp")), "every process agrees");
+        let other = fit_socket(&long.join("x"), "simee-desktop", Path::new("/tmp"));
+        assert_ne!(short, other, "another dir, another socket");
+        // Neighbor: a path that fits is left alone.
+        assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
+    }
 
     #[test]
     fn help_and_errors_need_no_device() {

@@ -13,7 +13,7 @@
 #     BENCH_QUIET_MAX_LOAD when that is set;
 #   - no emulator, simulator or compiler process is running that this run didn't start. Own
 #     processes are this shell, its ancestors, its descendants, BENCH_QUIET_ALLOW_PIDS (and their
-#     descendants). Processes are matched by name to *detect* them; nothing is ever signalled.
+#     descendants). Processes are matched by name to *detect* them; nothing is ever signaled.
 #     A simulator is a booted device (launchd_sim) or a front end, not the always-on
 #     CoreSimulatorService that launchd starts on the first simctl call. The devices a benchmark
 #     measures, named in BENCH_QUIET_TARGETS (UDIDs, AVD names, emulator-PORT serials), are not

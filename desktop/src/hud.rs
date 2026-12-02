@@ -7,7 +7,7 @@
 //!   frame callback) into [`crate::device::Shared::monitor`]; the HUD reads that in place.
 //! - **Android:** emu stamps every guest post; while the HUD shows, a feed thread asks emu's
 //!   console for its rollup once a second ([`Feed`]), and stops when the HUD is hidden.
-//! - **View:** the frames this window took for the device in the last second, labelled `view`,
+//! - **View:** the frames this window took for the device in the last second, labeled `view`,
 //!   so a slow device is told apart from a slow window.
 //!
 //! It is drawn by Rune over the stage, never into the device's frames (screenshots, streams and
@@ -68,7 +68,7 @@ impl Readout {
         }
     }
 
-    /// The jank line's colour level; none when unknown.
+    /// The jank line's color level; none when unknown.
     pub fn jank(&self) -> Option<Jank> {
         match self {
             Readout::Live { long, .. } => Some(Jank::of(*long)),
@@ -220,7 +220,7 @@ impl Hud {
 /// The main window's poll: its HUD follows the screen it shows (none for a device out in its own
 /// window). Returns whether the view needs rebuilding.
 pub fn poll_main(s: &mut crate::State, t: f64, tx: &mut Tx) -> bool {
-    // A hidden or minimised window samples nothing (and its Android feed thread stops).
+    // A hidden or minimized window samples nothing (and its Android feed thread stops).
     let on = s.prefs.current.frame_rate && s.visible && s.showing_screen();
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
     let source = match (&s.live, &s.screen) {
@@ -294,7 +294,7 @@ fn short_reason(why: &str) -> String {
     }
 }
 
-/// The jank line's colour: green, amber at any long frame, red at [`sim_core::frames::JANK_BAD`].
+/// The jank line's color: green, amber at any long frame, red at [`sim_core::frames::JANK_BAD`].
 pub fn jank_color(j: Option<Jank>) -> Color {
     match j {
         Some(Jank::Smooth) => oklch(0.80, 0.17, 150.0),
@@ -351,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn jank_colours_are_green_amber_red() {
+    fn jank_colors_are_green_amber_red() {
         let [g, a, r] = [Jank::Smooth, Jank::Some, Jank::Bad].map(|j| jank_color(Some(j)));
         assert!(g.g > g.r && a.r > a.b && r.r > r.g, "{g:?} {a:?} {r:?}");
         assert_ne!(g, a);
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_or_minimised_it_samples_nothing_and_resumes_on_show() {
+    fn hidden_or_minimized_it_samples_nothing_and_resumes_on_show() {
         let mut rt = window(scene, (1240.0, 870.0));
         run(&mut rt, 1.5);
         assert_eq!(rt.state.hud.readout().rate(), "60 fps");

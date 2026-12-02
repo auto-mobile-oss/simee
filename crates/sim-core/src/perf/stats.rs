@@ -116,6 +116,13 @@ impl fmt::Display for Stat {
     }
 }
 
+/// Whether `stat` is exact over a window of raw samples (`raw`) or of rollups: min, max, mean, sum,
+/// count and the last value are exact over either; percentiles, `stddev`, rates and `growth` only
+/// over raw samples.
+pub fn exact_over(raw: bool, stat: Stat) -> bool {
+    raw || matches!(stat, Stat::Mean | Stat::Min | Stat::Max | Stat::Sum | Stat::Count | Stat::Last)
+}
+
 /// A window of one metric's points, oldest first, NaN points left out.
 #[derive(Clone, Debug)]
 pub struct Window<'a> {
@@ -140,7 +147,12 @@ impl<'a> Window<'a> {
 
     /// Whether `stat` is exact over this window, or read from rollups' means.
     pub fn exact(&self, stat: Stat) -> bool {
-        self.raw || matches!(stat, Stat::Mean | Stat::Min | Stat::Max | Stat::Sum | Stat::Count | Stat::Last)
+        exact_over(self.raw, stat)
+    }
+
+    /// Whether the window holds raw samples (not rollups).
+    pub fn raw(&self) -> bool {
+        self.raw
     }
 
     /// The seconds a sample stands for: the median gap between raw samples, else [`SAMPLE_S`].

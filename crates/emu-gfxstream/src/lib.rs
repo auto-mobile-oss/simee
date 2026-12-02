@@ -50,6 +50,73 @@ pub mod capset {
     pub const GFXSTREAM_GLES: u32 = 8;
     pub const GFXSTREAM_COMPOSER: u32 = 9;
     pub const ALL: [u32; 3] = [GFXSTREAM_VULKAN, GFXSTREAM_GLES, GFXSTREAM_COMPOSER];
+
+    /// Byte offsets of fields in gfxstream's `struct vulkanCapset` (all `uint32_t`, little
+    /// endian): `protocolVersion`, `ringSize`, `bufferSize`, `colorBufferMemoryIndex`, then these.
+    const VULKAN_DEFERRED_MAPPING: usize = 16;
+    const VULKAN_BLOB_ALIGNMENT: usize = 20;
+    /// The guest's page size: Android's arm64 and x86_64 kernels use 4 KiB pages, and the guest's
+    /// Vulkan driver rounds host-visible allocations and sub-allocates mappings in them.
+    pub const GUEST_PAGE: u32 = 4096;
+
+    /// The capset `id` the renderer filled (`caps`), changed to what the guest should see, for a
+    /// VMM that can map blobs into the guest at offsets aligned to `map_page` bytes.
+    ///
+    /// The Vulkan capset's `blobAlignment` is the host's page size: 16 KiB on Apple silicon. The
+    /// guest driver's deferred mapping path (`deferredMapping`) allocates each host-visible
+    /// memory rounded up to `blobAlignment`, binds buffers and images to it at offset 0, and then,
+    /// at the first map, sub-allocates the mapping from the top of that block in guest pages.
+    /// With a 16 KiB alignment a 64-byte allocation is written by the guest's CPU at +0x3000
+    /// while the GPU reads and writes it at +0x0, so Android XR's compositor never sees a frame
+    /// complete ("BeginFrame called while previous frame incomplete") and staging uploads land
+    /// 12 KiB off (the environment's seams, #1133).
+    ///
+    /// When the VMM maps guest pages (`map_page` of 4 KiB: macOS 26's 4 KiB stage-2 granule, or
+    /// a 4 KiB host), this advertises a guest page as `blobAlignment` and keeps deferred mapping:
+    /// each block is then one guest page, so the mapping's offset is always 0 as on 4 KiB hosts,
+    /// and the guest keeps the deferred path's per-allocation blobs (#1260). When it can't map at
+    /// guest-page offsets (a 16 KiB granule), this clears `deferredMapping` instead (#1215): the
+    /// guest then maps 16 MiB pooled blocks per memory type per process when it allocates them,
+    /// so binds carry the sub-allocation's offset, at about 46 MB more graphics memory per idle
+    /// phone. Stock's guests reach host memory through the address space device and never see
+    /// this capset.
+    pub fn for_guest(id: u32, caps: &mut [u8], map_page: u32) {
+        if id != GFXSTREAM_VULKAN || caps.len() < VULKAN_BLOB_ALIGNMENT + 4 {
+            return;
+        }
+        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
+        if field(caps, VULKAN_BLOB_ALIGNMENT) <= GUEST_PAGE {
+            return;
+        }
+        let (at, value) = if map_page <= GUEST_PAGE { (VULKAN_BLOB_ALIGNMENT, GUEST_PAGE) } else { (VULKAN_DEFERRED_MAPPING, 0) };
+        caps[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// Renderer features: `"Name:value"` entries of [`Renderer::init_with_features`]'s list.
+pub mod features {
+    /// The highest Vulkan version the guest's physical device reports, whatever the host's
+    /// driver offers. The stock emulator (37.2.13) sets gfxstream's `GuestVulkanMaxApiVersion`
+    /// to 1.3.0 for every image (its log: "guestVulkanMaxApiVersion: 1.3.0"), and only its
+    /// `ANDROID_EMU_VK_ENABLE_1_4` lifts that. Without it a guest saw the host ICD's 1.4.323 where
+    /// stock shows 1.3.0 (`cmd gpu vkjson`, #1211). gfxstream takes only a version as the value
+    /// ("enabled" fails its init); a later entry in the list replaces this one.
+    pub const GUEST_VULKAN_MAX_API_VERSION: &str = "GuestVulkanMaxApiVersion:1.3.0";
+}
+
+/// Runs `attempt` with `features`; if it fails and the list sets the guest's Vulkan cap
+/// ([`features::GUEST_VULKAN_MAX_API_VERSION`]), runs it once more without that entry. A renderer
+/// from an older emulator package doesn't know the feature and fails its init ("invalid feature
+/// name"); a guest on it runs with its Vulkan uncapped, which beats not booting.
+fn retry_without_vulkan_cap(features: Option<&str>, mut attempt: impl FnMut(Option<&str>) -> Result<()>) -> Result<()> {
+    let first = attempt(features);
+    let (Err(_), Some(list)) = (&first, features) else { return first };
+    let kept: Vec<&str> = list.split(',').filter(|e| !e.starts_with("GuestVulkanMaxApiVersion:")).collect();
+    if kept.len() == list.split(',').count() {
+        return first;
+    }
+    eprintln!("emu: the renderer rejected GuestVulkanMaxApiVersion; retrying without it (the guest's Vulkan version isn't capped)");
+    attempt(Some(&kept.join(",")))
 }
 
 /// `RendererFlags`.
@@ -533,6 +600,10 @@ impl Renderer {
             // Nothing to check the direct readback against, and nothing else to read with.
             self.vk_trust.store(VkTrust::Trusted as u8, Ordering::Relaxed);
         }
+        retry_without_vulkan_cap(features, |f| self.init_attempt(width, height, renderer_flags, f))
+    }
+
+    fn init_attempt(&self, width: u32, height: u32, renderer_flags: u64, features: Option<&str>) -> Result<()> {
         let features = features.map(|f| CString::new(f).unwrap_or_default());
         let mut params = vec![
             Param { key: 1, value: 0 },
@@ -557,11 +628,14 @@ impl Renderer {
         (size > 0).then_some((ver, size))
     }
 
-    pub fn capset(&self, id: u32, version: u32) -> Vec<u8> {
+    /// Capability set `id` at `version`, as the guest should see it from a VMM that maps blobs
+    /// at offsets aligned to `map_page` bytes ([`capset::for_guest`]).
+    pub fn capset(&self, id: u32, version: u32, map_page: u32) -> Vec<u8> {
         let Some((_, size)) = self.capset_info(id) else { return Vec::new() };
         let mut buf = vec![0u8; size as usize];
         // SAFETY: buf has exactly the size the renderer reported for this capset.
         unsafe { (self.api.fill_caps)(id, version, buf.as_mut_ptr().cast()) };
+        capset::for_guest(id, &mut buf, map_page);
         buf
     }
 
@@ -854,7 +928,7 @@ static VULKAN_FAILED: AtomicBool = AtomicBool::new(false);
 ///
 /// The variables that pick the driver ([`driver_environment`]) are always set to `icd`'s; the
 /// rest only where unset. Returns what a user should hear: an `ANDROID_EMU_VK_ICD` (or loader manifest)
-/// of theirs honoured or overridden.
+/// of theirs honored or overridden.
 ///
 /// Call before spawning threads that might read the environment.
 pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
@@ -869,7 +943,7 @@ pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
 
 /// What [`configure_environment`] sets given the environment as it stands (`current`), and the
 /// notices it returns: the driver's variables ([`driver_environment`]) always, so gfxstream
-/// loads the driver the caller chose (a user's `ANDROID_EMU_VK_ICD` is honoured when it names
+/// loads the driver the caller chose (a user's `ANDROID_EMU_VK_ICD` is honored when it names
 /// that driver and overridden, with a notice, when it doesn't), and every other variable only
 /// where it isn't set (the user's MoltenVK or ANGLE settings win).
 fn applied(emulator_dir: &Path, icd: Icd, current: impl Fn(&str) -> Option<OsString>) -> (Vec<(&'static str, OsString)>, Vec<String>) {
@@ -887,7 +961,7 @@ fn applied(emulator_dir: &Path, icd: Icd, current: impl Fn(&str) -> Option<OsStr
                         icd.name()
                     ));
                 } else if k == "ANDROID_EMU_VK_ICD" {
-                    notices.push(format!("emu: ANDROID_EMU_VK_ICD={} honoured", icd.name()));
+                    notices.push(format!("emu: ANDROID_EMU_VK_ICD={} honored", icd.name()));
                 }
                 set.push((k, v));
             }
@@ -1648,7 +1722,110 @@ pub fn page_range(host: HostRange, len: usize) -> HostRange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vulkan_cap_retry() {
+        let list = "RefCountPipe:enabled,GuestVulkanMaxApiVersion:1.3.0,VulkanVirtualQueue:enabled,GuestVulkanMaxApiVersion:1.4.0";
+        let bad = || Error::Call("stream_renderer_init", -22);
+        // A renderer that knows the feature: one attempt, list untouched.
+        let mut seen = Vec::new();
+        retry_without_vulkan_cap(Some(list), |f| {
+            seen.push(f.map(String::from));
+            Ok(())
+        })
+        .expect("renderer init");
+        assert_eq!(seen, [Some(list.to_string())]);
+        // One that doesn't: a second attempt without every cap entry.
+        let mut seen = Vec::new();
+        retry_without_vulkan_cap(Some(list), |f| {
+            seen.push(f.map(String::from));
+            if f.is_some_and(|f| f.contains("GuestVulkanMaxApiVersion")) { Err(bad()) } else { Ok(()) }
+        })
+        .expect("renderer init");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].as_deref(), Some("RefCountPipe:enabled,VulkanVirtualQueue:enabled"));
+        // A failure unrelated to the cap isn't retried.
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(Some("RefCountPipe:enabled"), |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 1);
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(None, |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 1);
+        // Failing without the cap too returns that error after two attempts.
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(Some(list), |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 2);
+    }
+
     use super::*;
+
+    /// A Vulkan capset as gfxstream fills it: protocol 1, ring and buffer sizes, color buffer
+    /// memory index, `deferredMapping`, `blobAlignment`, `noRenderControlEnc`, then zeros.
+    fn vulkan_caps(deferred: u32, blob_alignment: u32) -> Vec<u8> {
+        let mut caps: Vec<u8> = [1u32, 12288, 1_048_576, 2, deferred, blob_alignment, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+        caps.resize(108, 0);
+        caps
+    }
+
+    #[test]
+    fn a_vmm_that_maps_guest_pages_advertises_a_guest_page_and_keeps_deferred_mapping() {
+        // Apple silicon on macOS 26: blobAlignment is the host's 16 KiB page, and the VM's 4 KiB
+        // stage-2 granule maps blobs at guest-page offsets (#1133, #1260).
+        let mut caps = vulkan_caps(1, 16384);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        assert_eq!(caps, vulkan_caps(1, 4096), "only blobAlignment changes");
+    }
+
+    #[test]
+    fn the_rewritten_blob_alignment_is_the_guest_page() {
+        let mut caps = vulkan_caps(1, 65536);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 4096);
+        assert_eq!(u32::from_le_bytes([caps[20], caps[21], caps[22], caps[23]]), capset::GUEST_PAGE);
+        assert_eq!(capset::GUEST_PAGE, 4096, "the guest driver sub-allocates in 4 KiB pages");
+    }
+
+    #[test]
+    fn a_vmm_that_maps_16k_pages_turns_deferred_mapping_off_instead() {
+        // A 16 KiB granule (before macOS 26) can't map a blob at a 4 KiB offset, so the guest
+        // takes the pooled non-deferred path (#1215).
+        let mut caps = vulkan_caps(1, 16384);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, 16384);
+        assert_eq!(caps, vulkan_caps(0, 16384), "only deferredMapping changes");
+    }
+
+    #[test]
+    fn a_4k_host_and_other_capsets_pass_through() {
+        for page in [4096, 16384] {
+            let mut caps = vulkan_caps(1, 4096);
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps, page);
+            assert_eq!(caps, vulkan_caps(1, 4096));
+            // The GLES capset has its own layout (blobAlignment is its fourth field).
+            let mut gles = vulkan_caps(1, 16384);
+            capset::for_guest(capset::GFXSTREAM_GLES, &mut gles, page);
+            assert_eq!(gles, vulkan_caps(1, 16384));
+            // A capset too short to hold the fields is left alone.
+            let mut short = vec![1u8; 20];
+            capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short, page);
+            assert_eq!(short, vec![1u8; 20]);
+        }
+    }
 
     #[test]
     fn a_ui_on_skia_gl_on_angle_runs_on_kosmickrisp_where_it_ships() {
@@ -1749,12 +1926,12 @@ mod tests {
                 assert_eq!(env["ANDROID_EMU_VK_ICD"], icd.name(), "{icd:?} over {user:?}");
                 assert_eq!(env["VK_DRIVER_FILES"], manifest, "{icd:?} over {user:?}");
                 assert_eq!(env["VK_ICD_FILENAMES"], manifest, "{icd:?} over {user:?}");
-                // A user's ANDROID_EMU_VK_ICD is honoured (it named emu's choice) or overridden,
+                // A user's ANDROID_EMU_VK_ICD is honored (it named emu's choice) or overridden,
                 // and either way emu says so.
                 match user.iter().find(|(k, _)| *k == "ANDROID_EMU_VK_ICD").map(|(_, v)| *v) {
                     None => assert!(notices.is_empty(), "{icd:?}: {notices:?}"),
                     Some(v) if v == icd.name() => {
-                        assert!(notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} honoured"))), "{icd:?}: {notices:?}")
+                        assert!(notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} honored"))), "{icd:?}: {notices:?}")
                     }
                     Some(v) => assert!(
                         notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} overridden")) && n.contains(icd.name())),

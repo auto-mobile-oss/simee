@@ -2,7 +2,7 @@
 //! recording methods (`record_*`, `recordings`, `recording`, `recording_delete`; docs/api.md
 //! "Recordings", #1040).
 //!
-//! `record start` is the owner of its take: it runs the method in this process, waits for Ctrl-C
+//! `record start` is the owner of its take (or, where another process owns the device, its client): it runs the method here, keeps a short lease alive, waits for Ctrl-C
 //! (or Enter, where there are no signals) and stops the take, so the files are finished and the
 //! id printed. `--detach` asks a running `simee serve` instead, which holds the take (and its
 //! lease) after this command exits.
@@ -21,6 +21,11 @@ use super::{items, number, text};
 pub trait Api {
     fn call(&mut self, method: &str, params: Value) -> Result<Value>;
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value>;
+    /// A call that goes to the running server (after `server` said one answers), whatever the method.
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value>;
+    /// Starts a detached, low-priority transcode worker when recordings wait for one and none runs
+    /// (the foreground `start` does this on its way out); whether it did.
+    fn transcode_worker(&mut self) -> Result<bool>;
     /// Whether a server answers `call`, and why not otherwise.
     fn server(&mut self) -> Result<()>;
 }
@@ -37,7 +42,7 @@ pub enum RecordCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Put a labelled marker on a running recording (by id, or every one on a device).
+    /// Put a labeled marker on a running recording (by id, or every one on a device).
     Mark(MarkArgs),
     /// A recording's state, or every recording running on a device. With `--lease-token` it
     /// renews that recording's lease.
@@ -83,8 +88,12 @@ impl StartArgs {
 #[derive(clap::Args, Debug)]
 pub struct MarkArgs {
     label: String,
-    #[arg(long, conflicts_with = "device", required_unless_present = "device")]
+    /// The recording's id, as `record stop` and `record status` take it (or `--device`).
+    #[arg(conflicts_with_all = ["device", "id_flag"], required_unless_present_any = ["device", "id_flag"])]
     id: Option<String>,
+    /// The recording's id (an alias of the positional one).
+    #[arg(long = "id", conflicts_with = "device")]
+    id_flag: Option<String>,
     #[arg(long)]
     device: Option<String>,
     #[arg(long)]
@@ -118,7 +127,121 @@ pub enum RecordingCmd {
         #[arg(long)]
         unpin: bool,
     },
+    /// A page of one track's rows (redacted unless `--reveal`), a JSON object a line.
+    Events(EventsArgs),
+    /// The screen at a time in a recording, written as a PNG.
+    Frame(FrameArgs),
+    /// Attach a capture to a recording: a perf record (`--record`) or a file or directory (`--path`), placed on the recording's timeline.
+    Attach(AttachArgs),
+    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed).
+    Export(ExportArgs),
 }
+
+/// `simee recording attach`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct AttachArgs {
+    id: String,
+    /// A perf record's id (`simee perf records` lists them): its artifact, and its time range through the recording's clock.
+    #[arg(long, conflicts_with = "path", required_unless_present = "path")]
+    record: Option<String>,
+    /// A file or directory on this host to copy in (links aren't followed).
+    #[arg(long)]
+    path: Option<std::path::PathBuf>,
+    /// What it is: `perfetto`, `xctrace`, `hprof`, … (a record's own kind by default; required with `--path`).
+    #[arg(long, required_unless_present = "record")]
+    kind: Option<String>,
+    /// Where it starts, in nanoseconds on the recording clock (default: the record's, else the recording's start).
+    #[arg(long)]
+    t0_ns: Option<u64>,
+    /// Where it ends (default: the record's, else the recording's end).
+    #[arg(long)]
+    t1_ns: Option<u64>,
+    /// Its file name in the recording (default: the file's own).
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording export`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct ExportArgs {
+    id: String,
+    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) or `webm` (the video, a keyframe-aligned copy of the range).
+    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm"])]
+    format: String,
+    /// Where to write the file (replaced if there; readable by you only).
+    #[arg(short, long)]
+    out: std::path::PathBuf,
+    /// From this time (nanoseconds on the recording clock), inclusive.
+    #[arg(long)]
+    from_ns: Option<u64>,
+    /// Until this time, exclusive.
+    #[arg(long)]
+    to_ns: Option<u64>,
+    /// Secrets as recorded, not redacted (a person's call).
+    #[arg(long)]
+    reveal: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording events`'s arguments (their own type, so clap builds them in a frame of their own).
+#[derive(clap::Args, Debug)]
+pub struct EventsArgs {
+    id: String,
+    /// events, logs, network or perf.
+    #[arg(long, value_parser = ["events", "logs", "network", "perf"])]
+    track: String,
+    /// The log file, when the recording has several (logs only).
+    #[arg(long)]
+    source: Option<String>,
+    /// From this time (nanoseconds on the recording clock), inclusive.
+    #[arg(long)]
+    from_ns: Option<u64>,
+    /// Until this time, exclusive.
+    #[arg(long)]
+    to_ns: Option<u64>,
+    /// Only rows whose text has this (case-insensitive).
+    #[arg(short, long)]
+    query: Option<String>,
+    #[arg(long)]
+    limit: Option<u64>,
+    /// The `more:` cursor a page printed.
+    #[arg(long)]
+    cursor: Option<String>,
+    /// The newest rows before the cursor (or `--to-ns`), to page back.
+    #[arg(long)]
+    reverse: bool,
+    /// Rows as recorded, not redacted (a person's call: secrets and typed text).
+    #[arg(long)]
+    reveal: bool,
+    /// The whole answer, not a row a line.
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording frame`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct FrameArgs {
+    id: String,
+    /// The time, in nanoseconds on the recording clock: the frame at or before it.
+    t_ns: u64,
+    /// Where to write the PNG (default `<id>-<t_ns>.png` here).
+    #[arg(short, long)]
+    out: Option<std::path::PathBuf>,
+    /// The longest side, in pixels.
+    #[arg(long)]
+    max_size: Option<u32>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// The lease of a foreground `record start`, and how often it is renewed: a take outlives a
+/// killed command by at most this long.
+const FOREGROUND_LEASE_S: u64 = 30;
+const FOREGROUND_RENEW: Duration = Duration::from_secs(10);
+const FOREGROUND_POLL: Duration = Duration::from_millis(250);
 
 /// Runs a `record` command. `wait` sleeps up to a duration and says whether the foreground
 /// `start` should stop (Ctrl-C).
@@ -144,7 +267,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 if let Some(lease) = lease {
                     params["lease_s"] = json!(lease);
                 }
-                let r = api.call("record_start", params)?;
+                let r = api.call_server("record_start", params)?;
                 if json {
                     return print_json(out, &r);
                 }
@@ -158,16 +281,28 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 )?;
                 return Ok(());
             }
-            // A take of this process: no lease, it ends with the command.
-            params["lease_s"] = json!(0);
+            // Leased and renewed while this command lives: when another process owns the device the take
+            // runs there, and a killed command must not leave it recording for good.
+            params["lease_s"] = json!(FOREGROUND_LEASE_S);
             let started = api.call_here("record_start", params)?;
             let id = text(&started["id"]);
             if !json {
                 writeln!(out, "recording {id} to {} (Ctrl-C stops it)", text(&started["dir"]))?;
                 out.flush()?;
             }
-            while !wait(Duration::from_millis(250)) {}
+            let (mut waited, token) = (Duration::ZERO, started["lease_token"].clone());
+            while !wait(FOREGROUND_POLL) {
+                waited += FOREGROUND_POLL;
+                if waited >= FOREGROUND_RENEW {
+                    waited = Duration::ZERO;
+                    // A renewal that fails (the owner is busy) is tried again next time; `record_stop` says if the take is gone.
+                    let _ = api.call_here("record_status", json!({"id": id, "lease_token": token}));
+                }
+            }
             let stopped = api.call_here("record_stop", json!({"id": id}))?;
+            // The take is finished: its video waits for the transcode, which a detached worker does
+            // (one per host) while this command returns.
+            let _ = api.transcode_worker();
             if json {
                 return print_json(out, &stopped);
             }
@@ -180,7 +315,8 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             write!(out, "{}", stopped_text(&r))?;
         }
-        RecordCmd::Mark(MarkArgs { label, id, device, json }) => {
+        RecordCmd::Mark(MarkArgs { label, id, id_flag, device, json }) => {
+            let id = id.or(id_flag);
             let mut params = json!({"label": label});
             match (id, device) {
                 (Some(id), _) => params["id"] = json!(id),
@@ -207,13 +343,23 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 return print_json(out, &r);
             }
             match r["takes"].as_array() {
-                Some(takes) if takes.is_empty() => writeln!(out, "nothing is recording on that device here (ring: {})", text(&r["ring"]))?,
+                Some(takes) if takes.is_empty() => {
+                    writeln!(out, "nothing is recording on that device here (ring: {})", ring_text(&r["ring"]))?
+                }
                 Some(takes) => takes.iter().try_for_each(|t| writeln!(out, "{}", status_line(t)))?,
                 None => writeln!(out, "{}", status_line(&r))?,
             }
         }
     }
     Ok(())
+}
+
+/// A ring as `record_status {device}` gives it: `off`, or its window and what it holds.
+fn ring_text(ring: &Value) -> String {
+    match ring.as_str() {
+        Some(s) => s.to_owned(),
+        None => format!("armed, {} s, {} bytes held", ring["seconds"], ring["fill"]),
+    }
 }
 
 /// `simee recordings`'s arguments (their own type, so clap builds them in a frame of their own).
@@ -280,7 +426,128 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
             let r = api.call("recording", json!({"id": id, "keep": !unpin}))?;
             writeln!(out, "{} is {}", text(&r["id"]), if unpin { "unpinned" } else { "pinned" })?;
         }
+        RecordingCmd::Events(args) => events(args, api, out)?,
+        RecordingCmd::Frame(args) => frame(args, api, out)?,
+        RecordingCmd::Attach(args) => attach(args, api, out)?,
+        RecordingCmd::Export(args) => export(args, api, out)?,
     }
+    Ok(())
+}
+
+/// `simee recording events`: the rows as JSON lines, then the cursor for the next page.
+fn events(args: EventsArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let EventsArgs { id, track, source, from_ns, to_ns, query, limit, cursor, reverse, reveal, json } = args;
+    let mut params = json!({"id": id, "track": track});
+    for (key, value) in [
+        ("source", json!(source)),
+        ("from_ns", json!(from_ns)),
+        ("to_ns", json!(to_ns)),
+        ("q", json!(query)),
+        ("limit", json!(limit)),
+        ("cursor", json!(cursor)),
+    ] {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+    if reverse {
+        params["reverse"] = json!(true);
+    }
+    if reveal {
+        params["reveal"] = json!(true);
+    }
+    let r = api.call("recording_events", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    for row in items(&r["rows"]) {
+        writeln!(out, "{row}")?;
+    }
+    if let Some(next) = r["next_cursor"].as_str() {
+        writeln!(out, "more: --cursor {next}{}", if reverse { " --reverse" } else { "" })?;
+    }
+    Ok(())
+}
+
+/// `simee recording frame`: the PNG goes to a file (an absolute path: the server writes it).
+fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let FrameArgs { id, t_ns, out: path, max_size, json } = args;
+    let path = match path {
+        Some(p) => p,
+        None => std::path::PathBuf::from(format!("{id}-{t_ns}.png")),
+    };
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    let mut params = json!({"id": id, "t_ns": t_ns, "path": path.to_string_lossy()});
+    if let Some(max_size) = max_size {
+        params["max_size"] = json!(max_size);
+    }
+    let r = api.call("recording_frame", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    writeln!(out, "{} (the frame at {} ns of {} ns asked, from {})", path.display(), number(&r["t_ns"]) as u64, t_ns, text(&r["source"]))?;
+    Ok(())
+}
+
+/// `simee recording attach`: a `--path` is read by the server, so it is made absolute.
+fn attach(args: AttachArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let AttachArgs { id, record, path, kind, t0_ns, t1_ns, name, json } = args;
+    let mut params = json!({"id": id});
+    if let Some(path) = path {
+        let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+        params["path"] = json!(path.to_string_lossy());
+    }
+    for (key, value) in
+        [("record_id", json!(record)), ("kind", json!(kind)), ("t0_ns", json!(t0_ns)), ("t1_ns", json!(t1_ns)), ("name", json!(name))]
+    {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+    let r = api.call("recording_attach", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let a = &r["attached"];
+    writeln!(
+        out,
+        "{} attached to {} as {} ({}, {:.3}-{:.3} s)",
+        text(&a["name"]),
+        text(&r["id"]),
+        text(&a["path"]),
+        text(&a["kind"]),
+        number(&a["t0_ns"]) / 1e9,
+        number(&a["t1_ns"]) / 1e9,
+    )?;
+    Ok(())
+}
+
+/// `simee recording export`: the file is written by the server, so its path is made absolute.
+fn export(args: ExportArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let ExportArgs { id, format, out: path, from_ns, to_ns, reveal, json } = args;
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    let mut params = json!({"id": id, "format": format, "path": path.to_string_lossy()});
+    if from_ns.is_some() || to_ns.is_some() {
+        let range: serde_json::Map<String, Value> =
+            [("from_ns", from_ns), ("to_ns", to_ns)].into_iter().filter_map(|(k, v)| Some((k.to_owned(), json!(v?)))).collect();
+        params["range"] = Value::Object(range);
+    }
+    if reveal {
+        params["reveal"] = json!(true);
+    }
+    let r = api.call("recording_export", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let warnings = items(&r["warnings"]).iter().map(|w| w.as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    writeln!(
+        out,
+        "{} ({} bytes, {}{})",
+        path.display(),
+        number(&r["bytes"]) as u64,
+        if r["redacted"] == json!(true) { "redacted" } else { "NOT redacted" },
+        if warnings.is_empty() { String::new() } else { format!("; {}", warnings.join(", ")) },
+    )?;
     Ok(())
 }
 
@@ -360,6 +627,8 @@ mod tests {
     struct Fake {
         calls: Vec<(bool, String, Value)>,
         server_down: bool,
+        /// Detached transcode workers asked for.
+        workers: usize,
     }
 
     impl Fake {
@@ -377,6 +646,12 @@ mod tests {
                     json!({"recordings": [{"id": "rec-1", "device": "pixel", "state": "complete", "keep": false, "span": {"t1_ns": 2_000_000_000u64}, "video": {"bytes": 4096}, "markers": 0}], "next_cursor": "rec-1"})
                 }
                 "recording" => json!({"id": "rec-1"}),
+                "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
+                "recording_attach" => {
+                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachments": []})
+                }
+                "recording_export" => json!({"bytes": 321, "redacted": true, "warnings": [], "entries": 2}),
+                "recording_frame" => json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments"}),
                 "recording_delete" => json!({"deleted": "rec-1"}),
                 _ => Value::Null,
             }
@@ -392,6 +667,16 @@ mod tests {
         fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
             self.calls.push((true, method.to_owned(), params));
             Ok(Fake::answer(method))
+        }
+
+        fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.calls.push((false, method.to_owned(), params));
+            Ok(Fake::answer(method))
+        }
+
+        fn transcode_worker(&mut self) -> Result<bool> {
+            self.workers += 1;
+            Ok(true)
         }
 
         fn server(&mut self) -> Result<()> {
@@ -420,17 +705,29 @@ mod tests {
     }
 
     #[test]
-    fn the_foreground_start_records_in_this_process_with_no_lease_and_stops_when_told() {
+    fn the_foreground_start_records_with_a_short_lease_and_stops_when_told() {
         let mut api = Fake::default();
         let out = run_cmd(start("pixel", Some(24), Some(640), true, false, None), &mut api, 3);
         assert_eq!(
             api.calls[0],
-            (true, "record_start".into(), json!({"device": "pixel", "video": {"fps": 24, "max_size": 640}, "keep": false, "lease_s": 0}))
+            (true, "record_start".into(), json!({"device": "pixel", "video": {"fps": 24, "max_size": 640}, "keep": false, "lease_s": 30}))
         );
         assert_eq!(api.calls[1], (true, "record_stop".into(), json!({"id": "rec-1"})));
         assert_eq!(api.calls.len(), 2);
+        assert_eq!(api.workers, 1, "it hands the transcode to a detached worker on its way out");
         assert!(out.starts_with("recording rec-1 to /r/pixel/rec-1 (Ctrl-C stops it)\n"), "{out}");
         assert!(out.contains("rec-1 complete: 2.5 s, 20 KiB of video, 1 marker(s)\nwarning: w\n"), "{out}");
+    }
+
+    #[test]
+    fn the_foreground_start_renews_its_lease_with_its_token_while_it_waits() {
+        let mut api = Fake::default();
+        // 90 polls of 250 ms: 22.5 s, two renewals.
+        run_cmd(start("pixel", None, None, false, false, None), &mut api, 90);
+        let renewals: Vec<_> = api.calls.iter().filter(|(_, m, _)| m == "record_status").collect();
+        assert_eq!(renewals.len(), 2, "{:?}", api.calls);
+        assert_eq!(renewals[0], &(true, "record_status".into(), json!({"id": "rec-1", "lease_token": "tok"})));
+        assert_eq!(api.calls.last().unwrap().1, "record_stop");
     }
 
     #[test]
@@ -439,6 +736,7 @@ mod tests {
         let out = run_cmd(start("pixel", None, None, false, true, Some(60)), &mut api, 0);
         assert_eq!(api.calls, [(false, "record_start".into(), json!({"device": "pixel", "lease_s": 60}))]);
         assert!(out.contains("id: rec-1\nlease_token: tok\n"), "{out}");
+        assert_eq!(api.workers, 0, "a detached take is the server's: it starts its own worker");
         let mut down = Fake { server_down: true, ..Fake::default() };
         let err =
             run(start("pixel", None, None, false, true, None), &mut down, &mut |_| true, &mut Vec::new()).expect_err("needs a server");
@@ -449,10 +747,17 @@ mod tests {
     #[test]
     fn stop_mark_and_status_name_their_recording_or_device() {
         let mut api = Fake::default();
-        let out =
-            run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: Some("rec-1".into()), device: None, json: false }), &mut api, 0);
+        let out = run_cmd(
+            RecordCmd::Mark(MarkArgs { label: "tap".into(), id: Some("rec-1".into()), id_flag: None, device: None, json: false }),
+            &mut api,
+            0,
+        );
         assert_eq!(out, "marked at 1.500 s\n");
-        run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: None, device: Some("pixel".into()), json: false }), &mut api, 0);
+        run_cmd(
+            RecordCmd::Mark(MarkArgs { label: "tap".into(), id: None, id_flag: None, device: Some("pixel".into()), json: false }),
+            &mut api,
+            0,
+        );
         let out = run_cmd(
             RecordCmd::Status(StatusArgs { id: Some("rec-1".into()), device: None, lease_token: Some("tok".into()), json: false }),
             &mut api,
@@ -485,5 +790,93 @@ mod tests {
         recording(RecordingCmd::Rm { id: "rec-1".into() }, &mut api, &mut out).unwrap();
         assert_eq!(api.calls[1].2, json!({"id": "rec-1", "keep": false}));
         assert_eq!(String::from_utf8(out).unwrap(), "rec-1 is unpinned\ndeleted rec-1\n");
+    }
+
+    #[test]
+    fn events_print_a_row_a_line_with_the_cursor_to_go_on_and_frames_go_to_an_absolute_path() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let args = EventsArgs {
+            id: "rec-1".into(),
+            track: "events".into(),
+            source: None,
+            from_ns: Some(5),
+            to_ns: None,
+            query: Some("tap".into()),
+            limit: Some(2),
+            cursor: None,
+            reverse: true,
+            reveal: false,
+            json: false,
+        };
+        recording(RecordingCmd::Events(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[0].2, json!({"id": "rec-1", "track": "events", "from_ns": 5, "q": "tap", "limit": 2, "reverse": true}));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"t\":1,\"type\":\"tap\"}\n{\"t\":2,\"type\":\"swipe\"}\nmore: --cursor 2:0 --reverse\n"
+        );
+        let mut out = Vec::new();
+        let png = std::env::temp_dir().join("f.png");
+        let args = FrameArgs { id: "rec-1".into(), t_ns: 1_950_000_000, out: Some(png.clone()), max_size: Some(400), json: false };
+        recording(RecordingCmd::Frame(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": png.to_string_lossy(), "max_size": 400}));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{} (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n", png.display())
+        );
+    }
+
+    #[test]
+    fn export_writes_to_an_absolute_path_and_says_whether_it_is_redacted() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let file = std::env::temp_dir().join("x.har");
+        let args = ExportArgs {
+            id: "rec-1".into(),
+            format: "har".into(),
+            out: file.clone(),
+            from_ns: Some(5),
+            to_ns: None,
+            reveal: false,
+            json: false,
+        };
+        recording(RecordingCmd::Export(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[0].2, json!({"id": "rec-1", "format": "har", "path": file.to_string_lossy(), "range": {"from_ns": 5}}));
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{} (321 bytes, redacted)\n", file.display()));
+    }
+
+    #[test]
+    fn attach_sends_an_absolute_path_or_a_record_and_names_where_it_landed() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let file = std::env::temp_dir().join("t.perfetto");
+        let args = AttachArgs {
+            id: "rec-1".into(),
+            record: None,
+            path: Some(file.clone()),
+            kind: Some("perfetto".into()),
+            t0_ns: Some(1),
+            t1_ns: None,
+            name: Some("t.perfetto".into()),
+            json: false,
+        };
+        recording(RecordingCmd::Attach(args), &mut api, &mut out).unwrap();
+        assert_eq!(
+            api.calls[0].2,
+            json!({"id": "rec-1", "path": file.to_string_lossy(), "kind": "perfetto", "t0_ns": 1, "name": "t.perfetto"})
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), "t.perfetto attached to rec-1 as attachments/t.perfetto (perfetto, 1.000-4.500 s)\n");
+        let args = AttachArgs {
+            id: "rec-1".into(),
+            record: Some("trace-1-a".into()),
+            path: None,
+            kind: None,
+            t0_ns: None,
+            t1_ns: None,
+            name: None,
+            json: true,
+        };
+        recording(RecordingCmd::Attach(args), &mut api, &mut Vec::new()).unwrap();
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "record_id": "trace-1-a"}));
     }
 }

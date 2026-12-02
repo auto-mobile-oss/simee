@@ -11,6 +11,7 @@ pub mod clone;
 #[cfg(not(unix))]
 #[path = "clone_copy.rs"]
 pub mod clone;
+pub mod debug_boot;
 pub mod golden;
 pub mod gpu;
 mod ini;
@@ -233,6 +234,12 @@ pub fn port_claimed(dir: &Path, port: u16) -> bool {
 /// `SIMEE_EMU_PORTS=5700-5798` (an even first port; each emulator takes a console and an adb
 /// port, so the pair is `p` and `p + 1`).
 pub const PORTS_VAR: &str = "SIMEE_EMU_PORTS";
+
+/// The environment variable that turns on `emu`'s gRPC service (off by default, as stock's):
+/// `SIMEE_EMU_GRPC=1` serves on the first free port from 8554, a number on that port. `-grpc
+/// <port>` does the same per launch. Launchers pass it through: an `emu` started by a caller
+/// that set it inherits it.
+pub const GRPC_VAR: &str = "SIMEE_EMU_GRPC";
 
 /// The console ports stock's `emulator` picks from, and simee's default: 5554 to 5682.
 pub const STOCK_PORTS: std::ops::RangeInclusive<u16> = 5554..=5682;
@@ -628,7 +635,7 @@ pub fn check_profile(name: &str, tag: &str) -> Result<()> {
     }
 }
 
-/// What `create_avd` writes. Defaults favour cheap, fast boots: a small screen boots markedly
+/// What `create_avd` writes. Defaults favor cheap, fast boots: a small screen boots markedly
 /// faster than a large one, and more than 2 GB of RAM makes cold boots slower, not faster.
 #[derive(Clone, Debug)]
 pub struct NewAvd {

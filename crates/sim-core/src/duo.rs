@@ -236,11 +236,22 @@ pub fn target(folded: Option<bool>, angle: Option<f64>, posture: Option<&str>) -
     }
 }
 
-/// The posture name for a hinge angle, as `fold` reports it.
+/// Below this angle SpringBoard calls the hinge `fullyClosed` (4.0° and 4.4° settle there, 5.0° is
+/// `closed`; measured on iOS 27.2 by sweeping 0-180° in 1-10° steps).
+pub const CLOSED_BELOW: f64 = 5.0;
+/// From this angle SpringBoard calls the hinge `openFlat` (176.0° settles there, 175.0° is
+/// `partiallyOpen`), on a fixed sweep and a continuous angle alike.
+pub const OPENED_FROM: f64 = 176.0;
+
+/// The posture name for a hinge angle, as `fold` reports it, at SpringBoard's own boundaries:
+/// `closed` below [`CLOSED_BELOW`] (`fullyClosed`), `opened` from [`OPENED_FROM`] (`openFlat`),
+/// `half-opened` (its `partiallyOpen`) between. SpringBoard's `closed` pose above 5° is the cover
+/// screen still in use on the way open (it swaps at about 85° opening, 20° closing), which an
+/// angle alone can't tell from `partiallyOpen`, so it reads `half-opened`.
 pub fn posture(angle: f64) -> &'static str {
     match angle {
-        a if a < 10.0 => "closed",
-        a if a > 170.0 => "opened",
+        a if a < CLOSED_BELOW => "closed",
+        a if a >= OPENED_FROM => "opened",
         _ => "half-opened",
     }
 }
@@ -488,7 +499,7 @@ impl Fold {
 }
 
 /// The settings the display tool's `parse` printed (SpringBoard's own parser's, as hex), or the
-/// error it printed (`unavailable: ...` and `invalid: ...` stay recognisable to callers).
+/// error it printed (`unavailable: ...` and `invalid: ...` stay recognizable to callers).
 pub fn parsed_settings(stdout: &str, stderr: &str) -> Result<String, String> {
     let line = last_line(stdout);
     match line.strip_prefix("settings ") {
@@ -820,7 +831,7 @@ pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str
     let mut moved = None;
     for line in lines.into_iter().filter(|l| l.contains("SpringBoard")) {
         posed |= angle_in(line).is_some();
-        // A transition SpringBoard cancelled (the hinge stopped short) names the primary screen too.
+        // A transition SpringBoard canceled (the hinge stopped short) names the primary screen too.
         if let Some((_, transition)) = line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:")) {
             if transition.contains(".inner:pri") {
                 moved = Some(Screen::Inner);
@@ -1041,6 +1052,24 @@ mod tests {
     #[test]
     fn angles_map_to_postures_and_tool_positions() {
         assert_eq!([posture(0.0), posture(BOOK), posture(OPEN)], ["closed", "half-opened", "opened"]);
+        // SpringBoard's own boundaries (iOS 27.2, swept on a device): fullyClosed to 4.4°, closed from
+        // 5.0°, partiallyOpen to 175.0°, openFlat from 176.0°. 150° is SpringBoard's partiallyOpen.
+        let table = [
+            (0.0, "closed"),
+            (4.4, "closed"),
+            (5.0, "half-opened"),
+            (10.0, "half-opened"),
+            (90.0, "half-opened"),
+            (150.0, "half-opened"),
+            (170.0, "half-opened"),
+            (175.0, "half-opened"),
+            (176.0, "opened"),
+            (177.0, "opened"),
+            (180.0, "opened"),
+        ];
+        for (angle, name) in table {
+            assert_eq!(posture(angle), name, "{angle}°");
+        }
         assert_eq!((position(CLOSED), position(90.0), position(OPEN)), (0.0, 0.5, 1.0));
     }
 
@@ -1235,8 +1264,8 @@ mod tests {
         ];
         assert_eq!(logged_angle(tent_sweep), Some(70.0));
         assert_eq!(logged_screen(Screen::Outer, tent_sweep), Some(Screen::Outer), "a transition still in flight isn't a move");
-        let cancelled = "14:47:55.496 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
-        assert_eq!(logged_screen(Screen::Inner, [cancelled]), Some(Screen::Outer));
+        let canceled = "14:47:55.496 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
+        assert_eq!(logged_screen(Screen::Inner, [canceled]), Some(Screen::Outer));
     }
 
     fn owned(lines: &[&str]) -> Vec<String> {
@@ -1295,8 +1324,8 @@ mod tests {
         let started =
             format!("{SB}:DisplayContentMode] transitioning  .cover:aux .inner:pri (interactive) ← noted swap | 21.8° (0.12 fold:0.10)");
         assert_eq!(request_state(&owned(&[&request, &started, &stall])), RequestState::Open, "the screen isn't decided until the cancel");
-        let cancelled = format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed");
-        assert_eq!(request_state(&owned(&[&request, &started, &stall, &cancelled])), RequestState::Ended);
+        let canceled = format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed");
+        assert_eq!(request_state(&owned(&[&request, &started, &stall, &canceled])), RequestState::Ended);
         assert_eq!(request_state(&owned(&[&request])), RequestState::Open);
         let deferral = format!(
             "{SB}:DeviceOrientationUpdateDeferral] Updated device orientation (surfaceType: .inner currentPose: 177.0° (0.98 fold:1.00): openFlat)"

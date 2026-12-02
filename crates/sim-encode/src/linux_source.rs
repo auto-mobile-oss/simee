@@ -173,7 +173,7 @@ mod tests {
 
     /// An emu display that records the client's lines and sends one frame per `step`: of the
     /// device's upright display (`.1`, on a device whose own size is `.0`), shrunk by the whole
-    /// factor the last `hello` asks for, or at full size when it `honours` nothing.
+    /// factor the last `hello` asks for, or at full size when it `honors` nothing.
     struct Emu {
         dir: std::path::PathBuf,
         lines: Arc<Mutex<Vec<String>>>,
@@ -181,7 +181,7 @@ mod tests {
     }
 
     impl Emu {
-        fn new(honours: bool, script: Vec<((u32, u32), (u32, u32))>) -> Emu {
+        fn new(honors: bool, script: Vec<((u32, u32), (u32, u32))>) -> Emu {
             let dir = short_dir("fitted");
             std::fs::create_dir_all(emu_avd::state_dir(&dir)).expect("state dir");
             let listener = UnixListener::bind(emu_avd::state_dir(&dir).join("display.sock")).expect("bind");
@@ -204,7 +204,7 @@ mod tests {
                     (hellos.last().copied(), hellos.len())
                 };
                 let mut send = |seq: u64, device: (u32, u32), upright: (u32, u32), hello: u32| {
-                    let factor = if honours { downscale_factor(upright.0, hello) } else { 1 };
+                    let factor = if honors { downscale_factor(upright.0, hello) } else { 1 };
                     let (w, h) = downscaled_size(upright.0, upright.1, factor);
                     let header = FrameHeader::new(w, h, device.0, device.1, seq).expect("header");
                     let mut out = header.encode().to_vec();
@@ -291,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn an_emu_that_honours_the_hint_sends_frames_the_encoder_has_no_scaling_to_do_for() {
+    fn an_emu_that_honors_the_hint_sends_frames_the_encoder_has_no_scaling_to_do_for() {
         let emu = Emu::new(true, vec![(PHONE, PHONE), (PHONE, PHONE)]);
         let mut source = AndroidSource::connect_fitted(&emu.dir, 64, Some(PHONE)).expect("connect");
         let size = emu.next_picture(&mut source);

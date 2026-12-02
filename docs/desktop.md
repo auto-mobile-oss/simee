@@ -6,7 +6,7 @@ One window for iOS and Android devices.
 
 ```bash
 cd desktop
-cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
+cargo run --release                     # SIMEE_DEVICE=<udid|name|serial|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render (add --settle so the tab bar is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 cargo run -- --list-scenes                  # every scene: one per form factor, each pane, menus, sheets
@@ -60,8 +60,8 @@ each row's source note says so. No row carries a logo or a vendor asset.
 | Part | Drawn as |
 | --- | --- |
 | Front | One sheet of cover glass over the screen and the black border round it, flat on a phone and curving down to the band on a watch |
-| Band | Anodized aluminium, polished metal or brushed titanium, per row, with its edges rounded over |
-| Back | Glossy glass, matte glass, aluminium or ceramic, per row, in a colour close to one the maker sells |
+| Band | Anodized aluminum, polished metal or brushed titanium, per row, with its edges rounded over |
+| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells |
 | Keys | Pills of the band's metal standing 0.35 to 0.4 mm proud of a dark recess cut where the band's outline is; the iPhone's Camera Control lies flush |
 | Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau, the islands and pills of the others, each with its lenses, flash and sensor windows; the Dynamic Island and a Pixel's punch hole on the screen |
 | Watch | Crown on a recessed collar, side button, back crystal, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button |
@@ -73,7 +73,7 @@ floor. Every surface mirrors that studio by its roughness and Fresnel term, and 
 gathers it diffusely; highlights roll off instead of clipping. The body stands on a floor that
 shows only its contact shadow. Shading is in linear light into an sRGB target.
 
-The screen's pixels are never lit: the shader writes the device's own colour and adds what the
+The screen's pixels are never lit: the shader writes the device's own color and adds what the
 cover glass mirrors, at 45% of what the black border beside it shows and never more than 9% of
 full white. Face on (⌘0) that reflection is off, so the screen is the flat view's, pixel for
 pixel.
@@ -81,12 +81,15 @@ pixel.
 It starts in a 3/4 view from the right and above. `SIMEE_SCENE_CAMERA` starts it in another
 saved view: `front`, `side` (edge on: thickness, keys, camera bump), `back` or `face`.
 
+`SIMEE_MEDIA=1` leaves the stage's overlays out (a foldable's hinge controls, the framerate HUD) for
+media captures; they're pinned over the stage, so the body stays where it was (#944).
+
 You move the camera with the pointer (#155):
 
 | Input | Does |
 |---|---|
 | Drag beside the device (anywhere the pointer is an open hand) | Orbit: the body turns with the pointer; the tilt stops 80° above or below |
-| ⇧-drag, or a two-finger trackpad drag | Pan: the body follows the fingers, up to half the stage off centre |
+| ⇧-drag, or a two-finger trackpad drag | Pan: the body follows the fingers, up to half the stage off center |
 | Mouse wheel, ⌘-scroll, or pinch | Zoom, up to 4x in or out, though never so close that the camera enters the body |
 | Two-finger trackpad rotation | Spins the device with the fingers (from the front or from behind), settling on the nearest quarter turn |
 | ⌘0, or the toolbar's Face on | Face on: the screen at 1:1, exactly where the flat view draws it, with the device turned back upright and to the front |
@@ -94,11 +97,29 @@ You move the camera with the pointer (#155):
 | ⌘F, or the toolbar's Flip | Turns the device over to its back, and again to its front |
 | ⌘[ / ⌘] | Turns the device a quarter counter-clockwise / clockwise as seen on screen, from any side. This is the body only: the toolbar's Rotate still turns the guest |
 
-A drag that starts on the drawn screen belongs to the device. Touches through the projection
-come with #156; until then such a drag only says so in the status line. Hold ⌥ to orbit from
-there anyway. The pointer shows which is which: an open hand where a drag moves the camera
-(a closed one while it does), the arrow over the screen. Keys still go to the device: the view
-keys above are ⌘ shortcuts the device doesn't use.
+A press that lands on the drawn screen belongs to the device, from the press to the release: taps,
+long presses, swipes and drags reach it at the pixel the point is drawn over (#1220). The pointer
+is a ray from the eye through the point, cast at the triangles the scene draws, so a tilted,
+spun, half-folded or turned-by-the-guest device maps as it looks, with perspective: the hit
+triangle's UVs give the point on the screen face, which the roll the shader applies turns into
+the upright frame, which times the screen's size is the pixel (`scene/pick.rs`, a pure module
+with its own tests). A screen seen from behind or edge on, or under another part of the body
+(the other panel of a half-folded foldable), isn't pressed, so a drag there orbits. A drag that
+leaves the screen goes on in the plane of the face it began on, clamped to its edges, the way
+the flat view's bezel pulls a press onto the edge; a foldable's panels each have their own
+plane and hinge angle. On a pair the head unit's taps go to the iPhone's CarPlay display, at its
+own 800x480 pixels. With the stylus on, the pen hovers where the pointer is over the screen, and
+the ruler and the magnifier take the pointer from the device as they do flat. A Vision Pro and an
+Android XR headset take no touch, so a press there (flat or 3D) is what each takes instead
+(`sim_core::pointing`): on the Vision Pro a gaze and a pinch (`vision pinch` down, move, up, held
+in the window's process), on Android XR the hand ray (`xr hand` pressed from down to the last move,
+aiming again at the up). The XR guest must be in hand input mode (`xr input hand`); the window
+doesn't change it, and the AI glasses take the same events. Live drag checks on both are still to
+do (#1220). Hold ⌥ (or ⇧, which
+pans) to move the camera from the screen anyway. The pointer shows which is which: an open hand
+where a drag moves the camera (a closed one while it does), the arrow over the screen. Keys still
+go to the device: the view keys above are ⌘ shortcuts the device doesn't use. Scroll and pinch
+stay camera controls.
 
 Face on is the "2D" view of #253. The fitted views frame the whole body. Face on frames the
 live screen at one backdrop pixel per window pixel instead: its screen is pixel-identical to
@@ -120,6 +141,41 @@ nothing has taken over from. Scripted timelines (#254) reuse it, with `Motion::g
 each step's easing. Nothing redraws while nothing moves: `poll` asks for frames only while a transition runs,
 plus one to land it. This view moves one device; arranging several in one scene is #155's part 3, of which a pair (below) is the first case.
 
+### The head unit and its cabin (#1376)
+
+A car head unit (Android Automotive's profiles, an iPhone's CarPlay display) is drawn as a landscape
+display set in a thin, even bezel of glass, in a generic cabin: a dash with a soft-touch crown, a wood
+and a leather fascia, slim and round vents, a hooded instrument cluster, a steering wheel, a center
+stack with the physical keys and a knob, a console with cup holders, ambient light strips and a
+windshield onto a soft sky. It is original and generic (inspired by what recent interiors show off:
+integrated displays flush with the dash, layered surfaces, ambient light), with no marks or
+replicas. The data is `sim_core::body` (`car.rs` the housing, `interior.rs` the cabin); the scene
+only shades it (`scene/layout.rs`, `scene.wgsl`).
+
+- **The opening is the display.** The housing's glass opening is the screen's rect exactly (a test
+  holds the screen part of the mesh to it for each CarPlay size, each Android unit and the
+  generic ones), the bezel is 4.5 mm on all four sides, and the housing's corner is the
+  display's radius plus the bezel. The screen is never stretched: the scene picks the head unit
+  for the CarPlay display's own size (`body::for_carplay`: 800x480, iOS 27's 720x480, or a unit
+  built for any other size, such as a wide or a portrait one, at CarPlay's nominal 124.4 ppi).
+- **A vignette, not a car at 1:1.** The stage makes room for the whole body, so a cabin at real
+  size would shrink the screen to a thumbnail. The cabin reaches 0.85 units to each side of the
+  housing (a unit is the mean of its width and height), 0.3 above it and 0.45 below, and the
+  cluster and wheel are drawn smaller than a real cabin's. A test holds the reach.
+- **Detail levels.** `body::Detail::High` is every part with smooth corners (between 100k and 600k
+  triangles for a head unit and its cabin, held by a test); `Detail::Low` has coarser corners and edges, torus parts of
+  fewer segments and none of the `Role::Detail` blocks or minor rings, under a quarter of the
+  triangles. The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
+  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. The cabin is about 110 parts, one draw
+  each. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
+  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  `docs/benchmarks.md` lists them under "Not yet measured".
+- **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
+  glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.
+- **Headless scenes** (`SIMEE_SCENE_DETAIL=high` on Linux, where lavapipe would otherwise pick
+  Low): `carplay-3d`, `carplay-3d-face`, `carplay-3d-low`, `carplay-27-3d`, `carplay-wide-3d`,
+  `android-auto-3d`, `android-auto-3d-angle`. Their PNGs are in `docs/images/head-unit/`.
+
 ### An iPhone and its CarPlay head unit (#506)
 
 The headless `carplay-pair` scene (`SIMEE_VIEW=3d cargo run --features tooling -- --snap x.png
@@ -131,15 +187,14 @@ showing its own live screen. CarPlay is a projection on the phone, not a second 
 housing, keys, knob and dash estimated).
 
 - **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
-  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's dash, the widest part of
-  its box (the dash extends 40 mm past the housing each side), so the housing itself stands about
-  70 mm from the phone. "Front faces in one plane" is the plane of the head unit's knob tip, the
-  front of its box, which is level with the phone's glass: the head unit's screen is about 12 mm
-  behind it. Bodies are drawn at their real size and are never scaled to match each other.
+  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's housing: the pair uses
+  the row without its cabin (`CarPlay-800x480-unit`, `body::PAIR_UNIT`), since a dash 135 mm wider
+  each side would make the phone a speck. "Front faces in one plane" is the plane of the unit's
+  glass, level with the phone's glass. Bodies are drawn at their real size and are never scaled to match each other.
 - **Camera.** The camera fits the box both fill. Face on is anchored on the phone: its screen is
   1:1 with its own flat element, as for any single body. The head unit is not scaled to match it:
   its screen is drawn at the real-size ratio to the phone's, 163 mm against 68 mm, so about 2.4
-  times the phone's width (within 3%: its glass is a little behind the phone's). Its pixels land at
+  times the phone's width (within 3%). Its pixels land at
   whatever that makes them, not 1:1: two bodies at real size can't both be 1:1 on one camera.
 - **Margins.** A body alone has the same margin on both sides, its widest reach. A pair has one
   per side (`scene::reach`, `scene::shares`): the left is the phone's own bezel, and the right
@@ -155,7 +210,7 @@ housing, keys, knob and dash estimated).
   only the phone shows.
 - **Not yet.** A booted iPhone shows either its own screen or its CarPlay display in the window
   today (one capture at a time, #505), so the live window can't feed both at once yet; the
-  `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
+  `carplay-pair` scene feeds both with synthetic frames.
 
 When a screen is on the back of a device that doesn't fold, every view looks at the back. A
 turned device rolls the body with its panel, so the screen reads as the flat view shows it. An
@@ -192,7 +247,7 @@ selected goes to the device it was meant for. The device's own fold changes swee
 hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
 shows it in the focused window, and every half second after an angle went out until two answers
 agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
-which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, colour
+which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, color
 pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
@@ -297,18 +352,121 @@ about it that is data is a pane of the [right sidebar](#the-right-sidebar): its 
 (the same on iOS and Android), its log, its [network](#network-requests), storage,
 processes, preferences, databases, certificates and memory.
 
+## Environment effects
+
+The 3D view can light the device's glass the way a real setting does (#1378): the sun, the sky and
+the ground reflected in the cover glass, the sun's glint washing out contrast where it lands, rain
+on the glass, and the hand's slow sway moving all of it. The live frame stays the device's own
+under the glass: `screenshot`, streams and recordings never have the effect, and taps and the dev
+overlays work through it (below). With no environment the glass is what it always was, and a face-on
+view is still the flat view's pixels.
+
+Set one with the API's `environment` (the CLI, MCP and the desktop all read the same saved
+setting, `<state dir>/environment/<device>.json`; the window picks a change up within half a
+second):
+
+```json
+{"method": "environment", "params": {"device": "A1B2…", "name": "daylight", "time_of_day": 16.2, "heading": 31, "coating": "anti_reflective", "brightness": 0.4}}
+```
+
+`name` sets a place (`daylight`; `off` clears it) with its own time and weather; the other
+parameters override the saved one. `time_of_day` is hours, `weather` `clear`, `overcast` or `rain`,
+`intensity` scales every light, `heading` turns the user from facing away from the sun (degrees),
+`coating` is the cover glass (`glossy`, `anti_reflective`, `matte`), `brightness` the screen's own
+light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: follow the frame time).
+`--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
+`environment-low` and `environment-medium` render headless snapshots of them.
+
+### Case color and environment picker (#1471)
+
+While the 3D view shows a body, a **Look** button over the stage's bottom-right corner opens a panel
+(`desktop/src/look.rs`). **Case** has a swatch for each finish the body is sold in
+(`sim_core::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
+the body's own (the default, so nothing changes until you choose) and a `#rrggbb` field. The choice
+is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
+CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
+panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
+frames. **Environment** picks off, daylight or direct sunlight and steps its time of day, sun angle
+(`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
+device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
+that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
+`look-environment`.
+
+**Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
+under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
+(0 clear to 1 overcast: the sun's disk dims with the square of the clear share, the sky blends toward
+the overcast one), `tilt` (the lean back, degrees; from a face-on viewer the glass mirrors the sky at
+twice its tilt, so the glint lands when the tilt is half the sun's elevation), `roll` and `polarized`.
+Polarized sunglasses pass 45% of the reflected light (the share a glass reflects is largely
+s-polarized) and, because a screen emits polarized light, cos²(roll) of the screen's own: all in
+portrait, the 3% floor in landscape (Malus's law). The HUD's third line and the API's
+`contrast_ratio` are the screen's white to black as the viewer reads it: `(white + reflected) /
+(black + reflected)` with the glass's reflection from a face-on viewer at the screen's center and a
+1000:1 native panel; against WCAG's 4.5:1 for body text and 3:1 for large it says `readable`, `large
+text only` or `washed out`. It is an estimate of one viewing direction, not a photometer. Dragging the
+tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` (the glint),
+`sunlight-golden` and `sunlight-overcast`. The effect is the same shader pass as the starter, with
+two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
+means nothing redraws while it is still.
+
+**The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
+physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
+the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
+"the screen at 40% in full sun" is a contrast ratio, `(white + reflected) / (black + reflected)`,
+not a look. The glass reflects with Schlick's Fresnel term: F0 = 0.04 for bare glass (refractive
+index 1.5), 0.01 for an anti-reflective stack. A glass's roughness blurs the sun's 0.53° disk into
+a Gaussian lobe, so a glossy screen has a hard glint and a matte one a broad haze. The user's body
+hides the face-on direction from the glass (a head and shoulders at reading distance), as it does
+outdoors. The device is held leaned back 25°, and a sum of slow sines sways it; the sway turns the
+glass in the fixed world, never the drawn body, so `pick` and the overlays, which are Rune layers
+over the slot, stay exact. Not modeled yet: the eye adapting to a bright scene, the body's own reflections and a background beyond a sky-tinted
+stage (each later environment, #1379-#1383, adds its own).
+
+**Quality and the budget.** Each level sheds work in `environment.wgsl`. `low` draws a plain
+sky gradient and the sun's lobe where it is bright, with no ground edge, no blur of the sky, no
+viewer silhouette, no lamps and no rain. `medium` adds the ground, the rough glass's blur of the
+sky, the viewer, lamps and drops on the glass; `high` makes the drops slide and adds the sun's
+scatter halo (#1480): dirt, the coating and the pane's micro-roughness send a small share of the sun
+into a wide tail that the Gaussian lobe can't draw, so on `high` the glare lifts the blacks around
+the glint, in daylight too (a test checks that medium and high differ in the
+`environment-medium` and `environment-glare` snapshots). The Fresnel term is
+Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
+e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
+when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
+display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
+down. It is fed what the frame cost to make (#1479): the slower of the CPU time to encode the scene and
+the scene pass's GPU time, which a pair of timestamp queries meters where the adapter has them
+(`scene/gputime.rs`; read back a frame or two late, nothing waits), else the frame interval when
+that ran past the budget: the interval alone is never under the display's refresh, so on a 60 Hz
+display it could not show the headroom a step up needs. A climb that has to be undone soon after
+doubles the calm the next climb waits for (300 frames, up to 2400), so a scene that doesn't fit a
+level retries it ever more rarely instead of every ~900 frames, and a climb that holds for 1200
+frames forgets the penalty. The governor starts again at `high`
+when the environment, its on/off state or the device changes. A pinned `render_quality` is never
+moved. A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
+are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
+the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
+draws, so it reads only while something animates (the hand's sway does); a still scene draws
+nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
+HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+`sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
+
+**Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
+lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
+quality levels, and measure it against the budget before it merges.
+
 ## Window layout
 
 The window is seamless, as Claude desktop is (`desktop/src/panes.rs`, #607). There is no title
 bar across it: the device list on the left, the stage in the middle and the panel on the right
 each run from the window's top edge to its bottom. On macOS the content fills the window under a
-transparent titlebar, and the traffic lights sit centred in a 40-point top area that every column
+transparent titlebar, and the traffic lights sit centered in a 40-point top area that every column
 has. The columns are told apart by their tone (the panes a step lighter than the stage in the
 dark theme) and a hairline on each pane's inner edge, never by a horizontal line.
 
 The stage's toolbar (the device's name and its actions menu, Boot, the device's buttons, the 3D
 cube) floats in the stage's top area on the stage's own background, with no border under it, and
-the device is centred in the space below it, so the toolbar never covers it. Device buttons that
+the device is centered in the space below it, so the toolbar never covers it. Device buttons that
 don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
 
 The empty parts of every column's top area move the window, and a double-click there zooms it as
@@ -341,7 +499,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA, the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
-| Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front, which share one feed on iOS | back and front independently |
+| Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -398,14 +556,14 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 - **This device:** the back and front cameras, each with a preview of the source the device gets,
   its name, its state (`linked`, `saved`, `relinked`, `permission missing`, …, with the API's fix
-  in the tooltip) and an unlink button. An iOS device's two cameras read one feed, so linking
-  either links both; the pane says so.
+  in the tooltip) and an unlink button. Each camera links on its own on both platforms (#691);
+  under an AVD's cameras a note says an unlinked one is the AVD's own.
 - **Sources:** the host's cameras (virtual ones, such as OBS Virtual Camera, badged) and the
-  synthetic kinds that need no argument (test card, QR code, text, solid colour), as thumbnails.
+  synthetic kinds that need no argument (test card, QR code, text, solid color), as thumbnails.
   A source's caption links it to the camera the "Link to" switch names (Back, Front or Both); the
   caption also says which cameras of this device use it. A listing that fails shows its error
   with Retry.
-- **Drag and drop:** drag a thumbnail onto the device to link its back camera, or drop an image
+- **Drag and drop:** drag a thumbnail onto the device to link it to the camera the "Link to" switch names (Back by default), or drop an image
   (PNG, JPEG) or, on macOS, a movie (MP4, MOV, M4V) from Finder on the device: the device is
   outlined while the drag is over it. Rune's drag and drop carries files between apps and has no
   payload inside a window, so the thumbnail drag is a pointer drag released over the device's
@@ -416,7 +574,7 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   change of rate subscribes before it lets go, so a webcam stays open across it. **Capture runs
   only while the pane is visible:** on every poll of a window, with or without a device, the
   previews run only if the Camera is the pane on screen, the window is visible (not hidden or
-  minimised) and a device is running on its stage; another pane, a closed sidebar, a hidden window or no
+  minimized) and a device is running on its stage; another pane, a closed sidebar, a hidden window or no
   device releases every camera, so a webcam's light is
   on only while it is being looked at. A pop-out has its own pane, model and captures.
 - **Permission:** the previews use the app's own camera permission, which is also what the API's
@@ -440,6 +598,21 @@ asked for while no pane shows the log, and the API stops a device's `adb logcat`
 read it for 30 seconds. The main window also reads while the Android Tools pane shows its last four
 lines of the log.
 
+**Reading it** (`desktop/src/logs.rs`, #1468; the line parsing and the find in
+`sim_core::logview`): both platforms' lines are in a monospaced font, so columns line up, one line to
+a row with no ellipsis. The pane scrolls both ways and follows the newest line; a line's time and
+level sit in a gutter that stays in view while the rest scrolls sideways. **Wrap** (off at first)
+wraps long lines to the pane instead. Each line is colored by its level (logcat's V, D, I, W, E, F;
+the unified log's Default, Info, Debug, Error and Fault), and the **find box** marks its matches
+and says how many lines match: plain text, or a regex with `.*`, and `Aa` for case. **+ Rule** keeps
+the find as a highlight rule in the next color; a press on a rule's chip removes it. Wrap, the
+options and the rules are kept per window in the settings file (`logs`, and `popout_logs` by
+device); the text in the find box is not. Only the rows in view and a little past them are built
+(Rune's `virtual_rows`), what is read from the log is worked out once per change of it, not per row
+or frame, and the log's 300-line window and its refresh are as they were. The headless scenes
+`logs-wrap-off`, `logs-wrap-on` and `logs-highlighted` (each with `-light`; `logs-highlighted-ios`)
+draw them.
+
 ### Network requests
 
 The Network pane's requests stream (`desktop/src/requests.rs`, #641) lists one row per request
@@ -453,7 +626,7 @@ Its rows and columns follow AutoMobile's desktop network table:
   narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
   and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
   (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
-  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  the status is colored by outcome: green for 2xx or a request that went through, yellow for
   3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
@@ -466,7 +639,7 @@ Its rows and columns follow AutoMobile's desktop network table:
   `[redacted]` and bodies are left out. `network_har` with `bodies: true` or `reveal: true`
   writes them, but only the process that holds the proxy answers it: `simee call` reaches the
   default socket, not this window, so send it to the window's own socket, `$TMPDIR/simee-desktop.sock`
-  (or `$SIMEE_SOCKET`, which the window and `simee call` both read: set it the same for both, or pass `--socket`).
+  (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a socket; or `$SIMEE_SOCKET`, which the window and `simee call` both read: set it the same for both, or pass `--socket`).
 - **Detail:** selecting a row opens its detail under the table, with the tabs Overview (method,
   status, outcome, URL, host, path, start, duration, error, request and response size, app,
   process id, protocol, content type, time to first byte, how inspection saw it, category, local
@@ -486,8 +659,11 @@ Its rows and columns follow AutoMobile's desktop network table:
   the device's rules (`network_mocks`: id, what matches, the status it answers, the delay) with Edit and
   Remove, and New. Mock in a decrypted request's detail opens the form filled from it: its method,
   host and path (the query left out), the status and headers it got and its body (open the Response
-  tab first to copy the body; a binary or cut body says so). Save sets the whole list through
-  `network_mock`; Save and Remove ask first with the confirmation sheet (the same class as the API's
+  tab first to copy the body; a binary or cut body says so). Save adds or replaces one rule (Remove drops one) in the
+  list it last read, and sends that list through `network_mock` with the listing as `expect`, so
+  rules another client changed since are refused, not overwritten (#1209); Save and Remove stay
+  dimmed until a listing has answered, and after one failed. The form's text fields grow to six
+  lines and then scroll inside their box, and the fields scroll above Save and Cancel (#1204). Save and Remove ask first with the confirmation sheet (the same class as the API's
   `network_mock`: apps get these answers instead of the server's, and their open connections close).
   An edit changes only the fields the form shows, so a rule with a query match or a rewrite made
   with the CLI keeps them; a rules file the proxy follows is named in the section, and saving replaces
@@ -519,7 +695,7 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | Host | the request's host; a socket's address (#651) | the same |
 | Path | a decrypted request's path and query; — for a tunnel or socket | the same |
 | Size | a decrypted request's body sizes; a tunnel's bytes; a TCP socket's bytes (`connections` with `bytes`: `nettop`'s flow); — for UDP (#649) | a decrypted request's body sizes; a TCP socket's bytes (`ss`'s `bytes_received` and `bytes_acked`, acknowledged bytes only; `ss` needs root, so an image without `su 0` shows —); — for UDP |
-| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it; neither `nettop` nor `ss` reports a start, so no row has it yet, #649) | the same |
+| Duration | the proxy's; a socket's ≈ time seen open (`connections` has an optional `opened`, which the stream uses as the exact start when a row has it: iOS TCP rows have it, from the kernel's flow statistics; Android TCP rows whose connection crossed simee's NAT, from when the NAT saw its SYN) | the same |
 | App | the socket's process; — for a proxied request (#650) | the socket's app; — for a proxied request (#650) |
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |
@@ -546,6 +722,13 @@ only the tools differ. From the top: **Run a tool…** (the [command palette](#c
   overlays, Accessibility, Hardware, Audio, Biometrics, Status bar and Location (switches,
   buttons, the text size steps); a method one of them already is (`memory_warning`, or
   `biometric`, whose variants are the Biometrics buttons) isn't listed again as a chip.
+- **Running tools read pressed (#1354).** A tool that stays on shows it: switches for the
+  toggles, and the Dev overlays buttons (Grid, Grid pt/px, Safe area, Ruler, Magnifier) and
+  their pinned chips filled in the accent color while on; a second press turns them off. The
+  Dev overlays state (`Overlays::on`) is the one answer the buttons, the stage's label and the
+  drawing read. Zoom and Clear are steps, so they never read on. The overlays draw in the 3D
+  view too: its screen texture is the flat screen element with the layers over it, and the
+  ruler, magnifier and color pick take the pointer through the same projection as a touch (#1220).
 - **Collapse, move, hide.** A header's press collapses or expands its section. Drag a header to
   move it (the sections fold to their headers while it moves), or press ⌥↑ and ⌥↓ on a focused
   header. **Customize** (the sliders button) lists every section of the device with a switch to
@@ -748,12 +931,12 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 
 | Variable | Effect |
 | --- | --- |
-| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
-| `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
+| `SIMEE_DEVICE=<udid\|name\|serial\|booted>` | Resolved against the scoped list; a serial (`emulator-5554`) names the running emulator's AVD. A query that matches nothing selects nothing and shows the empty stage and says so in the status line; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
 
 The Resources panel lists only the devices the window lists, so it can't stop or shut down others. A scope that can't be used (a relative or missing set) shows its reason on the status line and
 lists no iOS device; it never falls back to the default set. The iOS part is checked by tests
@@ -902,7 +1085,7 @@ that changes nothing shown draws no frame. Whether it is on persists in the sett
 ⌘⌥F or View > Frame Rate (checked while on) shows a small translucent readout over the stage's
 top-left corner (`desktop/src/hud.rs`, #667): the frames the device presented in the last second
 (`60 fps`, or `idle` for a still screen, never `0 fps` in red), and on its second line the long
-frames over the last 5 s (`jank 2`) coloured green at none, amber at one or more, red at five or
+frames over the last 5 s (`jank 2`) colored green at none, amber at one or more, red at five or
 more (the thresholds the frame monitor and #670's budgets share), with `view 60`, the frames this
 window took for the device in the last second, so a slow device is told apart from a slow window.
 It is the one thing on the canvas besides the device: every data view is in the panel or the
@@ -925,6 +1108,32 @@ model. Each window keeps its own: the main window's in the settings file as `fra
 pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
 off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
 
+## Record button and ring (#1053)
+
+A circle at the bottom center of the stage (main window, 3D view and pop-outs, every platform and
+form factor with a display) starts and stops a take with `record_start` and `record_stop`
+(`lease_s: 0`: the desktop's own take lasts until stopped), with the elapsed time beside it. A start
+that fails shows the API's reason on the status line. ⌘⇧R presses it (⌘⌥R is View > Resources);
+the palette and the Tools pane (Screen, streaming and logs) have Record, Save last 60 s and Keep the
+last 60 s.
+
+"Keep the last 60 s" is per device, off by default, and kept in the settings (`keep_ring`): while it
+is on and the device is booted, the desktop arms the device's ring with `record_ring`, the desktop
+being a long-lived recorder owner. An armed ring shows a dot beside the button: its tone follows the
+fill against its memory budget (green, amber from 75 %, red when full), the tooltip says how many
+bytes, and a press saves it (`record_save`).
+
+Both read `record_status {device}` on a thread of their own (never renewing a lease): when they
+appear, after each call, and once a second only while a take runs or the ring is kept. An idle button
+leaves a still window asleep; a hidden window reads nothing. The bar is as wide as its controls, so
+presses beside it reach the device; it does cover the middle of the stage's bottom edge, so an edge
+swipe starts a little off-center. Scenes: `record-<idle|recording|ring|saving>-<ios|android|watch|tv>`
+and `-light`.
+
+Not yet: shift-click to record with audio (`record_start` has no audio option), and the question
+on quit whether to save a ring that holds data.
+
+
 ## Admission before a boot
 
 Before the window boots a device it asks the API's `admission_check` (the device's platform,
@@ -938,7 +1147,7 @@ the default button when offered, otherwise Cancel. "Why? See Resources" turns on
 [resource mode](#resource-mode) beside the sheet, with the host's verdict now. "Don't ask
 again for Android phone devices this session" skips the check for that platform and form
 factor on the next boots, until the window quits; it is remembered only when the sheet boots,
-not when it is cancelled. A check never blocks silently: one that fails or can't start boots
+not when it is canceled. A check never blocks silently: one that fails or can't start boots
 anyway and says so in the status bar. While the check runs, the status line says "Checking
 whether the host can take X…". The window boots one device at a time (the toolbar's
 Boot), so Boot N shows only for a request of several devices; it creates and clones no devices

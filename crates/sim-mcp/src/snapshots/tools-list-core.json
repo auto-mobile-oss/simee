@@ -125,7 +125,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission; the result's `companions` lists each with `booted` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission, judged one by one (refuse and wait apply to each, a canceled boot shuts its device down); the result's `companions` lists each with `booted`, its `admission` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -167,6 +167,13 @@
             },
             "description": "iOS only",
             "type": "object"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
           },
           "profile": {
             "description": "iOS only",
@@ -340,7 +347,7 @@
           },
           "pacing": {
             "properties": {
-              "cancelled": {
+              "canceled": {
                 "type": "boolean"
               },
               "steps": {
@@ -359,7 +366,7 @@
             "required": [
               "waited_s",
               "timed_out",
-              "cancelled",
+              "canceled",
               "steps"
             ],
             "type": "object"
@@ -407,6 +414,13 @@
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "set": {
@@ -457,6 +471,13 @@
           "panel": {
             "description": "iOS only",
             "type": "boolean"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
           },
           "set": {
             "description": "iOS only",
@@ -519,6 +540,13 @@
           "max_size": {
             "type": "integer"
           },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
           "quality": {
             "type": "integer"
           },
@@ -570,7 +598,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -590,6 +618,17 @@
           "hold_ms": {
             "description": "milliseconds",
             "type": "integer"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -631,7 +670,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -662,6 +701,17 @@
             ]
           },
           "panel": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "repair": {
             "description": "iOS only",
             "type": "boolean"
           },
@@ -718,7 +768,7 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "button": {
@@ -751,6 +801,17 @@
             "description": "milliseconds",
             "type": "integer"
           },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -782,9 +843,12 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "clear": {
+            "type": "boolean"
+          },
           "clipboard_settle_ms": {
             "description": "milliseconds",
             "type": "integer"
@@ -792,6 +856,25 @@
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "keys",
+              "paste",
+              "auto"
+            ],
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "restore_clipboard": {
             "type": "boolean"
@@ -801,6 +884,8 @@
             "type": "string"
           },
           "text": {
+            "description": "at most 5000 characters per call; send longer text in several calls",
+            "maxLength": 5000,
             "type": "string"
           }
         },
@@ -830,12 +915,23 @@
         "readOnlyHint": false,
         "title": "key"
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -876,6 +972,13 @@
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "set": {
@@ -920,6 +1023,13 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "set": {
@@ -969,6 +1079,13 @@
             "type": "string"
           },
           "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "set": {
@@ -1032,6 +1149,13 @@
             "type": "boolean"
           },
           "package": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "restart": {
@@ -1098,6 +1222,13 @@
           "package": {
             "type": "string"
           },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -1138,6 +1269,13 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -1176,6 +1314,13 @@
             "enum": [
               "light",
               "dark"
+            ],
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
             ],
             "type": "string"
           },
@@ -1221,6 +1366,13 @@
           },
           "longitude": {
             "type": "number"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
           },
           "set": {
             "description": "iOS only",
@@ -1275,6 +1427,13 @@
           "lines": {
             "description": "Android only",
             "type": "integer"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
           },
           "predicate": {
             "description": "iOS only",
@@ -1343,6 +1502,13 @@
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
             "type": "string"
           },
           "set": {
@@ -1439,6 +1605,12 @@
               "runner"
             ],
             "type": "object"
+          },
+          "input": {
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "profile": {
             "properties": {
@@ -1561,7 +1733,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate the device 90° clockwise, or to an orientation (iOS). An iPhone Duo's orientation goes with a sweep to where the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle and orientation pair first parses SpringBoard's settings (about 4 s, once). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate the device 90° clockwise, or to an orientation (iOS). Without one, iOS turns one step from the orientation the device reports now (so a turn made elsewhere counts), from simee's last turn only when that can't be read. An iPhone Duo's orientation goes with a sweep to where the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle and orientation pair first parses SpringBoard's settings (about 4 s, once). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1575,6 +1747,13 @@
               "landscape-right",
               "portrait-upside-down",
               "landscape-left"
+            ],
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
             ],
             "type": "string"
           },

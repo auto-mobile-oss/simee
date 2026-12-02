@@ -581,6 +581,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("record_status", json!({"id": id})),
         ("record_stop", json!({"id": id})),
         ("record_mark", json!({"id": id, "label": "x"})),
+        ("recording_events", json!({"id": id, "track": "events"})),
+        ("recording_frame", json!({"id": id, "t_ns": 0})),
         ("recording_delete", json!({"id": id, "confirm": true})),
     ] {
         let refused = call(&rig, tool, args);
@@ -588,9 +590,13 @@ fn a_recording_is_judged_by_the_device_it_records() {
         assert!(rig.fake.called(tool).is_empty(), "{tool} never reached the API");
     }
     rig.fake.answer("recording", manifest(CI_2, "ci-2"));
-    for (tool, args) in
-        [("record_status", json!({"id": id})), ("record_stop", json!({"id": id})), ("record_mark", json!({"id": id, "label": "x"}))]
-    {
+    for (tool, args) in [
+        ("record_status", json!({"id": id})),
+        ("record_stop", json!({"id": id})),
+        ("record_mark", json!({"id": id, "label": "x"})),
+        ("recording_events", json!({"id": id, "track": "events"})),
+        ("recording_frame", json!({"id": id, "t_ns": 0})),
+    ] {
         assert!(!is_error(&call(&rig, tool, args)), "{tool}");
     }
     // A listing shows only the recordings of devices the client may touch.
@@ -843,6 +849,19 @@ fn a_listing_that_names_no_device_is_refused_where_it_would_name_them_all() {
     assert!(!is_error(&call(&rig, "streams", json!({"device": "ci-1"}))));
     // Without a policy on devices the listing is what it always was.
     assert!(!is_error(&call(&self::rig(Policy::default()), "streams", json!({}))));
+}
+
+/// `recording_frame {path}` wrote a file anywhere on the host while the tool counted as a read.
+#[test]
+fn a_read_only_client_cannot_make_recording_frame_write_a_file() {
+    let rig = rig(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"));
+    let listed = rig.response(rig.send_raw("tools/list", json!({"_meta": meta("agent", json!({}))})));
+    let frame =
+        listed["result"]["tools"].as_array().expect("tools").iter().find(|t| t["name"] == "recording_frame").expect("listed").clone();
+    assert!(frame["inputSchema"]["properties"].get("path").is_none(), "the tool offers no path");
+    let refused = call(&rig, "recording_frame", json!({"id": "rec-1", "t_ns": 0, "path": "/home/me/.zshrc"}));
+    assert!(is_error(&refused) && text(&refused).contains("`path` isn't available through MCP"), "{refused}");
+    assert!(rig.fake.called("recording_frame").is_empty(), "the API never saw the path");
 }
 
 #[test]

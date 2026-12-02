@@ -54,10 +54,11 @@ equal to the script's.
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-vmm` | the device models build and test; the NAT (`net::Nat::new`) and the adb bridge (`pipe::adb`) answer `Unsupported`, and no machine runs | [#247](https://github.com/kaeawc/simee/issues/247), [#248](https://github.com/kaeawc/simee/issues/248) |
 | `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/kaeawc/simee/issues/245) |
-| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so the display stream and the camera feeds don't connect, and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace; the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A process group for a tool's deadline is still a no-op there (no Job Object) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
+| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so the display stream and the camera feeds don't connect, and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A process group for a tool's deadline is still a no-op there (no Job Object) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
 | `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list); Windows only, empty elsewhere | |
+| `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-gfxstream` | not built: no renderer loads | [#249](https://github.com/kaeawc/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
 | `desktop/` | not built | [#250](https://github.com/kaeawc/simee/issues/250) |
@@ -126,7 +127,7 @@ tested iOS floor is macOS 15.6 with Xcode 26.3 or earlier.
 
 **Unverified.** Every floor above is read from the SDK headers and Apple's documentation, and is
 exercised only on macOS 26 (M3 Max). No host below a floor has run simee: the macOS 14 and 15
-behaviour (the audio helper's error, emu's refusal, the 16 KiB granule) is the code's, not yet
+behavior (the audio helper's error, emu's refusal, the 16 KiB granule) is the code's, not yet
 observed; nor has M1 or M2 hardware run it.
 
 
@@ -189,7 +190,10 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 
 Or a binary archive from the [GitHub releases](https://github.com/kaeawc/simee/releases):
 `simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` for `aarch64-apple-darwin` (emu already
-signed), `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
+signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
+unverified, [#241](https://github.com/kaeawc/simee/issues/241); `emu` lists, creates and
+provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu`.
 
 ## Releasing
 
@@ -208,7 +212,7 @@ crate ships the MIT text through a `LICENSE` symlink to the root one. The deskto
    pins (and both lockfiles), moves the Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
 3. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
-   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`) and Linux
+   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
    GitHub release with the archives and the CHANGELOG section as notes.
@@ -224,6 +228,14 @@ trades the job's OIDC token for a short-lived crates.io token. Each crate's sett
 name the trusted publisher: repository `kaeawc/simee`, workflow `release.yml`, environment
 `crates-io`. crates.io only offers that once a crate exists, so a new crate's first version is
 published with a personal token and gets its trusted publisher added afterwards.
+
+A crate added after the first release has the same problem (#1430): trusted publishing can't
+create it, so a release would fail partway, after publishing the crates before it. `scripts/release.sh`
+runs `scripts/check-new-crates.sh` before it opens the release PR, and the Release workflow's
+`version` job runs it before building: it lists every publishable crate (`publish` not false)
+that the crates.io index doesn't have, and stops. For each one, do the steps below (1, 2, 3 and
+4), then rerun. An unreachable index only warns. A leaf crate nothing published depends on can
+be marked `publish = false` instead.
 
 First publish (no simee crate on crates.io yet; the Release workflow skips with a notice until
 one is):
@@ -372,7 +384,7 @@ checkout and at the end):
 - no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
   and free ports and are stopped by the tests that start them; the runner stops anything else
   its job started. `cleanup` lists any process still running from the job's directories or its
-  target directory (without signalling it) and removes the job's home.
+  target directory (without signaling it) and removes the job's home.
 
 **Owner steps.**
 
@@ -389,7 +401,7 @@ checkout and at the end):
    every job stays hosted.
 3. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
    Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
-   queued for the Mac stay queued until their run is cancelled or all its jobs are re-run.
+   queued for the Mac stay queued until their run is canceled or all its jobs are re-run.
 4. Optional: keep the target directories out of Time Machine
    (`tmutil addexclusion ~/actions-runner-simee-*/_work/simee/simee-ci.noindex`).
 
@@ -402,7 +414,7 @@ then the approval rule in step 1 is what keeps other people's code off this mach
 runner release into `~/actions-runner-simee-<n>`, copy `.path` and `.env` from
 `~/actions-runner-simee-1`, then
 `./config.sh --unattended --url https://github.com/kaeawc/simee --token <token> --name simee-mac-<n> --labels simee-mac --work _work`
-and `./svc.sh install && ./svc.sh start`. The routing counts any runner labelled exactly
+and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled exactly
 `simee-mac`. Check them all with
 `gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
 

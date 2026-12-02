@@ -74,6 +74,8 @@ pub enum Tag {
     Mocks,
     /// `network_mock`: the rules the editor set.
     MockSet,
+    /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
+    Recordings,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -126,7 +128,9 @@ pub enum DebugAction {
     Replay(u64),
     /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
     /// the device's apps are answered.
-    MockSet(Vec<Value>),
+    MockSet(Vec<Value>, Vec<Value>),
+    /// A change from the Recordings pane ([`crate::recordings::Op`]); host-wide, so it needs no device.
+    Recordings(crate::recordings::Op),
 }
 
 /// Everything the device panes show.
@@ -154,6 +158,8 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// The Certificates pane ([`crate::data`]).
     pub certs: crate::data::Certs,
+    /// The Recordings pane ([`crate::recordings`]).
+    pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -180,6 +186,8 @@ pub struct Debug {
     pub traffic: Vec<Traffic>,
     pub containers: Vec<App>,
     pub logs: Vec<String>,
+    /// The Logs pane's find box, wrap and highlight rules ([`crate::logs`]).
+    pub log_view: crate::logs::LogView,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
     /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
@@ -262,6 +270,9 @@ impl Tag {
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::RecordStarted => "recording",
+            Tag::Replay(_) => "Replay",
+            Tag::Mocks | Tag::MockSet => "Network mocks",
+            Tag::Recordings => "Recordings",
         }
     }
 
@@ -275,6 +286,7 @@ impl Tag {
             | Tag::Har
             | Tag::Mocks
             | Tag::MockSet
+            | Tag::Recordings
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -309,7 +321,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
         for (tag, seq, method, params) in rx {
             let device = params["device"].as_str().unwrap_or_default().to_owned();
             let app = params["bundle_id"].as_str().map(str::to_owned);
-            let result = call(&mut session, method, &params);
+            let result = crate::recordings::call(&mut |p| call(&mut session, method, p), method, &params);
             if let Ok(mut r) = results.lock() {
                 r.push((tag, seq, device, app, result));
             }
@@ -345,8 +357,18 @@ impl Debug {
     }
 
     fn submit_on(&mut self, lane: Lane, udid: &str, tag: Tag, method: &'static str, mut params: Value) {
-        let Some(w) = &self.worker else { return };
         params["device"] = json!(udid);
+        self.enqueue(lane, tag, method, params);
+    }
+
+    /// A job that is the host's, not a device's (the recordings): no `device` goes with it, and its
+    /// answer is applied whichever device the panes show.
+    fn submit_host(&mut self, tag: Tag, method: &'static str, params: Value) {
+        self.enqueue(tag.lane(), tag, method, params);
+    }
+
+    fn enqueue(&mut self, lane: Lane, tag: Tag, method: &'static str, params: Value) {
+        let Some(w) = &self.worker else { return };
         let jobs = match lane {
             Lane::Quick => &w.quick,
             Lane::Slow => &w.slow,
@@ -455,8 +477,49 @@ impl Debug {
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Recordings => self.list_recordings(),
             PaneId::Database | PaneId::Memory | PaneId::Tooling => {}
         }
+    }
+
+    /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
+    fn list_recordings(&mut self) {
+        self.submit_host(Tag::Recordings, "recordings", json!({}));
+    }
+
+    /// Reads the recordings again for the palette, which lists them by name wherever the window is.
+    pub fn refresh_recordings(&mut self) {
+        self.list_recordings();
+    }
+
+    /// The pane on screen's load with no device on the stage: the recordings are the host's, so
+    /// their pane needs none.
+    pub fn load_host(&mut self) {
+        if self.pane == Some(PaneId::Recordings) {
+            self.list_recordings();
+        }
+    }
+
+    /// A Recordings pane change, then the listing again behind it (same lane, so in order).
+    pub fn recordings_do(&mut self, op: crate::recordings::Op) {
+        let (label, method, params) = op.call();
+        self.recordings.did(&op);
+        self.submit_host(Tag::Done(label), method, params);
+        self.list_recordings();
+    }
+
+    /// The Recordings pane reads again every couple of seconds while a recording is being written
+    /// or transcoded, so its state and progress move; otherwise once, when it opens. Returns the
+    /// seconds until the next read, for the window's wake.
+    pub fn due_host(&mut self, now: f64) -> Option<f64> {
+        if self.pane != Some(PaneId::Recordings) || self.worker.is_none() {
+            return None;
+        }
+        let (now_due, wake) = self.recordings.due(now, self.busy == 0)?;
+        if now_due {
+            self.list_recordings();
+        }
+        Some(wake)
     }
 
     /// The Camera pane's catalog and the device's links.
@@ -481,6 +544,7 @@ impl Debug {
                 self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
             }
             Op::Allow => self.camera.request_access(),
+            Op::Reset(bundle_id) => self.camera.reset_and_ask(bundle_id),
             Op::Retry => self.reload_camera(udid),
             Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
         }
@@ -488,7 +552,7 @@ impl Debug {
     }
 
     /// The Camera pane's per-poll step, called on every poll of a window, with or without a
-    /// device: `visible` is the window on screen (not hidden or minimised). The previews capture
+    /// device: `visible` is the window on screen (not hidden or minimized). The previews capture
     /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
     /// device (`udid`) running; otherwise every camera is released.
     pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
@@ -601,8 +665,8 @@ impl Debug {
                 if let Some(seq) = self.requests.take_replay_request() {
                     self.submit(udid, Tag::Replay(seq), "network_replay", json!({"flow": seq, "reveal": true}));
                 }
-                if let Some(rules) = self.requests.mocks.take_set_request() {
-                    self.submit(udid, Tag::MockSet, "network_mock", json!({"rules": rules}));
+                if let Some((rules, expect)) = self.requests.mocks.take_set_request() {
+                    self.submit(udid, Tag::MockSet, "network_mock", json!({"rules": rules, "expect": expect}));
                 }
                 if self.requests.mocks.take_list_request() {
                     self.submit(udid, Tag::Mocks, "network_mocks", json!({}));
@@ -662,6 +726,7 @@ impl Debug {
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Recordings(op) => self.recordings_do(op),
             DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
                 // The device's proxy is the user's to change: turn inspection on only from a
@@ -715,7 +780,7 @@ impl Debug {
                 }
             },
             DebugAction::Replay(id) => self.requests.run(id),
-            DebugAction::MockSet(rules) => self.requests.mocks.apply(rules),
+            DebugAction::MockSet(rules, expect) => self.requests.mocks.apply(rules, expect),
             DebugAction::ExportHar => {
                 let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
                 self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
@@ -837,7 +902,7 @@ impl Debug {
             }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
-            if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+            if !matches!(tag, Tag::Done(_) | Tag::Recordings) && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
             if !self.newest(tag, seq) {
@@ -902,8 +967,16 @@ impl Debug {
                     }
                     continue;
                 }
-                Err(e) if matches!(tag, Tag::Mocks | Tag::MockSet) => {
+                Err(e) if tag == Tag::MockSet => {
+                    self.requests.mocks.set_failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Mocks => {
                     self.requests.mocks.failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Recordings => {
+                    self.recordings.failed(e);
                     continue;
                 }
                 Err(e) if tag == Tag::Har => {
@@ -1000,6 +1073,7 @@ impl Debug {
                 }
                 Tag::Har => status = Some(crate::requests::har_saved(&value)),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
+                Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
                 Tag::Certs => self.certs.listed(&value),
@@ -1024,7 +1098,11 @@ impl Debug {
                     {
                         self.inspect_refusal = None;
                     }
-                    status = Some(format!("{label}: done"));
+                    // An export says which file it wrote: a taken name got a -N suffix.
+                    status = Some(match value["path"].as_str() {
+                        Some(path) if label == crate::recordings::EXPORT_LABEL => format!("{label}: saved {path}"),
+                        _ => format!("{label}: done"),
+                    });
                 }
             }
         }
@@ -1227,8 +1305,8 @@ pub fn inspect_summary(v: &Value) -> String {
     }
     match v["pinned"].as_array().map_or(0, Vec::len) {
         0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
-        1 => "on: decrypting · 1 pinned host tunnelled".into(),
-        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+        1 => "on: decrypting · 1 pinned host tunneled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunneled"),
     }
 }
 
@@ -1470,18 +1548,16 @@ pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes.
-pub fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().w_full().gap(2.0).child(
-        row()
-            .gap(6.0)
-            .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
-            .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m")))),
-    );
-    for (i, line) in d.logs.iter().enumerate() {
-        c = c.child(text(line.clone()).key(format!("log-{i}")).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-    }
-    c
+/// What the Logs pane says on iOS before a log is loaded.
+const NO_IOS_LOG: &str = "No log yet. Load the unified log's last 30 seconds or 2 minutes.";
+
+/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes ([`crate::logs`]).
+pub fn logs_view<S: crate::logs::LogHost>(d: &Debug, t: Theme) -> El {
+    let loaders = row()
+        .gap(6.0)
+        .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
+        .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m"))));
+    crate::logs::pane::<S>(d, "pane-log", Some(loaders), NO_IOS_LOG, t)
 }
 
 /// A pane header's busy mark and reload button.
@@ -1778,7 +1854,7 @@ mod tests {
     /// A device adb doesn't list yet is retried like an offline one; a real failure (an
     /// unauthorized device) goes to the status line under the pane's name, not a variant's.
     #[test]
-    fn a_failed_read_is_labelled_by_its_pane() {
+    fn a_failed_read_is_labeled_by_its_pane() {
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), booting_call);
         d.aim("restart-b", true);
@@ -1945,7 +2021,7 @@ mod tests {
             ])),
             "camera_link" if p["source"] == "webcam:bad" => Err("no host camera matches `bad`".into()),
             "camera_link" => Ok(json!({
-                "device": p["device"], "applied": "live", "note": "back and front share one feed",
+                "device": p["device"], "applied": "live", "note": "apps already running get the camera when relaunched",
                 "links": [{"device": p["device"], "facing": p["facing"], "source": p["source"], "state": "linked"}]
             })),
             "camera_unlink" => Ok(json!({"device": p["device"], "unlinked": [p["facing"]], "applied": "live", "links": []})),
@@ -2001,7 +2077,7 @@ mod tests {
             Some("qr:hello"),
             "the link call's answer is what the pane shows"
         );
-        assert_eq!(d.camera.note.as_deref(), Some("back and front share one feed"));
+        assert_eq!(d.camera.note.as_deref(), Some("apps already running get the camera when relaunched"));
         assert_eq!(status.as_deref(), Some("camera: done"));
 
         d.perform("A1", DebugAction::Camera(Op::Unlink(Facing::Both)));
@@ -2139,6 +2215,40 @@ mod tests {
         }
     }
 
+    /// The proxy refuses a set built from rules it no longer follows: the form stays as typed, the
+    /// error says why, and the rules are listed again (#1209).
+    #[test]
+    fn a_refused_mock_save_lists_the_rules_again() {
+        fn conflicting(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "network_mocks" => Ok(json!({"rules": [{"id": "theirs", "respond": {"status": 500}}], "file": null, "error": null})),
+                "network_mock" => Err("the mock rules changed since they were read: list them again".into()),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), conflicting);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        d.requests.mocks.toggle();
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        d.requests.mocks.create(None);
+        d.due("A", 50.0);
+        wait_idle(&mut d);
+        d.perform("A", DebugAction::MockSet(vec![], vec![]));
+        d.due("A", 100.0);
+        wait_idle(&mut d);
+        let m = &d.requests.mocks;
+        assert!(m.editor.as_ref().is_some_and(|e| e.error.as_deref().is_some_and(|e| e.contains("changed since"))));
+        assert!(!m.loaded && m.notice.is_none());
+        d.due("A", 200.0);
+        wait_idle(&mut d);
+        assert!(d.requests.mocks.loaded, "the new listing is a basis again");
+        assert_eq!(d.requests.mocks.rules[0]["id"], "theirs", "and shows what the other client set");
+    }
+
     /// #708: opening the mock section lists the rules (`network_mocks`); a confirmed save sets
     /// them (`network_mock {rules}`), and its answer closes the form and lists again.
     #[test]
@@ -2154,11 +2264,11 @@ mod tests {
         assert_eq!(d.requests.mocks.rules.len(), 1);
         d.requests.mocks.create(None);
         let rules = vec![json!({"id": "mock-test", "respond": {"status": 418}})];
-        d.perform("A", DebugAction::MockSet(rules.clone()));
+        d.perform("A", DebugAction::MockSet(rules.clone(), d.requests.mocks.rules.clone()));
         d.due("A", 100.0);
         wait_idle(&mut d);
         let calls = MOCK_CALLS.lock().expect("calls").clone();
-        assert!(calls.iter().any(|(m, p)| m == "network_mock" && p["rules"] == json!(rules)), "{calls:?}");
+        assert!(calls.iter().any(|(m, p)| m == "network_mock" && p["rules"] == json!(rules) && p["expect"].is_array()), "{calls:?}");
         assert!(d.requests.mocks.editor.is_none(), "the answer closes the form");
         assert_eq!(d.requests.mocks.notice.as_deref(), Some("1 mock rule set"));
         d.due("A", 200.0);
@@ -2378,7 +2488,7 @@ mod tests {
         assert!(d.due("log-c", 600.0).is_some());
         drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
 
-        // Neighbour: an iOS device's log is not polled (its Logs pane loads by its buttons), and
+        // Neighbor: an iOS device's log is not polled (its Logs pane loads by its buttons), and
         // nor is its Tools pane.
         for pane in [PaneId::Logs, PaneId::Tools] {
             let mut ios = logging("log-ios", false, Some(pane));

@@ -1396,7 +1396,7 @@ mod tests {
 
     /// Post to client-has-the-pixels through the display server, `runs` frames `pause` apart, for
     /// each (frame width, frame height, max width, shared) case. The readback is a memcpy of the
-    /// frame (the last step of the renderer's own; its GPU copy isn't modelled). One line each,
+    /// frame (the last step of the renderer's own; its GPU copy isn't modeled). One line each,
     /// with every sample when `samples`.
     fn latency_bench(cases: &[(u32, u32, u32, bool)], runs: usize, pause: Duration, samples: bool) -> Vec<String> {
         let mut lines = Vec::new();

@@ -1192,7 +1192,7 @@ encoded through the real loop, 10 s per run, medians of 3 rounds, defaults (Cons
 4 Mbit/s average, IDR every 2 s), OpenH264 built with `nasm`, 2026-11-27. Host: a Linux VM,
 Intel Xeon @ 2.20 GHz, 4 vCPUs, 3.8 GB, Ubuntu 22.04, kernel 6.1.189. Reproduce:
 `scripts/bench/encode-linux.sh` (`OPENH264_NO_ASM=1` for the no-`nasm` row). Latency includes the
-colour conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
+color conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
 are in [streaming.md](streaming.md#encode-cost-on-linux). Synthetic screens, so a real device's
 bitrate will differ; this VM's numbers are not comparable with the Apple M3 Max rows above, and
 aarch64 speed is not measured.
@@ -1411,9 +1411,71 @@ PR's own before/after, with no script unless named:
 - The first performance rounds, #9 to #16 and #26 to #28 (2026-11-23 and 24): superseded by the
   tables above where they overlap.
 
+## Desktop: environment effects
+
+The cost of the glass layer over the live screen in the 3D view ([desktop.md](desktop.md#environment-effects),
+#1378). **Not publishable and not the 60 fps claim:** it is a headless software-rasterizer run on a
+Linux VM, with no quiet-host gate (`scripts/bench/quiet.sh`) and no Apple GPU. The hard requirement
+(60 fps or more at the default window on an M1 with one device) is under "Not yet measured" below.
+
+Linux 6.1 VM, 4 vCPU (Intel Xeon @ 2.4 GHz), Mesa 23.2.1 lavapipe (CPU Vulkan), 2026-12-01,
+`cargo build --release --features tooling`. Rune's per-frame "frame cpu" for 20 forced frames of
+the default 1340x870-point window, 3D view, the iPhone 17 scene; each frame is forced, so it is
+the cost of drawing the scene, not of a still window. The median of 3 runs of each scene's p50 and
+p95, with the shader before and after #1440 (the quality levels shed work, below), on an idle host.
+
+| Scene | What it draws | p50 before / after | p95 before / after |
+| --- | --- | --- | --- |
+| `hud-3d` | the 3D view, no environment (the studio's glass) | 1.3 / 1.8 ms | 8.4 / 8.9 ms |
+| `environment-low` | daylight, glossy glass, quality low | 1.3 / 1.6 ms | 8.2 / 9.5 ms |
+| `environment-medium` | the same at quality medium | 1.4 / 1.6 ms | 7.4 / 8.5 ms |
+| `environment` | daylight, quality high | 1.3 / 1.9 ms | 7.8 / 8.9 ms |
+| `environment-rain` | daylight in rain (drops on the glass), quality high | 1.6 / 1.4 ms | 8.6 / 7.7 ms |
+
+**What this does and does not show.** On lavapipe "frame cpu" is the time to encode and submit the
+frame, not the software rasterizer's run of the shader, so it can't tell the quality levels, or the
+glass layer from the studio's, apart: every row is inside the spread of its three runs (the
+`hud-3d` row, with no environment at all, moved as much between the two builds as the others did),
+and the earlier row's 7 ms of glass cost did not reproduce on a re-run of the same command. The wall time of the 20 frames (19.1 to 20.0 s, the same for all four scenes) is the
+window's readback and PNG writes. So the claim that `low` is cheaper than `high` rests on what the
+shader no longer runs (a plain sky gradient, no viewer silhouette and no blur of the sky; see
+[desktop.md](desktop.md#environment-effects)), not on a measured time. Measuring it needs the GPU's
+own time on the M1 (#1384, below).
+
+Reproduce, in `desktop/`: `cargo build --release --features tooling`, then for each scene
+`SIMEE_VIEW=3d target/release/simee-desktop --snap /tmp/a.png --scene <scene> --frames 20 --out /tmp/frames`
+and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG per frame).
+
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
+
+- netsimd's idle cost per device (#435): CPU and resident memory of a group's netsimd with two idle
+  emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
+  quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
+  (load above 100).
+
+- Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
+  pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
+  queries, #1479, is how to read it) under the quiet-host protocol.
+- Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
+  environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
+  level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the
+  Linux lavapipe smoke run above exists, and it can't show a shader's cost (see its note).
+- Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
+  scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
+  a Mac yet.
+
+- Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
+  `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,
+  4 vCPUs). Not a table row: a hosted runner is a shared VM that can't pass the quiet-host gate
+  (its load sits at 1.9 to 2.2 on 4 CPUs after the settle step against the gate's 0.5 per CPU), so
+  the workflow runs with `--no-quiet-gate` and `summarize.py check` calls every run not
+  publishable. The latest run (2026-11-30, AMD EPYC 7763 runner, 5 rounds, run 46449233445) is an
+  artifact and a regression signal only, labeled "GitHub runner": 34.6 s cold and 18.1 s warm to
+  `sys.boot_completed`, 2204 MB PSS, 5.8% of one core idle. For a comparison against the stock
+  emulator that does enter a table, see "Android: software mode on KVM". The nightly history is on
+  the `bench-data` branch (docs/research/linux-kvm-bench.md).
 
 - `mem_heap {retained: true}` on a real app's dump (#700): wall time and peak RSS against the dump's
   size and object count, under the quiet-host protocol. Only a synthetic smoke run exists, which is
@@ -1481,7 +1543,9 @@ Claims that would belong in the README once someone runs them:
   26 ms wall and 0.02 s CPU for one pid, 34 ms and 0.03 s for four, on top of the 2.5 ms,
   spawn-free call in the introspection table above; the desktop's Network requests stream asks
   every 2 seconds, about 1.5% of a core per window with the stream in front. On Android `ss -tine`
-  as root adds about 0.00 s inside the one adb call.
+  as root adds about 0.00 s inside the one adb call. iOS `opened` (the kernel's flow statistics,
+  read in-process with no spawn) adds one NetworkStatistics query: 0.9 to 5.3 ms for the host's
+  129 to 192 TCP sources in a smoke probe (2026-11-30, M3 Max, not a quiet-host run).
 - The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
   second NIC joined to a segment of two and of four members, against the same AVD with none, on a
   quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then

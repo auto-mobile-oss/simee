@@ -234,13 +234,13 @@ type Calls = Arc<RwLock<Vec<Option<OwnedFd>>>>;
 
 /// The device's interrupt, over its queues' call eventfds. The device model raises one
 /// interrupt for all its queues, so a raise signals each queue whose used ring moved since that
-/// queue was last signalled (read from guest RAM): signalling every queue cost the guest a
+/// queue was last signaled (read from guest RAM): signaling every queue cost the guest a
 /// spurious interrupt per completion, and devices such as vsock share one MSI vector between
 /// their queues, so each spurious call was a second interrupt.
 struct CallLine {
     calls: Calls,
     mem: Arc<GuestRam>,
-    /// Per queue: the guest address of its used ring's index, and the index last signalled.
+    /// Per queue: the guest address of its used ring's index, and the index last signaled.
     used: Vec<Option<(u64, AtomicU16)>>,
 }
 
@@ -691,9 +691,19 @@ impl ShmemWindow {
     }
 }
 
+/// The host's page size: the granule a frontend's `mmap` of the blob's fd aligns offsets to
+/// (16 KiB on an arm64 Linux host built that way).
+fn host_page() -> u32 {
+    u32::try_from(rustix::param::page_size()).unwrap_or(4096)
+}
+
 impl crate::virtio::gpu::ShmWindow for ShmemWindow {
     fn needs_host_mapping(&self) -> bool {
         false
+    }
+
+    fn page(&self) -> u32 {
+        host_page()
     }
 
     fn map(&self, id: u32, _host: Option<emu_hvf::HostRange>, offset: u64, len: usize) -> std::result::Result<(), String> {
@@ -992,6 +1002,18 @@ mod tests {
         t.join().expect("join").expect("clean end");
     }
 
+    /// The window's alignment is the host's page, not a fixed 4096: a coarser-granule host would
+    /// otherwise advertise offsets the frontend's `mmap` rejects (#1280).
+    #[test]
+    fn the_shmem_window_aligns_to_the_host_page() {
+        use crate::virtio::gpu::ShmWindow;
+        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let window =
+            ShmemWindow::with_exporter(BackendChannel::default(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
+        assert_eq!(window.page() as usize, rustix::param::page_size());
+        assert!(window.page().is_power_of_two() && window.page() >= 4096);
+    }
+
     /// Stopping the GPU must not wait on the frontend (QEMU waits for the stop in GET_VRING_BASE
     /// before it reads the backend channel: before, the two deadlocked at QEMU's shutdown). Its
     /// unmaps go out before the next map instead, unmap then map, in order.
@@ -1028,7 +1050,7 @@ mod tests {
     }
 
     /// Memory slots: regions added and removed one at a time, other fds' left alone, and RAM
-    /// recognised even when another of its regions came first.
+    /// recognized even when another of its regions came first.
     #[test]
     fn memory_slots_add_and_remove_regions_one_at_a_time() {
         let (mut fe, be) = Frontend::new();

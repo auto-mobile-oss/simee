@@ -58,7 +58,7 @@ pub(crate) fn running(s: &mut Session) -> Vec<Value> {
     }
     let report = sim_host::global().usage_now();
     if report.available {
-        let rows = crate::usage::labelled(s, &report).unwrap_or_default();
+        let rows = crate::usage::labeled(s, &report).unwrap_or_default();
         return rows["devices"]
             .as_array()
             .into_iter()
@@ -176,6 +176,7 @@ fn status(s: &mut Session) -> Result<Value, String> {
         "queue": queue,
         "headroom": headroom,
         "dir": farm.as_ref().map(|f| f.dir().display().to_string()),
+        "recordings": crate::record::host_usage(),
     }))
 }
 

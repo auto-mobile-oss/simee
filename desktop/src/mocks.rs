@@ -1,8 +1,10 @@
 //! The Network pane's mock editor (#708): the device's mock rules (`network_mocks`) listed under
 //! the requests table, a form to create one from a captured request (status, headers, body, delay)
-//! or edit one that is there, and Remove. Saving or removing sets the whole list (`network_mock`),
-//! which changes what the device's apps get and closes their open connections, so it asks first
-//! ([`apply_tool`]). A response a rule decided says so in the table and the detail
+//! or edit one that is there, and Remove. Saving or removing is one rule's add, update or remove,
+//! sent as the list it makes from the listing the editor read, with that listing as `expect`
+//! (`network_mock`'s compare-and-set): rules another client changed since, or a listing that never
+//! answered, can't be overwritten with a list built from a stale view. It changes what the
+//! device's apps get and closes their open connections, so it asks first ([`apply_tool`]). A response a rule decided says so in the table and the detail
 //! (`Request::mocked`).
 //!
 //! A rule is kept as the JSON the API gave, and the form changes only the fields it shows: a rule
@@ -23,6 +25,13 @@ pub const CHANGES_TRAFFIC: &str =
 /// The longest delay a rule takes (`network_mock`'s limit).
 const MAX_DELAY_MS: u64 = 120_000;
 
+/// How many lines a headers or body field shows: at least, then at most before it scrolls.
+const LINES: (usize, usize) = (2, 6);
+
+/// The most height the form's fields take before they scroll, so Save and Cancel under them stay
+/// in view and the request table keeps its place (#1204).
+const FIELDS_MAX_H: f32 = 300.0;
+
 /// Headers a prefilled answer leaves out: the proxy sets the framing itself, and a captured body
 /// is already decoded.
 const FRAMING: [&str; 5] = ["content-length", "transfer-encoding", "content-encoding", "connection", "keep-alive"];
@@ -34,17 +43,23 @@ pub struct Mocks {
     pub open: bool,
     /// The rules the proxy follows, as it listed them.
     pub rules: Vec<Value>,
+    /// Whether a listing has answered since the device was chosen and the last one didn't fail:
+    /// until then `rules` is a guess, and Save and Remove stay dimmed.
+    pub loaded: bool,
     /// The file they come from, when a rules file (not simee's own) is followed.
     pub file: Option<String>,
     /// Why the listing or the last save failed.
     pub error: Option<String>,
+    /// Why the last save was refused when no form was open (Remove): kept until the next save,
+    /// since the listing it asks for answers over `error`.
+    pub refused: Option<String>,
     /// What the last save did.
     pub notice: Option<String>,
     pub editor: Option<Editor>,
     /// The next poll lists the rules again.
     stale: bool,
-    /// The next poll sets these (the person said yes).
-    want_set: Option<Vec<Value>>,
+    /// The next poll sets these (the person said yes), against the listing they were built from.
+    want_set: Option<(Vec<Value>, Vec<Value>)>,
 }
 
 impl Mocks {
@@ -93,10 +108,12 @@ impl Mocks {
         rules
     }
 
-    /// Queues `rules` for the next poll (`network_mock`).
-    pub fn apply(&mut self, rules: Vec<Value>) {
+    /// Queues `rules` for the next poll (`network_mock`), refused there unless the proxy still
+    /// follows `expect`, the listing they were built from.
+    pub fn apply(&mut self, rules: Vec<Value>, expect: Vec<Value>) {
         self.notice = None;
-        self.want_set = Some(rules);
+        self.refused = None;
+        self.want_set = Some((rules, expect));
     }
 
     /// Whether the window should list the rules now, once, while the section is open.
@@ -105,13 +122,14 @@ impl Mocks {
     }
 
     /// The rules the window should set now, once.
-    pub fn take_set_request(&mut self) -> Option<Vec<Value>> {
+    pub fn take_set_request(&mut self) -> Option<(Vec<Value>, Vec<Value>)> {
         self.want_set.take()
     }
 
     /// `network_mocks`' answer.
     pub fn listed(&mut self, v: &Value) {
         self.rules = v["rules"].as_array().cloned().unwrap_or_default();
+        self.loaded = true;
         self.file = v["file"].as_str().map(str::to_owned);
         self.error = v["error"].as_str().map(str::to_owned);
     }
@@ -121,13 +139,29 @@ impl Mocks {
         let n = v["rules"].as_u64().unwrap_or(0);
         self.notice = Some(format!("{n} mock rule{} set", if n == 1 { "" } else { "s" }));
         self.error = None;
+        self.refused = None;
         self.editor = None;
         self.stale = true;
+        // What was listed is what this save replaced.
+        self.loaded = false;
     }
 
-    /// Why a listing or a save failed.
+    /// Why a listing failed: what is shown is no basis for a change until one answers.
     pub fn failed(&mut self, e: String) {
         self.error = Some(e);
+        self.loaded = false;
+    }
+
+    /// Why a save was refused (or failed): the form stays as typed, and the rules are listed
+    /// again, since the likeliest cause is that they changed under it.
+    pub fn set_failed(&mut self, e: String) {
+        match self.editor.as_mut() {
+            // On the form, where the next listing's answer doesn't clear it.
+            Some(form) => form.error = Some(e),
+            None => self.refused = Some(e),
+        }
+        self.loaded = false;
+        self.stale = true;
     }
 }
 
@@ -311,11 +345,36 @@ impl Editor {
     }
 }
 
-/// The question before a rule set goes live, with Yes setting `rules` (`network_mock`).
-pub fn apply_tool(about: String, rules: Vec<Value>) -> crate::tools::Tool {
-    let mut tool = crate::tools::Tool::new("network_mock", "mock-apply", "Set mock rules").about(about).acts(DebugAction::MockSet(rules));
+/// The question before a rule set goes live, with Yes setting `rules` if the proxy still follows
+/// `expect` (`network_mock`).
+pub fn apply_tool(about: String, rules: Vec<Value>, expect: Vec<Value>) -> crate::tools::Tool {
+    let mut tool =
+        crate::tools::Tool::new("network_mock", "mock-apply", "Set mock rules").about(about).acts(DebugAction::MockSet(rules, expect));
     (tool.destructive, tool.consequence) = (true, CHANGES_TRAFFIC);
     tool
+}
+
+/// A button that does nothing, and says why, while `why` has a reason.
+fn gated_button<S: Streams>(key: &str, label: &str, why: Option<&'static str>, t: Theme, press: impl Fn(&mut S) + 'static) -> El {
+    let Some(why) = why else { return button::<S>(key, label, t, press) };
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .help(why.to_owned())
+        .h(22.0)
+        .px(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary))
+}
+
+/// Why Save and Remove are dimmed before the rules have been listed.
+const NOT_LISTED: &str = "The device's mock rules haven't been listed yet: a change made now could delete rules this window hasn't seen";
+
+fn gate(m: &Mocks) -> Option<&'static str> {
+    (!m.loaded).then_some(NOT_LISTED)
 }
 
 fn button<S: Streams>(key: &str, label: &str, t: Theme, press: impl Fn(&mut S) + 'static) -> El {
@@ -341,22 +400,21 @@ fn field<S: Streams>(
     get: impl for<'a> Fn(&'a mut Editor) -> &'a mut TextEdit + Copy + 'static,
     t: Theme,
 ) -> El {
-    let mut input = rune::text_input(edit, type_::MONO_CAPTION)
+    let input = rune::text_input(edit, type_::MONO_CAPTION)
         .key(format!("mock-field-{key}"))
         .label(label.to_owned())
         .color(t.text)
         .w_full()
-        .px(6.0)
-        .py(3.0)
-        .radius(radius::SM)
-        .fill(t.control_off)
         .on_edit(move |s: &mut S| get(s.requests().mocks.editor.as_mut().expect("the form is open")));
-    input = if lines { input.h(64.0) } else { input.single_line() };
-    col().w_full().gap(2.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary)).child(input)
+    // A multi-line field is as tall as its text up to a few lines, then scrolls inside its own
+    // box: its text never runs over the rows under it (#1204).
+    let input = if lines { rune::auto_grow(input, LINES.0, LINES.1) } else { input.single_line() };
+    let boxed = col().key(format!("mock-box-{key}")).w_full().px(6.0).py(3.0).radius(radius::SM).fill(t.control_off).child(input);
+    col().w_full().gap(2.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary)).child(boxed)
 }
 
 fn form<S: Streams>(m: &Mocks, e: &Editor, t: Theme) -> El {
-    let mut c = col().key("mock-form").w_full().gap(4.0).child(text("MOCK RULE").font(type_::SECTION).color(t.text_secondary));
+    let mut c = col().key("mock-fields").w_full().gap(4.0);
     if let Some(n) = &e.note {
         c = c.child(text(n.clone()).key("mock-form-note").font(type_::LABEL).color(t.text_secondary).wrap());
     }
@@ -382,31 +440,41 @@ fn form<S: Streams>(m: &Mocks, e: &Editor, t: Theme) -> El {
     if let Some(err) = &e.error {
         c = c.child(text(err.clone()).key("mock-form-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
     }
-    let rules = m.rules.len();
-    c.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .child(button::<S>("mock-save", "Save", t, move |s: &mut S| {
-                let mocks = &mut s.requests().mocks;
-                let Some(e) = mocks.editor.as_mut() else { return };
-                match e.rule() {
-                    Ok(rule) => {
-                        e.error = None;
-                        let (replaces, name) = (e.replaces.clone(), rule_id(&rule).to_owned());
-                        let set = mocks.with(rule, replaces.as_deref());
-                        let about = format!(
-                            "Set mock rule {name} ({} rule{} in all, was {rules})",
-                            set.len(),
-                            if set.len() == 1 { "" } else { "s" }
-                        );
-                        s.ask_first(apply_tool(about, set));
+    col()
+        .key("mock-form")
+        .w_full()
+        .gap(4.0)
+        .child(text("MOCK RULE").font(type_::SECTION).color(t.text_secondary))
+        .child(c.shrink().max_h(FIELDS_MAX_H).scroll(rune::ScrollSpec { stick_bottom: false }))
+        .child(
+            row()
+                .key("mock-form-actions")
+                .w_full()
+                .gap(6.0)
+                .child(gated_button::<S>("mock-save", "Save", gate(m), t, move |s: &mut S| {
+                    let mocks = &mut s.requests().mocks;
+                    if !mocks.loaded {
+                        return;
                     }
-                    Err(why) => e.error = Some(why),
-                }
-            }))
-            .child(button::<S>("mock-cancel", "Cancel", t, |s: &mut S| s.requests().mocks.editor = None)),
-    )
+                    let Some(e) = mocks.editor.as_mut() else { return };
+                    match e.rule() {
+                        Ok(rule) => {
+                            e.error = None;
+                            let (replaces, name) = (e.replaces.clone(), rule_id(&rule).to_owned());
+                            let set = mocks.with(rule, replaces.as_deref());
+                            let (basis, was) = (mocks.rules.clone(), mocks.rules.len());
+                            let about = format!(
+                                "Set mock rule {name} ({} rule{} in all, was {was})",
+                                set.len(),
+                                if set.len() == 1 { "" } else { "s" }
+                            );
+                            s.ask_first(apply_tool(about, set, basis));
+                        }
+                        Err(why) => e.error = Some(why),
+                    }
+                }))
+                .child(button::<S>("mock-cancel", "Cancel", t, |s: &mut S| s.requests().mocks.editor = None)),
+        )
 }
 
 /// The section under the table: the rules (each with Edit and Remove), New, and the form.
@@ -427,6 +495,9 @@ pub fn view<S: Streams>(m: &Mocks, t: Theme) -> El {
                 .color(t.text_secondary)
                 .wrap_anywhere(),
         );
+    }
+    if let Some(e) = &m.refused {
+        c = c.child(text(format!("Mock rules: {e}")).key("mocks-refused").font(type_::LABEL).color(tok::accent(2, true)).wrap());
     }
     if let Some(e) = &m.error {
         c = c.child(text(format!("Mock rules: {e}")).key("mocks-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
@@ -455,9 +526,13 @@ pub fn view<S: Streams>(m: &Mocks, t: Theme) -> El {
                 .child(text(id.clone()).font(type_::MONO_CAPTION).color(t.text).w(90.0).min_w(0.0).truncate())
                 .child(text(summary(r)).font(type_::MONO_CAPTION).color(t.text_secondary).grow(1.0).min_w(0.0).truncate())
                 .child(button::<S>(&format!("mock-edit-{i}"), "Edit", t, move |s: &mut S| s.requests().mocks.edit(&edit_id)))
-                .child(button::<S>(&format!("mock-remove-{i}"), "Remove", t, move |s: &mut S| {
-                    let set = s.requests().mocks.without(&remove_id);
-                    s.ask_first(apply_tool(format!("Remove mock rule {remove_id}"), set));
+                .child(gated_button::<S>(&format!("mock-remove-{i}"), "Remove", gate(m), t, move |s: &mut S| {
+                    let mocks = &s.requests().mocks;
+                    if !mocks.loaded {
+                        return;
+                    }
+                    let (set, basis) = (mocks.without(&remove_id), mocks.rules.clone());
+                    s.ask_first(apply_tool(format!("Remove mock rule {remove_id}"), set, basis));
                 })),
         );
     }
@@ -558,8 +633,8 @@ mod tests {
         m.toggle();
         assert!(m.take_list_request());
         assert!(!m.take_list_request());
-        m.apply(vec![json!({"id": "a"})]);
-        assert_eq!(m.take_set_request().map(|r| r.len()), Some(1));
+        m.apply(vec![json!({"id": "a"})], vec![]);
+        assert_eq!(m.take_set_request().map(|r| r.0.len()), Some(1));
         assert_eq!(m.take_set_request(), None);
         m.editor = Some(Editor::blank());
         m.applied(&json!({"rules": 1}));
@@ -568,8 +643,47 @@ mod tests {
     }
 
     #[test]
+    fn changes_wait_for_a_listing_and_a_refusal_lists_again() {
+        let mut m = Mocks::default();
+        assert!(!m.loaded, "nothing listed: no basis");
+        m.listed(&json!({"rules": [{"id": "a"}]}));
+        assert!(m.loaded);
+        m.failed("proxy gone".into());
+        assert!(!m.loaded && m.rules.len() == 1, "the rules shown stay, but are no basis");
+        m.listed(&json!({"rules": []}));
+        m.toggle();
+        assert!(m.take_list_request());
+        m.editor = Some(Editor::blank());
+        m.apply(vec![json!({"id": "n"})], vec![]);
+        assert_eq!(m.take_set_request(), Some((vec![json!({"id": "n"})], vec![])), "the basis goes with the list");
+        m.set_failed("the mock rules changed since they were read".into());
+        assert!(
+            m.editor.as_ref().is_some_and(|f| f.error.as_deref().is_some_and(|e| e.contains("changed since"))),
+            "the form keeps what was typed, and says why"
+        );
+        assert!(!m.loaded && m.take_list_request(), "the rules are listed again");
+        m.listed(&json!({"rules": [{"id": "theirs"}]}));
+        assert!(m.loaded && m.rules.len() == 1);
+        m.applied(&json!({"rules": 2}));
+        assert!(!m.loaded, "what was listed is what the save replaced");
+    }
+
+    #[test]
+    fn a_refused_remove_keeps_its_error_through_the_listing_that_follows() {
+        let mut m = Mocks::default();
+        m.listed(&json!({"rules": [{"id": "a"}]}));
+        m.apply(vec![], vec![json!({"id": "a"})]);
+        m.set_failed("the mock rules changed since they were read".into());
+        assert!(m.editor.is_none());
+        m.listed(&json!({"rules": [{"id": "a"}, {"id": "b"}]}));
+        assert!(m.refused.as_deref().is_some_and(|e| e.contains("changed since")), "the next poll cleared the refusal");
+        m.apply(vec![], vec![]);
+        assert!(m.refused.is_none(), "a new save clears it");
+    }
+
+    #[test]
     fn saving_asks_first_as_a_traffic_change() {
-        let tool = apply_tool("x".into(), vec![]);
+        let tool = apply_tool("x".into(), vec![], vec![]);
         assert!(tool.destructive);
         assert_eq!(tool.consequence, CHANGES_TRAFFIC);
         assert_eq!(tool.id, "network_mock");

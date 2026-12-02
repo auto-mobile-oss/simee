@@ -92,7 +92,7 @@ mod boot_options_tests {
         let data: Option<Obj> = unsafe {
             msg_send![class!(NSPropertyListSerialization), dataWithPropertyList: obj, format: 100usize, options: 0usize, error: &mut error]
         };
-        let data = data.expect("serialised");
+        let data = data.expect("serialized");
         // SAFETY: `length` returns NSUInteger and `bytes` a pointer to that many bytes, alive while `data` is.
         let bytes = unsafe {
             let len: usize = msg_send![&*data, length];
@@ -390,13 +390,29 @@ impl Context {
     /// Creates a device of `device_type` (identifier or name) on the first runtime `pick` takes
     /// (`wanted` names it in the error when none does).
     fn create_where(&self, name: &str, device_type: &str, wanted: &str, pick: impl Fn(&AnyObject) -> bool) -> Result<Device> {
-        let ty =
-            self.device_type_objects()?.into_iter().find(|t| matches(t, device_type)).ok_or_else(|| Error::NotFound(device_type.into()))?;
         let rt_obj = self.runtime_objects()?.into_iter().find(|r| pick(r)).ok_or_else(|| Error::NotFound(wanted.into()))?;
+        // The runtime's own device types when it lists them, else every known one; the service
+        // lists every family, so keep those the runtime's OS runs.
+        let listed = match rt::optional_prop(&rt_obj, sel!(supportedDeviceTypes)) {
+            Some(list) => rt::array_items(&list),
+            None => self.device_type_objects()?,
+        };
+        let infos: Vec<_> = listed.iter().map(|t| device_type_info(t)).collect();
+        let runtime_id = rt::string_prop(&rt_obj, sel!(identifier));
+        let fits: Vec<bool> =
+            infos.iter().map(|i| sim_core::device::device_types_for_runtime(std::slice::from_ref(i), &runtime_id).len() == 1).collect();
+        let Some(ty) = listed.iter().zip(&fits).find(|(t, fit)| **fit && matches(t, device_type)).map(|(t, _)| t) else {
+            let offered: Vec<_> = infos.into_iter().zip(&fits).filter(|(_, fit)| **fit).map(|(i, _)| i).collect();
+            return Err(Error::Invalid(sim_core::device::device_type_unavailable(
+                &offered,
+                device_type,
+                &rt::string_prop(&rt_obj, sel!(name)),
+            )));
+        };
         rt::require(&self.set, sel!(createDeviceWithType:runtime:name:error:))?;
         // SAFETY: the method exists (checked) and takes (SimDeviceType, SimRuntime, NSString, NSError**).
         let created: std::result::Result<Obj, Retained<NSError>> =
-            unsafe { msg_send![&*self.set, createDeviceWithType: &*ty, runtime: &*rt_obj, name: &*rt::nsstring(name), error: _] };
+            unsafe { msg_send![&*self.set, createDeviceWithType: &**ty, runtime: &*rt_obj, name: &*rt::nsstring(name), error: _] };
         Ok(Device { obj: created.map_err(|e| rt::service_error("create", &e))?, kit: self.kit })
     }
 
@@ -992,15 +1008,37 @@ impl Device {
         device_call!(self, "set notification state", darwinNotificationSetState: state, name: &*rt::nsstring(name))
     }
 
+    /// Reads a Darwin notification's state value inside the device.
+    pub fn notification_state(&self, name: &str) -> Result<u64> {
+        rt::require(&self.obj, sel!(darwinNotificationGetState:name:error:))?;
+        let mut state: u64 = 0;
+        let state_ptr: *mut u64 = &mut state;
+        // SAFETY: the method exists (checked) and takes (uint64_t *, NSString *, NSError **),
+        // returning BOOL; `state` outlives the call.
+        let done: std::result::Result<(), Retained<NSError>> =
+            unsafe { msg_send![&*self.obj, darwinNotificationGetState: state_ptr, name: &*rt::nsstring(name), error: _] };
+        done.map_err(|e| rt::service_error("get notification state", &e)).map(|()| state)
+    }
+
     /// Spawns `path` inside the device with `args` (argv\[1..]) and `env`, wiring stdout/stderr to
     /// host file descriptors. Returns the pid. The child is not waited for: read its output pipe to EOF.
     pub fn spawn(&self, path: &str, args: &[String], env: &[(String, String)], stdout: Option<i32>, stderr: Option<i32>) -> Result<i32> {
+        self.spawn_io(path, args, env, [None, stdout, stderr])
+    }
+
+    /// [`Device::spawn`] with the child's stdin, stdout and stderr each wired to a host file
+    /// descriptor (or left unset).
+    pub fn spawn_io(&self, path: &str, args: &[String], env: &[(String, String)], fds: [Option<i32>; 3]) -> Result<i32> {
+        let [stdin, stdout, stderr] = fds;
         rt::require(&self.obj, sel!(spawnWithPath:options:terminationHandler:error:))?;
         let options = rt::mutable_dictionary();
         let mut argv = vec![path.to_owned()];
         argv.extend_from_slice(args);
         rt::dict_set(&options, "arguments", &rt::string_array(&argv));
         rt::dict_set(&options, "environment", &rt::string_dictionary(env));
+        if let Some(fd) = stdin {
+            rt::dict_set(&options, "stdin", &rt::nsnumber(i64::from(fd)));
+        }
         if let Some(fd) = stdout {
             rt::dict_set(&options, "stdout", &rt::nsnumber(i64::from(fd)));
         }
@@ -1071,7 +1109,7 @@ impl Device {
 
     /// Starts `path` inside the device, resolved as [`Device::exec`] does, and returns its pid and
     /// the read end of its stdout (its stderr isn't kept). The program runs until it exits or is
-    /// signalled; the reader sees EOF then.
+    /// signaled; the reader sees EOF then.
     pub fn exec_stream(&self, path: &str, args: &[String], env: &[(String, String)]) -> Result<(i32, std::io::PipeReader)> {
         use std::os::fd::AsRawFd;
         let candidates = self.program(path)?;
@@ -1085,6 +1123,29 @@ impl Device {
         }
         drop(out_w);
         Ok((result?, out_r))
+    }
+
+    /// [`Device::exec_stream`] with a pipe to the program's stdin too: its pid, the write end of
+    /// its stdin (it sees EOF once that is dropped) and the read end of its stdout.
+    pub fn exec_piped(
+        &self,
+        path: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(i32, std::io::PipeWriter, std::io::PipeReader)> {
+        use std::os::fd::AsRawFd;
+        let candidates = self.program(path)?;
+        let (in_r, in_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let mut result = Err(Error::NotFound(path.to_owned()));
+        for candidate in &candidates {
+            result = self.spawn_io(candidate, args, env, [Some(in_r.as_raw_fd()), Some(out_w.as_raw_fd()), None]);
+            if result.is_ok() {
+                break;
+            }
+        }
+        drop((in_r, out_w));
+        Ok((result?, in_w, out_r))
     }
 
     /// The host paths `path` may run from, best first: under the runtime root (bare names resolve
@@ -1164,12 +1225,7 @@ impl Device {
     /// returns that plan. An iOS 27 runtime's CarPlayApp also needs its shim, which the caller
     /// injects (`sim-api`).
     pub fn set_carplay(&self, on: bool) -> Result<sim_core::carplay::Plan> {
-        let info = self.info();
-        use sim_core::form_factor::FormFactor;
-        if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Foldable)) {
-            return Err(Error::Invalid(format!("CarPlay attaches to an iPhone; {} is {}", info.name, info.label())));
-        }
-        let plan = sim_core::carplay::plan(&info.runtime_id).map_err(Error::Invalid)?;
+        let plan = sim_core::carplay::device_plan(&self.info()).map_err(Error::Invalid)?;
         let hid = self.hid()?;
         if on {
             crate::carplay::set_display(&self.obj, &self.data_path(), Some(plan))?;

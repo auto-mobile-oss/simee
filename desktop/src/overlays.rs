@@ -1,15 +1,17 @@
 //! Dev overlays on the live screen (#190): a grid, the screen's keep-out (cutout and corners), a
-//! ruler, and a magnifier with a colour picker. The same on iOS and Android, from the Tools pane's
+//! ruler, and a magnifier with a color picker. The same on iOS and Android, from the Tools pane's
 //! Dev overlays section and the command palette.
 //!
 //! - **Grid** every 8 points (or pixels: the unit switches), and the **safe area**: the cutout and
-//!   the corners of simee's screen model ([`sim_core::overlay::Keepout`]). Both are laid out as
-//!   fractions of the screen, so they sit right from the first frame and follow a resize.
+//!   the corners of simee's screen model ([`sim_core::overlay::Keepout`]), or on an iPhone or iPad
+//!   iOS has reported, iOS's own cutout and safe-area insets ([`sim_core::ios_display`]). Both
+//!   are laid out as fractions of the screen, so they sit right from the first frame and follow a
+//!   resize.
 //! - **Ruler:** with it on, a drag on the screen measures instead of touching: pixels, points and
 //!   the angle, each end snapped to the nearest strong edge ([`sim_core::overlay::snap`]).
 //! - **Magnifier:** with it on, a loupe follows the pointer at 4, 8 or 16 points per device
-//!   pixel, and a click picks the pixel's colour (hex, RGB, HSL). A second pick gives the two
-//!   colours' WCAG contrast; a third starts a new pair. A swatch's press copies its hex.
+//!   pixel, and a click picks the pixel's color (hex, RGB, HSL). A second pick gives the two
+//!   colors' WCAG contrast; a third starts a new pair. A swatch's press copies its hex.
 //!
 //! All of it is drawn by Rune over the screen, never into the device's frames (screenshots,
 //! streams and recordings don't have it), and the layers over the screen are inert. The loupe
@@ -19,7 +21,8 @@
 //! is now). Pixels are read only for a press in ruler or magnifier mode, for a snap or a pick: one
 //! capture (iOS) or one read of the shown frame (Android), kept until the next press and dropped
 //! by Clear, a device switch, or the overlays hiding. Off, none of it is built, sampled or polled. It is the
-//! main window's: pop-outs and the 3D view don't show it.
+//! main window's: pop-outs don't show it. The 3D view does: its screen texture is the flat
+//! screen element, layers included, and its pointer reaches `on_point` through the projection.
 
 use rune::tok::{radius, type_};
 use rune::{Color, Drag, El, Icon, ImageFilter, Phase, Pixels, PointerEvent, SurfaceFit, Tx, col, el, row, text};
@@ -29,7 +32,7 @@ use sim_core::overlay::{self as geo, Keepout, Rect, Unit};
 use sim_core::rotation::Rotation;
 
 use crate::registry::Context;
-use crate::tools::{Does, Tool};
+use crate::tools::{Does, Look, Switch, Tool};
 use crate::{Action, State};
 
 /// The Tools pane's section.
@@ -64,7 +67,7 @@ pub enum Command {
     Loupe,
     /// The magnifier's next zoom.
     Zoom,
-    /// Forgets the ruler and the picked colours.
+    /// Forgets the ruler and the picked colors.
     Clear,
 }
 
@@ -91,7 +94,7 @@ pub struct Overlays {
     pub pointer: Option<(f32, f32)>,
     /// Points per device pixel in the loupe: one of [`ZOOMS`].
     pub zoom: u32,
-    /// The picked colours: none, one, or a pair to compare.
+    /// The picked colors: none, one, or a pair to compare.
     pub picks: Vec<Rgb>,
     /// The frame the last press read.
     snapshot: Option<Snapshot>,
@@ -118,6 +121,20 @@ impl Overlays {
     /// Whether anything is drawn or a drag is taken.
     pub fn any(&self) -> bool {
         self.grid || self.safe_area || self.mode != Mode::Touch
+    }
+
+    /// Whether a command's tool is running: the one answer the Tools pane's buttons, the stage's
+    /// label ([`Overlays::summary`]) and the drawing read. The magnifier's zoom and Clear are
+    /// steps, not switches, so they never read on.
+    pub fn on(&self, c: Command) -> bool {
+        match c {
+            Command::Grid => self.grid,
+            Command::GridUnit => self.grid && self.unit == Unit::Px,
+            Command::SafeArea => self.safe_area,
+            Command::Ruler => self.mode == Mode::Ruler,
+            Command::Loupe => self.mode == Mode::Loupe,
+            Command::Zoom | Command::Clear => false,
+        }
     }
 
     /// One line of what is on: `Grid 8 pt · Safe area · Ruler`.
@@ -161,10 +178,11 @@ pub fn apply(s: &mut State, c: Command) {
     }
 }
 
-/// Whether the overlays show: a screen on the main window's stage, flat.
+/// Whether the overlays show: a screen on the main window's stage, flat or in the 3D view (whose
+/// screen texture is the flat screen element, so the layers drawn over it land on the body).
 pub fn shown(s: &State) -> bool {
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
-    s.overlays.any() && s.showing_screen() && !popped && crate::scene::active(s).is_none()
+    s.overlays.any() && s.showing_screen() && !popped
 }
 
 /// Whether a press or the pointer over the screen is the overlays' (ruler or magnifier mode)
@@ -232,6 +250,8 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
     let tool = |id: &str, label: &str, about: &str, icon: &'static Icon, c: Command| {
         let mut t = Tool::new(format!("overlay:{id}"), format!("tool-overlay-{id}"), label).about(about).section(SECTION, icon);
         t.does = Does::Act(Action::Overlay(c));
+        // Zoom and Clear never read on, but share the row with the switches.
+        t.look = Look::Pressed(Switch::Dev(c));
         t
     };
     vec![
@@ -245,9 +265,9 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
             Command::SafeArea,
         ),
         tool("ruler", "Ruler", "Drag on the screen to measure in pixels and points (snaps to edges)", &RULER, Command::Ruler),
-        tool("loupe", "Magnifier", "A loupe under the pointer; click to pick a colour, twice for contrast", &LOUPE_ICON, Command::Loupe),
+        tool("loupe", "Magnifier", "A loupe under the pointer; click to pick a color, twice for contrast", &LOUPE_ICON, Command::Loupe),
         tool("zoom", "Zoom 4/8/16x", "Step the magnifier's zoom", &LOUPE_ICON, Command::Zoom),
-        tool("clear", "Clear", "Forget the ruler and the picked colours", &crate::icons::CLOSE, Command::Clear),
+        tool("clear", "Clear", "Forget the ruler and the picked colors", &crate::icons::CLOSE, Command::Clear),
     ]
 }
 
@@ -261,7 +281,14 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
     }
     let (w, h) = s.screen_size();
     let p = (d.x / d.w.max(1.0) * w as f32, d.y / d.h.max(1.0) * h as f32);
-    if d.phase == Phase::Down {
+    on_point(s, d.phase, p);
+    true
+}
+
+/// One phase of a measuring or picking drag at screen pixel `p`: the flat view's drag and the 3D
+/// view's, whose pointer reaches the pixel through the projection (#1220), both end here.
+pub fn on_point(s: &mut State, phase: Phase, p: (f32, f32)) {
+    if phase == Phase::Down {
         s.overlays.snapshot = snapshot(s);
     }
     match s.overlays.mode {
@@ -272,14 +299,14 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
             })
             .unwrap_or(p);
             let o = &mut s.overlays;
-            o.ruler = match (d.phase, o.ruler) {
+            o.ruler = match (phase, o.ruler) {
                 (Phase::Down, _) | (_, None) => Some([at, at]),
                 (_, Some([a, _])) => Some([a, at]),
             };
         }
         Mode::Loupe => {
             s.overlays.pointer = Some(p);
-            if d.phase == Phase::Down {
+            if phase == Phase::Down {
                 match read(s, p, |img, q, _| geo::pixel(img, q)).flatten() {
                     Some(c) => pick(&mut s.overlays.picks, c),
                     None => s.status = Some("The screen's pixels can't be read yet".into()),
@@ -288,7 +315,6 @@ pub fn on_drag(s: &mut State, d: &Drag) -> bool {
         }
         Mode::Touch => {}
     }
-    true
 }
 
 /// A pick: the second of a pair, or the first of a new one.
@@ -305,6 +331,18 @@ pub fn on_pointer(s: &mut State, p: &PointerEvent) {
     if s.overlays.mode == Mode::Loupe && shown(s) {
         let (w, h) = s.screen_size();
         s.overlays.pointer = Some((p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
+    }
+}
+
+/// Whether the loupe follows the pointer, so each move over the screen needs a redraw.
+pub fn follows_pointer(s: &State) -> bool {
+    s.overlays.mode == Mode::Loupe && shown(s)
+}
+
+/// The pointer over the drawn screen in the 3D view, at screen pixel `p`: the loupe follows it.
+pub fn on_hover(s: &mut State, p: (f32, f32)) {
+    if follows_pointer(s) {
+        s.overlays.pointer = Some(p);
     }
 }
 
@@ -365,9 +403,20 @@ fn panel(s: &State) -> (u32, u32) {
     if s.screen_rotation().is_sideways() { (h, w) } else { (w, h) }
 }
 
-/// The keep-out on the screen shown, in its pixels; `None` without a screen model.
+/// The keep-out on the screen shown, in its pixels; `None` without a screen model. On an Apple
+/// device type iOS has reported ([`sim_core::ios_display`]), the cutout and the safe area are
+/// iOS's own, not the model's.
 pub fn keepout(s: &State) -> Option<Keepout> {
-    Some(Keepout::of(&screen_of(s)?, panel(s), s.screen_rotation()))
+    let (panel, turn) = (panel(s), s.screen_rotation());
+    let k = Keepout::of(&screen_of(s)?, panel, turn);
+    let measured = s
+        .selected_info()
+        .filter(|d| d.platform == sim_core::platform::Platform::Ios && !s.carplay_shown())
+        .and_then(|d| sim_core::ios_display::get(&d.device_type_id));
+    Some(match measured {
+        Some(d) => k.with_display(d, panel, turn),
+        None => k,
+    })
 }
 
 /// Where the loupe goes, in the screen element's points: below and right of the pointer `p`,
@@ -377,7 +426,7 @@ pub fn loupe_box(p: (f32, f32), view: (f32, f32)) -> (f32, f32) {
     (place(p.0, view.0), place(p.1, view.1))
 }
 
-/// Where the magnified screen lies inside the loupe so screen pixel `p` is at its centre:
+/// Where the magnified screen lies inside the loupe so screen pixel `p` is at its center:
 /// left, top, width and height in points, at `zoom` points per pixel of a `size` screen.
 pub fn loupe_content(p: (f32, f32), size: (u32, u32), zoom: f32) -> [f32; 4] {
     [LOUPE / 2.0 - p.0 * zoom, LOUPE / 2.0 - p.1 * zoom, size.0 as f32 * zoom, size.1 as f32 * zoom]
@@ -547,7 +596,7 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
 }
 
 /// The readout over the stage's top-right corner: what is on, the ruler's reading, the picked
-/// colours (a press copies one's hex) and their contrast.
+/// colors (a press copies one's hex) and their contrast.
 pub fn readout(s: &State) -> Option<El> {
     if !shown(s) {
         return None;
@@ -606,7 +655,7 @@ pub fn scene(s: &mut State) {
     o.ruler = Some([(60.0, 300.0), (340.0, 420.0)]);
 }
 
-/// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colours.
+/// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colors.
 pub fn scene_android(s: &mut State) {
     crate::android_scene(s);
     let o = &mut s.overlays;
@@ -622,9 +671,13 @@ mod tests {
     use sim_core::platform::Platform;
 
     fn window(scene: fn(&mut State)) -> Runtime<State> {
+        window_of(scene, (1240.0, 870.0))
+    }
+
+    fn window_of(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
         let mut s = crate::init();
         scene(&mut s);
-        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(s, crate::view::view, size, Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
@@ -632,11 +685,11 @@ mod tests {
     }
 
     fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
 
     fn keys(rt: &Runtime<State>, prefix: &str) -> usize {
-        rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix))).count()
+        rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with(prefix))).count()
     }
 
     fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
@@ -687,13 +740,13 @@ mod tests {
     }
 
     #[test]
-    fn the_loupe_stays_in_view_and_centres_the_pixel() {
+    fn the_loupe_stays_in_view_and_centers_the_pixel() {
         assert_eq!(loupe_box((10.0, 10.0), (400.0, 800.0)), (28.0, 28.0));
         assert_eq!(loupe_box((390.0, 790.0), (400.0, 800.0)), (390.0 - 18.0 - LOUPE, 790.0 - 18.0 - LOUPE), "flipped at the edges");
         assert_eq!(loupe_box((50.0, 50.0), (100.0, 100.0)), (0.0, 0.0), "a view smaller than the loupe pins it");
         let [l, t, w, h] = loupe_content((100.0, 50.0), (400, 800), 8.0);
         assert_eq!((l, t, w, h), (64.0 - 800.0, 64.0 - 400.0, 3200.0, 6400.0));
-        // Pixel (100, 50) of the magnified screen is at the loupe's centre.
+        // Pixel (100, 50) of the magnified screen is at the loupe's center.
         assert_eq!((l + 100.0 * 8.0, t + 50.0 * 8.0), (LOUPE / 2.0, LOUPE / 2.0));
     }
 
@@ -753,10 +806,16 @@ mod tests {
         let island = info(&rt, "overlay-cutout").expect("the Dynamic Island").rect;
         let safe = info(&rt, "overlay-safe-area").expect("the safe area").rect;
         let mid = island[0] + island[2] / 2.0;
-        assert!((mid - (screen[0] + screen[2] / 2.0)).abs() < 1.0, "centred: {island:?} in {screen:?}");
+        assert!((mid - (screen[0] + screen[2] / 2.0)).abs() < 1.0, "centered: {island:?} in {screen:?}");
         assert!(island[1] > screen[1] && island[1] < screen[1] + screen[3] * 0.05, "near the top: {island:?}");
         assert!(safe[1] >= island[1] + island[3] - 0.5, "the safe area starts below the island: {safe:?} {island:?}");
         assert!(safe[1] + safe[3] < screen[1] + screen[3], "and stops short of the corners");
+        // Exactly where iOS 26.5 puts them on an iPhone 17 (sim_core::ios_display): the island
+        // 125 x 36.67 pt from 14 pt down, the safe area from 62 pt down to 34 pt up.
+        let pt = screen[3] / 874.0;
+        let near = |got: f32, want_pt: f32| (got - want_pt * pt).abs() < 0.5;
+        assert!(near(island[1] - screen[1], 14.0) && near(island[3], 36.667) && near(island[2], 125.0), "{island:?} in {screen:?}");
+        assert!(near(safe[1] - screen[1], 62.0) && near(screen[1] + screen[3] - (safe[1] + safe[3]), 34.0), "{safe:?} in {screen:?}");
     }
 
     #[test]
@@ -787,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn the_magnifier_follows_the_pointer_and_picks_colours_for_contrast() {
+    fn the_magnifier_follows_the_pointer_and_picks_colors_for_contrast() {
         let mut rt = window(crate::demo);
         run(&mut rt, Command::Loupe);
         // Unpolled from here, so a touch would stay queued where the test can see it.
@@ -860,11 +919,11 @@ mod tests {
             assert!(info(&rt, "device-bezel").is_some(), "the iPad has a bezel band");
             let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
             rt.state.inputs.clear();
-            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.pointer_down(x + w * 0.25, y + h + crate::bezel::BAND * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.pointer_move(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.pointer_up(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.inputs.is_empty(), "{c:?}: {:?}", rt.state.inputs);
             assert_eq!(rt.state.bezel.edge, None::<ScreenEdge>);
@@ -872,11 +931,11 @@ mod tests {
             rt.poll = Some(crate::poll);
             run(&mut rt, c);
             rt.poll = None;
-            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.pointer_down(x + w * 0.25, y + h + crate::bezel::BAND * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.pointer_move(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.pointer_up(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Edge(..))), "{c:?}: {:?}", rt.state.inputs);
         }
@@ -952,7 +1011,7 @@ mod tests {
         assert_eq!(p, Some((200.0, 400.0)));
     }
 
-    /// An iPhone Duo's inner screen is stored a quarter turn from upright (#880): the colour pick,
+    /// An iPhone Duo's inner screen is stored a quarter turn from upright (#880): the color pick,
     /// the ruler's snap and the loupe read the frame the view shows, upright, through the same turn
     /// the screen takes (`State::screen_rotation`, the live device's turn when it is live).
     #[test]
@@ -1012,8 +1071,8 @@ mod tests {
         rt.frame(1.0 / 60.0);
         press(&mut rt);
         assert!(rt.state.overlays.snapshot.is_some());
-        // Hidden under the 3D view.
-        rt.state.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+        // Hidden by a pop-out of the device (the overlays are the main window's).
+        rt.state.selected = None;
         rt.frame(1.0 / 60.0);
         assert!(rt.state.overlays.snapshot.is_none(), "hiding drops it");
     }
@@ -1053,17 +1112,158 @@ mod tests {
         assert!(info(&rt, LOUPE_PIXELS).is_some(), "the loupe's own turned picture");
     }
 
-    #[test]
-    fn the_3d_view_shows_none_of_it() {
-        fn in_3d(s: &mut State) {
-            scene(s);
-            s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+    fn in_3d(s: &mut State) {
+        scene(s);
+        s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        // The pressed fill eases in.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
         }
+    }
+
+    /// A command applied without the poll (which would also take the queued touches).
+    fn apply_to(rt: &mut Runtime<State>, c: Command) {
+        apply(&mut rt.state, c);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn pressed(rt: &Runtime<State>, key: &str) -> bool {
+        info(rt, key).unwrap_or_else(|| panic!("{key}")).fill == rune::tok::accent(0, true)
+    }
+
+    #[test]
+    fn an_active_overlay_reads_selected_and_a_second_press_turns_it_off() {
+        // Tall enough that the whole Dev overlays section is in view to click.
+        let mut rt = window_of(crate::demo, (1240.0, 1800.0));
+        let all = ["grid", "grid-unit", "safe-area", "ruler", "loupe"];
+        for id in all {
+            assert!(!pressed(&rt, &format!("tool-overlay-{id}")), "{id} idle");
+        }
+        for (id, c) in [("grid", Command::Grid), ("safe-area", Command::SafeArea), ("ruler", Command::Ruler), ("loupe", Command::Loupe)] {
+            click(&mut rt, &format!("tool-overlay-{id}"));
+            assert!(rt.state.overlays.on(c), "{id} on");
+            assert!(pressed(&rt, &format!("tool-overlay-{id}")), "{id} reads pressed right after its click");
+        }
+        // One drag mode at a time: the magnifier replaced the ruler.
+        for (id, want) in [("grid", true), ("safe-area", true), ("ruler", false), ("loupe", true), ("grid-unit", false)] {
+            assert_eq!(pressed(&rt, &format!("tool-overlay-{id}")), want, "{id}");
+        }
+        assert_eq!(text_of(&rt, "overlay-summary").as_deref(), Some("Grid 8 pt · Safe area · Magnifier 8x: click to pick"));
+        click(&mut rt, "tool-overlay-grid-unit");
+        assert!(pressed(&rt, "tool-overlay-grid-unit"), "pixels is the switched unit");
+        for id in ["grid", "safe-area", "loupe", "grid-unit"] {
+            click(&mut rt, &format!("tool-overlay-{id}"));
+        }
+        assert!(!rt.state.overlays.any());
+        for id in all {
+            assert!(!pressed(&rt, &format!("tool-overlay-{id}")), "{id} off again");
+        }
+        assert_eq!(keys(&rt, "overlay-grid-"), 0, "toggling off clears the drawing");
+        assert!(info(&rt, READOUT).is_none());
+    }
+
+    #[test]
+    fn a_tool_that_is_on_but_not_shown_reads_dimmed() {
+        // The section's body over a state with the ruler on: where nothing is drawn (no screen
+        // here, or the device popped out) the button is dimmed, with the reason in its tooltip.
+        fn body_of(s: State) -> Runtime<State> {
+            fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+                let ctx = Context { platform: Some(Platform::Ios), ..Context::default() };
+                crate::tools::body(&tools(&ctx), s, rune::tok::theme(true))
+            }
+            let mut rt = Runtime::new(s, view, (600.0, 400.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt
+        }
+        let accent = rune::tok::accent(0, true);
+        let mut s = crate::init();
+        s.overlays.mode = Mode::Ruler;
+        assert!(!shown(&s), "no screen");
+        let rt = body_of(s);
+        let dimmed = info(&rt, "tool-overlay-ruler").expect("the ruler").fill;
+        assert_ne!(dimmed, accent, "not the full pressed look");
+        assert_ne!(Some(dimmed), info(&rt, "tool-overlay-grid").map(|e| e.fill), "and not idle either");
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.overlays.mode = Mode::Ruler;
+        assert!(shown(&s));
+        assert_eq!(info(&body_of(s), "tool-overlay-ruler").map(|e| e.fill), Some(accent), "shown: fully pressed");
+    }
+
+    #[test]
+    fn the_3d_view_draws_the_same_overlays_on_its_screen_texture() {
+        let flat = window(scene);
         let rt = window(in_3d);
-        assert!(!shown(&rt.state) && info(&rt, "device-screen").is_some());
-        assert!(info(&rt, READOUT).is_none(), "no readout");
+        assert!(shown(&rt.state) && rt.state.view3d.on);
+        // The flat screen element is the scene's texture, and the layers are its children.
+        let screen = info(&rt, "device-screen").expect("the screen").rect;
+        let inside = |r: [f32; 4]| r[0] >= screen[0] - 1.0 && r[1] >= screen[1] - 1.0 && r[0] + r[2] <= screen[0] + screen[2] + 1.0;
+        for key in ["overlay-grid-x0", "overlay-grid-y0", "overlay-safe-area", "overlay-cutout", "overlay-ruler"] {
+            assert!(info(&rt, key).is_some_and(|e| inside(e.rect)), "{key} on the 3D screen");
+        }
+        assert_eq!(keys(&rt, "overlay-grid-"), keys(&flat, "overlay-grid-"), "the same lines as flat");
+        assert!(info(&rt, READOUT).is_some(), "and the same readout");
+        // Off clears it there too.
+        let mut rt = rt;
+        for c in [Command::Grid, Command::SafeArea, Command::Ruler, Command::Clear] {
+            run(&mut rt, c);
+        }
         assert_eq!(keys(&rt, "overlay-grid-"), 0);
-        assert!(info(&rt, "overlay-ruler").is_none());
+        assert!(info(&rt, "overlay-safe-area").is_none() && info(&rt, "overlay-ruler").is_none());
+    }
+
+    #[test]
+    fn the_3d_views_pointer_measures_and_picks_through_the_projection() {
+        let mut rt = window(|s| {
+            crate::demo(s);
+            s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+        });
+        // The poll would take the queued touches: leave them to read.
+        rt.poll = None;
+        apply_to(&mut rt, Command::Ruler);
+        let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+        rt.state.inputs.clear();
+        // Face on at 1:1 the drawn screen is where the flat one lies.
+        rt.pointer_down(x + w * 0.25, y + h * 0.25);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(x + w * 0.75, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x + w * 0.75, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.inputs.is_empty(), "the device gets no touch: {:?}", rt.state.inputs);
+        let [a, b] = rt.state.overlays.ruler.expect("a measurement");
+        let (sw, sh) = rt.state.screen_size();
+        let near = |p: (f32, f32), fx: f32, fy: f32| (p.0 - sw as f32 * fx).abs() < 30.0 && (p.1 - sh as f32 * fy).abs() < 30.0;
+        assert!(near(a, 0.25, 0.25) && near(b, 0.75, 0.5), "{a:?} {b:?} on a {sw}x{sh} screen");
+        // The magnifier: the loupe follows the pointer over the drawn screen and a click picks.
+        apply_to(&mut rt, Command::Loupe);
+        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        let at = rt.state.overlays.pointer.expect("the loupe follows the pointer");
+        assert!(near(at, 0.5, 0.5), "{at:?}");
+        rt.frame(1.0 / 60.0);
+        assert!(info(&rt, "overlay-loupe").is_some());
+        rt.pointer_down(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.overlays.picks.len(), 1, "a click picks a color");
+        assert!(rt.state.inputs.is_empty());
+        // Off, the device takes the touch again.
+        apply_to(&mut rt, Command::Loupe);
+        rt.pointer_down(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Down(..))), "{:?}", rt.state.inputs);
     }
 
     #[test]

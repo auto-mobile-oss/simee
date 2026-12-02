@@ -117,7 +117,7 @@ not quiet), and are meant to be tightened with the quiet-host re-runs of
 | RSS and MB | 0.10; MB/s 0.15 |
 | frame rate | 0.10 |
 | janky frames | 0.50 (a small share) |
-| colours, pixels differing, failures, exit status | none |
+| colors, pixels differing, failures, exit status | none |
 | anything else | 0.15 |
 
 `BENCH_NOISE_BUDGET=0.2` replaces every budget, for a run where the host cannot be made quieter; the

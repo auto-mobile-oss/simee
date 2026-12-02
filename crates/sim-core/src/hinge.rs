@@ -12,9 +12,10 @@
 //! - **View → device.** The target goes to the device through the API's `fold` method, at most
 //!   one call in flight and one every [`SEND_EVERY`] ([`Throttle`]); a failed call is tried once
 //!   more before its error shows. A device that takes any angle ([`Sync::Angles`]: simee's
-//!   emulator) gets them as a drag goes; one that only sweeps to fixed postures
-//!   ([`Sync::Postures`]: the iPhone Duo's display tool, which also holds a 10 s testing lock per
-//!   sweep) gets the nearest posture when the slider is let go, or once keyboard steps settle
+//!   emulator, and the iPhone Duo on a runtime its continuous hinge is verified on, through
+//!   `fold {angle, continuous}`) gets them as a drag goes; one that only sweeps to fixed postures
+//!   ([`Sync::Postures`]: the iPhone Duo's display tool on any other runtime, which also holds a
+//!   10 s testing lock per sweep) gets the nearest posture when the slider is let go, or once keyboard steps settle
 //!   ([`STEP_SETTLE`]), and the drawn hinge sweeps to that posture's angle ([`resting`]): the
 //!   drawn angle and the device's always agree.
 //! - **Device → view.** A device that reports its angle moves the drawn hinge to it
@@ -127,21 +128,37 @@ pub const DUO_CLOSE: [f32; 9] = [0.12, 0.26, 0.38, 0.49, 0.59, 0.67, 0.74, 0.82,
 /// at: closed, the book, and open where open rests ([`IPHONE_DUO`]'s `opened`).
 pub const DUO_POSTURES: [(&str, f32); 3] = [("closed", 0.0), ("half-opened", crate::duo::BOOK as f32), ("opened", 177.0)];
 
-/// The iPhone Duo: about 0.6 s each way on the recorded curves; open rests at 177°; its display tool sweeps to
-/// postures, and its content swaps screens at about 85°.
+/// The iPhone Duo: about 0.6 s each way on the recorded curves; open rests at 177°; it takes any
+/// angle as a drag goes (`fold {angle, continuous}`: the runtime's device-state relay, which
+/// SpringBoard's continuous fold follows; [`crate::hinge_relay`]), and its content swaps screens
+/// at about 85°.
 pub const IPHONE_DUO: Profile = Profile {
     opened: 177.0,
     open: Sweep { seconds: 0.6, progress: Some(&DUO_OPEN) },
     close: Sweep { seconds: 0.6, progress: Some(&DUO_CLOSE) },
-    sync: Sync::Postures(&DUO_POSTURES),
+    sync: Sync::Angles,
     swap: Some(85.0),
 };
+
+/// The iPhone Duo on a runtime its continuous hinge isn't verified on
+/// ([`crate::hinge_relay::refusal`]): its display tool sweeps to postures.
+pub const IPHONE_DUO_POSTURES: Profile = Profile { sync: Sync::Postures(&DUO_POSTURES), ..IPHONE_DUO };
 
 /// The motion profile of the body `id` (`sim_core::body::Body::id`).
 pub fn profile(id: &str) -> &'static Profile {
     match id {
         "iPhone-Duo" => &IPHONE_DUO,
         _ => &GENERIC,
+    }
+}
+
+/// The motion profile of the body `id` on a device of `runtime_id`: [`profile`], except an iPhone
+/// Duo whose runtime the continuous hinge isn't verified on, which takes postures
+/// ([`IPHONE_DUO_POSTURES`]).
+pub fn profile_on(id: &str, runtime_id: &str) -> &'static Profile {
+    match profile(id) {
+        p if *p == IPHONE_DUO && crate::hinge_relay::refusal(runtime_id).is_some() => &IPHONE_DUO_POSTURES,
+        p => p,
     }
 }
 
@@ -609,6 +626,13 @@ mod tests {
         assert_eq!(profile("iPhone-Duo"), &IPHONE_DUO);
         assert_eq!(profile("pixel_fold"), &GENERIC);
         assert_eq!(profile("anything"), &GENERIC);
+        assert_eq!(IPHONE_DUO.sync, Sync::Angles, "the Duo takes angles as a drag goes");
+        let rt = "com.apple.CoreSimulator.SimRuntime.";
+        assert_eq!(profile_on("iPhone-Duo", &format!("{rt}iOS-27-2-iPhone19-4")), &IPHONE_DUO);
+        assert_eq!(profile_on("iPhone-Duo", &format!("{rt}iOS-27-1")), &IPHONE_DUO_POSTURES, "unverified: postures");
+        assert_eq!(profile_on("iPhone-Duo", ""), &IPHONE_DUO_POSTURES);
+        assert_eq!(profile_on("pixel_fold", "system-images;android-36;google_apis;arm64-v8a"), &GENERIC);
+        assert_eq!((IPHONE_DUO_POSTURES.opened, IPHONE_DUO_POSTURES.swap), (IPHONE_DUO.opened, IPHONE_DUO.swap), "the same motion");
         // Every curve starts at 0, ends at 1 and never goes back.
         for sweep in [GENERIC.open, GENERIC.close, IPHONE_DUO.open, IPHONE_DUO.close] {
             assert_eq!((sweep.at(0.0), sweep.at(1.0)), (0.0, 1.0));
@@ -734,13 +758,14 @@ mod tests {
     #[test]
     fn a_posture_device_rests_on_the_posture_it_is_sent_and_others_where_asked() {
         // Let go at 60°: the book; at 40°: closed; at 90°: the book; past 140°: open where it rests.
-        assert_eq!([60.0, 40.0, 90.0, 150.0, 180.0].map(|a| resting(&IPHONE_DUO, a)), [100.0, 0.0, 100.0, 177.0, 177.0]);
+        assert_eq!([60.0, 40.0, 90.0, 150.0, 180.0].map(|a| resting(&IPHONE_DUO_POSTURES, a)), [100.0, 0.0, 100.0, 177.0, 177.0]);
+        assert_eq!(resting(&IPHONE_DUO, 60.0), 60.0, "the continuous Duo stands at any angle");
         assert_eq!(resting(&GENERIC, 60.0), 60.0, "any angle stands");
         // The posture sent is the one drawn: each rest names itself.
         for (name, angle) in DUO_POSTURES {
             assert_eq!(nearest(angle, &DUO_POSTURES), Some((name, angle)));
         }
-        assert_eq!(DUO_POSTURES[2].1, IPHONE_DUO.opened, "open is where the toggle rests it");
+        assert_eq!(DUO_POSTURES[2].1, IPHONE_DUO_POSTURES.opened, "open is where the toggle rests it");
     }
 
     #[test]

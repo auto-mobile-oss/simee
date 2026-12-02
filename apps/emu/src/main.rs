@@ -15,9 +15,14 @@ mod display_server;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod fold;
 mod golden;
+// Builds and tests everywhere; only a boot on the hypervisor serves it.
+#[cfg_attr(not(hv), allow(dead_code))]
+mod grpc;
 #[cfg(windows)]
 mod host_windows;
 mod instance;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod netsim;
 mod on_signal;
 mod provision;
 #[cfg(soft)]
@@ -418,7 +423,7 @@ fn accel_check() -> (bool, String) {
     #[cfg(soft)]
     return software::accel_check();
     #[cfg(not(boots))]
-    (false, "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux".into())
+    (false, format!("{NO_BOOT}{INTEL_MAC}"))
 }
 
 /// This host's macOS release (`SystemVersion.plist`), `None` off macOS.
@@ -455,11 +460,18 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     Ok(if missing.is_empty() && unsupported.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
+/// What can boot a guest, for the hosts that can't.
+#[cfg(not(boots))]
+const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux";
+/// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
+#[cfg(all(not(boots), target_os = "macos"))]
+const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
+#[cfg(all(not(boots), not(target_os = "macos")))]
+const INTEL_MAC: &str = "";
+
 #[cfg(not(boots))]
 fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiver<i32>, _: std::time::Instant) -> Result<ExitCode> {
-    anyhow::bail!(
-        "cannot boot {name}: simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or an x86_64 Linux host for software mode"
-    )
+    anyhow::bail!("cannot boot {name}: {NO_BOOT}{INTEL_MAC}")
 }
 
 /// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
@@ -602,6 +614,7 @@ fn boot(
             xr: inst.xr.clone(),
             car: inst.car.clone(),
             network: inst.network.clone(),
+            nat_flows: inst.nat_flows.clone(),
             audio: inst.audio_tap.clone(),
             fold: fold.clone(),
             balloon: inst.balloon.clone(),
@@ -611,7 +624,33 @@ fn boot(
         },
     )?;
     let _advert_guard = AdvertGuard(&held);
-    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
+    // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
+    let env = std::env::var(grpc::GRPC_VAR).ok();
+    let grpc_lines = match grpc::wanted(opts.grpc, env.as_deref()) {
+        Ok(None) => String::new(),
+        Ok(Some(port)) => {
+            let services = grpc::Services { tap: inst.audio_tap.clone(), inject: inst.audio_inject.clone() };
+            match grpc::start(port, services) {
+                Ok(server) => {
+                    if opts.verbose {
+                        eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
+                    }
+                    server.advertisement()
+                }
+                Err(e) => {
+                    eprintln!("emu: gRPC not started: {e}");
+                    String::new()
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("emu: gRPC not started: {e}");
+            String::new()
+        }
+    };
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, &grpc_lines);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
@@ -786,6 +825,7 @@ mod tests {
             "Guard_AVD",
             std::path::Path::new("/avds/Guard_AVD.avd"),
             5706,
+            "",
             Duration::from_secs(3600),
         );
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
@@ -815,6 +855,7 @@ mod tests {
             "Forced_AVD",
             std::path::Path::new("/avds/Forced_AVD.avd"),
             5708,
+            "",
             Duration::from_secs(3600),
         );
         let path = dir.join(format!("pid_{}.ini", std::process::id()));

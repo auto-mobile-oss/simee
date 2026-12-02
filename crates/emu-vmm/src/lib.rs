@@ -34,6 +34,7 @@ pub mod vfio_user;
 pub mod vhost_user;
 pub mod virtio;
 pub mod wake;
+pub mod x86;
 
 pub use disk::{DiskMode, DiskSpec};
 #[cfg(hv)]

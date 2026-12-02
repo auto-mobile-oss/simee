@@ -347,3 +347,189 @@ fn an_unlink_with_a_stale_record_takes_down_the_port_the_pair_moved_to() {
     assert_eq!(unlinked, [json!(stale.id)]);
     assert!(h.wear_calls.last().expect("a value").starts_with("unbridge pixel wear 49153"), "{:?}", h.wear_calls.last());
 }
+
+/// A phone without the Play Store: the account-free path's.
+fn rooted(h: &mut FakeRecords, phone: &str) {
+    h.facts.insert(phone.into(), WearFacts { api: 34, play_store: false, gms: Some(244_000_000) });
+}
+
+#[test]
+fn a_google_apis_phone_pairs_without_a_companion() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    let made = pair(&mut h, "pixel", "wear").expect("pair")["link"].clone();
+    assert_eq!(h.wear_calls, ["prepare pixel", "bridge pixel wear 49152", "verify pixel wear"], "no handshake");
+    assert_eq!((made["state"].as_str(), made["pairing"].as_str()), (Some("active"), Some("account-free")), "{made}");
+    let saved = &h.copy(Platform::Android, "wear")[0];
+    assert!(saved.params.direct && saved.params.companion.is_none());
+    assert_eq!((saved.params.phone_port, saved.params.node.as_deref()), (Some(49152), Some("wear-node")));
+    assert_eq!(listed(&mut h)[0]["state"], "active");
+}
+
+#[test]
+fn linking_an_account_free_pair_again_prepares_again_and_pairs_once() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    let first = pair(&mut h, "pixel", "wear").expect("pair")["link"].clone();
+    let again = pair(&mut h, "pixel", "wear").expect("again")["link"].clone();
+    assert_eq!(first["id"], again["id"]);
+    assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("verify")).count(), 1, "{:?}", h.wear_calls);
+    assert_eq!(h.copy(Platform::Android, "pixel")[0].rev, 1);
+}
+
+#[test]
+fn a_phone_that_cannot_serve_says_why_and_the_companion_path_says_what_it_lacks() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    h.direct_facts.insert(
+        "pixel".into(),
+        sim_core::wear_direct::Facts { play_store: false, gms: true, root: false, sqlite: true, wearable_module: true },
+    );
+    let e = pair(&mut h, "pixel", "wear").expect_err("no root, no Play Store");
+    assert!(e.contains("no Google Play Store") && e.contains("without a companion: pixel gives no root"), "{e}");
+    assert!(h.wear_calls.is_empty() && h.files.is_empty(), "nothing was started or saved");
+}
+
+#[test]
+fn a_phone_with_the_play_store_pairs_through_the_companion_as_before() {
+    let mut h = avds();
+    pair(&mut h, "pixel", "wear").expect("pair");
+    assert_eq!(h.wear_calls, ["bridge pixel wear 49152", "handshake pixel wear"]);
+    assert!(!h.copy(Platform::Android, "pixel")[0].params.direct);
+}
+
+#[test]
+fn an_account_free_pair_that_does_not_connect_is_taken_down_and_not_saved() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    h.direct_fail = Some("pixel lists 0 peer(s)".into());
+    let e = pair(&mut h, "pixel", "wear").expect_err("never connects");
+    assert!(e.contains("without a companion failed: pixel lists 0 peer(s)"), "{e}");
+    let n = h.wear_calls.len();
+    assert!(h.wear_calls[n - 2].starts_with("unbridge pixel wear 49152"), "{:?}", h.wear_calls);
+    assert!(h.files.is_empty() && h.forwards.is_empty() && h.reverses.is_empty());
+    // The row this call wrote has no record that owns it: it goes.
+    assert!(h.wear_calls.iter().any(|c| c == "remove pixel"), "{:?}", h.wear_calls);
+    assert!(!h.serving.contains(&"pixel".to_owned()));
+}
+
+#[test]
+fn a_failed_verify_leaves_the_row_another_watch_serves_through() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    pair(&mut h, "pixel", "wear").expect("first");
+    h.direct_fail = Some("never".into());
+    pair(&mut h, "pixel", "wear2").expect_err("second never connects");
+    assert!(!h.wear_calls.iter().any(|c| c.starts_with("remove")), "{:?}", h.wear_calls);
+    assert!(h.serving.contains(&"pixel".to_owned()));
+}
+
+#[test]
+fn a_phone_that_cannot_be_prepared_leaves_no_bridge() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    h.prepare_fail = Some("the connection table can't be read".into());
+    let e = pair(&mut h, "pixel", "wear").expect_err("no serving");
+    assert!(e.contains("making pixel serve wear without a companion failed: the connection table can't be read"), "{e}");
+    assert!(h.wear_calls.is_empty() && h.files.is_empty() && h.forwards.is_empty() && h.reverses.is_empty());
+}
+
+#[test]
+fn unlinking_the_last_account_free_pair_takes_the_serving_away_and_not_before() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    pair(&mut h, "pixel", "wear").expect("first");
+    pair(&mut h, "pixel", "wear2").expect("second");
+    let all = records::every(&mut h).expect("a value");
+    records::unlink(&mut h, &all[..1]).expect("unlink the first");
+    assert!(!h.wear_calls.iter().any(|c| c.starts_with("remove")), "the second watch still needs the row: {:?}", h.wear_calls);
+    assert_eq!(h.serving, ["pixel"]);
+    let rest = records::every(&mut h).expect("a value");
+    records::unlink(&mut h, &rest).expect("unlink the last");
+    assert_eq!(h.wear_calls.last().map(String::as_str), Some("remove pixel"));
+    assert!(h.serving.is_empty() && listed(&mut h).is_empty());
+    // No companion's data to clear: the unbridge names the older companion, which has none to clear.
+    assert!(h.wear_calls.iter().any(|c| c.starts_with("unbridge") && c.contains(sim_core::wear::LEGACY_COMPANION)));
+}
+
+#[test]
+fn unlinking_with_a_stopped_phone_removes_the_serving_when_it_boots() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    pair(&mut h, "pixel", "wear").expect("pair");
+    h.dev_mut("pixel").running = false;
+    let r = records::every(&mut h).expect("a value").remove(0);
+    records::unlink(&mut h, std::slice::from_ref(&r)).expect("unlink");
+    assert_eq!(h.serving, ["pixel"], "a stopped phone keeps its row until it boots");
+    h.dev_mut("pixel").running = true;
+    reconcile_all(&mut h);
+    assert!(h.serving.is_empty());
+    assert!(h.copy(Platform::Android, "pixel").is_empty());
+}
+
+#[test]
+fn an_account_free_pairs_status_has_no_companion_check_and_is_rebuilt_after_a_reboot() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    let made = pair(&mut h, "pixel", "wear").expect("pair")["link"].clone();
+    h.forwards.clear();
+    let r = records::find(&mut h, made["id"].as_str().expect("a value")).expect("record");
+    let out = status(&mut h, &r).expect("status");
+    assert!(out["rebuilt"].as_str().is_some_and(|m| m.contains("rebuilt the bridge")), "{out}");
+    let names: Vec<&str> = out["checks"].as_array().expect("a value").iter().map(|c| c["name"].as_str().expect("a value")).collect();
+    assert!(!names.contains(&"companion installed") && names.contains(&"watch connected"), "{names:?}");
+    assert!(!h.wear_calls.iter().any(|c| c.starts_with("prepare") && c != "prepare pixel"));
+    assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("prepare")).count(), 1, "no re-root on a rebuild");
+}
+
+fn play_phone(companion_installed: bool, debug_boot: Result<(), String>) -> sim_core::wear_direct::PlayFacts {
+    sim_core::wear_direct::PlayFacts { companion_installed, gms: true, wearable_module: true, serving: false, debug_boot }
+}
+
+#[test]
+fn a_play_phone_without_the_companion_is_set_up_in_one_debug_boot_and_paired_account_free() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(false, Ok(())));
+    let out = pair(&mut h, "pixel", "wear").expect("pair");
+    assert_eq!(out["link"]["state"], "active", "{out}");
+    assert!(out["note"].as_str().is_some_and(|n| n.contains("one debug boot")), "{out}");
+    // The setup comes before the bridge: its reboots take the phone's forwards down.
+    assert_eq!(h.wear_calls, ["debug-boot pixel", "play-prepare pixel", "bridge pixel wear 49152", "verify pixel wear"]);
+    let copy = h.copy(Platform::Android, "pixel");
+    assert!(copy[0].params.direct && copy[0].params.companion.is_none());
+    // A second watch on the same phone needs no second debug boot, and says nothing of one.
+    let again = pair(&mut h, "pixel", "wear2").expect("second watch");
+    assert!(again.get("note").is_none(), "{again}");
+    assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("debug-boot")).count(), 1, "{:?}", h.wear_calls);
+}
+
+#[test]
+fn a_play_phone_with_the_companion_pairs_through_it_as_before() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(true, Ok(())));
+    let out = pair(&mut h, "pixel", "wear").expect("pair");
+    assert!(out.get("note").is_none());
+    assert_eq!(h.wear_calls, ["bridge pixel wear 49152", "handshake pixel wear"]);
+}
+
+#[test]
+fn a_play_phone_that_cannot_be_debug_booted_is_refused_before_anything_changes() {
+    let mut h = avds();
+    let why = "-debug-boot needs the userdebug google_apis image ... Get it with: emu -provision 36 -tag google_apis -abi arm64-v8a";
+    h.play_facts.insert("pixel".into(), play_phone(false, Err(why.into())));
+    let err = pair(&mut h, "pixel", "wear").expect_err("no image");
+    assert!(err.contains("no companion app") && err.contains("emu -provision 36 -tag google_apis"), "{err}");
+    assert!(h.wear_calls.is_empty(), "{:?}", h.wear_calls);
+    assert!(h.copy(Platform::Android, "pixel").is_empty());
+}
+
+#[test]
+fn a_failed_play_setup_links_nothing() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(false, Ok(())));
+    h.prepare_fail = Some("setting emulator-5554 up during its debug boot: `adb root` didn't give root".into());
+    let err = pair(&mut h, "pixel", "wear").expect_err("setup fails");
+    assert!(err.contains("without a companion failed") && err.contains("adb root"), "{err}");
+    assert!(h.wear_calls.iter().all(|c| !c.starts_with("bridge")), "{:?}", h.wear_calls);
+    assert!(h.copy(Platform::Android, "pixel").is_empty());
+}

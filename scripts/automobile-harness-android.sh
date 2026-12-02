@@ -6,21 +6,36 @@
 #   scripts/automobile-harness-android.sh emulator-5554 [auto-mobile checkout]   # attach to a running simee
 #   scripts/automobile-harness-android.sh @<avd> [auto-mobile checkout]          # AutoMobile boots it (via `make shim`)
 #
-# The checkout defaults to ../auto-mobile and runs from source (bun src/index.ts).
+# The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile, and runs from source (bun src/index.ts).
 # HARNESS_ONLY=<regex> limits the run to matching tool lines.
+#
+# The audio tools (captureAudio, injectAudioInput) need emu's gRPC service, which is off unless
+# asked for: a device AutoMobile boots here gets SIMEE_EMU_GRPC=1; a running one must have been
+# started with `-grpc <port>` or SIMEE_EMU_GRPC=1 (its running-instance file then has grpc.port).
 set -euo pipefail
 target=${1:?usage: scripts/automobile-harness-android.sh <emulator-PORT|@avd> [auto-mobile checkout]}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-am_dir=$(cd "${2:-$repo/../auto-mobile}" && pwd)
+# shellcheck source=am-checkout.sh
+. "$repo/scripts/am-checkout.sh"
+am_dir=$(am_checkout "${2:-}")
 
 if [[ "$target" == @* ]]; then
-  # Let AutoMobile launch the AVD itself; the SDK overlay makes its "emulator" simee.
+  # Let AutoMobile launch the AVD itself; the SDK overlay makes its "emulator" simee, which
+  # inherits SIMEE_EMU_GRPC through AutoMobile's daemon.
   shim="${SIMEE_SDK:-$HOME/.simee/sdk}"
   [ -x "$shim/emulator/emulator" ] || "$repo/scripts/sdk-shim.sh" "$shim"
   export ANDROID_HOME="$shim" ANDROID_SDK_ROOT="$shim"
+  export SIMEE_EMU_GRPC="${SIMEE_EMU_GRPC:-1}"
   acquire=(getAndroid --avd-name "${target#@}")
 else
   acquire=(getAndroid --device-id "$target")
+  # A running device: say up front when its gRPC service is off, so the audio tools' failures
+  # aren't a mystery.
+  port=${target#emulator-}
+  running="$HOME/Library/Caches/TemporaryItems/avd/running"
+  if ! grep -lsx "port.serial=$port" "$running"/pid_*.ini 2>/dev/null | xargs grep -qs '^grpc.port='; then
+    echo "note: $target advertises no gRPC service; captureAudio and injectAudioInput need emu started with -grpc <port> or SIMEE_EMU_GRPC=1" >&2
+  fi
 fi
 
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
@@ -55,6 +70,8 @@ tools=(
   "pressButton --button home"
   "swipeOn --direction up"
   "pressButton --button home"
+  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first.
+  "observe"
   "tapAt --x 540 --y 1200"
   "launchApp --appId com.android.settings"
   "swipeOn --direction up"

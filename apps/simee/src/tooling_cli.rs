@@ -52,13 +52,50 @@ pub enum ToolingCmd {
     /// punched in idle images), what is kept and why, and a plan token. `clean --plan-token T`
     /// runs that reviewed plan and no other, checking each item again right before it is touched,
     /// and asks first (`--yes` answers). Devices (AVDs) go only by name
-    /// (`--device`), or all at once with `--all-devices --yes-all-devices`. iOS is not built yet.
+    /// (`--device`), or all at once with `--all-devices --yes-all-devices`. `--platform ios` plans
+    /// simulator disk instead: the caches of devices that aren't running and runtimes nothing needs.
     Clean(CleanArgs),
+    /// Set up Apple's tools on macOS with the user's own installers (nothing is bundled): plans
+    /// from what is here (Homebrew, xcodes, aria2, each Xcode's license and first launch, the
+    /// runtimes its SDKs are paired with), prints every command it would run and every license it
+    /// would accept, and asks once. Your yes runs the whole plan without further prompts: Homebrew's
+    /// installer and `brew install xcodes aria2` when an Xcode is to be installed, `xcodes install`,
+    /// `sudo xcodebuild -license accept` and `-runFirstLaunch`, `xcodebuild -downloadPlatform`.
+    /// A sudo password or an Apple ID sign-in stops the run and names the command for your
+    /// terminal; run it, then `setup` again finishes the plan.
+    Setup(SetupArgs),
+}
+
+/// `simee tooling setup`'s arguments.
+#[derive(clap::Args)]
+pub struct SetupArgs {
+    /// The Xcode release to set up (`26.4`); default: the one simee uses, or the newest installed.
+    #[arg(long)]
+    pub xcode: Option<String>,
+    /// A simulator runtime to have paired with it: iOS (default), watchOS, tvOS, visionOS; repeat for more.
+    #[arg(long = "runtime")]
+    pub runtimes: Vec<String>,
+    /// Also point xcode-select at that Xcode (sudo).
+    #[arg(long)]
+    pub select: bool,
+    /// Only print the plan and its token (with `--json`, the plan as JSON).
+    #[arg(long, conflicts_with = "plan_token")]
+    pub plan: bool,
+    /// Run the plan this token came from without asking (a plan you reviewed, with the same flags).
+    #[arg(long)]
+    pub plan_token: Option<String>,
+    /// JSON output; only with `--plan` or `--plan-token`, so a yes is never asked for a plan not shown.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `simee tooling clean`'s arguments.
 #[derive(clap::Args)]
 pub struct CleanArgs {
+    /// `ios`: simulator device caches (`Library/Caches` and `tmp` in each app) and runtimes nothing
+    /// needs, instead of the Android SDK. Not with `--compact` or the device flags.
+    #[arg(long)]
+    pub platform: Option<String>,
     /// Also plan holes punched in the zero runs of idle images (reads every image once).
     #[arg(long)]
     pub compact: bool,
@@ -269,6 +306,7 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_rollback", json!({"item": item, "when": when, "wait_secs": wait_secs}), yes, json, call, out, ask)?;
         }
         ToolingCmd::Clean(a) => clean(a, call, out, ask)?,
+        ToolingCmd::Setup(a) => setup(a, call, out, ask)?,
         ToolingCmd::List(ListArgs { kind, platform, no_sizes, json, missing }) => {
             let mut params = json!({"kind": kind, "sizes": !no_sizes});
             if let Some(p) = platform {
@@ -297,9 +335,24 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
 
 /// `tooling clean`: the plan, or with `--plan-token` that plan's run.
 fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
-    let CleanArgs { compact, older_than_days, include_devices, plan_token, only, devices, all_devices, yes, yes_all_devices, json } = a;
+    let CleanArgs {
+        platform,
+        compact,
+        older_than_days,
+        include_devices,
+        plan_token,
+        only,
+        devices,
+        all_devices,
+        yes,
+        yes_all_devices,
+        json,
+    } = a;
     let include_devices = include_devices || !devices.is_empty() || all_devices;
     let mut params = json!({"compact": compact, "older_than_days": older_than_days, "include_devices": include_devices});
+    if let Some(p) = platform {
+        params["platform"] = json!(p);
+    }
     let Some(token) = plan_token else {
         let r = call("tooling_cleanup", params)?;
         if json {
@@ -341,6 +394,104 @@ fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     Ok(())
 }
 
+/// `tooling setup`: the plan, one yes for all of it, then the run.
+fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    let SetupArgs { xcode, runtimes, select, plan, plan_token, json } = a;
+    let mut params = json!({"xcode": xcode, "select": select});
+    if !runtimes.is_empty() {
+        params["runtimes"] = json!(runtimes);
+    }
+    // The yes is asked only after the plan is on screen: JSON output either prints the plan
+    // (`--plan`) or runs one already reviewed (`--plan-token`), never asks with the plan unseen.
+    if json && !plan && plan_token.is_none() {
+        anyhow::bail!(
+            "`--json` needs `--plan` (print the plan and its token) or `--plan-token` (run a plan you reviewed): without either, the \
+             consent would be asked for commands you haven't seen"
+        );
+    }
+    let token = match plan_token {
+        Some(t) => t,
+        None => {
+            let r = call("tooling_setup_plan", params.clone())?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            print_setup_plan(&r, out)?;
+            let steps = r["steps"].as_array().map_or(0, Vec::len);
+            if plan || steps == 0 || r["blocked"].is_string() {
+                return Ok(());
+            }
+            let licenses: Vec<String> = r["licenses"].as_array().into_iter().flatten().map(|l| text(&l["name"])).collect();
+            let accept = if licenses.is_empty() { String::new() } else { format!(" and accept the {}", licenses.join(", ")) };
+            let what = if steps == 1 { "this command".to_owned() } else { format!("these {steps} commands") };
+            agree(ask, &format!("Run {what}{accept}?"), "this setup")?;
+            text(&r["plan_token"])
+        }
+    };
+    params["plan_token"] = json!(token);
+    let r = call("tooling_setup", params)?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        return Ok(());
+    }
+    if r["status"] == "replanned" {
+        writeln!(out, "{}", text(&r["note"]))?;
+        return print_setup_plan(&r, out);
+    }
+    for i in r["results"].as_array().into_iter().flatten() {
+        writeln!(out, "{:<14} {}", text(&i["status"]), text(&i["command"]))?;
+        if let Some(why) = i["reason"].as_str() {
+            writeln!(out, "               {why}")?;
+        }
+    }
+    for l in r["licenses_accepted"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "accepted {} ({}) for {}",
+            text(&l["name"]),
+            l["license_id"].as_str().unwrap_or("version unknown"),
+            text(&l["xcode"])
+        )?;
+    }
+    writeln!(out, "log: {}", text(&r["log"]))?;
+    Ok(())
+}
+
+fn print_setup_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
+    for h in r["detected"]["helpers"].as_array().into_iter().flatten() {
+        let found = match (h["path"].as_str(), h["version"].as_str()) {
+            (Some(p), Some(v)) => format!("{v} at {p}"),
+            (Some(p), None) => p.to_owned(),
+            _ => "not installed".to_owned(),
+        };
+        writeln!(out, "{:<7} {found}  ({})", text(&h["name"]), text(&h["for"]))?;
+    }
+    if let Some(t) = r["target"].as_object() {
+        writeln!(out, "Xcode   {}  ({})", t["app"].as_str().unwrap_or("?"), t["why"].as_str().unwrap_or(""))?;
+    }
+    if let Some(b) = r["blocked"].as_str() {
+        writeln!(out, "blocked: {b}")?;
+        return Ok(());
+    }
+    for (n, s) in r["steps"].as_array().into_iter().flatten().enumerate() {
+        writeln!(out, "{}. {}\n   $ {}", n + 1, text(&s["what"]), text(&s["command"]))?;
+    }
+    for l in r["licenses"].as_array().into_iter().flatten() {
+        let version = l["license_id"].as_str().map_or(String::new(), |v| format!(" ({v})"));
+        writeln!(out, "accepts {}{version}: {}", text(&l["name"]), text(&l["covers"]))?;
+    }
+    for n in r["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "note: {}", text(n))?;
+    }
+    if r["steps"].as_array().is_some_and(|s| !s.is_empty()) {
+        writeln!(out, "plan token: {}", text(&r["plan_token"]))?;
+    } else {
+        writeln!(out, "{}", text(&r["next"]))?;
+    }
+    Ok(())
+}
+
 fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
     if let Some(note) = r["note"].as_str().filter(|_| r["status"] != "replanned") {
         writeln!(out, "{note}")?;
@@ -348,7 +499,11 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
     for c in r["candidates"].as_array().into_iter().flatten() {
         let bytes = c["bytes"].as_u64().map_or(String::new(), |b| format!("  {}", size(b)));
         let device = if c["device"] == true { "  [device: by name only]" } else { "" };
-        let verb = if c["step"] == "compact" { "compact" } else { "delete " };
+        let verb = match c["step"].as_str() {
+            Some("compact") => "compact",
+            Some("clear") => "clear  ",
+            _ => "delete ",
+        };
         writeln!(out, "{verb} {}  {}{bytes}{device}  {}", text(&c["kind"]), text(&c["id"]), text(&c["reason"]))?;
     }
     for k in r["kept"].as_array().into_iter().flatten() {
@@ -629,6 +784,14 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     for m in r["mismatches"].as_array().unwrap_or(&empty) {
         print_match(m, out)?;
     }
+    for h in r["helpers"].as_array().unwrap_or(&empty) {
+        let found = match (h["path"].as_str(), h["version"].as_str()) {
+            (Some(p), Some(v)) => format!("{v} at {p}"),
+            (Some(p), None) => p.to_owned(),
+            _ => "not installed (`simee tooling setup` offers it)".to_owned(),
+        };
+        writeln!(out, "helper {}  {found}  ({})", text(&h["name"]), text(&h["for"]))?;
+    }
     for e in r["errors"].as_array().unwrap_or(&empty) {
         writeln!(out, "error: {}", text(e))?;
     }
@@ -783,6 +946,78 @@ mod tests {
         )
         .expect("run");
         (String::from_utf8(out).expect("utf8"), calls)
+    }
+
+    fn setup_plan_reply() -> Value {
+        json!({"platform": "ios", "plan_token": "0123456789abcdef", "notes": [],
+            "detected": {"helpers": [{"name": "brew", "path": "/opt/homebrew/bin/brew", "version": "7.0.18", "for": "Homebrew"}]},
+            "target": {"app": "/Applications/Xcode-27.2.0.app", "installed": true, "why": "the Xcode simee uses"},
+            "steps": [{"id": "license", "what": "accept it", "command": "sudo /x/xcodebuild -license accept"}],
+            "licenses": [{"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002", "covers": "Xcode", "step": "license"}]})
+    }
+
+    #[test]
+    fn setup_asks_once_with_the_licenses_then_runs_the_plans_token() {
+        let mut calls = Vec::new();
+        let mut asked = Vec::new();
+        let mut out = Vec::new();
+        let args = SetupArgs { xcode: None, runtimes: vec!["tvOS".into()], select: false, plan: false, plan_token: None, json: false };
+        run(
+            ToolingCmd::Setup(args),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(if m == "tooling_setup_plan" {
+                    setup_plan_reply()
+                } else {
+                    json!({"results": [{"command": "sudo /x/xcodebuild -license accept", "status": "done"}], "log": "/s/setup.jsonl",
+                        "licenses_accepted": [{"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002", "xcode": "/Applications/Xcode-27.2.0.app"}]})
+                })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(asked, ["Run this command and accept the Xcode and Apple SDKs Agreement?"]);
+        assert_eq!(
+            calls[1],
+            ("tooling_setup".to_owned(), json!({"xcode": null, "select": false, "runtimes": ["tvOS"], "plan_token": "0123456789abcdef"}))
+        );
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("$ sudo /x/xcodebuild -license accept"), "{text}");
+        assert!(text.contains("accepted Xcode and Apple SDKs Agreement (EA2002)"), "{text}");
+    }
+
+    #[test]
+    fn setup_json_without_plan_or_token_is_refused_before_anything_is_asked() {
+        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: false, plan_token: None, json: true };
+        let e =
+            run(ToolingCmd::Setup(args), &mut |m, _| panic!("{m} called"), &mut Vec::new(), &mut |_| panic!("asked")).expect_err("refused");
+        assert!(e.to_string().contains("`--json` needs `--plan`"), "{e}");
+        // `--json --plan` prints the plan and asks nothing.
+        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: true, plan_token: None, json: true };
+        let (text, calls) = printed(ToolingCmd::Setup(args), setup_plan_reply());
+        assert_eq!(calls.len(), 1);
+        assert!(text.contains("\"plan_token\": \"0123456789abcdef\""), "{text}");
+    }
+
+    #[test]
+    fn setup_without_a_yes_runs_nothing() {
+        let mut calls = Vec::new();
+        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: false, plan_token: None, json: false };
+        let r = run(
+            ToolingCmd::Setup(args),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(setup_plan_reply())
+            },
+            &mut Vec::new(),
+            &mut |_| Ok(None),
+        );
+        assert!(r.is_err());
+        assert_eq!(calls.len(), 1, "only the plan");
     }
 
     #[test]
@@ -1134,6 +1369,7 @@ mod tests {
     }
     fn clean_args() -> CleanArgs {
         CleanArgs {
+            platform: None,
             compact: false,
             older_than_days: None,
             include_devices: false,
@@ -1165,6 +1401,17 @@ mod tests {
         assert!(out.contains("kept    system_image  system-images;android-36;google_apis;arm64-v8a  referenced by avd pixel"), "{out}");
         assert!(out.contains("would free 2.0 MB"), "{out}");
         assert!(out.contains("plan token: 0123456789abcdef  (simee tooling clean --plan-token 0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn clean_for_ios_names_the_platform_and_prints_what_it_clears() {
+        let reply = json!({"plan_token": "0123456789abcdef", "reclaimable_bytes": 3_000_000, "candidates": [
+            {"step": "clear", "kind": "sim_cache", "id": "U1", "bytes": 1_000_000, "device": false, "reason": "caches"},
+            {"step": "delete", "kind": "sim_runtime", "id": "rt", "bytes": 2_000_000, "device": false, "reason": "unused"}], "kept": []});
+        let args = CleanArgs { platform: Some("ios".into()), ..clean_args() };
+        let (out, calls) = printed(ToolingCmd::Clean(args), reply);
+        assert_eq!(calls[0].1["platform"], "ios");
+        assert!(out.contains("clear   sim_cache  U1  1.0 MB") && out.contains("delete  sim_runtime  rt  2.0 MB"), "{out}");
     }
 
     #[test]

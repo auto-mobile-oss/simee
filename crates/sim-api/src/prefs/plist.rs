@@ -58,7 +58,7 @@ const PLIST_EPOCH: i64 = 978_307_200;
 
 /// The most nodes one file may expand to through shared references.
 const MAX_NODES: usize = 1 << 22;
-/// The most bytes one file may decode to: string and data payloads as they are materialised, plus
+/// The most bytes one file may decode to: string and data payloads as they are materialized, plus
 /// [`NODE_COST`] per value. A shared reference is decoded once per use, so a small file can ask
 /// for far more than its own size; this stops it before the allocation.
 const MAX_DECODED_BYTES: usize = 64 << 20;

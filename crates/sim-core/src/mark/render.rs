@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 
 use super::cut::{Part, Solid, normalize};
 
-/// A stone's colour: a ramp from its darkest facet to its brightest, in sRGB.
+/// A stone's color: a ramp from its darkest facet to its brightest, in sRGB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tone {
     /// simee, and Android devices.
@@ -64,14 +64,14 @@ impl Tone {
     }
 }
 
-/// How facets are coloured.
+/// How facets are colored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finish {
     /// Smoothly lit facets with a specular highlight: the mark at 48 px and up.
     Shaded,
     /// Four tones and a hard highlight: favicons and icons under 48 px.
     Flat,
-    /// One colour (black), facets told apart only by opacity: macOS template images, which the
+    /// One color (black), facets told apart only by opacity: macOS template images, which the
     /// system tints for the menu bar.
     Template,
 }
@@ -157,7 +157,7 @@ impl Pose {
     }
 }
 
-/// One visible facet, its corners in the box and its colour (straight sRGB alpha).
+/// One visible facet, its corners in the box and its color (straight sRGB alpha).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facet {
     pub points: Vec<[f32; 2]>,
@@ -189,8 +189,8 @@ impl Turn {
 }
 
 /// The stone's visible facets for `pose`, back to front. The stone is opaque: facets facing away
-/// are left out, and neighbouring facets share their edges exactly, so a rasterizer that samples
-/// each pixel once (or a fill drawn with its own colour as an outline) shows no seams.
+/// are left out, and neighboring facets share their edges exactly, so a rasterizer that samples
+/// each pixel once (or a fill drawn with its own color as an outline) shows no seams.
 pub fn render(solid: &Solid, pose: &Pose, style: &Style) -> Vec<Facet> {
     let fit = 2.0 * style.pad / solid.height.max(solid.width);
     let mid = solid.middle();
@@ -346,9 +346,9 @@ mod tests {
         let s = Solid::new(&Cut::SIMEE);
         let facets = render(&s, &Pose::rest(&Style::MARK), &Style::MARK);
         let luma = |f: &Facet| f.rgba[..3].iter().map(|&c| u32::from(c)).sum::<u32>();
-        let centre_x = |f: &Facet| f.points.iter().map(|p| p[0]).sum::<f32>() / f.points.len() as f32;
-        let left: u32 = facets.iter().filter(|f| centre_x(f) < -0.05).map(luma).max().unwrap_or(0);
-        let right: u32 = facets.iter().filter(|f| centre_x(f) > 0.05).map(luma).max().unwrap_or(0);
+        let center_x = |f: &Facet| f.points.iter().map(|p| p[0]).sum::<f32>() / f.points.len() as f32;
+        let left: u32 = facets.iter().filter(|f| center_x(f) < -0.05).map(luma).max().unwrap_or(0);
+        let right: u32 = facets.iter().filter(|f| center_x(f) > 0.05).map(luma).max().unwrap_or(0);
         assert!(left > right, "left {left} right {right}");
     }
 
@@ -362,13 +362,13 @@ mod tests {
     }
 
     #[test]
-    fn flat_facets_use_at_most_five_colours() {
+    fn flat_facets_use_at_most_five_colors() {
         let s = Solid::new(&Cut::SIMEE);
         let style = Style::MARK.finish(Finish::Flat);
-        let mut colours: Vec<_> = render(&s, &Pose::rest(&style), &style).iter().map(|f| f.rgba).collect();
-        colours.sort_unstable();
-        colours.dedup();
-        assert!(colours.len() <= 5, "{colours:?}");
+        let mut colors: Vec<_> = render(&s, &Pose::rest(&style), &style).iter().map(|f| f.rgba).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        assert!(colors.len() <= 5, "{colors:?}");
     }
 
     #[test]
@@ -377,12 +377,12 @@ mod tests {
         let mut pose = Pose::rest(&Style::MARK);
         pose.fill = Some(0.5);
         let facets = render(&s, &pose, &Style::MARK);
-        // Smoke is grey (green within a few levels of red); emerald is far greener than red.
+        // Smoke is gray (green within a few levels of red); emerald is far greener than red.
         let green = |f: &&Facet| i32::from(f.rgba[1]) - i32::from(f.rgba[0]);
         let tops: Vec<_> = facets.iter().filter(|f| f.points.iter().all(|p| p[1] < -0.3)).collect();
         let bottoms: Vec<_> = facets.iter().filter(|f| f.points.iter().all(|p| p[1] > 0.3)).collect();
         assert!(!tops.is_empty() && !bottoms.is_empty());
-        assert!(tops.iter().all(|f| green(f) < 20), "the top half is grey");
+        assert!(tops.iter().all(|f| green(f) < 20), "the top half is gray");
         assert!(bottoms.iter().all(|f| green(f) > 20), "the bottom half is green");
     }
 

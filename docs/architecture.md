@@ -111,7 +111,8 @@ See [form-factors.md](form-factors.md).
 | Check | Runs on | Covers |
 | --- | --- | --- |
 | `cargo clippy` + `cargo test` (CI `linux`) | Linux | the shared core, the API (both backends' dispatch), the CLI, `sim-android` against a fake emulator, emu-avd/ext4/fdt/sdk |
-| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking |
+| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking; `--target x86_64-apple-darwin` does the same for Intel Macs, where `emu` has no hypervisor backend (the crates that build C or Swift, such as `simee-rtc`, need a Mac's SDK) |
+| CI `lint-intel` | macOS 15 (Intel) | lints the whole workspace on x86_64 macOS, links `simee` and `emu` and runs them: `emu` says it can't boot there |
 | CI `lint-test` | macOS 26 | everything above plus the iOS backend and the VMM's unit tests (modem, virtio, ...), and links the release `emu` |
 | CI `desktop`, `desktop-linux` | macOS, Linux | the window's headless view tests |
 | `SIMEE_E2E_UDID`, `scripts/parity.sh`, the iOS AutoMobile harness | a Mac with a booted simulator | real iOS devices |

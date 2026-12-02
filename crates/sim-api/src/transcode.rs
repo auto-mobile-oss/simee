@@ -1,0 +1,700 @@
+//! The background VP9 + Opus WebM transcode of a saved recording (#1048, epic #1031, design:
+//! docs/design/record-playback.md section 5).
+//!
+//! The queue is the directories: a recording whose `video.state` is `segments` or `transcoding`
+//! (and that is not `transcode_off`) is pending. [`drain`] takes the host lock, runs the host's
+//! ffmpeg over each one at low priority, and rescans until nothing is pending. A job writes
+//! `video.webm.part`, checks it ([`sim_core::webm::check`]), renames it to `video.webm`, sets
+//! `video.state: "webm"` through [`RecordingStore::update`] and only then removes `video/`. A
+//! failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>`.
+//! An ffmpeg that simee itself stopped because the process is shutting down (SIGINT or SIGTERM:
+//! the group is killed) isn't the recording's failure: it goes back to `segments` with a
+//! `transcode_interrupted` warning and the next worker retries it, up to [`MAX_INTERRUPTS`] times.
+//! An ffmpeg that a signal ended on its own (a segfault, an abort, the out-of-memory killer) is a
+//! crash: `failed`, with the signal named. A worker that finds the process-group id of an ffmpeg
+//! its predecessor left behind (killed without a shutdown) stops that group first. A host with no
+//! usable ffmpeg marks what is queued `transcode_off` with `transcode_off:<install hint>`, so it
+//! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
+//! are fsynced before the manifest says `webm`, and `video/` goes only after that.
+//!
+//! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_core::recording::queue`]);
+//! who starts a worker (the startup scan, the detached child of the foreground `simee record
+//! start`) is `record/worker.rs`.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use sim_core::ffmpeg::{self, Report};
+use sim_core::hostfs::CommandExt;
+use sim_core::recording::queue::{self, TranscodeLock};
+use sim_core::recording::{Manifest, RecordingStore, Transcode, VideoState};
+use sim_core::webm;
+
+/// The host-wide lock's file name, in `recordings/`.
+pub(crate) const LOCK: &str = "transcode.lock";
+/// The WebM a job commits, in the recording's directory.
+pub(crate) const WEBM: &str = "video.webm";
+const PART: &str = "video.webm.part";
+/// Where a job puts its concatenated inputs, pass log and ffmpeg's stderr; removed when it ends.
+const WORK: &str = "video.tmp";
+/// How long a job waits between looks at a busy host.
+const BUSY_POLL: Duration = Duration::from_secs(2);
+/// The process-group id of the running ffmpeg, in [`WORK`]: how a worker finds one its
+/// predecessor left behind.
+const PGID_FILE: &str = "ffmpeg.pgid";
+/// How many shutdowns a recording's transcode survives before it is `failed`.
+const MAX_INTERRUPTS: usize = 5;
+/// The warning an interrupted transcode leaves; its count is the retry count.
+const INTERRUPTED: &str = "transcode_interrupted:";
+/// How often the watcher looks for a shutdown while ffmpeg runs.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// What the transcode asks of ffmpeg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preset {
+    /// Two-pass constant quality: the smallest file.
+    Size,
+    /// One pass, a faster encoder setting: a larger file.
+    Fast,
+    /// No transcode: the H.264 segments are the recording.
+    Off,
+}
+
+impl Preset {
+    pub(crate) fn parse(s: &str) -> Result<Preset, String> {
+        match s {
+            "size" => Ok(Preset::Size),
+            "fast" => Ok(Preset::Fast),
+            "off" => Ok(Preset::Off),
+            other => Err(format!("`transcode` is size, fast or off, not `{other}`")),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Preset::Size => "size",
+            Preset::Fast => "fast",
+            Preset::Off => "off",
+        }
+    }
+
+    fn passes(self) -> u32 {
+        if self == Preset::Size { 2 } else { 1 }
+    }
+}
+
+/// Takes the host's transcode lock, or `None` when another process holds it (it runs the queue).
+/// Released when it is dropped, or by the kernel if the process dies.
+pub(crate) fn host_lock(root: &Path) -> io::Result<Option<TranscodeLock>> {
+    queue::try_transcode_lock(&RecordingStore::new(root))
+}
+
+static HOST_LOAD: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks a boot or a settle running in this process while it lives; the worker waits for none.
+pub(crate) struct HostLoad(());
+
+impl Drop for HostLoad {
+    fn drop(&mut self) {
+        HOST_LOAD.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The load `method` puts on the host, when it is a boot or a settle.
+pub(crate) fn host_load(method: &str) -> Option<HostLoad> {
+    matches!(method, "boot" | "boot_many" | "settle").then(|| {
+        HOST_LOAD.fetch_add(1, Ordering::AcqRel);
+        HostLoad(())
+    })
+}
+
+/// Whether a boot or a settle is running in this process.
+pub(crate) fn host_busy() -> bool {
+    HOST_LOAD.load(Ordering::Acquire) > 0
+}
+
+/// Flushes a file's bytes or a directory's entries to disk.
+pub(crate) fn sync_path(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        sim_core::perf::sync_dir(path);
+        return Ok(());
+    }
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// What a job needs from the host.
+pub(crate) struct Env {
+    pub ffmpeg: Report,
+    /// The programs that lower ffmpeg's priority, outermost first, each with its arguments.
+    pub wrappers: Vec<Vec<String>>,
+    /// Whether the host is booting or settling devices: the worker waits.
+    pub busy: fn() -> bool,
+    /// Makes a file's bytes, or a directory's entries, durable.
+    pub sync: fn(&Path) -> io::Result<()>,
+    /// Whether a finished file is the recording's WebM: `(file, span_ns, offset_ns, frame_interval_ns)`.
+    pub verify: fn(&Path, u64, u64, u64) -> Result<(), String>,
+    /// Whether simee is shutting down: the running ffmpeg's group is killed and the job retried.
+    pub stop: fn() -> bool,
+}
+
+impl Env {
+    /// The host's ffmpeg (an error with the install hint when it is missing or lacks an encoder).
+    pub(crate) fn host() -> Result<Env, String> {
+        let report = ffmpeg::status().require()?.clone();
+        Ok(Env {
+            ffmpeg: report,
+            wrappers: priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()),
+            busy: host_busy,
+            sync: sync_path,
+            verify,
+            stop: crate::shutdown::shutting_down,
+        })
+    }
+}
+
+/// `taskpolicy -b` (macOS background QoS), `ionice -c3` (Linux, when present) and `nice -n 19`.
+pub(crate) fn priority_wrappers(os: &str, has: impl Fn(&str) -> bool) -> Vec<Vec<String>> {
+    let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    match os {
+        "macos" if has("taskpolicy") => out.push(words(&["taskpolicy", "-b"])),
+        "linux" if has("ionice") => out.push(words(&["ionice", "-c3"])),
+        _ => {}
+    }
+    if os != "windows" && has("nice") {
+        out.push(words(&["nice", "-n", "19"]));
+    }
+    out
+}
+
+/// The transcode of one recording, as arguments to ffmpeg.
+pub(crate) struct Plan<'a> {
+    pub preset: Preset,
+    pub input: Input<'a>,
+    pub out: &'a Path,
+    pub pass_log: &'a Path,
+    pub audio: Option<&'a [&'a str]>,
+}
+
+/// What ffmpeg reads.
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    /// One concatenated fragmented MP4.
+    File(&'a Path),
+    /// An `.ffconcat` list of them (the SPS or PPS changed mid-recording).
+    Concat(&'a Path),
+}
+
+/// The arguments of pass `pass` (1-based) of `plan`; a one-pass preset has only pass 1.
+pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
+    let mut a: Vec<String> =
+        ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1"].map(String::from).into();
+    match plan.input {
+        Input::File(p) => a.extend(["-i".into(), p.display().to_string()]),
+        Input::Concat(p) => a.extend(["-f", "concat", "-safe", "0", "-i"].map(String::from).into_iter().chain([p.display().to_string()])),
+    }
+    let (crf, cpu) = if plan.preset == Preset::Fast { ("38", "5") } else { ("36", "2") };
+    a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
+    a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
+    a.extend(["-g", "60", "-auto-alt-ref", "0", "-fps_mode", "vfr"].map(String::from));
+    let last = pass >= plan.preset.passes();
+    if plan.preset.passes() > 1 {
+        a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
+    }
+    if !last {
+        a.extend(["-an", "-f", "null", "-"].map(String::from));
+        return a;
+    }
+    match plan.audio {
+        Some(audio) => {
+            a.extend(audio.iter().map(|s| (*s).to_owned()));
+            a.extend(["-b:a", "48k", "-vbr", "on", "-application", "audio"].map(String::from));
+        }
+        None => a.push("-an".into()),
+    }
+    a.extend(["-f".into(), "webm".into(), plan.out.display().to_string()]);
+    a
+}
+
+/// `argv` for one ffmpeg run: the priority wrappers, then ffmpeg.
+pub(crate) fn command_line(env: &Env, ffmpeg_args: Vec<String>) -> Vec<String> {
+    let mut argv: Vec<String> = env.wrappers.iter().flatten().cloned().collect();
+    argv.push(env.ffmpeg.path.display().to_string());
+    argv.extend(ffmpeg_args);
+    argv
+}
+
+fn progress_map() -> MutexGuard<'static, HashMap<String, f64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// How far the running transcode of `id` has got, 0 to 1, when this process is running it.
+pub(crate) fn progress_of(id: &str) -> Option<f64> {
+    progress_map().get(id).copied()
+}
+
+/// Bytes of video waiting for a transcode. The backlog ceiling counts whole directories
+/// (`queue::backlog`), so this is for the tests that say what is queued.
+#[allow(dead_code, reason = "read by this module's tests")]
+pub(crate) fn pending_bytes(store: &RecordingStore) -> io::Result<u64> {
+    Ok(store.list(None)?.iter().filter(|m| is_pending(m)).filter_map(|m| m.video.as_ref()).map(|v| v.bytes).sum())
+}
+
+/// Whether the manifest is in the queue.
+pub(crate) fn is_pending(m: &Manifest) -> bool {
+    queue::is_pending(m)
+}
+
+/// How a job ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Committed,
+    /// Kept as segments; the manifest says why.
+    Failed(String),
+    /// A signal ended ffmpeg: back to `segments`, retried by the next worker.
+    Interrupted(String),
+}
+
+/// Why a job stopped.
+enum Stop {
+    Failed(String),
+    Interrupted(String),
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Stop {
+        Stop::Failed(reason)
+    }
+}
+
+/// Runs every pending job, one at a time, until none is left; `Ok(0)` when another process holds
+/// the host lock. Stops with the error when the host can't transcode at all (no ffmpeg).
+pub(crate) fn drain(store: &RecordingStore, env: &Env) -> Result<usize, String> {
+    drain_with(store, env, &|| {})
+}
+
+/// The next recording waiting for a worker that no running take owns and `tried` doesn't hold.
+fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
+    let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
+        is_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())) && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+    });
+    Ok(next)
+}
+
+/// [`drain`], calling `settled` once the last scan found nothing and the host lock is still held
+/// (the moment a take ending in another process loses its wakeup: its worker finds the lock taken).
+fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
+    let mut done = 0;
+    let mut tried: Vec<(String, String)> = Vec::new();
+    loop {
+        let Some(_lock) = host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? else {
+            return Ok(done);
+        };
+        while let Some(m) = next_pending(store, &tried)? {
+            tried.push((m.device.id.clone(), m.id.clone()));
+            run_job(store, env, &m.device.id, &m.id)?;
+            done += 1;
+        }
+        settled();
+        drop(_lock);
+        // A worker that came while we held the lock went away empty-handed: look once more now it is free.
+        if next_pending(store, &tried)?.is_none() {
+            return Ok(done);
+        }
+    }
+}
+
+/// What a worker thread of [`Kicker`] does for one recordings root.
+fn work(root: &Path) {
+    let store = RecordingStore::new(root.to_owned());
+    match Env::host() {
+        Ok(env) => {
+            let _ = drain(&store, &env);
+        }
+        Err(why) => {
+            let _ = mark_unavailable(&store, &why);
+        }
+    }
+}
+
+/// With no usable ffmpeg, what is queued stays H.264: `transcode_off`, with the reason (the
+/// install hint) in `warnings`, so it isn't pending forever or counted in the backlog. Returns how many.
+/// It takes the host lock (the transcoding process owns what it is encoding); another process
+/// holding it runs the queue, so nothing is marked then.
+pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<usize> {
+    let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
+    let mut marked = 0;
+    for m in store.list(None)?.into_iter().filter(is_pending) {
+        if crate::record::has_live_owner(store, &m.device.id, &m.id) {
+            continue;
+        }
+        let warning = format!("transcode_off:{why}");
+        store.update(&m.device.id, &m.id, |m| {
+            if is_pending(m) {
+                m.transcode_off = true;
+                m.warnings.push(warning);
+            }
+        })?;
+        marked += 1;
+    }
+    Ok(marked)
+}
+
+#[derive(Default)]
+struct KickState {
+    running: bool,
+    /// Roots kicked and not yet taken by the worker.
+    pending: Vec<PathBuf>,
+}
+
+/// Runs a worker thread at a time over the roots kicked. A kick that arrives while the worker runs
+/// is queued under the same lock the worker takes it from and decides to stop under, so it is
+/// never lost between the worker's last scan and its exit.
+#[derive(Default)]
+pub(crate) struct Kicker(Arc<Mutex<KickState>>);
+
+impl Kicker {
+    pub(crate) fn kick(&self, root: PathBuf, work: impl Fn(&Path) + Send + 'static) {
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.pending.contains(&root) {
+            state.pending.push(root);
+        }
+        if std::mem::replace(&mut state.running, true) {
+            return;
+        }
+        let shared = Arc::clone(&self.0);
+        let spawned = std::thread::Builder::new().name("simee-transcode".into()).spawn(move || {
+            loop {
+                let roots = {
+                    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if state.pending.is_empty() {
+                        state.running = false;
+                        return;
+                    }
+                    std::mem::take(&mut state.pending)
+                };
+                for root in roots {
+                    work(&root);
+                }
+            }
+        });
+        if spawned.is_err() {
+            state.running = false;
+            state.pending.clear();
+        }
+    }
+}
+
+/// Starts [`drain`] on a low-priority thread of this process unless one is running; a kick while
+/// it runs makes it scan again.
+pub(crate) fn kick(root: PathBuf) {
+    static KICKER: OnceLock<Kicker> = OnceLock::new();
+    KICKER.get_or_init(Kicker::default).kick(root, work);
+}
+
+/// Transcodes one recording. `Err` is a host problem that leaves it queued; `Ok(Failed)` is this
+/// recording's own, recorded in its manifest.
+pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str) -> Result<Outcome, String> {
+    let recording = store.open(device, id).map_err(|e| e.to_string())?;
+    let m = recording.manifest;
+    if !is_pending(&m) {
+        return Ok(Outcome::Failed("not pending".into()));
+    }
+    let dir = recording.dir;
+    let preset = m
+        .video
+        .as_ref()
+        .and_then(|v| v.transcode.as_ref())
+        .and_then(|t| Preset::parse(&t.preset).ok())
+        .filter(|p| *p != Preset::Off)
+        .unwrap_or(Preset::Size);
+    while (env.busy)() {
+        std::thread::sleep(BUSY_POLL);
+    }
+    store.update(device, id, |m| set_state(m, VideoState::Transcoding)).map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let result = encode(env, &dir, &m, preset, id);
+    progress_map().remove(id);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    match result {
+        Ok(bytes) => {
+            let seconds = started.elapsed().as_secs_f64();
+            let tool = format!("ffmpeg {}", env.ffmpeg.version);
+            store
+                .update(device, id, |m| {
+                    if let Some(v) = m.video.as_mut() {
+                        v.state = VideoState::Webm;
+                        v.codec = "vp9".into();
+                        v.file = Some(WEBM.into());
+                        v.bytes = bytes;
+                        v.transcode = Some(Transcode { preset: preset.as_str().into(), tool, seconds, extra: Default::default() });
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            // The manifest says `webm` (and the WebM is durable, see `encode`) before the segments
+            // go: a crash between leaves both.
+            let _ = fs::remove_dir_all(dir.join("video"));
+            Ok(Outcome::Committed)
+        }
+        Err(Stop::Interrupted(reason)) => {
+            let tries = store.open(device, id).map_or(0, |r| r.manifest.warnings.iter().filter(|w| w.starts_with(INTERRUPTED)).count());
+            if tries + 1 < MAX_INTERRUPTS {
+                let warning = format!("{INTERRUPTED}{reason}");
+                store
+                    .update(device, id, |m| {
+                        set_state(m, VideoState::Segments);
+                        m.warnings.push(warning);
+                    })
+                    .map_err(|e| e.to_string())?;
+                return Ok(Outcome::Interrupted(reason));
+            }
+            fail(store, device, id, &dir, format!("interrupted_{MAX_INTERRUPTS}_times: {reason}"))
+        }
+        Err(Stop::Failed(reason)) => fail(store, device, id, &dir, reason),
+    }
+}
+
+/// Keeps the segments and records why the transcode failed.
+fn fail(store: &RecordingStore, device: &str, id: &str, dir: &Path, reason: String) -> Result<Outcome, String> {
+    let _ = fs::remove_file(dir.join(WEBM).with_extension("webm.part"));
+    let warning = format!("transcode_failed:{reason}");
+    store
+        .update(device, id, |m| {
+            set_state(m, VideoState::Failed);
+            m.warnings.push(warning);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Outcome::Failed(reason))
+}
+
+fn set_state(m: &mut Manifest, state: VideoState) {
+    if let Some(v) = m.video.as_mut() {
+        v.state = state;
+    }
+}
+
+/// Builds the inputs, runs the passes, checks and renames the output: the committed file's size.
+fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Result<u64, Stop> {
+    reap_stale(dir);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    let work = dir.join(WORK);
+    fs::create_dir_all(&work).map_err(|e| format!("{WORK}: {e}"))?;
+    let runs = concat_runs(&dir.join("video"), &work)?;
+    let list = work.join("list.ffconcat");
+    let input = match runs.as_slice() {
+        [one] => Input::File(one),
+        many => {
+            let text: String = many.iter().map(|p| format!("file '{}'\n", p.display().to_string().replace('\'', "'\\''"))).collect();
+            fs::write(&list, text).map_err(|e| format!("list.ffconcat: {e}"))?;
+            Input::Concat(&list)
+        }
+    };
+    let out = dir.join(PART);
+    let log = work.join("pass");
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None };
+    let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
+    for pass in 1..=preset.passes() {
+        let argv = command_line(env, args(&plan, pass));
+        run_ffmpeg(
+            &argv,
+            &work,
+            env.stop,
+            |frac| {
+                progress_map().insert(id.to_owned(), ((f64::from(pass) - 1.0 + frac) / f64::from(preset.passes())).clamp(0.0, 1.0));
+            },
+            span_ns,
+        )?;
+    }
+    let offset_ns = m.video.as_ref().map_or(0, |v| v.offset_ns);
+    let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
+    (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
+    let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
+    (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
+    fs::rename(&out, dir.join(WEBM)).map_err(|e| format!("rename: {e}"))?;
+    (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
+    Ok(bytes)
+}
+
+/// Whether `file` is the recording's WebM ([`webm::check`]).
+pub(crate) fn verify(file: &Path, span_ns: u64, offset_ns: u64, frame_interval_ns: u64) -> Result<(), String> {
+    let f = File::open(file).map_err(|e| format!("webm_missing: {e}"))?;
+    let info = webm::parse(BufReader::new(f)).map_err(|e| format!("webm_unreadable_{e}"))?;
+    webm::check(&info, webm::Expect { span_ns, offset_ns, frame_interval_ns }).map_err(|e| e.to_string())
+}
+
+/// Writes `video/`'s init segment and the segments that follow it as one file per run (a run ends
+/// where the index names another init), in the index's order; the files are in `work`.
+fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
+    let index = fs::read_to_string(video.join("index.jsonl")).map_err(|e| format!("index.jsonl: {e}"))?;
+    let mut runs: Vec<(String, Vec<String>)> = Vec::new();
+    for line in index.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("index.jsonl: {e}"))?;
+        let seq = v.get("seq").and_then(serde_json::Value::as_u64).ok_or("index.jsonl: a line without seq")?;
+        let init = v.get("init").and_then(serde_json::Value::as_str).unwrap_or("init.mp4").to_owned();
+        let seg = format!("seg-{seq:06}.m4s");
+        match runs.last_mut() {
+            Some((i, segs)) if *i == init => segs.push(seg),
+            _ => runs.push((init, vec![seg])),
+        }
+    }
+    if runs.is_empty() {
+        return Err("no_segments".into());
+    }
+    let mut files = Vec::new();
+    for (n, (init, segs)) in runs.iter().enumerate() {
+        let path = work.join(format!("run-{n}.mp4"));
+        let mut out = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for name in std::iter::once(init).chain(segs.iter()) {
+            let mut src = File::open(video.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            io::copy(&mut src, &mut out).map_err(|e| format!("{name}: {e}"))?;
+        }
+        files.push(path);
+    }
+    Ok(files)
+}
+
+/// Runs `argv`, feeding `-progress`'s `out_time_us` to `progress` as a fraction of `span_ns`;
+/// stderr goes to a file so a full pipe can't stall ffmpeg, and its last line is the reason a
+/// failure gives. When `stop` turns true the ffmpeg's whole group is killed and the job is
+/// interrupted (retried); a signal that ends ffmpeg any other way is its crash.
+fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl Fn(f64), span_ns: u64) -> Result<(), Stop> {
+    let (program, rest) = argv.split_first().ok_or_else(|| Stop::Failed("empty command".into()))?;
+    let stderr_log = work.join("stderr.log");
+    let stderr = File::create(&stderr_log).map_err(|e| format!("stderr.log: {e}"))?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        // Its own group: a Ctrl-C at the terminal reaches simee, not this child, and the whole
+        // group (the priority wrappers, ffmpeg's helpers) can be stopped at once.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("ffmpeg_spawn: {e}"))?;
+    let group = child.id();
+    let _ = fs::write(work.join(PGID_FILE), group.to_string());
+    // Whether the child has been reaped. The watcher signals the group only under this lock and
+    // only while the child is still unreaped, so the id (a zombie holds it) can't have been reused.
+    let reaped = Mutex::new(false);
+    let killed = AtomicBool::new(false);
+    let waited = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            loop {
+                std::thread::sleep(STOP_POLL);
+                let reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+                if *reaped {
+                    return;
+                }
+                // Asked again until the signal is delivered: the group may not exist yet in the
+                // instant after the spawn.
+                if stop() && kill_group(group) {
+                    killed.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        });
+        if let Some(out) = child.stdout.take() {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    progress((us as f64 * 1000.0 / span_ns as f64).min(1.0));
+                }
+            }
+        }
+        // Reaps under the lock, polling so a child that closed its output but runs on can still be
+        // stopped by the watcher meanwhile.
+        loop {
+            let mut reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+            match child.try_wait() {
+                Ok(None) => {}
+                done => {
+                    *reaped = true;
+                    return done.map(|s| s.unwrap_or_default());
+                }
+            }
+            drop(reaped);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let _ = fs::remove_file(work.join(PGID_FILE));
+    let status = waited.map_err(|e| format!("ffmpeg_wait: {e}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let reason = last_line(&stderr_log);
+    let suffix = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+    // Also an ffmpeg a SIGTERM to the whole process tree (a service stop, a host shutdown) ended
+    // before the watcher's next look: it's the shutdown's, not the recording's.
+    if killed.load(Ordering::Acquire) || stop() {
+        return Err(Stop::Interrupted(format!("ffmpeg_stopped_by_shutdown{suffix}")));
+    }
+    Err(Stop::Failed(match exit_signal(&status) {
+        Some(sig) => format!("ffmpeg_signal_{sig}{suffix}"),
+        None => format!("ffmpeg_exit_{}{suffix}", status.code().unwrap_or(-1)),
+    }))
+}
+
+/// The signal that ended a process, on hosts that have them.
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Kills the process group `group` (an ffmpeg started with `process_group(0)`: its id is its pid);
+/// whether the signal was delivered.
+#[cfg(unix)]
+pub(crate) fn kill_group(group: u32) -> bool {
+    i32::try_from(group)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).is_ok())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn kill_group(_: u32) -> bool {
+    false
+}
+
+/// Stops an ffmpeg a worker that was killed without a shutdown left running in this job's
+/// [`WORK`], so it doesn't keep encoding beside this one. The group id is only trusted while the
+/// process still has this recording's directory on its command line (an id can be reused); `-ww`,
+/// because macOS's `ps` cuts a command at 80 columns without a terminal.
+fn reap_stale(dir: &Path) {
+    let Some(group) = fs::read_to_string(dir.join(WORK).join(PGID_FILE)).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
+        return;
+    };
+    let Ok(ps) =
+        Command::new("ps").args(["-ww", "-o", "command=", "-p", &group.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    else {
+        return;
+    };
+    if String::from_utf8_lossy(&ps.stdout).contains(&dir.display().to_string()) {
+        let _ = kill_group(group);
+    }
+}
+
+/// The last non-empty line of the tail of `path`.
+fn last_line(path: &Path) -> String {
+    let Ok(mut f) = File::open(path) else { return String::new() };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(2048)));
+    let mut text = String::new();
+    let _ = f.take(2048).read_to_string(&mut text);
+    text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(200).collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -836,11 +836,14 @@ mod imp {
         println!("lib64 {} driver {driver} (ICD files {})", lib64.display(), std::env::var("VK_DRIVER_FILES").unwrap_or_default());
         let r = gfx::Renderer::load(&lib64)?;
         // As emu starts it for an API 36 guest: no GL, Vulkan composition.
-        let features = "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled";
+        let features = format!(
+            "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
+            gfx::features::GUEST_VULKAN_MAX_API_VERSION
+        );
         let flags = gfx::flags::USE_EGL | gfx::flags::USE_VK | gfx::flags::VULKAN_NATIVE_SWAPCHAIN;
         let verbose = std::env::var_os("METAL_HANDLE_VERBOSE").is_some();
         let t = Instant::now();
-        r.init_with_features(720, 1280, flags, Some(features), verbose, std::sync::Arc::new(|_| {}))?;
+        r.init_with_features(720, 1280, flags, Some(&features), verbose, std::sync::Arc::new(|_| {}))?;
         println!("initialized in {:.0} ms (Vulkan {})", t.elapsed().as_secs_f64() * 1e3, if gfx::vulkan_ok() { "up" } else { "failed" });
         let p = resolve(&lib64.join(gfx::BACKEND))?;
         println!("resolved readColorBufferToBytes and getColorBufferMetalMemoryHandle (UUID-checked)");

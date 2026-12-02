@@ -172,6 +172,20 @@ pub struct HostState {
 }
 
 impl HostState {
+    /// Takes `bytes` the host has promised but not yet handed out (the recorder's rings, #1049)
+    /// off its free memory, as if they were in use already.
+    pub fn reserve(&mut self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some(avail) = self.memory_available_bytes.as_mut() {
+            *avail = avail.saturating_sub(bytes);
+        }
+        if let (Some(total), Some(pct)) = (self.memory_total_bytes.filter(|&t| t > 0), self.memory_free_pct.as_mut()) {
+            *pct = (*pct - bytes as f64 / total as f64 * 100.0).max(0.0);
+        }
+    }
+
     pub fn from_report(r: &Report) -> HostState {
         let m = r.snapshot.memory.as_ref();
         HostState {
@@ -502,8 +516,8 @@ pub struct Paced<R> {
     /// Time spent waiting for the host to admit work (not the time the started chunks took).
     pub waited_s: f64,
     pub timed_out: bool,
-    /// The caller cancelled: nothing more was started.
-    pub cancelled: bool,
+    /// The caller canceled: nothing more was started.
+    pub canceled: bool,
     /// Items never started (the timeout or a cancel came first): the last ones.
     pub not_started: usize,
     /// The last verdict it judged by.
@@ -514,7 +528,7 @@ pub struct Paced<R> {
 /// and as many as its `admissible` (counting only those `counts` says are new devices: one
 /// already running costs nothing) go to `start` together. When none may start, it waits `poll`
 /// and asks again, until it has waited `timeout` in all (the time `start` takes doesn't count);
-/// `progress` hears every judgement. `cancelled` is asked before each judgement and between short
+/// `progress` hears every judgment. `canceled` is asked before each judgment and between short
 /// slices of every wait: once it says yes, nothing more starts.
 #[allow(clippy::too_many_arguments)]
 pub fn pace<T, R>(
@@ -522,16 +536,16 @@ pub fn pace<T, R>(
     counts: impl Fn(&T) -> bool,
     clock: &dyn Clock,
     wait: Wait,
-    cancelled: impl Fn() -> bool,
+    canceled: impl Fn() -> bool,
     mut check: impl FnMut(&[T]) -> Admission,
     mut start: impl FnMut(&[T]) -> R,
     mut progress: impl FnMut(&Step),
 ) -> Paced<R> {
-    let (mut next, mut results, mut steps, mut waited, mut timed_out, mut was_cancelled, mut last) =
+    let (mut next, mut results, mut steps, mut waited, mut timed_out, mut was_canceled, mut last) =
         (0, Vec::new(), Vec::<Step>::new(), Duration::ZERO, false, false, None);
     while next < items.len() {
-        if cancelled() {
-            was_cancelled = true;
+        if canceled() {
+            was_canceled = true;
             break;
         }
         let rest = &items[next..];
@@ -573,14 +587,14 @@ pub fn pace<T, R>(
             break;
         }
         let mut nap = wait.poll.min(left);
-        while !nap.is_zero() && !was_cancelled {
+        while !nap.is_zero() && !was_canceled {
             let slice = nap.min(CANCEL_SLICE);
             clock.sleep(slice);
             waited += slice;
             nap -= slice;
-            was_cancelled = cancelled();
+            was_canceled = canceled();
         }
-        if was_cancelled {
+        if was_canceled {
             break;
         }
     }
@@ -589,7 +603,7 @@ pub fn pace<T, R>(
         steps,
         waited_s: round1(waited.as_secs_f64()),
         timed_out,
-        cancelled: was_cancelled,
+        canceled: was_canceled,
         not_started: items.len() - next,
         last,
     }
@@ -633,6 +647,31 @@ mod tests {
 
     fn judged(h: &HostState, it: &[Item]) -> Admission {
         admit(h, it, usize::MAX, seed, &Limits::default())
+    }
+
+    #[test]
+    fn a_reservation_comes_off_free_memory_on_both_hosts() {
+        let mut linux = host(16, 50.0, true, 8, 1.0, None);
+        linux.reserve(2 * GB);
+        assert_eq!(linux.memory_available_bytes, Some(6 * GB));
+        assert!((linux.memory_free_pct.expect("a percent") - 37.5).abs() < 1e-9);
+        let mut mac = host(16, 10.0, false, 8, 1.0, None);
+        mac.reserve(32 * GB);
+        assert_eq!((mac.memory_available_bytes, mac.memory_free_pct), (None, Some(0.0)));
+        let mut same = host(16, 50.0, true, 8, 1.0, None);
+        same.reserve(0);
+        assert_eq!(same.memory_available_bytes, Some(8 * GB));
+    }
+
+    #[test]
+    fn a_reserved_ring_budget_can_turn_admission_away() {
+        // 12 GiB available admits one Android phone and keeps the 8 GiB minimum; 1 GiB reserved
+        // for rings leaves less than that.
+        let mut h = host(16, 75.0, true, 16, 1.0, None);
+        let before = judged(&h, &items(1, Platform::Android, Some(FormFactor::Phone))).predicted.admissible;
+        h.reserve(GB);
+        let after = judged(&h, &items(1, Platform::Android, Some(FormFactor::Phone))).predicted.admissible;
+        assert_eq!((before, after), (1, 0));
     }
 
     #[test]
@@ -872,7 +911,7 @@ mod tests {
             steps,
             [(0.0, 0, 5, Verdict::Hold), (10.0, 2, 3, Verdict::Hold), (10.0, 0, 3, Verdict::Hold), (30.0, 3, 0, Verdict::Admit)]
         );
-        assert_eq!(heard, 8, "every judgement: at 0 and 5 s, the start at 10, the waits at 10, 15, 20 and 25, the start at 30");
+        assert_eq!(heard, 8, "every judgment: at 0 and 5 s, the start at 10, the waits at 10, 15, 20 and 25, the start at 30");
         assert_eq!(paced.last.map(|a| a.verdict), Some(Verdict::Admit));
     }
 
@@ -957,17 +996,17 @@ mod tests {
             },
             |_| {},
         );
-        assert!(paced.cancelled && !paced.timed_out);
+        assert!(paced.canceled && !paced.timed_out);
         assert_eq!((started.get(), paced.not_started), (0, 3));
         assert!(
             clock.elapsed() < Duration::from_secs(8),
             "stopped within a slice of the flag, not at the next 5 s poll or the timeout: {:?}",
             clock.elapsed()
         );
-        // Cancelled before the first judgement: nothing judged, nothing started.
-        let paced = pace(&[1], |_| true, &clock, wait, || true, |_| panic!("no judgement"), |_: &[i32]| panic!("no start"), |_| {});
-        assert!(paced.cancelled && paced.last.is_none());
-        // Cancelled after one chunk: the rest never start.
+        // Canceled before the first judgment: nothing judged, nothing started.
+        let paced = pace(&[1], |_| true, &clock, wait, || true, |_| panic!("no judgment"), |_: &[i32]| panic!("no start"), |_| {});
+        assert!(paced.canceled && paced.last.is_none());
+        // Canceled after one chunk: the rest never start.
         let clock = FakeClock(Cell::new(Duration::ZERO));
         let first = Cell::new(false);
         let paced = pace(
@@ -983,6 +1022,6 @@ mod tests {
             },
             |_| {},
         );
-        assert_eq!((paced.results.len(), paced.not_started, paced.cancelled), (1, 2, true));
+        assert_eq!((paced.results.len(), paced.not_started, paced.canceled), (1, 2, true));
     }
 }

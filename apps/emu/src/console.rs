@@ -35,6 +35,8 @@ pub struct ConsoleInfo {
     /// What `network speed|delay` asked for (seeded by `-netspeed`/`-netdelay`). Reported by
     /// `network status` and shared with the guest's NAT, which shapes its traffic by it.
     pub network: Arc<std::sync::Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection through the guest's NAT started (`network flows`).
+    pub nat_flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
     /// The tap on the sound card's playback (`audio capture`).
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
@@ -66,19 +68,26 @@ fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String
 /// `network status|speed <speed>|delay <latency>` (stock syntax and replies; names and
 /// values in [`sim_core::network`]). Stock reads the whole rest of the line as the argument.
 /// simee adds `network loss <percent>|<up>:<down>|none` (stock has no loss command), which the
-/// NAT applies to each direction's IP packets and `network status` reports while set.
+/// NAT applies to each direction's IP packets and `network status` reports while set, and
+/// `network flows`: when each TCP connection the guest opened through the NAT started
+/// ([`sim_core::network::NatFlows`]), for `connections`' opened.
 fn network(info: &ConsoleInfo, words: &[&str]) -> String {
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "dump network status"),
         ("speed", "change network speed"),
         ("delay", "change network latency"),
         ("loss", "change network packet loss (simee)"),
+        ("flows", "list when each TCP connection through the NAT started (simee)"),
     ];
     const ABOUT: &str = "allows you to manage the settings related to the network data connection of the\r\nemulated device.";
     let mut conditions = info.network.lock().unwrap_or_else(|e| e.into_inner());
     match words {
         [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
         ["status", ..] => format!("{}\r\nOK", conditions.status()),
+        ["flows", ..] => {
+            let report = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).report();
+            if report.is_empty() { "OK".into() } else { format!("{}\r\nOK", report.replace('\n', "\r\n")) }
+        }
         ["speed"] => "KO: missing <speed> argument, see 'help network speed'".into(),
         ["speed", arg @ ..] if conditions.set_speed(&arg.join(" ")) => "OK".into(),
         ["speed", ..] => "KO: invalid <speed> argument, see 'help network speed' for valid values".into(),
@@ -556,7 +565,9 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
                         Sink::Stream(Box::new(s))
                     })
                 } else {
-                    std::fs::File::create(path).map(|f| Sink::Seekable(Box::new(f)))
+                    // Owner-only, and never an existing file: a capture must not truncate a disk image.
+                    use sim_core::hostfs::OpenOptionsExt as _;
+                    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map(|f| Sink::Seekable(Box::new(f)))
                 };
                 sink.map_err(|e| format!("cannot open {path}: {e}"))
             };
@@ -746,13 +757,23 @@ fn token_at(path: &std::path::Path) -> Option<String> {
 
 /// Writes `contents` to `path` through a temporary file in the same directory and a rename, so a
 /// concurrent reader sees the old file or the whole new one, never an empty one (which would turn
-/// authentication off).
+/// authentication off). The file is the owner's alone (0600 on unix; on Windows the per-user
+/// directory's access list): it holds a token (the console's, or the running-instance file's
+/// `grpc.token`).
 fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use sim_core::hostfs::OpenOptionsExt;
+    use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let written = std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, path));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(contents.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1052,8 +1073,9 @@ pub struct Advertisement {
 const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Advertisement {
-    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
-        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, ADVERTISEMENT_REFRESH)
+    /// `extra`: more `key=value` lines (the gRPC service's `grpc.port` and `grpc.token`).
+    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16, extra: &str) -> Option<Advertisement> {
+        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, extra, ADVERTISEMENT_REFRESH)
     }
 
     /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
@@ -1062,6 +1084,7 @@ impl Advertisement {
         avd_name: &str,
         avd_dir: &std::path::Path,
         console_port: u16,
+        extra: &str,
         every: std::time::Duration,
     ) -> Option<Advertisement> {
         std::fs::create_dir_all(dir).ok()?;
@@ -1069,7 +1092,7 @@ impl Advertisement {
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
-            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n",
+            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{extra}",
             console_port + 1,
             avd_dir.display(),
             cmdline.join("\" \"")
@@ -1168,6 +1191,7 @@ mod tests {
             xr: (form_factor == FormFactor::Vision).then(Arc::default),
             car: (form_factor == FormFactor::Auto).then(Arc::default),
             network: Arc::default(),
+            nat_flows: Arc::default(),
             audio: Arc::default(),
             fold,
             balloon: None,
@@ -1338,12 +1362,14 @@ mod tests {
         let info = console(FormFactor::Phone);
         let usage = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status";
         let path = std::env::temp_dir().join(format!("emu-audio-capture-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let start = format!("audio capture start {}", path.display());
         assert_eq!(run(&info, &start), "KO: this device has no sound card to capture");
         info.audio.set_card(true);
         assert_eq!(run(&info, "audio capture stop"), "KO: no capture is running");
         assert!(run(&info, "audio capture status").starts_with("capture: stopped\r\nformat: unknown"));
         for round in 0..2 {
+            let _ = std::fs::remove_file(&path);
             assert_eq!(run(&info, &start), "OK", "round {round}");
             assert!(run(&info, &start).starts_with("KO: already capturing"));
             assert!(run(&info, "audio capture status").starts_with("capture: running\r\n"));
@@ -1363,7 +1389,9 @@ mod tests {
             assert_eq!(run(&info, &start), "OK");
             info.audio
                 .offer(emu_vmm::audio::tap::PcmFormat { rate: 8_000, channels: 1, format: emu_vmm::audio::Format::S16 }, &[1, 0, 2, 0]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while info.audio.status().captured_frames < 2 {
+                assert!(std::time::Instant::now() < deadline, "the capture never took the frames");
                 std::thread::yield_now();
             }
             assert_eq!(run(&info, &start), "KO: already capturing; stop it first");
@@ -1372,6 +1400,17 @@ mod tests {
             assert_eq!(wav.len(), 44 + 4, "the first capture's samples survived the refused start");
             let _ = std::fs::remove_file(&path);
         }
+        // Owner-only, and an existing file is refused rather than truncated.
+        assert_eq!(run(&info, &start), "OK");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
+        }
+        run(&info, "audio capture stop");
+        assert!(run(&info, &start).starts_with("KO: cannot open "), "an existing file is refused");
+        assert!(path.exists());
+        let _ = std::fs::remove_file(&path);
         assert!(run(&info, "audio capture start /nonexistent-dir/x.wav").starts_with("KO: cannot open /nonexistent-dir/x.wav: "));
         assert_eq!(run(&info, "audio capture start x.wav mp3"), usage);
         assert_eq!(run(&info, "audio"), usage);
@@ -1477,6 +1516,18 @@ mod tests {
         assert!(missing.contains("\r\navailable sub-commands:\r\n    status           dump network status\r\n"), "{missing}");
         assert!(missing.ends_with("\r\n\r\nKO: missing sub-command"), "{missing}");
         assert!(run(&info, "network warp").ends_with("\r\nKO:  bad sub-command"));
+    }
+
+    /// simee's `network flows`: the NAT's TCP connection starts, a line each, then OK; none is OK.
+    #[test]
+    fn network_flows_lists_the_nats_connection_starts() {
+        let info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "network flows"), "OK");
+        let end = |s: &str| s.parse().expect("an address");
+        info.nat_flows.lock().expect("flows").opened_tcp(end("10.0.2.15:40000"), end("93.184.215.14:443"), 1_796_000_000_000);
+        let reply = run(&info, "network flows");
+        assert_eq!(reply, "tcp 10.0.2.15:40000 93.184.215.14:443 1796000000000\r\nOK");
+        assert_eq!(sim_core::network::NatFlows::parse(&reply)[0].opened_ms, 1_796_000_000_000);
     }
 
     /// simee's `network loss <percent>|<up>:<down>|none`: shown in `network status` while set,
@@ -1828,11 +1879,21 @@ mod tests {
             let info = info.clone();
             std::thread::spawn(move || run(&info, "xr pointer 100 100 click"))
         };
-        std::thread::sleep(XR_CLICK_HOLD / 4);
+        // The move is sent once the press is in the mouse's queue: the click holds the pointer
+        // lock from before the press to after the release, so the move waits for it however
+        // long a loaded host takes to schedule either thread.
+        let mouse_device = devices.mouse.expect("mouse");
+        let mut mouse = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while mouse.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the click never pressed");
+            mouse.extend(mouse_device.take_queued());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert_eq!(run(&info, "xr pointer 500 500 move"), "OK");
         assert_eq!(click.join().expect("click"), "OK");
         let left = |down| InputEvent::new(EV_KEY, emu_vmm::virtio::input::BTN_LEFT, down);
-        let mouse = devices.mouse.expect("mouse").take_queued();
+        mouse.extend(mouse_device.take_queued());
         assert_eq!(mouse.len(), 3, "press, release, move");
         assert!(mouse[0].contains(&left(1)) && mouse[1].contains(&left(0)));
         assert!(!mouse[2].iter().any(|e| e.typ == EV_KEY), "the move comes last");
@@ -2045,10 +2106,30 @@ mod tests {
     /// A running emu keeps its advertisement: removed, it is back within a few refresh periods;
     /// dropped (emu stopping), it is gone and stays gone. Readers see it as a live simee instance.
     #[test]
+    fn the_advertisement_holding_the_grpc_token_is_the_owners_alone() {
+        let dir = running_dir("private");
+        let lines = "grpc.port=8554\ngrpc.token=0123abcd\n";
+        let ad =
+            Advertisement::write_in(&dir, "Tok_AVD", std::path::Path::new("/avds/Tok_AVD.avd"), 5710, lines, Duration::from_secs(3600))
+                .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.ends_with(lines), "{text}");
+        #[cfg(unix)]
+        {
+            use sim_core::hostfs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{mode:o}");
+        }
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
+    }
+
+    #[test]
     fn the_advertisement_is_kept_while_emu_runs() {
         let dir = running_dir("keep");
         let every = Duration::from_millis(20);
-        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, every).expect("ad");
+        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, "", every).expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let found = emu_avd::running_instances_in(&dir);
         assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
@@ -2074,7 +2155,7 @@ mod tests {
     fn the_production_period_restores_the_advertisement_quickly() {
         assert!(ADVERTISEMENT_REFRESH <= Duration::from_millis(250), "{ADVERTISEMENT_REFRESH:?}");
         let dir = running_dir("period");
-        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, ADVERTISEMENT_REFRESH)
+        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, "", ADVERTISEMENT_REFRESH)
             .expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         // Past the thread's first wait, as a stock start would be.
@@ -2097,7 +2178,7 @@ mod tests {
     #[test]
     fn dropping_the_advertisement_mid_wait_returns_at_once() {
         let dir = running_dir("drop");
-        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", Duration::from_secs(3600))
             .expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         assert!(ad.keeper.is_some(), "the refresh thread runs");

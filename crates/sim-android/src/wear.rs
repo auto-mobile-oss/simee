@@ -178,7 +178,7 @@ pub fn status(phone: &Adb) -> Result<PairingStatus, String> {
 /// How a [`handshake`] ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The companion finished: `Success`, `Failure` or `Cancelled`.
+    /// The companion finished: `Success`, `Failure` or `Canceled`.
     Finished(PairingProgress),
     /// The companion shows its consent screen, which a person finishes on the phone. Reported, not
     /// waited for: check [`status`] later (the pair is `pending`, needing consent on the phone).
@@ -248,32 +248,51 @@ pub fn handshake(
         });
     }
 
+    let (progress, end) = read_progress(&logcat.lines, deadline, &mut report)
+        .map_err(|()| format!("`adb logcat` on {phone_name} ended before the companion finished (is the device still running?)"))?;
+    Ok(Handshake { companion, node, progress, end })
+}
+
+/// Reads the phone's log until a state ends the pairing or `deadline` passes, reporting each
+/// state; `Err` when the log ends first. A line already queued when the deadline passes was
+/// logged before it, so it is read before the wait ends: a slow reader doesn't lose the state
+/// that finished the pairing.
+fn read_progress(
+    lines: &Receiver<String>,
+    deadline: Instant,
+    report: &mut impl FnMut(&PairingProgress),
+) -> Result<(Vec<PairingProgress>, End), ()> {
     let mut progress = Vec::new();
+    // What one log line ends: a finished state or the consent prompt.
+    let mut take = |line: &str| -> Option<End> {
+        let state = wear::parse_progress_line(line)?;
+        report(&state);
+        progress.push(state.clone());
+        if state.finished() {
+            Some(End::Finished(state))
+        } else if state == PairingProgress::Consent {
+            Some(End::Consent)
+        } else {
+            None
+        }
+    };
     let end = loop {
         let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
         if left.is_zero() {
             crate::clock::expired();
-            break End::Deadline;
+            break lines.try_iter().find_map(|line| take(&line)).unwrap_or(End::Deadline);
         }
-        match logcat.lines.recv_timeout(left.min(TICK)) {
+        match lines.recv_timeout(left.min(TICK)) {
             Ok(line) => {
-                let Some(state) = wear::parse_progress_line(&line) else { continue };
-                report(&state);
-                progress.push(state.clone());
-                if state.finished() {
-                    break End::Finished(state);
-                }
-                if state == PairingProgress::Consent {
-                    break End::Consent;
+                if let Some(end) = take(&line) {
+                    break end;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!("`adb logcat` on {phone_name} ended before the companion finished (is the device still running?)"));
-            }
+            Err(RecvTimeoutError::Disconnected) => return Err(()),
         }
     };
-    Ok(Handshake { companion, node, progress, end })
+    Ok((progress, end))
 }
 
 /// Waits for the first log line that isn't a divider (`--------- beginning of main`: logcat prints
@@ -974,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_stops_at_failure_and_at_cancelled() {
+    fn handshake_stops_at_failure_and_at_canceled() {
         for state in ["FAILURE", "CANCELLED"] {
             let p = Pair::ready("finish");
             p.rig.fake.wear_logcat(PHONE, &["STARTED", state, "SUCCESS"]);
@@ -1016,7 +1035,8 @@ mod tests {
             let seen = seen.clone();
             move || seen.get() >= 2
         });
-        let h = handshake(&p.phone, &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
+        let h =
+            handshake(&p.phone, "Pixel 9", &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
         assert_eq!(h.end, End::Deadline);
         assert_eq!(h.progress, [PairingProgress::Started, PairingProgress::Pairing]);
         // A companion that logs nothing at all ends the same way, once it has been started.
@@ -1024,6 +1044,30 @@ mod tests {
         let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, quiet.rig.fake.has_call("am start -n", false));
         let h = quiet.handshake(crate::clock::LIMIT).expect("handshake");
         assert_eq!((h.end, h.progress.len()), (End::Deadline, 0));
+    }
+
+    /// The deadline passes with lines already queued (#1153): a state among them that finishes the
+    /// pairing ends it, and with nothing queued the wait ends at its deadline.
+    #[test]
+    fn a_line_queued_when_the_deadline_passes_is_read_first() {
+        let line = |state: &str| format!("08-17 11:35:00.797   439  2734 I EmulatorActivity:[EMULATOR_PAIRING:{state}]\n");
+        let past = |lines: &[&str]| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            for l in lines {
+                tx.send(line(l)).expect("queued");
+            }
+            let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, || true);
+            let mut seen = Vec::new();
+            let got = read_progress(&rx, Instant::now() + crate::clock::LIMIT, &mut |s| seen.push(s.clone()));
+            (got.expect("read"), seen, tx)
+        };
+        let ((progress, end), seen, _tx) = past(&["STARTED", "SUCCESS"]);
+        assert_eq!(end, End::Finished(PairingProgress::Success));
+        assert_eq!((progress, seen.len()), (vec![PairingProgress::Started, PairingProgress::Success], 2));
+        let ((progress, end), seen, _tx) = past(&["STARTED", "PAIRING"]);
+        assert_eq!((end, progress.len(), seen.len()), (End::Deadline, 2, 2), "nothing finished it");
+        let ((progress, end), ..) = past(&[]);
+        assert_eq!((end, progress.len()), (End::Deadline, 0));
     }
 
     #[test]

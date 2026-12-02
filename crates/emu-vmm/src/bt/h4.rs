@@ -49,7 +49,7 @@ pub struct Packet {
 }
 
 /// Reassembles packets from a byte stream. A byte that isn't a packet type where one is expected
-/// is skipped (and counted), so the stream resynchronises on the next packet boundary.
+/// is skipped (and counted), so the stream resynchronizes on the next packet boundary.
 #[derive(Default)]
 pub struct Parser {
     buf: Vec<u8>,

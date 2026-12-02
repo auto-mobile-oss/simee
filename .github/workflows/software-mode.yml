@@ -108,6 +108,11 @@ jobs:
     name: boot (${{ matrix.accel }})
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    # actions: write lets main delete the golden user data caches an update replaced; a pull
+    # request's token is read-only whatever this says for forks, and it never reaches that step.
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -172,11 +177,63 @@ jobs:
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
           target/release/emu -provision 36 -tag default -abi x86_64
-      # -no-golden: the next steps test a first boot, and a golden is another full boot of this job.
-      - run: target/release/emu -create-avd ci -sysdir system-images/android-36/default/x86_64 -no-golden
+      # The TCG leg's AVD starts from a cached golden user data (#214): the first boot's work
+      # (apexd unpacking 24 APEXes, system_server's first start) is 190 to 200 s of a 360 s boot
+      # there. The cache holds only `.simee-golden/<image>_<shape>/` (about 570 MB zstd'd, packed
+      # sparse: userdata.img is a 4 GiB sparse file). The key names the system image (its
+      # source.properties: revision) and emu's userdata format (emu-ext4 and the golden's own
+      # code); emu's golden id also hashes every image file, so a cache for another image is just
+      # not found and never cloned. Pull requests only restore; main saves, and drops the older
+      # entries after (the repo's 10 GB cache holds one of these, about 1.1 GB with its tarball,
+      # and GitHub evicts what is unused for 7 days).
+      - id: golden-key
+        if: matrix.accel == 'tcg'
+        run: |
+          props="$ANDROID_HOME/system-images/android-36/default/x86_64/source.properties"
+          test -f "$props"
+          echo "image=$(sha256sum "$props" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: golden-cache
+        if: matrix.accel == 'tcg'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/golden.tar.zst
+          key: golden-android-36-default-x86_64-${{ steps.golden-key.outputs.image }}-${{ hashFiles('crates/emu-ext4/**', 'crates/emu-avd/src/golden.rs', 'apps/emu/src/golden.rs') }}-v1
+      # A restored entry is checked too (#1248): one saved empty by an older run is a hit that
+      # holds no golden. It is dropped (on main, from the cache as well, so this run can save a good
+      # one under the key: entries are immutable) and the run goes on as on a miss.
+      - name: Unpack the golden user data
+        id: golden-unpack
+        if: matrix.accel == 'tcg' && steps.golden-cache.outputs.cache-hit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.golden-cache.outputs.cache-primary-key }}
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          tar -xSf "$RUNNER_TEMP/golden.tar.zst" --zstd -C "$ANDROID_AVD_HOME"
+          if bash scripts/ci/golden-complete.sh "$ANDROID_AVD_HOME"; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+            du -sh "$ANDROID_AVD_HOME/.simee-golden"
+          else
+            echo "::warning::the cached golden user data is incomplete; building without it"
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            rm -rf "$ANDROID_AVD_HOME/.simee-golden"
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || echo "::warning::couldn't delete the incomplete cache entry $KEY; the save below may be refused"
+            fi
+          fi
+      # -no-golden (a first boot, which the next steps then test) unless there is a golden to
+      # clone or this run saves one: main on a miss builds it here, one more boot, once per key.
+      - name: Create the AVD
+        env:
+          USE_GOLDEN: ${{ matrix.accel == 'tcg' && ((steps.golden-cache.outputs.cache-hit == 'true' && steps.golden-unpack.outputs.complete == 'true') || github.ref == 'refs/heads/main') }}
+        run: |
+          if [ "$USE_GOLDEN" = true ]; then golden=(); else golden=(-no-golden); fi
+          start=$(date +%s)
+          target/release/emu -create-avd ci -sysdir system-images/android-36/default/x86_64 "${golden[@]}" | tee create.log
+          echo "AVD_CREATE_S=$(($(date +%s) - start))" >> "$GITHUB_ENV"
       - run: target/release/emu -avd ci -dry-run
       # Every run checks `sys.boot_completed`, a screenshot of the display's size that isn't one
-      # solid colour (polled, 40 tries: right after boot the capture can still fail or come back
+      # solid color (polled, 40 tries: right after boot the capture can still fail or come back
       # blank), a tap and a clean stop through the console. Main and manual runs also give the
       # launcher 30 s and want a screenshot of it (over 20 kB); a pull request goes on as soon as
       # something is drawn.
@@ -185,7 +242,7 @@ jobs:
           FULL: ${{ github.event_name != 'pull_request' }}
           ACCEL: ${{ matrix.accel }}
         run: |
-          # Exits 0 when the PNG is 720x1280, over $2 bytes and not one solid colour.
+          # Exits 0 when the PNG is 720x1280, over $2 bytes and not one solid color.
           cat > "$RUNNER_TEMP/drawn.py" <<'EOF'
           import struct, sys, zlib
           d = open(sys.argv[1], "rb").read()
@@ -212,7 +269,7 @@ jobs:
                   solid = False
                   break
               prev = line
-          print(w, h, len(d), "one solid colour" if solid else "drawn")
+          print(w, h, len(d), "one solid color" if solid else "drawn")
           sys.exit(0 if (w, h) == (720, 1280) and len(d) > int(sys.argv[2]) and not solid else 1)
           EOF
           adb="$ANDROID_HOME/platform-tools/adb"
@@ -281,7 +338,7 @@ jobs:
       # emulator is a pinned release, checked against its SHA-256, in an SDK of its own that links
       # the cached SDK's image, platform-tools and renderer, so it never enters the SDK cache.
       # --no-quiet-gate keeps this run as it was: a hosted runner is a shared VM that has just built
-      # the workspace, and its rows are labelled by runner, never mixed with a quiet-host row.
+      # the workspace, and its rows are labeled by runner, never mixed with a quiet-host row.
       # How runner data is gated is #453's.
       - name: emu against the stock emulator on KVM
         if: matrix.accel == 'kvm'
@@ -308,8 +365,41 @@ jobs:
             cat bench-table.md
           } >> "$GITHUB_STEP_SUMMARY"
       - if: always() && matrix.accel == 'tcg'
+        env:
+          GOLDEN_HIT: ${{ steps.golden-cache.outputs.cache-hit == 'true' && steps.golden-unpack.outputs.complete == 'true' }}
         run: |
-          printf '### First boot to sys.boot_completed under TCG (-accel off): %.1f s\n' "${EMU_BOOT_S:-0}" >> "$GITHUB_STEP_SUMMARY"
+          how="first boot, fresh user data"
+          if [ "$GOLDEN_HIT" = true ]; then how="boot from the cached golden user data"; fi
+          printf '### Boot to sys.boot_completed under TCG (-accel off), %s: %.1f s (creating the AVD took %s s)\n' \
+            "$how" "${EMU_BOOT_S:-0}" "${AVD_CREATE_S:-0}" >> "$GITHUB_STEP_SUMMARY"
+      # Main on a miss: pack what the create step built, then drop this family's older entries.
+      - name: Pack the golden user data
+        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
+        run: |
+          # Nothing is packed, so nothing is saved, unless a golden is whole: a build that failed
+          # leaves only the lock and `.hashes`, and a cache entry of that is a hit forever (#1248).
+          # The tarball carries each golden's own `golden.ini` (`complete=yes`, its disks' sizes).
+          bash scripts/ci/golden-complete.sh "$ANDROID_AVD_HOME"
+          tar -cSf "$RUNNER_TEMP/golden.tar.zst" --zstd -C "$ANDROID_AVD_HOME" \
+            --exclude='.simee-golden/.hashes' --exclude='.simee-golden/*.lock' --exclude='.simee-golden/.*.partial-*' .simee-golden
+          ls -l "$RUNNER_TEMP/golden.tar.zst"
+      - if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/golden.tar.zst
+          key: ${{ steps.golden-cache.outputs.cache-primary-key }}
+      # Ages out the older keys (an image or format change makes a new one) so the 10 GB cache
+      # keeps one: every entry of the family except the one just saved.
+      - name: Drop older golden user data caches
+        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.golden-cache.outputs.cache-primary-key }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --key golden-android-36- --limit 100 --json key --jq '.[].key' |
+            while read -r key; do
+              if [ "$key" != "$CURRENT" ]; then gh cache delete "$key" --repo "$GITHUB_REPOSITORY"; fi
+            done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

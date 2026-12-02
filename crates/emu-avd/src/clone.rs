@@ -484,12 +484,12 @@ mod tests {
         let dir = tmp("mid-copy");
         let (src, dst, other) = (dir.join("src.img"), dir.join("dst.img"), dir.join("other.img"));
         std::fs::write(&src, b"data").expect("src");
-        std::fs::write(&other, b"neighbour").expect("other");
+        std::fs::write(&other, b"neighbor").expect("other");
         let err = clone_with(&src, &dst, unsupported, dies_mid_copy, no_meta).expect_err("fails");
         assert!(matches!(err, Error::Io(_, ref e) if e.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error())), "{err}");
         assert!(dst.symlink_metadata().is_err(), "the half-written copy is removed");
         assert_eq!(std::fs::read(&src).expect("src"), b"data");
-        assert_eq!(std::fs::read(&other).expect("other"), b"neighbour");
+        assert_eq!(std::fs::read(&other).expect("other"), b"neighbor");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -527,12 +527,12 @@ mod tests {
         let dir = tmp("reopen");
         let (src, dst, other) = (dir.join("src.img"), dir.join("dst.img"), dir.join("other.img"));
         std::fs::write(&src, b"data").expect("src");
-        std::fs::write(&other, b"neighbour").expect("other");
+        std::fs::write(&other, b"neighbor").expect("other");
         let err = clone_with(&src, &dst, cloned_then_unopenable, no_copy, no_meta).expect_err("reopen fails");
         assert!(matches!(err, Error::Io(ref p, _) if *p == dst), "{err}");
         assert!(dst.symlink_metadata().is_err(), "the clone is removed, link and all");
         assert_eq!(std::fs::read(&src).expect("src"), b"data");
-        assert_eq!(std::fs::read(&other).expect("other"), b"neighbour");
+        assert_eq!(std::fs::read(&other).expect("other"), b"neighbor");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -542,12 +542,12 @@ mod tests {
         let dir = tmp("meta-after-clone");
         let (src, dst, other) = (dir.join("src.img"), dir.join("dst.img"), dir.join("other.img"));
         std::fs::write(&src, b"data").expect("src");
-        std::fs::write(&other, b"neighbour").expect("other");
+        std::fs::write(&other, b"neighbor").expect("other");
         let err = clone_with(&src, &dst, cloned, no_copy, meta_refused).expect_err("metadata fails");
         assert!(matches!(err, Error::Io(ref p, _) if *p == dst), "{err}");
         assert!(dst.symlink_metadata().is_err(), "a clone without its mode is removed");
         assert_eq!(std::fs::read(&src).expect("src"), b"data");
-        assert_eq!(std::fs::read(&other).expect("other"), b"neighbour");
+        assert_eq!(std::fs::read(&other).expect("other"), b"neighbor");
         // The same clone with its metadata copied is kept, and reported as a reflink.
         assert_eq!(clone_with(&src, &dst, cloned, no_copy, copy_metadata).expect("clone"), CloneKind::Reflink);
         assert_eq!(std::fs::read(&dst).expect("dst"), b"data");

@@ -77,6 +77,18 @@ pub fn keyboard_has(code: u16) -> bool {
     (1..=248).contains(&code) || ANDROID_KEYS.contains(&code)
 }
 
+/// Whether the guest maps the keyboard's Ctrl keys (and KEY_PASTE), by the image's API level
+/// (#1410). The layout is the image's choice, not the host's: images before API 34 ship a
+/// `qwerty2.idc` that says `keyboard.layout = qwerty`, and `qwerty.kl` maps neither Ctrl nor
+/// Paste (`dumpsys input` on API 31, 32 and 33: `KeyLayoutFile: /vendor/usr/keylayout/qwerty.kl`,
+/// scan codes 29 and 135 give key code 0), so under stock's emulator too a Ctrl chord types its
+/// letter. API 34 to 36 use `qwerty2.kl`, which has them. An unknown level is taken to lack them: the Alt forms work on every image, while a Ctrl chord
+/// on an image without Ctrl types its letter into the field.
+/// Shift, Alt, Backspace and the D-pad are in both.
+pub fn keyboard_has_ctrl(api_level: Option<u32>) -> bool {
+    api_level.is_some_and(|api| api >= 34)
+}
+
 /// Sensor protocol names in handle order (handle = index; android/hw-sensors.h), as the goldfish
 /// sensors HAL lists them.
 pub const SENSORS: [&str; 18] = [
@@ -226,6 +238,15 @@ mod tests {
         }
         assert_eq!(STOCK_KEYS.split_whitespace().count(), 339, "every KEY_CODE in stock's hw-events.h");
         assert!(STOCK_KEYS.split_whitespace().all(|e| e.split_once('=').and_then(|(_, c)| number(c)).is_some()));
+    }
+
+    #[test]
+    fn ctrl_is_mapped_from_api_34() {
+        assert!(!keyboard_has_ctrl(Some(31)));
+        assert!(!keyboard_has_ctrl(Some(33)));
+        assert!(keyboard_has_ctrl(Some(34)));
+        assert!(keyboard_has_ctrl(Some(36)));
+        assert!(!keyboard_has_ctrl(None), "unknown: the Alt forms work on every image");
     }
 
     #[test]

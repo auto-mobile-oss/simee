@@ -1,7 +1,7 @@
 //! Resources: what a client can read without calling a tool. Devices, runtimes and form factors
 //! as JSON; for each device its info, its screen (agent-sized) and screenshot (full size), its
-//! apps, and on iOS its logs and processes; an app's preferences by template; and the device
-//! view's page. Each is a read of the same API method a tool calls, so a client can subscribe to
+//! apps, and on iOS its logs and processes; an app's preferences by template; device links, all of
+//! them or one device's; and the device view's page. Each is a read of the same API method a tool calls, so a client can subscribe to
 //! it ([`crate::watch`]) instead of calling the tool again.
 
 use std::collections::hash_map::DefaultHasher;
@@ -21,6 +21,7 @@ pub const RUNTIMES: &str = "simee://runtimes";
 pub const DEVICE_TYPES: &str = "simee://device-types";
 pub const FORM_FACTORS: &str = "simee://form-factors";
 pub const CAMERA_SOURCES: &str = "simee://camera/sources";
+pub const LINKS: &str = "simee://links";
 
 /// How many of a device's newest log lines the `logs` resource holds.
 pub const LOG_TAIL_LINES: usize = 200;
@@ -40,6 +41,10 @@ pub enum Target {
     FormFactors,
     /// `simee://camera/sources`: what a camera can link to (`camera_sources`).
     CameraSources,
+    /// `simee://links`: every device link, its state derived now (`links`).
+    Links,
+    /// `simee://devices/{device}/links`: the links `device` is in (`links {device}`).
+    DeviceLinks(String),
     /// `simee://devices/{device}`: the device's info.
     Device(String),
     /// `simee://devices/{device}/screen`: the screen, shrunk to what an agent needs.
@@ -74,6 +79,7 @@ impl Target {
             Target::DeviceTypes => "device_types",
             Target::FormFactors => "form_factors",
             Target::CameraSources => "camera_sources",
+            Target::Links | Target::DeviceLinks(_) => "links",
             Target::Device(_) => "info",
             Target::Screen(_) | Target::Screenshot(_) => "screenshot",
             Target::Logs(_) => "logs",
@@ -94,6 +100,8 @@ impl Target {
             Target::DeviceTypes => DEVICE_TYPES.into(),
             Target::FormFactors => FORM_FACTORS.into(),
             Target::CameraSources => CAMERA_SOURCES.into(),
+            Target::Links => LINKS.into(),
+            Target::DeviceLinks(d) => leaf(d, "links"),
             Target::View => app::URI.into(),
             Target::Device(d) => leaf(d, ""),
             Target::Screen(d) => leaf(d, "screen"),
@@ -185,6 +193,7 @@ pub fn parse(uri: &str) -> Option<Target> {
         "device-types" => return Some(Target::DeviceTypes),
         "form-factors" => return Some(Target::FormFactors),
         "camera/sources" => return Some(Target::CameraSources),
+        "links" => return Some(Target::Links),
         _ => {}
     }
     let rest = path.strip_prefix("devices/").or_else(|| path.strip_prefix("device/"))?;
@@ -199,6 +208,7 @@ pub fn parse(uri: &str) -> Option<Target> {
         "network" => Target::Network(device),
         "apps" => Target::Apps(device),
         "processes" => Target::Processes(device),
+        "links" => Target::DeviceLinks(device),
         "prefs" => {
             let bundle_id = segment(parts.next())?;
             let store = match parts.next() {
@@ -229,12 +239,17 @@ pub fn templates(toolsets: &Toolsets) -> Value {
          "description": "The requests the device's inspection or shaping proxy has logged, newest last, without bodies and with credential \
                          headers redacted (the `network_flows` method, as it answers by default; iOS and Android). A subscription \
                          says when a request was logged, once a second at most: read `network_flows` with `since` (the last `seq` you \
-                         saw) for what is new, and with `seq` for one request's bodies."},
+                         saw) for what is new, and with `seq` for one request's bodies. When the proxy restarts its numbers start again: \
+                         after an update, if the proxy's `proxy_id` is not the one you last saw (a restart, even one that has \
+                         logged more requests than you hold), read `network_flows` from 0."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
          "description": "The device's installed bundle ids (the `apps` method; iOS)."},
         {"uriTemplate": "simee://devices/{device}/processes", "name": "processes", "title": "Device processes", "mimeType": "application/json",
          "description": "The device's processes with CPU and memory (the `processes` method; iOS). A subscription says when a \
                          process starts or exits, not when its CPU moves."},
+        {"uriTemplate": "simee://devices/{device}/links", "name": "device-links", "title": "Device links", "mimeType": "application/json",
+         "description": "The links the device is in (a watch and its phone, a headset and its phone), each with its kind, members and \
+                         state derived now (the `links` method with `device`). A subscription says when a link goes active, pending or broken."},
         {"uriTemplate": "simee://devices/{device}/prefs/{bundle_id}", "name": "prefs", "title": "App preferences", "mimeType": "application/json",
          "description": "Every key of an app's preference stores, typed (the `prefs_read` method, read fresh). `bundle_id` is the app's \
                          bundle id or package name."},
@@ -265,6 +280,8 @@ pub fn list(backend: &dyn Backend, toolsets: &Toolsets) -> Vec<Value> {
             "description": "Every form factor on every platform, with its inputs, or why it is unsupported."}),
         json!({"uri": CAMERA_SOURCES, "name": "camera-sources", "title": "Camera sources", "mimeType": "application/json",
             "description": "Every source a device camera can link to (the host's cameras, synthetic sources) and the host's camera permission."}),
+        json!({"uri": LINKS, "name": "links", "title": "Device links", "mimeType": "application/json",
+            "description": "Every link between devices (watch and phone, headset and phone), with its members and state (the `links` method)."}),
         app::listing(),
     ];
     // Without the `devices` tool the server doesn't say which devices there are, and so lists none.
@@ -378,6 +395,8 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::DeviceTypes => json_text(uri, &call("device_types", json!({}))?),
         Target::FormFactors => json_text(uri, &call("form_factors", json!({}))?),
         Target::CameraSources => json_text(uri, &call("camera_sources", json!({}))?),
+        Target::Links => json_text(uri, &call("links", json!({}))?),
+        Target::DeviceLinks(d) => json_text(uri, &call("links", json!({"device": d}))?),
         Target::Device(d) => json_text(uri, &call("info", json!({"device": d}))?),
         Target::Network(d) => json_text(uri, &call("network_flows", json!({"device": d}))?),
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
@@ -401,21 +420,83 @@ fn hash_of(text: &str) -> u64 {
     h.finish()
 }
 
-/// A device's network feed past `cursor`, the newest `seq` already seen: `Some((new cursor,
-/// whether a newer request was logged))`, or `None` when the flows can't be read (no proxy:
-/// inspection is off). With no cursor the whole log is read once, to learn where it ends, and
-/// nothing counts as new; with one, only the flows after it are asked for.
-pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<u64>) -> Option<(u64, bool)> {
+/// Where a network feed has read to: the newest request's `seq` and the `proxy_id` of the proxy
+/// instance that logged it. Flow numbers restart with the proxy, so the number alone can't say
+/// whether a request is the one seen before; with the instance id a restart is exactly a new id
+/// (`proxy_id` is 0 from a proxy that predates it, and then only the number is compared).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    pub seq: u64,
+    pub proxy_id: u64,
+}
+
+impl Cursor {
+    fn of(flow: &Value) -> Option<Cursor> {
+        Some(Cursor { seq: flow["seq"].as_u64()?, proxy_id: flow["proxy_id"].as_u64().unwrap_or(0) })
+    }
+
+    /// Whether `flow` came from the proxy instance this cursor was read from.
+    fn same_proxy(&self, flow: &Cursor) -> bool {
+        self.proxy_id == 0 || flow.proxy_id == 0 || self.proxy_id == flow.proxy_id
+    }
+}
+
+/// What a poll of a network feed found past its cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing new.
+    None,
+    /// Requests were logged after the cursor.
+    Newer,
+    /// The proxy restarted: numbers began again, so what a subscriber holds is stale.
+    Reset,
+}
+
+impl Change {
+    pub fn changed(self) -> bool {
+        self != Change::None
+    }
+}
+
+fn newest(flows: &Value) -> Option<Cursor> {
+    flows.as_array()?.iter().filter_map(Cursor::of).max_by_key(|c| c.seq)
+}
+
+/// A device's network feed past `cursor`, the newest request already seen: `Some((new cursor,
+/// what changed))`, or `None` when the flows can't be read (no proxy: inspection is off). With no
+/// cursor the whole log is read once, to learn where it ends, and nothing counts as new; with
+/// one, only the flows after it are asked for. Flow numbers restart at 1 with the proxy, so each
+/// flow names its proxy instance (`proxy_id`) and the cursor keeps it: a flow from another
+/// instance is a restart ([`Change::Reset`]), however long the log or the request that was in
+/// flight, and a log that merely aged past the cursor is not one. An empty answer is checked by
+/// asking for `seq: cursor`, and then for the whole log when that request is gone, to learn the
+/// instance. A cursor of 0 has seen nothing, and one from a proxy without ids (`proxy_id` 0) has no instance to check: neither asks more.
+pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<Cursor>) -> Option<(Cursor, Change)> {
     let mut params = json!({"device": device});
     if let Some(seen) = cursor {
-        params["since"] = json!(seen);
+        params["since"] = json!(seen.seq);
     }
-    let flows = passive_call(backend, "network_flows", params).ok()?;
-    let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
-    match (cursor, newest) {
-        (Some(seen), Some(n)) if n > seen => Some((n, true)),
-        (Some(seen), _) => Some((seen, false)),
-        (None, n) => Some((n.unwrap_or(0), false)),
+    let latest = newest(&passive_call(backend, "network_flows", params).ok()?);
+    match (cursor, latest) {
+        (Some(seen), Some(n)) if n.seq > seen.seq => {
+            Some((n, if seen.seq > 0 && !seen.same_proxy(&n) { Change::Reset } else { Change::Newer }))
+        }
+        (Some(seen), _) if seen.seq > 0 && seen.proxy_id != 0 => {
+            let known = passive_call(backend, "network_flows", json!({"device": device, "seq": seen.seq})).ok()?;
+            if newest(&known).is_some_and(|flow| seen.same_proxy(&flow)) {
+                return Some((seen, Change::None));
+            }
+            let end = newest(&passive_call(backend, "network_flows", json!({"device": device})).ok()?);
+            Some(match end {
+                // The log is empty: the proxy restarted and has logged nothing yet.
+                None => (Cursor::default(), Change::None),
+                Some(e) if !seen.same_proxy(&e) => (e, Change::Reset),
+                // The same proxy, its log aged past the cursor, and nothing came after it.
+                Some(_) => (seen, Change::None),
+            })
+        }
+        (Some(seen), _) => Some((seen, Change::None)),
+        (None, n) => Some((n.unwrap_or_default(), Change::None)),
     }
 }
 
@@ -497,6 +578,10 @@ mod tests {
         assert_eq!(parse(DEVICE_TYPES), Some(Target::DeviceTypes));
         assert_eq!(parse(FORM_FACTORS), Some(Target::FormFactors));
         assert_eq!(parse(CAMERA_SOURCES), Some(Target::CameraSources));
+        assert_eq!(parse(LINKS), Some(Target::Links));
+        assert_eq!(parse("simee://devices/My%20Watch/links"), Some(Target::DeviceLinks("My Watch".into())));
+        assert_eq!(device_uri("My Watch", "links"), "simee://devices/My%20Watch/links");
+        assert_eq!(parse("simee://devices/w/links/x"), None);
         assert_eq!(parse(app::URI), Some(Target::View));
         for junk in [
             "",
@@ -524,7 +609,7 @@ mod tests {
         let fake = Fake::with_devices();
         let list = list(&fake, &Toolsets::all());
         let uris: Vec<&str> = list.iter().filter_map(|r| r["uri"].as_str()).collect();
-        for fixed in [DEVICES, RUNTIMES, DEVICE_TYPES, FORM_FACTORS, CAMERA_SOURCES, app::URI] {
+        for fixed in [DEVICES, RUNTIMES, DEVICE_TYPES, FORM_FACTORS, CAMERA_SOURCES, LINKS, app::URI] {
             assert!(uris.contains(&fixed), "{fixed}");
         }
         // The booted Android device: info and both screens, no iOS-only logs, apps or processes.
@@ -553,14 +638,17 @@ mod tests {
         // No devices (or a failing listing) is just the fixed ones.
         let none = Fake::default();
         none.answer("devices", Err("boom".into()));
-        assert_eq!(super::list(&none, &Toolsets::all()).len(), 6);
+        assert_eq!(super::list(&none, &Toolsets::all()).len(), 7);
     }
 
     #[test]
     fn templates_cover_the_per_device_resources() {
         let templates = templates(&Toolsets::all());
         let names: Vec<&str> = templates.as_array().expect("array").iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "prefs", "prefs-store"]);
+        assert_eq!(
+            names,
+            ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "device-links", "prefs", "prefs-store"]
+        );
         for t in templates.as_array().expect("array") {
             let uri =
                 t["uriTemplate"].as_str().expect("template").replace("{device}", "d").replace("{bundle_id}", "b").replace("{store}", "s");
@@ -615,6 +703,11 @@ mod tests {
         assert_eq!(read1(FORM_FACTORS)["mimeType"], "application/json");
         assert_eq!(read1(DEVICE_TYPES)["mimeType"], "application/json");
         fake.answer("camera_sources", Ok(json!({"permission": {"status": "authorized"}, "sources": [{"source": "qr:hello"}]})));
+        // Links read through `links`: all of them, or one device's (#427).
+        fake.answer("links", Ok(json!([{"id": "lnk-00000001", "kind": "watch-phone", "state": "active"}])));
+        assert!(read1(LINKS)["text"].as_str().is_some_and(|t| t.contains("lnk-00000001")));
+        assert_eq!(read1("simee://devices/wear/links")["uri"], "simee://devices/wear/links");
+        assert_eq!(fake.called("links"), [json!({}), json!({"device": "wear", sim_api::PASSIVE: true})]);
         let sources = read1(CAMERA_SOURCES);
         assert_eq!((sources["uri"].clone(), sources["mimeType"].clone()), (json!(CAMERA_SOURCES), json!("application/json")));
         assert!(sources["text"].as_str().is_some_and(|t| t.contains("qr:hello")));
@@ -760,8 +853,11 @@ mod tests {
         let names = |sets: &Toolsets| -> Vec<String> {
             templates(sets).as_array().expect("array").iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
         };
+        // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps"]);
-        assert_eq!(names(&Toolsets::all()).len(), 9);
+        assert_eq!(names(&Toolsets::all()).len(), 10);
+        assert!(!uris(&core).iter().any(|u| u == LINKS));
+        assert!(uris(&Toolsets::parse("core,lifecycle").expect("sets")).iter().any(|u| u == LINKS));
         // Without `devices` no device is named at all, and the device calls aren't made.
         let none = Fake::with_devices();
         let blind = Toolsets::parse("debug").expect("sets");
@@ -802,21 +898,102 @@ mod tests {
         assert_eq!(canonical(uri, &core).is_some(), core.contains("network_flows"));
     }
 
+    fn at(seq: u64, proxy_id: u64) -> Cursor {
+        Cursor { seq, proxy_id }
+    }
+
+    fn flow(seq: u64, proxy_id: u64) -> Value {
+        json!({"seq": seq, "proxy_id": proxy_id})
+    }
+
     #[test]
     fn a_network_poll_reports_only_flows_past_its_cursor() {
         let fake = Fake::with_devices();
-        fake.answer("network_flows", Ok(json!([{"seq": 3}, {"seq": 5}])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((5, false)));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
-        assert_eq!(network_poll(&fake, "phone", Some(3)), Some((5, true)));
+        fake.answer("network_flows", Ok(json!([flow(3, 7), flow(5, 7)])));
+        assert_eq!(network_poll(&fake, "phone", None), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(3, 7))), Some((at(5, 7), Change::Newer)));
         fake.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((0, false)));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
+        assert_eq!(network_poll(&fake, "phone", None), Some((Cursor::default(), Change::None)));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([flow(5, 7)])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
         fake.answer("network_flows", Err("no shaping proxy for this device".into()));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), None);
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), None);
         let asked = fake.called("network_flows");
         assert_eq!(asked[1]["since"], 5);
         assert!(asked[0].get("since").is_none());
+    }
+
+    #[test]
+    fn a_network_poll_treats_a_new_proxy_instance_as_a_restart() {
+        let fake = Fake::with_devices();
+        // The restarted proxy logged 2 flows: numbers are back at 1, 2, below the cursor 5, and
+        // flow 5 doesn't exist.
+        fake.answer("network_flows", Ok(json!([flow(1, 8), flow(2, 8)])));
+        fake.answer_with_param("network_flows", "since", Ok(json!([])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(2, 8), Change::Reset)));
+        // As many flows as the cursor: flow 1 exists, but from another instance.
+        fake.answer("network_flows", Ok(json!([flow(1, 8)])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([flow(1, 8)])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(1, 7))), Some((at(1, 8), Change::Reset)));
+        // More flows than the cursor: `since` returns them, and they name the new instance.
+        fake.answer_with_param("network_flows", "since", Ok(json!([flow(3, 8), flow(4, 8)])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(2, 7))), Some((at(4, 8), Change::Reset)));
+        // A restart with nothing logged yet resets the cursor and reports no change.
+        let empty = Fake::with_devices();
+        empty.answer("network_flows", Ok(json!([])));
+        assert_eq!(network_poll(&empty, "phone", Some(at(5, 7))), Some((Cursor::default(), Change::None)));
+        // Flow 5 still exists from the same instance and nothing came after it: the cursor stays.
+        empty.answer_with_param("network_flows", "seq", Ok(json!([flow(5, 7)])));
+        assert_eq!(network_poll(&empty, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+    }
+
+    /// A long request began before the cursor's request and ended after it: it is logged with a
+    /// higher `seq` and an earlier start. The proxy is the same, so this is no reset.
+    #[test]
+    fn a_long_request_past_the_cursor_is_not_a_reset() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([{"seq": 6, "proxy_id": 7, "started_ms": 10}])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "proxy_id": 7, "started_ms": 50}])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(6, 7), Change::Newer)));
+    }
+
+    /// The proxy restarted and logged past the 500-flow log, so its oldest flow is numbered past
+    /// the cursor and started later: start times call that an aged-out log. Its instance differs.
+    #[test]
+    fn a_restart_whose_log_rolled_past_the_cursor_is_a_reset() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([flow(600, 8), flow(1100, 8)])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(1100, 8), Change::Reset)));
+    }
+
+    #[test]
+    fn a_network_poll_tells_a_cursor_that_aged_out_of_the_log_from_a_restart() {
+        let fake = Fake::with_devices();
+        // Heavy traffic: the log now holds 40..=60, so the cursor's flow 5 is gone, but the
+        // instance is the same. Not a reset.
+        fake.answer("network_flows", Ok(json!([flow(40, 7), flow(60, 7)])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(60, 7), Change::Newer)));
+        // Aged out with nothing after it: the cursor stays.
+        fake.answer_with_param("network_flows", "since", Ok(json!([])));
+        fake.answer("network_flows", Ok(json!([flow(3, 7)])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 7))), Some((at(5, 7), Change::None)));
+        // A proxy with no instance id is judged by the number alone, with no extra read.
+        let plain = Fake::with_devices();
+        plain.answer("network_flows", Ok(json!([{"seq": 4}])));
+        assert_eq!(network_poll(&plain, "phone", Some(at(2, 0))), Some((at(4, 0), Change::Newer)));
+        assert_eq!(plain.called("network_flows").len(), 1);
+    }
+
+    #[test]
+    fn a_network_poll_with_nothing_seen_asks_nothing_more_when_the_log_is_empty() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(Cursor::default())), Some((Cursor::default(), Change::None)));
+        assert_eq!(fake.called("network_flows").len(), 1);
     }
 
     #[test]

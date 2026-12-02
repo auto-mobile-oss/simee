@@ -1,0 +1,699 @@
+#![allow(clippy::unwrap_used)]
+use sim_core::platform::Platform;
+use sim_core::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("simee-transcode-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
+/// `$0.out` to the output. `$0.fail` makes it exit 1; `$0.gate` makes it wait for that file after
+/// reporting half its progress; `$0.slow` holds each call for that many tenths of a second.
+const FAKE: &str = r#"#!/bin/sh
+me="$0"
+for last; do :; done
+echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
+echo "out_time_us=500000"
+echo $$ > "$me.pid"
+if [ -f "$me.gate" ]; then
+  while [ ! -f "$me.go" ]; do sleep 0.05; done
+fi
+[ -f "$me.slow" ] && sleep 0.3
+if [ -f "$me.die" ]; then kill -KILL $$; fi
+echo "pgid=$(ps -o pgid= -p $$ | tr -d " ") ppgid=$(ps -o pgid= -p $PPID | tr -d " ")" > "$me.pg"
+if [ -f "$me.fail" ]; then echo "boom: no space left" >&2; exit 1; fi
+echo "out_time_us=1000000"
+case "$last" in *.part) cp "$me.out" "$last";; esac
+echo "end" >> "$me.log"
+"#;
+
+struct Rig {
+    _tmp: Temp,
+    store: RecordingStore,
+    script: PathBuf,
+    env: Env,
+}
+
+fn accept(_: &Path, _: u64, _: u64, _: u64) -> Result<(), String> {
+    Ok(())
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let tmp = Temp::new();
+        let script = tmp.0.join("ffmpeg");
+        fs::write(&script, FAKE).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(tmp.0.join("ffmpeg.out"), b"webm bytes").unwrap();
+        let env = Env {
+            ffmpeg: Report {
+                path: script.clone(),
+                origin: ffmpeg::Origin::Env,
+                version: "7.1".into(),
+                video: true,
+                audio: Some("libopus"),
+            },
+            wrappers: Vec::new(),
+            busy: || false,
+            sync: |_| Ok(()),
+            verify: accept,
+            stop: || false,
+        };
+        Rig { store: RecordingStore::new(tmp.0.join("recordings")), _tmp: tmp, script, env }
+    }
+
+    fn flag(&self, name: &str) {
+        fs::write(format!("{}.{name}", self.script.display()), b"").unwrap();
+    }
+
+    fn log(&self) -> Vec<String> {
+        fs::read_to_string(format!("{}.log", self.script.display())).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    /// A complete recording of `device` with `n` two-second segments, in `state`.
+    fn recording(&self, device: &str, state: VideoState) -> String {
+        let device = Device { id: device.into(), name: device.into(), platform: Some(Platform::Android), ..Device::default() };
+        let rec =
+            self.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, Clock::start("CLOCK_MONOTONIC", 1, 1)).unwrap();
+        let video = rec.dir.join("video");
+        fs::create_dir_all(&video).unwrap();
+        fs::write(video.join("init.mp4"), b"init").unwrap();
+        let mut index = String::new();
+        for seq in 0..3u32 {
+            fs::write(video.join(format!("seg-{seq:06}.m4s")), format!("seg{seq}")).unwrap();
+            index.push_str(&format!(
+                "{{\"seq\":{seq},\"t_ns\":{},\"end_ns\":{},\"bytes\":4}}\n",
+                u64::from(seq) * 2_000_000_000,
+                (u64::from(seq) + 1) * 2_000_000_000
+            ));
+        }
+        fs::write(video.join("index.jsonl"), index).unwrap();
+        let id = rec.manifest.id.clone();
+        self.store
+            .update(&rec.manifest.device.id, &id, |m| {
+                m.state = State::Complete;
+                m.span.t1_ns = 6_000_000_000;
+                m.video = Some(Video {
+                    state,
+                    codec: "h264".into(),
+                    fps_max: 30,
+                    bytes: 1000,
+                    transcode: Some(Transcode { preset: "size".into(), ..Transcode::default() }),
+                    ..Video::default()
+                });
+            })
+            .unwrap();
+        id
+    }
+
+    fn manifest(&self, device: &str, id: &str) -> Manifest {
+        self.store.open(device, id).unwrap().manifest
+    }
+}
+
+fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn plan<'a>(preset: Preset, audio: Option<&'a [&'a str]>) -> Plan<'a> {
+    Plan {
+        preset,
+        input: Input::File(Path::new("/w/run-0.mp4")),
+        out: Path::new("/r/video.webm.part"),
+        pass_log: Path::new("/w/pass"),
+        audio,
+    }
+}
+
+const COMMON: &str = "-y -hide_banner -nostdin -loglevel error -nostats -progress pipe:1 -i /w/run-0.mp4 -map 0:v:0 -c:v libvpx-vp9 -b:v 0";
+
+#[test]
+fn the_size_preset_is_two_passes_and_the_fast_preset_one() {
+    let p = plan(Preset::Size, None);
+    assert_eq!(
+        args(&p, 1).join(" "),
+        format!(
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -pass 1 -passlogfile /w/pass -an -f null -"
+        )
+    );
+    assert_eq!(
+        args(&p, 2).join(" "),
+        format!(
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -pass 2 -passlogfile /w/pass -an -f webm /r/video.webm.part"
+        )
+    );
+    let fast = plan(Preset::Fast, None);
+    assert_eq!(
+        args(&fast, 1).join(" "),
+        format!(
+            "{COMMON} -crf 38 -deadline good -cpu-used 5 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -an -f webm /r/video.webm.part"
+        )
+    );
+    assert!(!args(&p, 2).iter().any(|a| a == "-copyts"));
+}
+
+#[test]
+fn audio_uses_the_encoder_found_and_concat_lists_are_read_unsafe() {
+    let audio = ["-i", "/a.pcm", "-c:a", "opus", "-strict", "experimental"];
+    let mut p = plan(Preset::Fast, Some(&audio));
+    let a = args(&p, 1).join(" ");
+    assert!(a.contains("-c:a opus -strict experimental -b:a 48k -vbr on -application audio -f webm"), "{a}");
+    p.input = Input::Concat(Path::new("/w/list.ffconcat"));
+    assert!(args(&p, 1).join(" ").contains("-f concat -safe 0 -i /w/list.ffconcat"));
+}
+
+#[test]
+fn priority_wrappers_per_host() {
+    let all = |_: &str| true;
+    let words = |v: Vec<Vec<String>>| v.iter().map(|w| w.join(" ")).collect::<Vec<_>>();
+    assert_eq!(words(priority_wrappers("linux", all)), ["ionice -c3", "nice -n 19"]);
+    assert_eq!(words(priority_wrappers("macos", all)), ["taskpolicy -b", "nice -n 19"]);
+    assert_eq!(words(priority_wrappers("linux", |n| n == "nice")), ["nice -n 19"]);
+    assert!(priority_wrappers("windows", all).is_empty());
+}
+
+#[test]
+fn the_command_line_is_the_wrappers_then_ffmpeg() {
+    let mut rig = Rig::new();
+    rig.env.wrappers = priority_wrappers("linux", |_| true);
+    let argv = command_line(&rig.env, vec!["-i".into(), "x".into()]);
+    assert_eq!(&argv[..3], ["ionice", "-c3", "nice"]);
+    assert_eq!(argv[4], "19");
+    assert_eq!(&argv[argv.len() - 3..], [rig.script.display().to_string(), "-i".into(), "x".into()].map(String::from));
+}
+
+#[test]
+fn success_leaves_only_the_webm_and_a_webm_manifest() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert_eq!(fs::read(dir.join(WEBM)).unwrap(), b"webm bytes");
+    for gone in ["video", PART, WORK] {
+        assert!(!dir.join(gone).exists(), "{gone} remains");
+    }
+    let m = rig.manifest("dev", &id);
+    let v = m.video.unwrap();
+    assert_eq!((v.state, v.codec.as_str(), v.file.as_deref(), v.bytes), (VideoState::Webm, "vp9", Some(WEBM), 10));
+    assert_eq!(v.transcode.unwrap().preset, "size");
+    assert!(m.warnings.is_empty());
+    // Two passes, the first into null, the second into the part file; no input but the segments joined in order.
+    let starts: Vec<_> = rig.log().into_iter().filter(|l| l.starts_with("start")).collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts[0].ends_with("-f null -") && starts[1].ends_with("video.webm.part"), "{starts:?}");
+}
+
+#[test]
+fn the_segments_are_joined_in_order_and_a_new_init_starts_a_run() {
+    let tmp = Temp::new();
+    let video = tmp.0.join("video");
+    fs::create_dir_all(&video).unwrap();
+    fs::write(video.join("init.mp4"), "A").unwrap();
+    fs::write(video.join("init-1.mp4"), "B").unwrap();
+    for (seq, body) in [(0, "x"), (1, "y"), (2, "z")] {
+        fs::write(video.join(format!("seg-{seq:06}.m4s")), body).unwrap();
+    }
+    fs::write(video.join("index.jsonl"), "{\"seq\":0}\n{\"seq\":1}\n{\"seq\":2,\"init\":\"init-1.mp4\"}\n").unwrap();
+    let work = tmp.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let runs = concat_runs(&video, &work).unwrap();
+    let text: Vec<_> = runs.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+    assert_eq!(text, ["Axy", "Bz"]);
+}
+
+#[test]
+fn ffmpeg_failing_keeps_the_segments_and_records_why() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("fail");
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("committed") };
+    assert!(why.starts_with("ffmpeg_exit_1") && why.contains("no space left"), "{why}");
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(WEBM).exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.unwrap().state, VideoState::Failed);
+    assert_eq!(m.warnings, [format!("transcode_failed:{why}")]);
+    assert!(!is_pending(&rig.manifest("dev", &id)), "a failed recording isn't requeued");
+}
+
+#[test]
+fn a_truncated_output_fails_the_check_and_is_not_committed() {
+    let mut rig = Rig::new();
+    rig.env.verify = verify;
+    fs::write(format!("{}.out", rig.script.display()), [0x1A, 0x45, 0xDF, 0xA3, 0x84]).unwrap();
+    let id = rig.recording("dev", VideoState::Segments);
+    let outcome = run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(!dir.join(WEBM).exists() && !dir.join(PART).exists() && dir.join("video").exists());
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.unwrap().state, VideoState::Failed);
+    assert!(m.warnings[0].starts_with("transcode_failed:webm_"), "{:?}", m.warnings);
+}
+
+#[test]
+fn a_crashed_job_is_requeued_and_its_part_file_removed() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Transcoding);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    fs::write(dir.join(PART), b"half").unwrap();
+    fs::create_dir_all(dir.join(WORK)).unwrap();
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    assert_eq!(fs::read(dir.join(WEBM)).unwrap(), b"webm bytes");
+    assert!(!dir.join(PART).exists() && !dir.join(WORK).exists());
+    assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Webm);
+}
+
+#[test]
+fn progress_reaches_the_status_while_ffmpeg_runs() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("gate");
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| run_job(&rig.store, &rig.env, "dev", &id).unwrap());
+        wait_until("progress", || progress_of(&id).is_some_and(|p| p > 0.0));
+        assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Transcoding);
+        // Pass 1 of 2 is at 500 000 us of a 6 s span.
+        let p = progress_of(&id).unwrap();
+        assert!(p > 0.0 && p < 0.5, "{p}");
+        let status = crate::record::status::of_manifest(&rig.manifest("dev", &id), false);
+        assert_eq!(status["video"]["progress"].as_f64().map(|p| p > 0.0), Some(true), "{status}");
+        fs::write(format!("{}.go", rig.script.display()), b"").unwrap();
+        assert_eq!(worker.join().unwrap(), Outcome::Committed);
+    });
+    assert_eq!(progress_of(&id), None);
+}
+
+#[test]
+fn two_jobs_run_one_after_the_other_and_a_held_lock_leaves_the_queue_alone() {
+    let rig = Rig::new();
+    let (a, b) = (rig.recording("dev-a", VideoState::Segments), rig.recording("dev-b", VideoState::Segments));
+    rig.flag("slow");
+    {
+        let _held = host_lock(rig.store.root()).unwrap().unwrap();
+        assert!(host_lock(rig.store.root()).unwrap().is_none());
+        assert_eq!(drain(&rig.store, &rig.env).unwrap(), 0);
+        assert!(rig.log().is_empty());
+    }
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 2);
+    // start, start, end, start, start, end... : never two starts before an end of the same job
+    let marks: Vec<_> = rig.log().iter().map(|l| l.split(' ').next().unwrap().to_owned()).collect();
+    assert_eq!(marks, ["start", "end", "start", "end", "start", "end", "start", "end"]);
+    for (d, id) in [("dev-a", a), ("dev-b", b)] {
+        assert_eq!(rig.manifest(d, &id).video.unwrap().state, VideoState::Webm);
+    }
+}
+
+#[test]
+fn ffmpeg_runs_niced_when_the_wrappers_say_so() {
+    let mut rig = Rig::new();
+    if sim_core::exe::find("nice").is_none() {
+        return;
+    }
+    rig.env.wrappers = priority_wrappers("other", |n| n == "nice");
+    let id = rig.recording("dev", VideoState::Segments);
+    run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    let niceness: i32 = rig.log()[0].split("nice=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    // `nice -n 19` adds to the caller's niceness (capped by the system's top), so compare with ours.
+    let own = Command::new("ps").args(["-o", "ni=", "-p", &std::process::id().to_string()]).output().unwrap();
+    let own: i32 = String::from_utf8_lossy(&own.stdout).trim().parse().unwrap();
+    assert!(niceness > own, "ran at niceness {niceness}, the test at {own}");
+}
+
+#[test]
+fn off_and_live_recordings_are_not_queued_and_pending_bytes_counts_the_rest() {
+    let rig = Rig::new();
+    let waiting = rig.recording("dev", VideoState::Segments);
+    let off = rig.recording("dev", VideoState::Segments);
+    rig.store.update("dev", &off, |m| m.transcode_off = true).unwrap();
+    let live = rig.recording("dev", VideoState::Segments);
+    rig.store.update("dev", &live, |m| m.state = State::Recording).unwrap();
+    let done = rig.recording("dev", VideoState::Webm);
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 1000);
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    assert_eq!(rig.manifest("dev", &waiting).video.unwrap().state, VideoState::Webm);
+    for id in [&off, &live] {
+        assert_eq!(rig.manifest("dev", id).video.unwrap().state, VideoState::Segments);
+    }
+    assert_eq!(rig.manifest("dev", &done).video.unwrap().codec, "h264");
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 0);
+}
+
+#[test]
+fn a_writer_that_read_segments_before_the_commit_cannot_bring_them_back() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let (store, job) = (rig.store.clone(), id.clone());
+    let (read_tx, read_rx) = std::sync::mpsc::channel();
+    // Holds the manifest lock across a pause, as a writer between its read and write does.
+    let writer = std::thread::spawn(move || {
+        store
+            .update("dev", &job, |m| {
+                assert_ne!(m.video.as_ref().unwrap().state, VideoState::Webm);
+                read_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                m.keep = true;
+            })
+            .unwrap();
+    });
+    read_rx.recv().unwrap();
+    run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    writer.join().unwrap();
+    let m = rig.manifest("dev", &id);
+    assert!(m.keep);
+    assert_eq!(m.video.unwrap().state, VideoState::Webm);
+    assert!(!rig.store.dir("dev", &id).unwrap().join("video").exists());
+}
+
+#[test]
+fn a_busy_host_makes_the_job_wait() {
+    static BUSY: AtomicBool = AtomicBool::new(true);
+    let mut rig = Rig::new();
+    rig.env.busy = || BUSY.load(Ordering::SeqCst);
+    let id = rig.recording("dev", VideoState::Segments);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| run_job(&rig.store, &rig.env, "dev", &id).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rig.log().is_empty());
+        assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Segments);
+        BUSY.store(false, Ordering::SeqCst);
+        assert_eq!(worker.join().unwrap(), Outcome::Committed);
+    });
+}
+
+#[test]
+fn transcode_is_a_record_start_video_option() {
+    let preset = |v: serde_json::Value| crate::record::options(&serde_json::json!({"device": "d", "video": v})).map(|o| o.preset());
+    assert_eq!(preset(serde_json::json!({})).unwrap(), Preset::Size);
+    assert_eq!(preset(serde_json::json!({"transcode": "fast"})).unwrap(), Preset::Fast);
+    assert_eq!(preset(serde_json::json!({"transcode": "off"})).unwrap(), Preset::Off);
+    assert!(preset(serde_json::json!({"transcode": "best"})).unwrap_err().contains("size, fast or off"));
+}
+
+#[test]
+fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
+    let status = ffmpeg::status();
+    let Ok(report) = status.require() else {
+        eprintln!("SKIP: no ffmpeg with libvpx-vp9 and Opus ({})", status.require().unwrap_err());
+        return;
+    };
+    let rig = Rig::new();
+    let src = rig._tmp.0.join("src.mp4");
+    // A two-second fragmented H.264 clip stands in for a recording's segments.
+    let made = Command::new(&report.path)
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=2", "-c:v", "libx264"])
+        .args(["-movflags", "empty_moov+frag_keyframe+default_base_moof", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
+        return;
+    }
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    fs::write(dir.join("video/init.mp4"), fs::read(&src).unwrap()).unwrap();
+    // No media beyond the init, which already carries the clip.
+    fs::write(dir.join("video/index.jsonl"), "{\"seq\":0}\n").unwrap();
+    fs::write(dir.join("video/seg-000000.m4s"), b"").unwrap();
+    rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
+    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+}
+
+#[test]
+fn a_host_without_ffmpeg_marks_the_queue_off_with_the_hint_and_stops_counting_it() {
+    let rig = Rig::new();
+    let waiting = rig.recording("dev", VideoState::Segments);
+    let live = rig.recording("dev", VideoState::Segments);
+    rig.store.update("dev", &live, |m| m.state = State::Recording).unwrap();
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 1000);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg; install ffmpeg with `apt`").unwrap(), 1);
+    let m = rig.manifest("dev", &waiting);
+    assert!(m.transcode_off && !is_pending(&m));
+    assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    assert_eq!(m.warnings, ["transcode_off:no ffmpeg; install ffmpeg with `apt`"]);
+    assert!(!rig.manifest("dev", &live).transcode_off, "a recording being written is left alone");
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 0, "off isn't counted");
+    assert_eq!(mark_unavailable(&rig.store, "again").unwrap(), 0);
+    assert_eq!(rig.manifest("dev", &waiting).warnings.len(), 1);
+}
+
+#[test]
+fn ffmpeg_runs_in_its_own_process_group() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    let line = fs::read_to_string(format!("{}.pg", rig.script.display())).unwrap();
+    let line = line.trim();
+    let (pgid, ppgid) = line.strip_prefix("pgid=").unwrap().split_once(" ppgid=").unwrap();
+    // `sh` is ffmpeg's stand-in; its parent here is the test process, whose group is not its own.
+    let own = Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap();
+    let own = String::from_utf8_lossy(&own.stdout).trim().to_owned();
+    assert_ne!(pgid, own, "ffmpeg shares the caller's group");
+    assert_eq!(ppgid, own);
+}
+
+#[test]
+fn an_ffmpeg_that_crashed_on_a_signal_is_failed_with_the_signal_not_retried() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("die");
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not failed") };
+    assert!(why.starts_with("ffmpeg_signal_9"), "{why}");
+    let m = rig.manifest("dev", &id);
+    assert!(!is_pending(&m), "a crash must not go back to the queue: {m:?}");
+    assert_eq!(m.video.unwrap().state, VideoState::Failed);
+    assert!(m.warnings.iter().any(|w| w.starts_with("transcode_failed:ffmpeg_signal_9")), "{:?}", m.warnings);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
+}
+
+/// Holds ffmpeg at its gate, so the shutdown (the `stop` function) is what ends it.
+fn shutdown_rig() -> (Rig, String) {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("gate");
+    (rig, id)
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("ps").args(["-p", pid]).output().unwrap().status.success()
+}
+
+#[test]
+fn a_shutdown_kills_ffmpegs_group_and_requeues_the_recording() {
+    let (rig, id) = shutdown_rig();
+    let Outcome::Interrupted(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not interrupted") };
+    assert!(why.starts_with("ffmpeg_stopped_by_shutdown"), "{why}");
+    let pid = fs::read_to_string(format!("{}.pid", rig.script.display())).unwrap();
+    assert!(!alive(pid.trim()), "ffmpeg is still running");
+    let m = rig.manifest("dev", &id);
+    assert!(is_pending(&m), "{m:?}");
+    assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    assert_eq!(m.warnings.len(), 1);
+    assert!(m.warnings[0].starts_with(INTERRUPTED), "{:?}", m.warnings);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
+    // The next worker finishes it.
+    let next = Rig { env: Env { stop: || false, ..rig.env }, ..rig };
+    fs::remove_file(format!("{}.gate", next.script.display())).unwrap();
+    assert_eq!(run_job(&next.store, &next.env, "dev", &id).unwrap(), Outcome::Committed);
+}
+
+#[test]
+fn an_ffmpeg_that_died_in_a_shutdown_before_the_watcher_looked_is_requeued() {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    // It exits non-zero at once, as ffmpeg does on the SIGTERM a service stop sends it directly.
+    rig.flag("fail");
+    assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Interrupted(_)));
+    assert!(is_pending(&rig.manifest("dev", &id)));
+}
+
+#[test]
+fn a_recording_interrupted_too_often_is_failed() {
+    let (rig, id) = shutdown_rig();
+    for _ in 1..MAX_INTERRUPTS {
+        assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Interrupted(_)));
+        assert!(is_pending(&rig.manifest("dev", &id)));
+    }
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("retried forever") };
+    assert!(why.starts_with("interrupted_5_times"), "{why}");
+    let m = rig.manifest("dev", &id);
+    assert!(!is_pending(&m) && m.video.unwrap().state == VideoState::Failed);
+}
+
+#[test]
+fn a_worker_stops_the_ffmpeg_a_killed_predecessor_left_behind() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let work = dir.join(WORK);
+    fs::create_dir_all(&work).unwrap();
+    // A stand-in for the orphan: its own group, this recording's directory on its command line.  `; true` keeps the shell from exec-ing sleep (macOS), which would drop that argument.
+    let mut orphan = Command::new("sh")
+        .args(["-c", "sleep 60; true", &dir.join("video.webm.part").display().to_string()])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    fs::write(work.join(PGID_FILE), orphan.id().to_string()).unwrap();
+    // An unrelated process reusing the id is left alone.
+    let mut other = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+    let stale_other = tempdir_with_pgid(&rig, other.id());
+    reap_stale(&stale_other);
+    assert!(other.try_wait().unwrap().is_none(), "killed a process that isn't this recording's ffmpeg");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    reap_stale(&dir);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while orphan.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            orphan.kill().unwrap();
+            orphan.wait().unwrap();
+            panic!("the orphan's group was not stopped");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn tempdir_with_pgid(rig: &Rig, pgid: u32) -> PathBuf {
+    let dir = rig._tmp.0.join("other-recording");
+    fs::create_dir_all(dir.join(WORK)).unwrap();
+    fs::write(dir.join(WORK).join(PGID_FILE), pgid.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn a_process_with_no_ffmpeg_leaves_what_another_process_is_transcoding_alone() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Transcoding);
+    let held = host_lock(rig.store.root()).unwrap().expect("the lock is free");
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+    assert!(!rig.manifest("dev", &id).transcode_off);
+    drop(held);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
+}
+
+static SYNCED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+fn record_sync(path: &Path) -> io::Result<()> {
+    let during_commit = path.is_dir() || path.extension().is_some_and(|e| e == "part");
+    // What the disk can see when this fsync runs: the part file is still there before the rename,
+    // the WebM is, and `video/` always is: nothing is deleted before the last fsync.
+    let dir = if path.is_dir() { path } else { path.parent().unwrap() };
+    assert!(dir.join("video").exists(), "video/ was deleted before {}", path.display());
+    SYNCED.lock().unwrap().push((path.to_owned(), dir.join(WEBM).exists()));
+    assert!(during_commit);
+    Ok(())
+}
+
+#[test]
+fn the_webm_and_its_directory_are_synced_before_video_goes() {
+    let mut rig = Rig::new();
+    rig.env.sync = record_sync;
+    SYNCED.lock().unwrap().clear();
+    let id = rig.recording("dev", VideoState::Segments);
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let synced = SYNCED.lock().unwrap().clone();
+    // The part file before the rename (no WebM yet), then the directory after it (the WebM there).
+    assert_eq!(synced, [(dir.join(PART), false), (dir.clone(), true)]);
+    assert!(!dir.join("video").exists());
+}
+
+#[test]
+fn a_failed_sync_keeps_the_segments() {
+    let mut rig = Rig::new();
+    rig.env.sync = |_| Err(io::Error::other("disk on fire"));
+    let id = rig.recording("dev", VideoState::Segments);
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("committed") };
+    assert!(why.contains("fsync") && why.contains("disk on fire"), "{why}");
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(WEBM).exists());
+}
+
+#[test]
+fn a_boot_or_a_settle_in_progress_is_host_load_and_nothing_else_is() {
+    assert!(host_load("tap").is_none());
+    let before = HOST_LOAD.load(Ordering::SeqCst);
+    let held = host_load("boot_many").unwrap();
+    assert!(host_busy());
+    let second = host_load("settle").unwrap();
+    drop(held);
+    assert!(host_busy());
+    drop(second);
+    assert_eq!(HOST_LOAD.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn a_kick_during_the_workers_last_scan_is_not_lost() {
+    let kicker = Kicker::default();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let runs = Arc::clone(&runs);
+        move |_: &Path| {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                started_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+        }
+    };
+    let root = PathBuf::from("/r");
+    kicker.kick(root.clone(), work);
+    started_rx.recv().unwrap();
+    // The worker is mid-scan: this kick must make it scan again.
+    kicker.kick(root.clone(), |_| unreachable!("a second thread"));
+    release_tx.send(()).unwrap();
+    wait_until("the second scan", || runs.load(Ordering::SeqCst) == 2);
+    wait_until("the worker to stop", || !kicker.0.lock().unwrap().running);
+    // And with it stopped, a kick starts a new worker.
+    kicker.kick(root, {
+        let runs = Arc::clone(&runs);
+        move |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    wait_until("the third scan", || runs.load(Ordering::SeqCst) == 3);
+}
+
+#[test]
+fn a_take_queued_while_the_worker_finishes_its_last_scan_is_drained() {
+    let rig = Rig::new();
+    let first = rig.recording("dev", VideoState::Segments);
+    let late = std::cell::RefCell::new(None);
+    let queued = || {
+        // Another process's take ends here: its worker finds the host lock taken and goes away.
+        assert!(host_lock(rig.store.root()).unwrap().is_none());
+        late.borrow_mut().get_or_insert_with(|| rig.recording("other", VideoState::Segments));
+    };
+    assert_eq!(drain_with(&rig.store, &rig.env, &queued).unwrap(), 2);
+    assert_eq!(rig.manifest("dev", &first).video.unwrap().state, VideoState::Webm);
+    let late = late.into_inner().unwrap();
+    assert_eq!(rig.manifest("other", &late).video.unwrap().state, VideoState::Webm);
+}

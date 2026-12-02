@@ -83,7 +83,7 @@ fn view(p: V3, angle: f32) -> V3 {
 }
 
 /// The gem at `angle` as facets on a canvas `w` × `h` points, girdle `scale` points wide, its
-/// girdle centred at (`cx`, `cy`). Back facets are culled: the solid is convex, so the rest never
+/// girdle centered at (`cx`, `cy`). Back facets are culled: the solid is convex, so the rest never
 /// overlap.
 pub fn draw(mut shape: Shape, angle: f32, scale: f32, cx: f32, cy: f32) -> Shape {
     let light = norm([-0.45, 0.75, 0.6]);

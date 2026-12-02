@@ -30,7 +30,7 @@ tests (27-35 s of 28-48 s; cold, the two clippy passes add 11 s), not by compili
 incremental session has far more units to hash, reuse and link (I did not profile which part
 dominates). Sweep on the `sim-core` change, then `test --no-run`: 4 units 1.2 s / 1.6 s,
 16 units 1.3 s / 1.6 s, 64 units 1.5 s / 1.9 s, 256 (default) 2.2 s / 2.9 s. 16 was kept: 4 slows
-the clean build (11.3 s), 16 and 64 do not. It changes no generated behaviour at `opt-level = 0`;
+the clean build (11.3 s), 16 and 64 do not. It changes no generated behavior at `opt-level = 0`;
 the few `opt-level = 1-3` crates get slightly better inlining. `profile.test` and `profile.ci`
 inherit it.
 

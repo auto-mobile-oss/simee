@@ -53,6 +53,14 @@ enum SettleCpu {
     Foreground,
 }
 
+/// `simee vision`'s arguments, a struct of their own for the reason `UiUpdatesArgs` gives.
+#[derive(clap::Args)]
+struct VisionArgs {
+    device: String,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+    command: Vec<String>,
+}
+
 /// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
 /// builds every variant's arguments in one generated function, and in a debug build each one
 /// grows that function's stack frame, which a rejected argument's error walks through (the
@@ -205,8 +213,14 @@ enum Cmd {
         /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim`).
         #[arg(long)]
         profile: Option<String>,
+        /// Link the new device to this one (`simee link`); a link that fails deletes it again.
+        #[arg(long)]
+        companion: Option<String>,
+        /// The link's kind with --companion (watch-phone, headset-phone, ...), inferred when left out.
+        #[arg(long, requires = "companion")]
+        kind: Option<String>,
     },
-    /// Delete a device and its data.
+    /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
     /// Boot a device and wait until it finishes booting.
     Boot {
@@ -455,6 +469,16 @@ enum Cmd {
     },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
+    /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
+    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors.
+    Finish {
+        device: String,
+        finish: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
@@ -462,7 +486,12 @@ enum Cmd {
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
-    /// Rotate a device 90° clockwise, or (iOS) to an orientation.
+    /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
+    /// (Xcode 27's Device Hub does; touches and keys are dropped until then). Restarts backboardd
+    /// and SpringBoard, about 10 s.
+    RepairInput { device: String },
+    /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
+    /// the orientation the device reports now, so a turn made elsewhere counts.
     Rotate {
         device: String,
         /// portrait, landscape-right, portrait-upside-down or landscape-left (iOS).
@@ -473,7 +502,17 @@ enum Cmd {
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
     Fold {
         device: String,
-        posture: String,
+        /// fold, unfold, a posture or an angle; or give --angle.
+        #[arg(required_unless_present = "angle", conflicts_with = "angle")]
+        posture: Option<String>,
+        /// The hinge angle in degrees (as a number in place of the posture).
+        #[arg(long, allow_negative_numbers = true)]
+        angle: Option<f64>,
+        /// iOS: move the iPhone Duo's hinge to --angle through the runtime's hinge relay, as Xcode's
+        /// hinge slider does (iOS 27.2): it returns once the angle is sent, and the hinge gets there
+        /// over 0.3 s.
+        #[arg(long)]
+        continuous: bool,
         /// iOS: sweep (SpringBoard's synthetic sweep, the default) or hand (a replay of its hand recording).
         #[arg(long)]
         motion: Option<String>,
@@ -490,13 +529,17 @@ enum Cmd {
         #[arg(long)]
         orientation: Option<String>,
     },
-    /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
+    /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (meters), options day|night
     /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
         device: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
+    /// Apple Vision Pro: gaze X Y, pinch X Y \[click|down|move|up\] (the screenshot's pixels),
+    /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (meters: right,
+    /// up, back), recenter. Prints the head: yaw, pitch and position.
+    Vision(VisionArgs),
     /// Touch the touchpad beside the screen (Android XR display glasses), in touchpad units: X Y
     /// [down|move|up|tap], or swipe with --to X2 Y2.
     Touchpad {
@@ -552,7 +595,8 @@ enum Cmd {
     /// An Apple Watch hand gesture: double-tap or wrist-flick.
     WatchGesture { device: String, gesture: String },
     /// Link devices that work together: a watch and its phone (Wear OS or Apple Watch), an Android
-    /// XR headset and a phone. The kind comes from the form factors. A Wear OS pair needs both
+    /// XR headset or pair of glasses and a phone (glasses share Bluetooth through the link's own
+    /// netsimd; both restart to join). The kind comes from the form factors. A Wear OS pair needs both
     /// devices running (the phone first) and may stay pending on a consent screen on the phone.
     Link(Box<LinkArgs>),
     /// Remove a link by id, or every link of a device (of a kind).
@@ -581,7 +625,7 @@ enum Cmd {
         #[arg(long, num_args = 2, value_names = ["X2", "Y2"])]
         to: Option<Vec<f64>>,
     },
-    /// Attach (`on`) or detach (`off`) an iPhone's CarPlay display (iOS 26 runtimes).
+    /// Attach (`on`) or detach (`off`) an iPhone's CarPlay display (any iOS runtime; iOS 27 through a CarPlayApp shim).
     Carplay { device: String, state: String },
     /// Android Automotive's vehicle HAL: list every property, read one, or set one, e.g.
     /// `vehicle car gear drive`, `vehicle car speed 12.5`, `vehicle car IGNITION_STATE`.
@@ -639,7 +683,7 @@ enum Cmd {
     },
     /// The recordings on this host, newest first.
     Recordings(record_cli::ListArgs),
-    /// One recording: show its manifest, delete it, pin or unpin it.
+    /// One recording: show its manifest, read its rows (`events`) or a frame (`frame`), delete it, pin or unpin it.
     Recording {
         #[command(subcommand)]
         command: record_cli::RecordingCmd,
@@ -650,6 +694,9 @@ enum Cmd {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
+    /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
+    #[command(hide = true)]
+    TranscodeWorker,
     /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
     Serve {
         #[arg(long)]
@@ -894,13 +941,17 @@ fn main() -> Result<()> {
             let code = sim_api::serve(&path)?;
             std::process::exit(code);
         }
+        Cmd::TranscodeWorker => {
+            let code = sim_api::run_transcode_worker().map_err(anyhow::Error::msg)?;
+            std::process::exit(code);
+        }
         Cmd::McpAudit(audit) => {
-            audit.run(&mut std::io::stdout().lock())?;
+            with_std_streams(|out, _| audit.run(out))?;
             return Ok(());
         }
         Cmd::Mcp { action: Some(action), .. } => {
-            let stdout = std::io::stdout();
-            return mcp_install::run(action, &mcp_install::Host::current()?, &mut stdout.lock(), &mut std::io::stderr().lock());
+            let host = mcp_install::Host::current()?;
+            return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
         Cmd::Mcp { http: None, safety, .. } => {
             safety.install()?;
@@ -941,8 +992,7 @@ fn main() -> Result<()> {
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     transport.set = set;
-    let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    let ran = run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock());
+    let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
@@ -954,8 +1004,16 @@ fn main() -> Result<()> {
     }
 }
 
+/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
+/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
+/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
+/// keeps while it waits for them (#1276).
+fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R {
+    f(&mut std::io::stdout(), &mut std::io::stderr())
+}
+
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
-/// `cancelled: server shutting down`), the calls in flight stop at their next safe point and get up
+/// `canceled: server shutting down`), the calls in flight stop at their next safe point and get up
 /// to `sim_mcp::drain::DRAIN`, the streams stop with their WHIP DELETE, and the process exits with 130 or
 /// 143 (a second signal exits at once). The transports answer until then, so every reply reaches
 /// the client first.
@@ -1076,6 +1134,15 @@ impl Transport {
         result.map_err(anyhow::Error::msg)
     }
 
+    /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+        let params = with_set(params, self.set.as_deref());
+        let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
+        let result = client.call(method, &params);
+        warn_deprecated(method);
+        result.map_err(anyhow::Error::msg)
+    }
+
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
         self.route(method, params, true)
     }
@@ -1173,6 +1240,14 @@ impl record_cli::Api for RecordApi<'_> {
 
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
         self.0.call_here(method, params)
+    }
+
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call_server(method, params)
+    }
+
+    fn transcode_worker(&mut self) -> Result<bool> {
+        Ok(sim_api::spawn_transcode_worker(&std::env::current_exe()?)?)
     }
 
     fn server(&mut self) -> Result<()> {
@@ -1286,7 +1361,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -1295,8 +1370,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(profile) = profile {
                 params["profile"] = json!(profile);
             }
+            if let Some(companion) = companion {
+                params["companion"] = json!(companion);
+                params["kind"] = json!(kind);
+            }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
+            if let Some(id) = d["link"]["id"].as_str() {
+                writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
+            }
             // The device is made either way; stdout stays the UDID alone.
             // `applied` true says nothing; false or null (not measured on this runtime) says why.
             let p = &d["profile"];
@@ -1305,7 +1387,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "profile {} {state}: {why}", text(&p["name"]))?;
             }
         }
-        Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
+        Cmd::Delete { device } => {
+            let r = call("delete", json!({"device": device}))?;
+            for id in r["unlinked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                writeln!(err, "unlinked {id}")?;
+            }
+        }
         Cmd::Boot {
             device,
             timeout,
@@ -1586,6 +1673,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
         }
+        Cmd::Finish { device, finish, body, json } => {
+            let mut params = json!({"device": device});
+            if let Some(f) = finish {
+                params["finish"] = f.into();
+            }
+            if let Some(b) = body {
+                params["body"] = b.into();
+            }
+            let r = call("device_finish", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            for sw in items(&r["swatches"]) {
+                writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
+            }
+        }
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
@@ -1594,6 +1699,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
+        Cmd::RepairInput { device } => {
+            let r = call("repair_input", json!({"device": device}))?;
+            let path = |v: &Value| v["path"].as_str().unwrap_or("unknown").to_owned();
+            let ms = r["elapsed_ms"].as_u64().unwrap_or(0);
+            writeln!(out, "input path: {} before, {} after ({ms} ms)", path(&r["before"]), path(&r["after"]))?;
+            if let Some(note) = r["after"]["note"].as_str() {
+                writeln!(out, "{note}")?;
+            }
+        }
         Cmd::Rotate { device, orientation } => {
             let r = call("rotate", json!({"device": device, "orientation": orientation}))?;
             if let Some(o) = r["orientation"].as_str() {
@@ -1606,13 +1720,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "rotation: {degrees}")?;
             }
         }
-        Cmd::Fold { device, posture, motion, duration, profile, band, orientation } => {
-            let mut params = match (posture.as_str(), posture.parse::<f64>()) {
+        Cmd::Fold { device, posture, angle, continuous, motion, duration, profile, band, orientation } => {
+            let posture = posture.unwrap_or_default();
+            let mut params = match (angle, posture.as_str(), posture.parse::<f64>()) {
+                (Some(angle), ..) => json!({"device": device, "angle": angle}),
                 // The console's `fold` and `unfold`: to the folded screen, or flat.
-                ("fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
-                (_, Ok(angle)) => json!({"device": device, "angle": angle}),
-                (_, Err(_)) => json!({"device": device, "posture": posture}),
+                (None, "fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
+                (None, _, Ok(angle)) => json!({"device": device, "angle": angle}),
+                (None, _, Err(_)) => json!({"device": device, "posture": posture}),
             };
+            if continuous {
+                params["continuous"] = true.into();
+            }
             // How an iPhone Duo's hinge moves; only the options given are sent.
             let how = [("motion", motion.map(Value::from)), ("duration", duration.map(Value::from)), ("profile", profile.map(Value::from))];
             let more = [("band", band.map(Value::from)), ("orientation", orientation.map(Value::from))];
@@ -1624,6 +1743,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
+        Cmd::Vision(VisionArgs { device, command }) => {
+            let head = call("vision", vision_params(&device, &command)?)?;
+            writeln!(out, "{}", vision_line(&head))?;
+            input = true;
+        }
         Cmd::Touchpad { device, x, y, phase, to, duration_ms } => {
             let params = match to.as_deref() {
                 Some([tx, ty]) => json!({"device": device, "x": x, "y": y, "to_x": tx, "to_y": ty, "duration_ms": duration_ms}),
@@ -1701,7 +1825,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
-        Cmd::Serve { .. } | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
+        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
             anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")
         }
         Cmd::Exec { device, env, program, args } => {
@@ -2120,7 +2244,7 @@ fn number(v: &Value) -> f64 {
 }
 
 /// `list` without `--json`: devices grouped under their runtime, as `simctl list` prints them, each
-/// labelled with its sub-platform and form factor.
+/// labeled with its sub-platform and form factor.
 fn list_text(devices: &[DeviceInfo]) -> String {
     let mut out = String::new();
     let mut runtime = "";
@@ -2244,6 +2368,24 @@ fn fold_line(r: &Value) -> String {
     }
 }
 
+/// The `vision` method's parameters for `simee vision DEVICE WORDS...` (`look 30 0`).
+fn vision_params(device: &str, words: &[String]) -> Result<Value> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let command = sim_core::vision::VisionCommand::parse(&words).map_err(anyhow::Error::msg)?;
+    let mut params = serde_json::to_value(command)?;
+    params["device"] = Value::from(device);
+    Ok(params)
+}
+
+/// The head `vision` returns, on one line: `yaw 30 pitch 0 position 0 0 0`, and `pinching` while
+/// a pinch is held.
+fn vision_line(head: &Value) -> String {
+    let num = |v: &Value| v.as_f64().map_or_else(|| "?".to_owned(), |n| format!("{}", (n * 1000.0).round() / 1000.0));
+    let position: Vec<String> = items(&head["position"]).iter().map(num).collect();
+    let pinching = if head["pinching"].as_bool() == Some(true) { "  pinching" } else { "" };
+    format!("yaw {}  pitch {}  position {}{pinching}", num(&head["yaw"]), num(&head["pitch"]), position.join(" "))
+}
+
 /// The `xr` method's parameters for `simee xr DEVICE WORDS...` (the console's `xr` syntax).
 fn xr_params(device: &str, words: &[String]) -> Result<Value> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -2256,6 +2398,24 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1276: a worker thread writing to stderr while the command runs must not wait on the main
+    /// thread. Written through `Stderr` directly: `eprintln!` is captured by the test harness.
+    #[test]
+    fn worker_can_write_stderr_while_command_runs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            with_std_streams(|_, _| {
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), b"");
+                    let _ = done_tx.send(());
+                });
+                let _ = tx.send(done_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+            });
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("test finished"), "worker blocked on stderr");
+    }
 
     #[test]
     fn a_non_finite_scale_is_refused_before_any_call() {
@@ -2306,6 +2466,27 @@ mod tests {
         assert_eq!(with_set(json!({"set": "/mine"}), Some("/s")), json!({"set": "/mine"}));
         assert_eq!(with_set(json!({"device": "booted"}), None), json!({"device": "booted"}));
         assert_eq!(with_set(Value::Null, Some("/s")), json!({"set": "/s"}));
+    }
+
+    /// #1313: `record mark` takes the recording id positionally, like `record stop` and
+    /// `recording export`, and `--id` stays an alias.
+    #[test]
+    fn record_mark_takes_the_id_positionally_or_with_id() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied()));
+        for args in [
+            ["record", "mark", "tap", "rec-1"].as_slice(),
+            &["record", "mark", "tap", "--id", "rec-1"],
+            &["record", "mark", "tap", "--device", "pixel"],
+        ] {
+            parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+        for args in [
+            &["record", "mark", "tap"][..],
+            &["record", "mark", "tap", "rec-1", "--device", "pixel"],
+            &["record", "mark", "tap", "rec-1", "--id", "rec-2"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
@@ -2434,6 +2615,7 @@ mod tests {
             "location",
             "privacy",
             "memory_warning",
+            "repair_input",
             "exec",
             "rotate",
             "fold",
@@ -2443,6 +2625,7 @@ mod tests {
             "remote_swipe",
             "carplay",
             "xr",
+            "vision",
             "vehicle",
             "touchpad",
             "stylus",
@@ -2464,6 +2647,21 @@ mod tests {
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
+    }
+
+    #[test]
+    fn vision_words_become_the_methods_params_and_the_head_one_line() {
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let p = vision_params("V", &words("look -30 5")).expect("look");
+        assert_eq!(p, json!({"device": "V", "action": "look", "yaw": -30.0, "pitch": 5.0}));
+        let p = vision_params("V", &words("pinch 1920 1210")).expect("pinch");
+        assert_eq!(p, json!({"device": "V", "action": "pinch", "x": 1920.0, "y": 1210.0, "phase": "click"}));
+        assert_eq!(vision_params("V", &words("recenter")).expect("recenter"), json!({"device": "V", "action": "recenter"}));
+        assert!(vision_params("V", &words("spin 3")).is_err());
+        let head = json!({"yaw": 30.0, "pitch": -0.5, "position": [0.0, 0.1234567, -1.0], "pinching": false});
+        assert_eq!(vision_line(&head), "yaw 30  pitch -0.5  position 0 0.123 -1");
+        let held = json!({"yaw": 0.0, "pitch": 0.0, "position": [0.0, 0.0, 0.0], "pinching": true});
+        assert!(vision_line(&held).ends_with("  pinching"));
     }
 
     #[test]
@@ -2515,6 +2713,19 @@ mod tests {
     }
 
     #[test]
+    fn fold_takes_a_posture_or_an_angle_and_continuous() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["fold", "duo", "--angle", "30", "--continuous"]),
+            Ok(Cmd::Fold { posture: None, angle: Some(30.0), continuous: true, .. })
+        ));
+        assert!(matches!(parse(&["fold", "duo", "--angle", "-5"]), Ok(Cmd::Fold { angle: Some(-5.0), continuous: false, .. })));
+        assert!(matches!(parse(&["fold", "duo", "half-opened"]), Ok(Cmd::Fold { posture: Some(_), angle: None, .. })), "as before");
+        assert!(parse(&["fold", "duo"]).is_err(), "a posture or an angle");
+        assert!(parse(&["fold", "duo", "closed", "--angle", "30"]).is_err(), "not both");
+    }
+
+    #[test]
     fn fold_answers_print_what_the_emulator_said() {
         let simee = json!({"angle": 0.0, "posture": "closed", "folded": true, "width": 1080, "height": 2092});
         assert_eq!(fold_line(&simee), "closed (0.0°), folded, 1080x2092");
@@ -2525,6 +2736,8 @@ mod tests {
         // An iPhone Duo names the screen in use.
         let duo = json!({"angle": 180.0, "posture": "opened", "folded": false, "display": "inner", "width": 2007, "height": 2853});
         assert_eq!(fold_line(&duo), "opened (180.0°), unfolded, inner 2007x2853");
+        // A continuous fold: the whole degrees sent and their posture.
+        assert_eq!(fold_line(&json!({"angle": 30, "target": 30.0, "posture": "half-opened", "continuous": true})), "half-opened (30°)");
     }
 
     #[test]

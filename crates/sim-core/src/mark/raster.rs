@@ -1,5 +1,5 @@
 //! A small supersampling polygon rasterizer for the mark's PNGs. Each sample is inside exactly
-//! one of two facets that share an edge (half-open spans), so neighbouring facets meet with no
+//! one of two facets that share an edge (half-open spans), so neighboring facets meet with no
 //! seam of background between them, which edge-antialiased fills can't promise.
 
 /// An RGBA image drawn at `samples`×`samples` points per pixel, then averaged down.
@@ -27,8 +27,8 @@ impl Canvas {
         self.fill_with(points, |_, _| rgba);
     }
 
-    /// Fills the polygon with a colour chosen per sample from its position in pixels.
-    pub fn fill_with(&mut self, points: &[[f32; 2]], colour: impl Fn(f32, f32) -> [u8; 4]) {
+    /// Fills the polygon with a color chosen per sample from its position in pixels.
+    pub fn fill_with(&mut self, points: &[[f32; 2]], color: impl Fn(f32, f32) -> [u8; 4]) {
         if points.len() < 3 {
             return;
         }
@@ -52,7 +52,7 @@ impl Canvas {
                 let c0 = ((span[0] * ss - 0.5).ceil() as i64).max(0);
                 let c1 = ((span[1] * ss - 0.5).ceil() as i64).min(side);
                 for col in c0..c1 {
-                    let src = colour((col as f32 + 0.5) / ss, y);
+                    let src = color((col as f32 + 0.5) / ss, y);
                     let at = (row * side + col) as usize;
                     self.buf[at] = over(src, self.buf[at]);
                 }
@@ -123,7 +123,7 @@ mod tests {
 
     /// Two triangles sharing a diagonal cover every sample once: no seam, no double cover.
     #[test]
-    fn neighbours_leave_no_seam() {
+    fn neighbors_leave_no_seam() {
         let mut c = Canvas::new(16);
         c.fill(&[[0.0, 0.0], [16.0, 0.0], [0.0, 16.0]], [10, 200, 100, 255]);
         c.fill(&[[16.0, 0.0], [16.0, 16.0], [0.0, 16.0]], [10, 200, 100, 255]);

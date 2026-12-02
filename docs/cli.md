@@ -7,7 +7,7 @@ UDID (an Android device's is its AVD name), an exact name, an Android adb serial
 cargo build
 alias simee=target/debug/simee
 
-simee list                                   # every device, grouped by runtime, labelled
+simee list                                   # every device, grouped by runtime, labeled
 simee list --platform android --form-factor watch
 simee form-factors
 simee doctor                                 # chip, macOS, Xcode, hypervisor; each feature on or off and why (--json)
@@ -23,6 +23,7 @@ simee runtimes | device-types                # what can be created
 simee create "My Phone" "iPhone 17" "iOS 26.5"                                   # phone (iOS)
 simee create "Pad" "iPad Pro 11-inch (M4)" "iOS 26.5" --form-factor tablet       # iPadOS
 simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch
+simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch --companion "My Phone"  # paired
 simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting
@@ -108,7 +109,7 @@ simee shutdown Pixel
 
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
-`solid:COLOUR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
+`solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
 that matches several cameras fails and lists them. iOS devices get camera links too, through a running `simee serve` (see [camera.md](camera.md)). See
 [docs/camera.md](camera.md).
 
@@ -174,22 +175,32 @@ simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--no
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
-simee record mark <label> --id <id>            # a marker at the recording clock's now (or --device to mark every one on it)
+simee record mark <label> <id>                 # a marker at the recording clock's now (`--id <id>` works too; or --device to mark every one on it)
 simee record stop <id>                         # seals the last segment, completes the manifest
 simee recordings [device] [--limit N] [--cursor C]   # newest first
 simee recording show <id>                      # the manifest, as JSON
 simee recording keep <id> [--unpin]            # pin against pruning, or not
+simee recording events <id> --track events|logs|network|perf [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
+                                                  # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
+simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
+simee recording export <id> --format har|perfetto|automobile_plan|webm [-o out] [--from-ns N] [--to-ns N] [--reveal]
+                                                  # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, or the video as a WebM (a range is a keyframe-aligned copy; never redacted); redacted unless --reveal; a recording still running is refused
 simee recording rm <id>                        # delete (a running one is refused)
 ```
 
 A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
 H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
-The foreground `start` is the recording's owner: it ends with the command, so Ctrl-C (or the
-process dying) is what stops it, and its lease is none. `--detach` hands it to a `simee serve` of
-this build and refuses when none answers; the server holds it until `record stop`, its lease
-(`--lease`, 120 s by default, renewed only by `record status <id> --lease-token`) or its exit.
-`record stop`, `mark` and `status` reach a take through a running server and otherwise this process
-only (which holds none): a recording another process is writing is read, never controlled. On
+The foreground `start` is the device's recorder owner when no other process records it: it
+ends with the command, so Ctrl-C (or the process dying) is what stops it. Its lease is 30 s, renewed every 10 s while the command lives, so a killed command leaves a take (one in another process that owns the device) recording for 30 s at most. Without an owner on the device it is the owner itself.
+On Ctrl-C it stops the take and, when recordings wait for the transcode and no worker holds
+`recordings/transcode.lock`, starts a detached low-priority worker and returns without waiting.
+`--detach` hands the take to a `simee serve` of this build and refuses when none answers; the
+server holds it until `record stop`, its lease (`--lease`, 120 s by default, renewed only by
+`record status <id> --lease-token`) or its exit. `record stop`, `mark` and `status` find the
+device's owner through its `owner.lock` and talk to it on `owner.sock`, whatever process it is
+(a second `record start` on a recording device is a second take in the owner's encoder). The
+host's `recordings/` is capped by `SIMEE_RECORDINGS_QUOTA` (default 10 GiB): pinned recordings
+(`keep`) are never pruned, so a start that doesn't fit says `quota: <used> of <limit>`. On
 Linux the recorder needs a build with `--features openh264`. The token is printed once by
 `--detach`, so a script keeps it; `--lease-token` is also read from `SIMEE_LEASE_TOKEN`.
 
@@ -206,7 +217,7 @@ simee call fold '{"device":"Fold","posture":"half-opened"}'
 simee call ca_debug '{"device":"booted","option":"blended-layers","on":true}'
 ```
 
-The desktop window serves the same API on `$TMPDIR/simee-desktop.sock`. Full reference:
+The desktop window serves the same API on `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a socket). Full reference:
 [docs/api.md](api.md).
 
 ## MCP server

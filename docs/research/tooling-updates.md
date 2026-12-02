@@ -215,7 +215,7 @@ Staging means stopping before `replace_dir`:
 - Downloads already resume (`curl -C -`). Staging inherits that, and a staged entry that's
   complete survives restarts. Report progress through `call_step`/`call_progress`
   (`crates/sim-api/src/progress.rs:1-25`) so MCP tasks and the desktop can show it, and check
-  `call_cancelled` between the download, verify and unpack steps.
+  `call_canceled` between the download, verify and unpack steps.
 
 **Apply** **[proposal]**:
 
@@ -279,7 +279,7 @@ Notes:
   **[sourced: `xcodes install --help`]**. `xcode-select -s` needs root. **[proposal]** simee
   never runs `sudo`. It selects *its own* Xcode instead: a `developer_dir` pin in simee's
   configuration, exported as `DEVELOPER_DIR` to every simee process and child, which
-  `developer_dir()` already honours first (`service.rs:28-33`). That's exactly what lanes do on
+  `developer_dir()` already honors first (`service.rs:28-33`). That's exactly what lanes do on
   this host today. Changing the system's `xcode-select` stays the user's job, and simee prints
   the command.
 - **Reliability.** Apple's forums report `xcodebuild -downloadPlatform` failing under Xcode 27
@@ -465,7 +465,7 @@ Apple side lives in a new macOS-gated module beside `ios.rs`, shelling out to `s
 - **`sdkmanager --update`** updates every installed package in place. `--channel=0..3` (stable,
   beta, dev, canary) includes channels up to that one, `--newer` lists only updatable packages,
   and `--licenses` accepts licenses **[sourced: developer.android.com/tools/sdkmanager]**. It's
-  now deprecated in favour of the Android CLI's `android sdk install|list|update|remove`
+  now deprecated in favor of the Android CLI's `android sdk install|list|update|remove`
   **[sourced: same page]**.
 - **xcodes / Xcodes.app** cover listing, download, install, uninstall (to the Trash), select,
   aria2 downloads with up to 16 connections, `--experimental-unxip`, `.xcode-version`, and
@@ -500,7 +500,7 @@ and no downloads. "needs-local" needs this Mac (Xcode, simctl, real SDK).
 3. **emu-sdk: split install into stage and apply, keep the replaced copy for rollback** adds
    `staged/` and `previous/`, `staged.json`, `history.jsonl`, and stops deleting older renderer
    revisions at install. **cloud-ready.**
-4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`** (implemented, #862: `crates/sim-api/src/tooling/change.rs`, `crates/sim-core/src/tooling_apply.rs`, docs/api.md; `when: idle` waits inside the call, as a cancellable task, rather than queueing; no download byte budget yet)
+4. **tooling: `tooling_stage`/`tooling_apply`/`tooling_rollback` for Android with the in-use check and `when: idle`** (implemented, #862: `crates/sim-api/src/tooling/change.rs`, `crates/sim-core/src/tooling_apply.rs`, docs/api.md; `when: idle` waits inside the call, as a cancelable task, rather than queuing; no download byte budget yet)
    adds the disk-space check, progress and cancel, and MCP confirm and LONG_RUNNING entries.
    **cloud-ready** (fakes); a device check follows post-merge.
 5. **tooling: approval policy (`tooling_policy`, `tooling_pin`, lock file)** adds the

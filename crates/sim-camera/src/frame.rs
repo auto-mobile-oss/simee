@@ -178,7 +178,7 @@ pub(crate) fn sample_map(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (Vec
 
 /// Scales 4-byte pixels to `dst_w`x`dst_h` the way a camera fills its sensor: keep the aspect
 /// ratio, cover the whole frame, and crop the overflow equally from both sides (nearest
-/// neighbour; sources here are test patterns and stills, where speed matters more than filtering).
+/// neighbor; sources here are test patterns and stills, where speed matters more than filtering).
 pub fn fill(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
     let mut out = vec![0u8; dst_w as usize * dst_h as usize * 4];
     if src_w == 0 || src_h == 0 || src.len() < src_w as usize * src_h as usize * 4 {

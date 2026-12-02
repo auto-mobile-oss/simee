@@ -432,7 +432,7 @@ fn a_tree_that_reaches_a_link_by_another_spelling_is_refused() {
     fs::remove_dir_all(root).ok();
 }
 
-/// Defence in depth: even a tree that got past validation writes, links and chmods nothing
+/// Defense in depth: even a tree that got past validation writes, links and chmods nothing
 /// outside its destination. Every directory is opened without following a link, by the bundle's
 /// spelling or (on a case-insensitive volume) another.
 #[test]

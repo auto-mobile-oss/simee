@@ -150,7 +150,7 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     assert!(find("devices").contains("Read-only"));
     assert!(find("erase").contains("Destructive"));
     // Retention deletes what a shorter one drops, and every record at `records_gb: 0`: not "a value set".
-    for m in ["perf_retention", "perf_record_delete"] {
+    for m in ["perf_retention", "perf_record_delete", "mem_artifact_delete"] {
         assert!(find(m).contains("Destructive") && find(m).contains("Needs the user's confirmation"), "{m}");
     }
     assert!(!find("perf_retention").contains("Sets a value"));
@@ -238,12 +238,12 @@ fn every_destructive_method_is_annotated_destructive() {
 }
 
 #[test]
-fn boot_manys_schema_declares_a_cancelled_result_for_every_era() {
+fn boot_manys_schema_declares_a_canceled_result_for_every_era() {
     for era in [Era::Modern, Era::Legacy] {
         let schema = output_schema("boot_many", era);
-        assert_eq!(schema["properties"]["cancelled"]["type"], "boolean", "{era:?}: {schema}");
+        assert_eq!(schema["properties"]["canceled"]["type"], "boolean", "{era:?}: {schema}");
         let required = schema["required"].as_array().cloned().unwrap_or_default();
-        assert!(!required.contains(&json!("cancelled")), "only a cancelled call has it ({era:?})");
+        assert!(!required.contains(&json!("canceled")), "only a canceled call has it ({era:?})");
     }
 }
 
@@ -291,7 +291,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         ("vehicle", json!([{"property": "GEAR_SELECTION", "id": "0x11400400", "area_id": 0, "status": "available", "value": 4}])),
         ("boot", Value::Null),
         ("boot", json!({"device": "d", "boot_s": 1.0, "was_booted": false})),
-        ("boot", json!({"admission": admission(), "pacing": {"waited_s": 5.0, "timed_out": false, "cancelled": false, "steps": []}})),
+        ("boot", json!({"admission": admission(), "pacing": {"waited_s": 5.0, "timed_out": false, "canceled": false, "steps": []}})),
         ("boot", json!({"device": "d", "boot_s": 1.0, "was_booted": false, "admission": admission()})),
         (
             "create",
@@ -353,6 +353,39 @@ fn screenshot_does_not_take_a_host_path() {
     // Other methods keep their parameters.
     assert!(tool(&tools, "audio_capture_start")["inputSchema"]["properties"].get("path").is_some());
     assert_eq!(tool(&tools, "contrast_check")["outputSchema"]["properties"].get("path"), None);
+}
+
+#[test]
+fn recording_frame_returns_its_frame_as_an_image_and_takes_no_host_path() {
+    let tools = all();
+    let frame = tool(&tools, "recording_frame");
+    assert_eq!(frame["inputSchema"]["properties"].get("path"), None);
+    assert_eq!(frame["outputSchema"]["properties"].get("path"), None);
+    assert_eq!(frame["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
+    assert!(!frame["description"].as_str().expect("description").contains("path"));
+    assert!(frame["inputSchema"]["properties"].get("t_ns").is_some());
+    let fake = Fake::default();
+    let err = run_plain(&fake, "recording_frame", &json!({"id": "r", "t_ns": 0, "path": "/home/me/.zshrc"})).expect_err("refused");
+    assert!(err.contains("`path` isn't available through MCP"), "{err}");
+    assert!(fake.called("recording_frame").is_empty(), "never reaches the API");
+    let shown = json!({"width": 2, "height": 1, "png": "iVBOR", "t_ns": 5, "requested_t_ns": 7, "source": "webm"});
+    let out = result("recording_frame", Ok(shown), Era::Modern);
+    assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
+    assert_eq!(out["structuredContent"], json!({"width": 2, "height": 1, "t_ns": 5, "requested_t_ns": 7, "source": "webm"}));
+}
+
+#[test]
+fn recording_attach_takes_a_perf_record_and_no_host_path() {
+    let tools = all();
+    let attach = tool(&tools, "recording_attach");
+    assert_eq!(attach["inputSchema"]["properties"].get("path"), None);
+    assert!(attach["inputSchema"]["properties"].get("record_id").is_some());
+    assert!(!attach["description"].as_str().expect("description").contains("path?"));
+    let fake = Fake::default();
+    let err =
+        run_plain(&fake, "recording_attach", &json!({"id": "r", "kind": "x", "path": "/home/me/.ssh/id_ed25519"})).expect_err("refused");
+    assert!(err.contains("`path` isn't available through MCP"), "{err}");
+    assert!(fake.called("recording_attach").is_empty(), "never reaches the API");
 }
 
 #[test]
@@ -514,7 +547,21 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
 #[test]
 fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     let core = list(&Toolsets::default(), &modern());
-    let record = ["record_start", "record_stop", "record_status", "record_mark", "recordings", "recording", "recording_delete"];
+    let record = [
+        "record_start",
+        "record_stop",
+        "record_status",
+        "record_mark",
+        "record_ring",
+        "record_save",
+        "recordings",
+        "recording",
+        "recording_events",
+        "recording_frame",
+        "recording_attach",
+        "recording_export",
+        "recording_delete",
+    ];
     for method in record {
         assert_eq!(catalog::group(method), Some(Group::Record), "{method}");
         assert!(!catalog::CORE.contains(&method), "{method} stays out of core");
@@ -708,7 +755,7 @@ fn a_cursor_works_for_the_client_it_was_given_to_and_nobody_else() {
     let pages = Pages::default();
     let first = run(&fake, &pages, "alice", "processes", &json!({"device": "d", "limit": 2})).expect("page 1");
     let cursor = first["next_cursor"].as_str().expect("cursor").to_owned();
-    // Not a counter a neighbour can step through: 32 hex digits, different every time.
+    // Not a counter a neighbor can step through: 32 hex digits, different every time.
     let id = cursor.split('.').next().expect("id");
     assert!(id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()), "{cursor}");
     let again = run(&fake, &pages, "alice", "processes", &json!({"device": "d", "limit": 2})).expect("again");

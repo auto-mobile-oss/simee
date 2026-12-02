@@ -1,6 +1,7 @@
 //! A running device's audio, over adb: the media stream's volume (the guest's VolumeCtrl, `cmd
-//! media_session volume` or on older images `media volume`) and mute (`cmd audio adj-mute`, API 35
-//! on), and what `dumpsys audio` says about every stream, the ringer and audio focus.
+//! media_session volume` or on older images `media volume`, as root where the shell's is refused)
+//! and mute (`cmd audio adj-mute` from API 35, the index to 0 and back before), and what
+//! `dumpsys audio` says about every stream, the ringer and audio focus.
 //!
 //! The media stream (`STREAM_MUSIC`) is the one apps play through, so it is the one these act on.
 //! The guest's audio leaves through emu's sound card, which plays on the host's default output only
@@ -10,6 +11,10 @@ use crate::apps::{Adb, failure};
 
 /// `AudioManager.STREAM_MUSIC`.
 pub const MUSIC: u8 = 3;
+
+/// Where a mute before API 35 keeps the media index it replaced, in the guest (so it lasts across
+/// simee processes and goes with the device).
+const KEPT_INDEX: &str = "/data/local/tmp/simee-media-mute";
 
 /// One stream's volume, as `dumpsys audio` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,46 +96,99 @@ impl Adb {
 
     /// Sets the media stream's volume to `level` (0 to 100, more is 100) of its range; returns the
     /// volume it then has.
+    ///
+    /// A set also forgets the index a pre-API-35 mute kept: the unmute would otherwise restore it
+    /// over the level just set.
     pub fn set_media_volume(&self, level: u8) -> Result<Volume, String> {
         let now = self.media_volume()?;
-        let index = index_for(level, now.min, now.max);
-        let after = self.volume_ctrl(&format!("--stream {MUSIC} --set {index} --get"))?;
-        if after.index != index {
-            return Err(format!(
-                "the media volume didn't change: asked for index {index} of {}..{}, it is {} (a fixed-volume device, or a cap on the stream)",
-                after.min, after.max, after.index
-            ));
+        let volume = self.set_media_index(index_for(level, now.min, now.max))?;
+        self.shell(&format!("rm -f {KEPT_INDEX}"), self.deadlines.query)?;
+        Ok(volume)
+    }
+
+    /// Sets the media stream's index, as the shell, then as root when the shell's set didn't
+    /// apply: Android 14's AudioService refuses the shell's VolumeCtrl (it checks the app op
+    /// AUDIO_MEDIA_VOLUME for the package `com.android.server.media` on the shell's uid, which
+    /// fails, logs a SecurityException and changes nothing), and root's goes through.
+    fn set_media_index(&self, index: u32) -> Result<Volume, String> {
+        let args = format!("--stream {MUSIC} --set {index} --get");
+        let after = self.volume_ctrl(&args)?;
+        if after.index == index {
+            return Ok(after);
         }
-        Ok(after)
+        let (_, text) = self.run(&["shell", &format!("su 0 cmd media_session volume {args}")], self.deadlines.query)?;
+        let rooted = parse_volume(&text);
+        if let Some(v) = rooted.filter(|v| v.index == index) {
+            return Ok(v);
+        }
+        let why = if rooted.is_none() {
+            " (Android 14 refuses the shell's volume command, and this image has no root shell to set it from)"
+        } else {
+            " (a fixed-volume device, or a cap on the stream)"
+        };
+        Err(format!("the media volume didn't change: asked for index {index} of {}..{}, it is {}{why}", after.min, after.max, after.index))
     }
 
     /// Mutes (or unmutes) the media stream, then reads back whether it is muted.
+    ///
+    /// API 35 and later: `cmd audio adj-mute`, which keeps the volume. Earlier images have no
+    /// shell command that mutes a stream, so a mute there sets the media index to 0 (AudioService
+    /// mutes a stream set to 0, and unmutes it at any other index), keeping the index it replaced
+    /// in the guest's `/data/local/tmp` for the unmute to restore; with none kept (the guest was
+    /// muted some other way) the unmute restores the middle of the range.
     pub fn set_media_mute(&self, on: bool) -> Result<bool, String> {
         // `cmd audio` on API 33 and 34 prints nothing and exits 0 for a command it doesn't know, and
         // earlier images have no such shell command, so only API 35 on is sent the command.
-        let api = self.api_level()?;
-        if api < 35 {
-            return Err(format!(
-                "muting needs Android 15 (API 35) or later: this image is API {api}, whose `cmd audio` has no adj-mute \
-                 and which has no shell command that mutes a stream"
-            ));
+        if self.api_level()? < 35 {
+            return self.set_media_mute_by_index(on);
         }
         let command = format!("cmd audio {} {MUSIC}", if on { "adj-mute" } else { "adj-unmute" });
         let (ok, text) = self.run(&["shell", &command], self.deadlines.query)?;
         if text.contains("Unknown command") || text.contains("No shell command implementation") {
-            return Err(format!(
-                "muting needs Android 15 (API 35) or later: this image's `cmd audio` has no adj-mute, and earlier \
-                 images have no shell command that mutes a stream ({})",
-                text.trim()
-            ));
+            return self.set_media_mute_by_index(on);
         }
         if !ok {
             return Err(failure(&command, &text));
         }
+        self.media_muted(on, &command)
+    }
+
+    /// [`set_media_mute`](Self::set_media_mute) before API 35: the index to 0 and back.
+    fn set_media_mute_by_index(&self, on: bool) -> Result<bool, String> {
+        let state = self.audio_state()?;
+        let music = state.stream("music").ok_or("`dumpsys audio` doesn't list STREAM_MUSIC")?;
+        let (min, max) = (music.min, music.max.unwrap_or(music.min));
+        let what = if on { "setting the media index to 0" } else { "restoring the media index" };
+        if on {
+            if music.muted {
+                return Ok(true);
+            }
+            if let Some(index) = music.volume.filter(|&i| i > 0) {
+                self.shell(&format!("echo {index} > {KEPT_INDEX}"), self.deadlines.query)?;
+            }
+            self.set_media_index(0)?;
+        } else {
+            if music.muted || music.volume == Some(0) {
+                let kept = self.run(&["shell", &format!("cat {KEPT_INDEX}")], self.deadlines.query)?;
+                let index = match kept {
+                    (true, text) => text.trim().parse::<u32>().ok(),
+                    (false, _) => None,
+                }
+                .filter(|&i| i > min && i <= max)
+                .unwrap_or_else(|| index_for(50, min, max).max(min + 1));
+                self.set_media_index(index)?;
+            }
+            self.shell(&format!("rm -f {KEPT_INDEX}"), self.deadlines.query)?;
+        }
+        self.media_muted(on, what)
+    }
+
+    /// Reads back whether the media stream is muted after `what` meant it to be `on`.
+    fn media_muted(&self, on: bool, what: &str) -> Result<bool, String> {
         let state = self.audio_state()?;
         let muted = state.stream("music").map(|s| s.muted).ok_or("`dumpsys audio` doesn't list STREAM_MUSIC")?;
         if muted != on {
-            return Err(format!("`{command}` ran, but the media stream is still {}", if muted { "muted" } else { "not muted" }));
+            return Err(format!("`{what}` ran, but the media stream is still {}", if muted { "muted" } else { "not muted" }));
         }
         Ok(muted)
     }
@@ -164,6 +222,152 @@ impl Adb {
             last = failure(&command, &text);
         }
         Err(last)
+    }
+}
+
+/// The tap's state, as emu's console `audio capture stop|status` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TapStatus {
+    pub running: bool,
+    /// `48000 Hz 2 ch s16`; `None` until the guest has played something.
+    pub format: Option<String>,
+    pub captured_frames: u64,
+    pub dropped_frames: u64,
+    /// Why the writer stopped early (a full disk).
+    pub error: Option<String>,
+}
+
+/// Parses the console's capture report (its lines, without the `OK`).
+pub fn parse_tap_status(lines: &[String]) -> TapStatus {
+    let mut s = TapStatus::default();
+    for line in lines {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "capture" => s.running = value == "running",
+            "format" if !value.starts_with("unknown") => s.format = Some(value.to_owned()),
+            "frames captured" => s.captured_frames = value.parse().unwrap_or(0),
+            "frames dropped" => s.dropped_frames = value.parse().unwrap_or(0),
+            "error" => s.error = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Where a capture's file is and whether the caller asked for it (kept) or simee chose it
+/// (removed once measured). Kept in `<avd>/simee/audio-capture` while a capture runs, so the stop
+/// can come from another simee process than the start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureFile {
+    pub path: std::path::PathBuf,
+    pub keep: bool,
+}
+
+/// A stopped capture: what emu says and what the file holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Captured {
+    pub tap: TapStatus,
+    pub file: CaptureFile,
+    pub stats: sim_core::wav::Stats,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// The strongest tone's frequency, `None` for silence.
+    pub peak_hz: Option<f64>,
+}
+
+/// The prefix of an Android capture's id; the rest is the AVD's name.
+pub const CAPTURE_ID_PREFIX: &str = "android-";
+
+const CAPTURE_RECORD: &str = "audio-capture";
+
+/// The most of a capture's file that is read and measured (60 s of 48 kHz stereo s16 is
+/// 11.5 MB, so this is about 87 s): a longer capture is measured over its first stretch.
+const MAX_ANALYZED_BYTES: u64 = 16 << 20;
+
+/// The first `cap` bytes of a file.
+fn read_capped(path: &std::path::Path, cap: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(cap).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+impl crate::Device {
+    /// Starts capturing what the guest plays (emu's `audio capture start`, a WAV) into `path`
+    /// (absolute; it must not exist as a directory, and no whitespace: the console splits on it),
+    /// or into a file in the device's state directory that the stop measures and removes. Returns
+    /// the capture's id (`android-<avd>`: one capture per device, as emu has one tap).
+    pub fn audio_capture_start(&self, path: Option<&std::path::Path>) -> Result<(String, CaptureFile), String> {
+        let port = self.running_simee("audio capture")?.console_port;
+        let dir = self.state_dir().ok_or_else(|| format!("{}: its config can't be read", self.info.name))?;
+        let file = match path {
+            Some(p) if !p.is_absolute() => return Err(format!("{}: the capture path must be absolute", p.display())),
+            Some(p) => CaptureFile { path: p.to_path_buf(), keep: true },
+            None => CaptureFile { path: dir.join(format!("capture-{}.wav", std::process::id())), keep: false },
+        };
+        let text = file.path.to_str().ok_or_else(|| format!("{}: not UTF-8", file.path.display()))?;
+        if text.chars().any(char::is_whitespace) {
+            return Err(format!("`{text}`: the capture path can't have whitespace (emu's console splits on it)"));
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let record = dir.join(CAPTURE_RECORD);
+        if file.keep {
+            // emu creates the file exclusively; say so before the console does.
+            if file.path.symlink_metadata().is_ok() {
+                return Err(format!("{}: already exists; a capture never overwrites a file", file.path.display()));
+            }
+        } else if !record.exists() {
+            // A stale file of simee's own (a reused pid) would make emu's exclusive create fail.
+            let _ = std::fs::remove_file(&file.path);
+        }
+        crate::console::send(port, &[format!("audio capture start {text} wav")]).map_err(|e| {
+            if e.contains("already capturing") {
+                format!("{} is already capturing: stop that capture first ({e})", self.info.name)
+            } else {
+                e
+            }
+        })?;
+        let body = format!("{}\n{}\n", text, if file.keep { "keep" } else { "remove" });
+        if let Err(e) = std::fs::write(&record, body) {
+            let _ = crate::console::send(port, &["audio capture stop".to_owned()]);
+            return Err(format!("{}: {e}", record.display()));
+        }
+        Ok((format!("{CAPTURE_ID_PREFIX}{}", self.info.name), file))
+    }
+
+    /// Stops the device's capture and measures the file: frames, duration, RMS, peak, dBFS and
+    /// the strongest tone. A file simee chose is removed afterwards.
+    pub fn audio_capture_stop(&self) -> Result<Captured, String> {
+        let port = self.running_simee("audio capture")?.console_port;
+        let dir = self.state_dir().ok_or_else(|| format!("{}: its config can't be read", self.info.name))?;
+        let record = dir.join(CAPTURE_RECORD);
+        let lines = crate::console::send(port, &["audio capture stop".to_owned()]).map_err(|e| {
+            if e.contains("no capture is running") { format!("{} has no capture running ({e})", self.info.name) } else { e }
+        })?;
+        let tap = parse_tap_status(&lines);
+        let kept = std::fs::read_to_string(&record).unwrap_or_default();
+        let _ = std::fs::remove_file(&record);
+        let mut kept = kept.lines();
+        let Some(path) = kept.next().filter(|p| !p.is_empty()) else {
+            // No record: still remove the file simee would have chosen for this process.
+            let _ = std::fs::remove_file(dir.join(format!("capture-{}.wav", std::process::id())));
+            return Err("the capture's record is gone: was it started by simee?".into());
+        };
+        let file = CaptureFile { path: path.into(), keep: kept.next() != Some("remove") };
+        let bytes = read_capped(&file.path, MAX_ANALYZED_BYTES).map_err(|e| format!("{}: {e}", file.path.display()));
+        if !file.keep {
+            let _ = std::fs::remove_file(&file.path);
+        }
+        let pcm = sim_core::wav::parse(&bytes?).map_err(|e| format!("{}: {e}", file.path.display()))?;
+        Ok(Captured {
+            stats: pcm.stats(),
+            sample_rate: pcm.rate,
+            channels: pcm.channels,
+            peak_hz: sim_core::wav::peak_frequency(&pcm.mono(), pcm.rate),
+            tap,
+            file,
+        })
     }
 }
 
@@ -268,6 +472,21 @@ fn parse_focus(line: &str) -> Option<Focus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_consoles_capture_report_parses() {
+        let lines = |t: &str| t.split("\r\n").map(str::to_owned).collect::<Vec<_>>();
+        let s = parse_tap_status(&lines("capture: stopped\r\nformat: 48000 Hz 2 ch s16\r\nframes captured: 1088\r\nframes dropped: 3"));
+        assert_eq!(
+            s,
+            TapStatus { running: false, format: Some("48000 Hz 2 ch s16".into()), captured_frames: 1088, dropped_frames: 3, error: None }
+        );
+        let s = parse_tap_status(&lines(
+            "capture: running\r\nformat: unknown (the guest hasn't played yet)\r\nframes captured: 0\r\nframes dropped: 0\r\nerror: disk full",
+        ));
+        assert!(s.running && s.format.is_none());
+        assert_eq!(s.error.as_deref(), Some("disk full"));
+    }
 
     #[test]
     fn levels_and_indexes_round_over_the_range() {

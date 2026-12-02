@@ -12,23 +12,52 @@
 //!
 //! One vertex and index buffer per body, split into [`Part`]s by role and panel so the scene picks
 //! a material per part and draws a foldable's panel 1 with [`super::HingeAxis::transform`]. The
-//! mesh is authored flat (unfolded), in the body's frame (millimetres, right-handed, origin at
-//! the centre), triangles wound counter-clockwise seen from outside. A panel's shell and the
+//! mesh is authored flat (unfolded), in the body's frame (millimeters, right-handed, origin at
+//! the center), triangles wound counter-clockwise seen from outside. A panel's shell and the
 //! screens set into it close up into one watertight, outward-facing surface.
 
 use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{Body, Display, Face, Side};
 use crate::form_factor::Shape;
 
-/// Points per rounded corner, ends included.
-const CORNER_STEPS: usize = 16;
-/// Steps across each rounded-over edge.
-const BEVEL_STEPS: usize = 6;
-/// Points around an outline.
-const RING: usize = 4 * (CORNER_STEPS + 1);
+/// How finely a body is meshed: the points on each rounded corner and the steps across each
+/// rounded-over edge. A scene of many devices, or drawn in software, takes [`Detail::Low`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Detail {
+    /// Every part, smooth corners and edges.
+    High,
+    /// Coarser corners and edges, torus parts with fewer segments, and none of the body's
+    /// [`Role::Detail`] blocks or minor rings: a fraction of the triangles.
+    Low,
+}
+
+/// The meshing of one [`Detail`].
+#[derive(Clone, Copy)]
+struct Steps {
+    /// Points per rounded corner, ends included.
+    corner: usize,
+    /// Steps across each rounded-over edge.
+    bevel: usize,
+    /// Segments round a ring part's center line and round its tube.
+    ring: (usize, usize),
+}
+
+impl Steps {
+    const fn of(detail: Detail) -> Steps {
+        match detail {
+            Detail::High => Steps { corner: 16, bevel: 6, ring: (48, 14) },
+            Detail::Low => Steps { corner: 4, bevel: 2, ring: (20, 6) },
+        }
+    }
+
+    /// Points around an outline.
+    const fn points(self) -> usize {
+        4 * (self.corner + 1)
+    }
+}
 /// The smallest corner radius drawn, mm: a square corner is rounded this much.
 pub const MIN_RADIUS: f32 = 0.3;
 /// How far a bump, button or crown sinks into the body, mm, so no seam shows where it sits.
@@ -94,6 +123,12 @@ pub enum Role {
     Screen(Display),
     Cutout,
     Bump,
+    /// A polished face of the frame's metal: the bright rim round a Pixel's camera visor.
+    Polish,
+    /// A satin face of the frame's metal: a Pixel's camera visor's top, whatever the band's finish.
+    Satin,
+    /// A lens's machined ring: dark polished metal round a lens under a black glass window.
+    LensRing,
     Button,
     Crown,
     /// A [`super::Block`] of trim: a headset's light seal, a head unit's dash surround.
@@ -106,11 +141,40 @@ pub enum Role {
     Knob,
     /// A lens: glasses', a headset's visor glass.
     Lens,
+    /// Open-pore wood trim: a dash's veneer.
+    Wood,
+    /// Stitched leather or soft-touch: a dash's pad, a wheel's rim.
+    Leather,
+    /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring.
+    Metal,
+    /// A light that shines: an ambient strip.
+    Light,
+    /// An instrument cluster's glass, its dials drawn from its UVs.
+    Gauge,
+    /// A windshield seen from inside: the soft environment beyond it, from its UVs.
+    Window,
+    /// A small part that [`Detail::Low`] leaves out: a vent's louver, a stitch line, a switch.
+    Detail,
+    /// A headset's light seal: a fabric cushion round the eye side (the Vision Pro's Light Seal).
+    Seal,
+    /// A knit head band, ribbed along its length (the Vision Pro's Solo Knit Band).
+    Knit,
+    /// A headset's audio strap: white soft-touch, a speaker pod over the ear.
+    AudioStrap,
 }
 
 /// The mesh for `body`, generated (use [`cached_mesh`] in a frame loop).
 pub fn mesh(body: &Body) -> Mesh {
-    let mut b = Builder::default();
+    mesh_at(body, Detail::High)
+}
+
+/// [`mesh`] at a level of [`Detail`].
+pub fn mesh_at(body: &Body, detail: Detail) -> Mesh {
+    // The Vision Pro is curved all over: its own mesh.
+    if super::vision::draws(body) {
+        return super::vision::mesh(body, detail);
+    }
+    let mut b = Builder::new(Steps::of(detail));
     let t = body.size[2];
     let panels = body.panels();
     let margin = body.bevel + MIN_RADIUS;
@@ -254,8 +318,13 @@ pub fn mesh(body: &Body) -> Mesh {
         place(&mut b, Role::Recess, RECESS, RECESS_LIFT, 0.0);
         place(&mut b, role, 0.0, depth, bevel);
     }
-    // Each extra block is a part of its own, on the panel its centre is on.
-    for x in &body.extras {
+    // Each ring is a part of its own, before the blocks (which end the mesh's parts).
+    for r in body.rings.iter().filter(|r| detail == Detail::High || !r.minor) {
+        let pi = body.panel_at([r.center[0], r.center[1]]);
+        b.part(r.role, pi, |b| torus(b, r));
+    }
+    // Each extra block is a part of its own, on the panel its center is on.
+    for x in body.extras.iter().filter(|x| detail == Detail::High || x.role != Role::Detail) {
         let pi = body.panel_at([x.center[0], x.center[1]]);
         let shape = RoundRect {
             center: [0.0, 0.0],
@@ -285,9 +354,15 @@ struct SideKey {
 /// [`mesh`], generated once per device type (keyed by the body's id) and shared after: a frame
 /// costs a lookup.
 pub fn cached_mesh(body: &Body) -> Arc<Mesh> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Mesh>>>> = OnceLock::new();
+    cached_mesh_at(body, Detail::High)
+}
+
+/// [`cached_mesh`] at a level of [`Detail`]: one mesh per device type and level.
+pub fn cached_mesh_at(body: &Body, detail: Detail) -> Arc<Mesh> {
+    type Cache = Mutex<HashMap<(String, Detail), Arc<Mesh>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut map = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(map.entry(body.id.clone()).or_insert_with(|| Arc::new(mesh(body))))
+    Arc::clone(map.entry((body.id.clone(), detail)).or_insert_with(|| Arc::new(mesh_at(body, detail))))
 }
 
 /// The part of screen `s` inside `bounds` (left, right, bottom and top), in body coordinates: its
@@ -299,13 +374,9 @@ fn screen_piece(body: &Body, s: &super::Screen, [bl, br, bb, bt]: [f32; 4], shar
     if cr - cl < 1.0 || ct - cb < 1.0 {
         return None;
     }
-    let [w, h] = s.size();
-    let (radius, exponent) = match s.shape {
-        Shape::Round => (w.min(h) / 2.0, 2.0),
-        // A continuous corner reaches further along its edges than the circular one it reads as.
-        Shape::Rounded => (s.corner_radius * reach(body.corner.exponent), body.corner.exponent),
-        Shape::Rectangle => (MIN_RADIUS, body.corner.exponent),
-    };
+    let exponent = if s.shape == Shape::Round { 2.0 } else { body.corner.exponent };
+    // A continuous corner reaches further along its edges than the circular one it reads as.
+    let radius = opening_radius(s, body.corner.exponent);
     let (keep_l, keep_r, keep_b, keep_t) = (cl == l, cr == r, cb == b, ct == t);
     let corner = |a: bool, b: bool| if a && b { radius } else { MIN_RADIUS };
     let mut radii = [corner(keep_r, keep_t), corner(keep_l, keep_t), corner(keep_l, keep_b), corner(keep_r, keep_b)];
@@ -322,6 +393,18 @@ fn screen_piece(body: &Body, s: &super::Screen, [bl, br, bb, bt]: [f32; 4], shar
         }
     }
     Some(RoundRect { center: [(cl + cr) / 2.0, (cb + ct) / 2.0], half: [(cr - cl) / 2.0, (ct - cb) / 2.0], radii, exponent })
+}
+
+/// The corner radius of the opening a screen is set into, mm, in a body whose outline's corner
+/// has `exponent`: what [`mesh`] cuts, so a part that wants to be concentric with it (a bezel)
+/// reads it from here.
+pub fn opening_radius(s: &super::Screen, exponent: f32) -> f32 {
+    let [w, h] = s.size();
+    match s.shape {
+        Shape::Round => w.min(h) / 2.0,
+        Shape::Rounded => s.corner_radius * reach(exponent),
+        Shape::Rectangle => MIN_RADIUS,
+    }
 }
 
 /// How much further than a circular corner a superellipse one of `exponent` reaches along its
@@ -419,19 +502,19 @@ struct RoundRect {
 const QUADRANTS: [[f32; 2]; 4] = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
 
 impl RoundRect {
-    /// The outline shrunk by `inset` about the same corner centres, counter-clockwise from the
-    /// top-right corner's right end: [`RING`] points, each with its outward normal. Corners that
+    /// The outline shrunk by `inset` about the same corner centers, counter-clockwise from the
+    /// top-right corner's right end: [`Steps::points`] points, each with its outward normal. Corners that
     /// meet (a circle) repeat a point; the triangles that makes are dropped.
-    fn ring(&self, inset: f32) -> Vec<([f32; 2], [f32; 2])> {
+    fn ring(&self, inset: f32, steps: Steps) -> Vec<([f32; 2], [f32; 2])> {
         let n = self.exponent.max(1.0);
         let limit = self.half[0].min(self.half[1]);
-        let mut out = Vec::with_capacity(RING);
+        let mut out = Vec::with_capacity(steps.points());
         for (k, q) in QUADRANTS.iter().enumerate() {
             let r0 = self.radii[k].clamp(0.0, limit);
             let c = [self.center[0] + q[0] * (self.half[0] - r0), self.center[1] + q[1] * (self.half[1] - r0)];
             let r = (r0 - inset).max(0.0);
-            for j in 0..=CORNER_STEPS {
-                let theta = (k as f32 + j as f32 / CORNER_STEPS as f32) * FRAC_PI_2;
+            for j in 0..=steps.corner {
+                let theta = (k as f32 + j as f32 / steps.corner as f32) * FRAC_PI_2;
                 let (s, co) = theta.sin_cos();
                 // Each corner keeps to its quadrant, and its ends land exactly on the axes, so
                 // corners that meet repeat the same point.
@@ -449,8 +532,8 @@ impl RoundRect {
 }
 
 impl RoundRect {
-    /// How far the outline reaches from its centre toward `side`, at `at` along that side (`at`
-    /// in the frame the outline's centre is given in).
+    /// How far the outline reaches from its center toward `side`, at `at` along that side (`at`
+    /// in the frame the outline's center is given in).
     fn edge(&self, side: Side, at: f32) -> f32 {
         // The axis the edge is measured on, and the one along the side.
         let (a, o) = if matches!(side, Side::Left | Side::Right) { (0, 1) } else { (1, 0) };
@@ -479,12 +562,16 @@ fn planar(rect: &RoundRect) -> impl Fn(V3) -> [f32; 2] + use<> {
     move |p| [(p[0] - l) / w, (top - p[1]) / h]
 }
 
-#[derive(Default)]
 struct Builder {
     mesh: Mesh,
+    steps: Steps,
 }
 
 impl Builder {
+    fn new(steps: Steps) -> Builder {
+        Builder { mesh: Mesh::default(), steps }
+    }
+
     fn vertex(&mut self, p: V3, n: V3, uv: [f32; 2]) -> u32 {
         let m = &mut self.mesh;
         m.positions.push(p);
@@ -547,8 +634,8 @@ struct Faces<'a> {
 
 /// How square the front edge is at each outline point, 0 (rounded over) to 1 (square), for a
 /// slab whose front edge on `side` is flat: 1 along the side, easing to 0 round its two corners.
-fn flat_weights(side: Option<Side>) -> [f32; RING] {
-    let mut w = [0.0; RING];
+fn flat_weights(side: Option<Side>, steps: Steps) -> Vec<f32> {
+    let mut w = vec![0.0; steps.points()];
     let Some(side) = side else { return w };
     // The quarter turn the side sits at, counter-clockwise from the right.
     let at = match side {
@@ -558,12 +645,12 @@ fn flat_weights(side: Option<Side>) -> [f32; RING] {
         Side::Bottom => 3,
     };
     for k in 0..4 {
-        for j in 0..=CORNER_STEPS {
-            let t = j as f32 / CORNER_STEPS as f32;
+        for j in 0..=steps.corner {
+            let t = j as f32 / steps.corner as f32;
             if k == at {
-                w[k * (CORNER_STEPS + 1) + j] = 1.0 - t;
+                w[k * (steps.corner + 1) + j] = 1.0 - t;
             } else if (k + 1) % 4 == at {
-                w[k * (CORNER_STEPS + 1) + j] = t;
+                w[k * (steps.corner + 1) + j] = t;
             }
         }
     }
@@ -571,7 +658,7 @@ fn flat_weights(side: Option<Side>) -> [f32; RING] {
 }
 
 /// A closed rounded box in `frame`: `outline` in the local x/y plane, `depth` along local z
-/// (centred), the edges of both caps rounded over by `bevel` (but for [`Faces::flat`], where the
+/// (centered), the edges of both caps rounded over by `bevel` (but for [`Faces::flat`], where the
 /// front goes straight down to the side). The holes in `faces` are for [`fill`] to close.
 ///
 /// Its triangles come in three runs, and it returns where the second and third start: the front
@@ -583,22 +670,23 @@ fn slab(b: &mut Builder, frame: &Frame, outline: &RoundRect, depth: f32, bevel: 
     let outline = RoundRect { radii: outline.radii.map(|r| r.max(bevel + MIN_RADIUS)), ..*outline };
     let uv = planar(&outline);
     // Each ring: inset, z, and how much of its normal points out (xy) and along z.
-    let mut rings = Vec::with_capacity(2 * (BEVEL_STEPS + 1));
-    for i in 0..=BEVEL_STEPS {
-        let (s, c) = (i as f32 / BEVEL_STEPS as f32 * FRAC_PI_2).sin_cos();
+    let (ring_len, bevel_steps) = (b.steps.points(), b.steps.bevel);
+    let mut rings = Vec::with_capacity(2 * (bevel_steps + 1));
+    for i in 0..=bevel_steps {
+        let (s, c) = (i as f32 / bevel_steps as f32 * FRAC_PI_2).sin_cos();
         rings.push((bevel * (1.0 - s), depth / 2.0 - bevel * (1.0 - c), s, c));
     }
-    for i in 0..=BEVEL_STEPS {
-        let (s, c) = (i as f32 / BEVEL_STEPS as f32 * FRAC_PI_2).sin_cos();
+    for i in 0..=bevel_steps {
+        let (s, c) = (i as f32 / bevel_steps as f32 * FRAC_PI_2).sin_cos();
         rings.push((bevel * (1.0 - c), -depth / 2.0 + bevel * (1.0 - s), c, -s));
     }
-    let flat = flat_weights(faces.flat);
-    let square = outline.ring(0.0);
+    let flat = flat_weights(faces.flat, b.steps);
+    let square = outline.ring(0.0, b.steps);
     let base = b.mesh.positions.len() as u32;
     for (r, &(inset, z, out, along)) in rings.iter().enumerate() {
-        for (i, (p, n)) in outline.ring(inset).into_iter().enumerate() {
+        for (i, (p, n)) in outline.ring(inset, b.steps).into_iter().enumerate() {
             // On the front, a flat side drops straight to the side wall instead of rounding over.
-            let w = if r <= BEVEL_STEPS { flat[i] } else { 0.0 };
+            let w = if r <= bevel_steps { flat[i] } else { 0.0 };
             let lerp = |a: f32, b: f32| a + (b - a) * w;
             let p = [lerp(p[0], square[i].0[0]), lerp(p[1], square[i].0[1])];
             let (out, along) = if r == 0 { (lerp(out, 0.0), lerp(along, 1.0)) } else { (lerp(out, 1.0), lerp(along, 0.0)) };
@@ -606,10 +694,10 @@ fn slab(b: &mut Builder, frame: &Frame, outline: &RoundRect, depth: f32, bevel: 
             b.vertex(pos, frame.dir([n[0] * out, n[1] * out], along), uv(pos_local(frame, pos)));
         }
     }
-    let at = |ring: usize, i: usize| base + (ring * RING + i % RING) as u32;
+    let at = |ring: usize, i: usize| base + (ring * ring_len + i % ring_len) as u32;
     let walls = |b: &mut Builder, from: usize, to: usize| {
         for ring in from..to {
-            for i in 0..RING {
+            for i in 0..ring_len {
                 let (a0, a1, b0, b1) = (at(ring, i), at(ring, i + 1), at(ring + 1, i), at(ring + 1, i + 1));
                 b.tri(a0, b0, b1);
                 b.tri(a0, b1, a1);
@@ -617,7 +705,7 @@ fn slab(b: &mut Builder, frame: &Frame, outline: &RoundRect, depth: f32, bevel: 
         }
     };
     cap(b, frame, &outline, &uv, at(0, 0), depth / 2.0, true, faces.front, faces.flat.is_some());
-    let glass = if wraps { BEVEL_STEPS } else { 0 };
+    let glass = if wraps { bevel_steps } else { 0 };
     walls(b, 0, glass);
     let band = b.mark();
     walls(b, glass, rings.len() - 1);
@@ -649,16 +737,17 @@ fn cap(
     exact: bool,
 ) {
     let normal = frame.dir([0.0, 0.0], if front { 1.0 } else { -1.0 });
-    let o = |i: usize| first + (i % RING) as u32;
+    let ring_len = b.steps.points();
+    let o = |i: usize| first + (i % ring_len) as u32;
     match hole {
         Some(hole) => {
             let s0 = b.mesh.positions.len() as u32;
-            for (p, _) in hole.ring(0.0) {
+            for (p, _) in hole.ring(0.0, b.steps) {
                 b.vertex(frame.point(p, z), normal, uv([p[0], p[1], 0.0]));
             }
-            let s = |i: usize| s0 + (i % RING) as u32;
+            let s = |i: usize| s0 + (i % ring_len) as u32;
             let tri = |b: &mut Builder, x, y, z| if exact { b.tri_exact(x, y, z) } else { b.tri(x, y, z) };
-            for i in 0..RING {
+            for i in 0..ring_len {
                 if front {
                     tri(b, o(i), o(i + 1), s(i + 1));
                     tri(b, o(i), s(i + 1), s(i));
@@ -670,9 +759,35 @@ fn cap(
         }
         None => {
             let c = b.vertex(frame.point(outline.center, z), normal, uv([outline.center[0], outline.center[1], 0.0]));
-            for i in 0..RING {
+            for i in 0..ring_len {
                 if front { b.tri(c, o(i), o(i + 1)) } else { b.tri(c, o(i + 1), o(i)) }
             }
+        }
+    }
+}
+
+/// A torus: a tube of `ring.tube` radius round a circle of `ring.radius` about the frame's local
+/// z axis (leaning back by `ring.tilt` like a [`super::Block`]), closed and facing out.
+fn torus(b: &mut Builder, ring: &super::Ring) {
+    let (major, minor) = b.steps.ring;
+    let frame = Frame::tilted(ring.center, ring.tilt);
+    let base = b.mesh.positions.len() as u32;
+    for i in 0..major {
+        let (sa, ca) = (i as f32 / major as f32 * TAU).sin_cos();
+        for j in 0..minor {
+            let (sb, cb) = (j as f32 / minor as f32 * TAU).sin_cos();
+            let reach = ring.radius + ring.tube * cb;
+            let p = frame.point([ca * reach, sa * reach], ring.tube * sb);
+            let n = frame.dir([ca * cb, sa * cb], sb);
+            b.vertex(p, n, [i as f32 / major as f32, j as f32 / minor as f32]);
+        }
+    }
+    let at = |i: usize, j: usize| base + ((i % major) * minor + j % minor) as u32;
+    for i in 0..major {
+        for j in 0..minor {
+            let (a, b0, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            b.tri(a, b0, c);
+            b.tri(a, c, d);
         }
     }
 }
@@ -683,12 +798,13 @@ fn fill(b: &mut Builder, frame: &Frame, outline: &RoundRect, z: f32, front: bool
     let normal = frame.dir([0.0, 0.0], if front { 1.0 } else { -1.0 });
     let center = frame.point(outline.center, z);
     let c = b.vertex(center, normal, uv(center));
-    for (p, _) in outline.ring(0.0) {
+    let ring_len = b.steps.points();
+    for (p, _) in outline.ring(0.0, b.steps) {
         let pos = frame.point(p, z);
         b.vertex(pos, normal, uv(pos));
     }
-    for i in 0..RING {
-        let (v0, v1) = (c + 1 + i as u32, c + 1 + ((i + 1) % RING) as u32);
+    for i in 0..ring_len {
+        let (v0, v1) = (c + 1 + i as u32, c + 1 + ((i + 1) % ring_len) as u32);
         if front { b.tri(c, v0, v1) } else { b.tri(c, v1, v0) }
     }
 }

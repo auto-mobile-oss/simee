@@ -17,7 +17,7 @@ timing is a single run.
 | `scripts/media/loops.sh` | the 15 s sources: `switch`, `tour` (headless), `boot` (a real window, needs a boot slot) |
 | `scripts/media/encode.sh` | every format below from one source, with size, SSIM and decode time; copies the chosen two into `website/assets/loops/` |
 
-Stills: `simee-desktop --snap` with `SIMEE_VIEW=3d` and `SIMEE_SCENE_CAMERA`, cropped to the 3D
+Stills: `simee-desktop --snap` with `SIMEE_MEDIA=1` (no hinge controls or HUD, #944), `SIMEE_VIEW=3d` and `SIMEE_SCENE_CAMERA`, cropped to the 3D
 stage (`--crop scene-3d`), 1.5x scale, then `cwebp -q 90`. The 18 scenes are the smoke lane's
 form-factor scenes: iPhone, iPad, Apple Watch, Apple TV, CarPlay head unit, Vision Pro, Android
 phone, foldable open and folded, tablet, Wear OS round, Android TV, Automotive head unit, XR
@@ -71,7 +71,7 @@ Source: the 15 s loop at 660x780, 30 fps, H.264 CRF 8. SSIM is each file against
 485,542 B / 0.965; 300,246 B / 0.997; 195,814 B / 0.996; 186,285 B / 0.997; 140,922 B / 0.997.
 
 The video formats are 15 to 30 times smaller than the GIFs at a higher SSIM, and 30 fps against
-10. A GIF is limited to 256 colours, and these scenes are smooth gradients, so the GIF's dither
+10. A GIF is limited to 256 colors, and these scenes are smooth gradients, so the GIF's dither
 (bayer scored best) is the quality ceiling. Not run: gifski, gifsicle `-O3 --lossy`, animated
 AVIF.
 
@@ -102,7 +102,7 @@ Estimates (not measurements):
 - A looping `<video muted>` decodes in hardware at a few percent of a core; a live scene draws
   continuously on the GPU (the desktop's 3D view costs 0.4 ms CPU and 1.8 ms GPU a frame at
   60 fps, [desktop.md](../desktop.md#3d-device-view), headless on this class of GPU), so battery
-  on a phone is expected to favour the video. Not measured.
+  on a phone is expected to favor the video. Not measured.
 
 | | Live Rune WASM | MP4 / WebM loop | Animated WebP / GIF |
 | --- | --- | --- | --- |

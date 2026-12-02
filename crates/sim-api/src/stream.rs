@@ -78,7 +78,7 @@ const INPUT_CHUNK_CHARS: usize = 256;
 /// How long stopping waits for the device call in flight before it leaves the input thread to
 /// finish alone.
 const INPUT_JOIN: Duration = Duration::from_secs(2);
-/// How often `stream_start` looks at whether its caller cancelled it.
+/// How often `stream_start` looks at whether its caller canceled it.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 
 pub(crate) fn is_method(method: &str) -> bool {
@@ -271,7 +271,7 @@ impl Media for HostMedia {
             Platform::Android => {
                 let dir = target.avd_dir.as_ref().ok_or_else(|| format!("{}: no AVD directory", target.name))?;
                 let mut encoder = sim_encode::OpenH264Encoder::new(config.clone()).map_err(text)?;
-                // Frames at the stream's size from emu, so the encoder's colour conversion has
+                // Frames at the stream's size from emu, so the encoder's color conversion has
                 // little to scale; full size when the stream is.
                 let mut source = match config.max_size {
                     Some(max) => sim_encode::AndroidSource::connect_fitted(dir, max, target.screen),
@@ -743,8 +743,8 @@ impl Streams {
         let timed_out = || Err(format!("no first frame and WHIP connection within {} s", self.start_timeout.as_secs()));
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
-            if crate::progress::call_cancelled() {
-                break Err("cancelled: stream_start was cancelled".to_owned());
+            if crate::progress::call_canceled() {
+                break Err("canceled: stream_start was canceled".to_owned());
             }
             let slice = deadline.saturating_duration_since(Instant::now()).min(CANCEL_POLL);
             match ready_rx.recv_timeout(slice) {
@@ -755,7 +755,7 @@ impl Streams {
         };
         // Connected, but nobody is waiting for the stream any more: tear it down.
         let outcome = match outcome {
-            Ok(_) if crate::progress::call_cancelled() => Err("cancelled: stream_start was cancelled".to_owned()),
+            Ok(_) if crate::progress::call_canceled() => Err("canceled: stream_start was canceled".to_owned()),
             other => other,
         };
         match outcome {
@@ -932,7 +932,6 @@ impl Streams {
             "platform": e.target.platform.as_str(),
             "whip_url": e.whip_url,
             "whip_resource": p.resource,
-            "whep_url": sim_core::whep::whep_url(&e.whip_url),
             "state": state,
             "input": e.input && p.input_note.is_none(),
             "lease_ttl_s": self.ttl.as_secs(),
@@ -953,6 +952,9 @@ impl Streams {
                 "input_errors": p.input_errors,
             },
         });
+        if let Some(whep) = sim_core::whep::whep_url(&e.whip_url) {
+            v["whep_url"] = json!(whep);
+        }
         if let Some(reason) = &p.reason {
             v["reason"] = json!(reason);
         }
@@ -2112,6 +2114,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_url_without_a_whip_segment_has_no_whep_url_in_start_or_status() {
+        let f = fixture();
+        let started = f.start(json!({"whip_url": "http://127.0.0.1:8889/sim/ingest"})).expect("start");
+        let status = f.status("stream-1");
+        assert!(started.get("whep_url").is_none() && status.get("whep_url").is_none(), "{started} {status}");
+    }
+
+    #[test]
+    fn the_viewer_url_drops_the_whip_query() {
+        let f = fixture();
+        let started = f.start(json!({"whip_url": "http://127.0.0.1:8889/sim/whip?token=s3cret"})).expect("start");
+        let status = f.status("stream-1");
+        for v in [&started, &status] {
+            assert_eq!(v["whep_url"], "http://127.0.0.1:8889/sim/whep", "{v}");
+        }
+    }
+
+    #[test]
     fn a_lapsed_lease_ends_the_stream_and_deletes_its_resource() {
         let f = fixture();
         f.start(json!({"whip_url": URL})).expect("start");
@@ -2821,7 +2841,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_start_tears_down_and_returns_cancelled() {
+    fn a_canceled_start_tears_down_and_returns_canceled() {
         let f = fixture_with(FakeWhip::default(), FakeMedia { stall: true, ..FakeMedia::default() });
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
@@ -2830,11 +2850,11 @@ pub(crate) mod tests {
             flag.store(true, Ordering::SeqCst);
         });
         let seen = cancel.clone();
-        let hooks = crate::progress::CallHooks { cancelled: Box::new(move || seen.load(Ordering::SeqCst)), progress: Box::new(|_| {}) };
+        let hooks = crate::progress::CallHooks { canceled: Box::new(move || seen.load(Ordering::SeqCst)), progress: Box::new(|_| {}) };
         let began = Instant::now();
-        let err = crate::progress::with_call_hooks(hooks, || f.start(json!({"whip_url": URL}))).expect_err("cancelled");
+        let err = crate::progress::with_call_hooks(hooks, || f.start(json!({"whip_url": URL}))).expect_err("canceled");
         timer.join().expect("timer");
-        assert!(err.contains("cancelled"), "{err}");
+        assert!(err.contains("canceled"), "{err}");
         assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
         assert_eq!(f.call("streams", json!({})).expect("streams"), json!([]));
     }
@@ -2903,12 +2923,12 @@ mod linux_media {
 
     impl FakeDisplay {
         fn new(frames: u8) -> FakeDisplay {
-            FakeDisplay::honouring(frames, false)
+            FakeDisplay::honoring(frames, false)
         }
 
         /// An emu whose frames are shrunk by the whole factor the first `hello` asks for when it
-        /// `honours` that, and full size otherwise.
-        fn honouring(frames: u8, honours: bool) -> FakeDisplay {
+        /// `honors` that, and full size otherwise.
+        fn honoring(frames: u8, honors: bool) -> FakeDisplay {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             // Not under TMPDIR: a socket path has to fit in SUN_LEN.
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -2941,7 +2961,7 @@ mod linux_media {
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 };
-                let factor = if honours { sim_core::pixels::downscale_factor(SIZE.0, hello) } else { 1 };
+                let factor = if honors { sim_core::pixels::downscale_factor(SIZE.0, hello) } else { 1 };
                 let (w, h) = sim_core::pixels::downscaled_size(SIZE.0, SIZE.1, factor);
                 for i in 0..frames {
                     let header = FrameHeader::new(w, h, SIZE.0, SIZE.1, u64::from(i)).expect("header");
@@ -3047,10 +3067,10 @@ mod linux_media {
 
     #[test]
     fn a_capped_stream_asks_emu_for_frames_at_its_size_and_a_full_size_stream_asks_for_full_frames() {
-        let display = FakeDisplay::honouring(3, true);
+        let display = FakeDisplay::honoring(3, true);
         decoded_sizes(&display, Some(80));
         assert_eq!(*display.hellos.lock().expect("hellos"), ["hello 48"], "factor 2 leaves the 160-pixel side at 80");
-        let display = FakeDisplay::honouring(3, true);
+        let display = FakeDisplay::honoring(3, true);
         assert_eq!(decoded_sizes(&display, None), [SIZE; 3]);
         assert_eq!(*display.hellos.lock().expect("hellos"), [format!("hello {}", u32::MAX)]);
     }
@@ -3058,10 +3078,10 @@ mod linux_media {
     #[test]
     fn frames_come_out_at_the_streams_size_whether_emu_shrinks_them_or_the_encoder_does() {
         // Shrunk by emu to 48x80, which the encoder takes as it is.
-        let honoured = FakeDisplay::honouring(3, true);
-        assert_eq!(decoded_sizes(&honoured, Some(80)), [(48, 80); 3]);
+        let honored = FakeDisplay::honoring(3, true);
+        assert_eq!(decoded_sizes(&honored, Some(80)), [(48, 80); 3]);
         // Sent at 96x160 by an emu that ignores the request: the encoder scales to the same size.
-        let ignored = FakeDisplay::honouring(3, false);
+        let ignored = FakeDisplay::honoring(3, false);
         assert_eq!(decoded_sizes(&ignored, Some(80)), [(48, 80); 3]);
         assert_eq!(ignored.hellos.lock().expect("hellos").len(), 1, "an ignored request isn't repeated");
     }

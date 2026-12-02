@@ -13,7 +13,7 @@
 //!   its ceiling, keyframe interval, the largest output size.
 //! - `vt` (macOS): `VtEncoder`, a real-time `VTCompressionSession` (no frame reordering), and
 //!   `Decoder`, which checks that output decodes. `source` (macOS): `IosSource` wraps the
-//!   device's framebuffer `IOSurface` as the pixel buffer (no copy, no colour conversion on the
+//!   device's framebuffer `IOSurface` as the pixel buffer (no copy, no color conversion on the
 //!   CPU); [`AndroidSource`] copies emu's RGBA frames into an IOSurface-backed pool (one copy).
 //! - `linux` (Linux, `openh264` feature): `OpenH264Encoder`, Cisco's OpenH264 built from source,
 //!   real time, no frame reordering, and a `Decoder` that checks that output decodes.

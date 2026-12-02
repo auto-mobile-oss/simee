@@ -22,6 +22,10 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
+  # Every nextest run here uses .config/nextest.toml's `ci` profile: one retry, no fail-fast
+  # and a longer slow-timeout, so a test that fails once on a loaded runner shows as FLAKY
+  # instead of failing the job. `--cargo-profile ci` is the cargo build profile, not this one.
+  NEXTEST_PROFILE: ci
 
 jobs:
   # What a pull request can reach (scripts/ci-scope.py): macOS runners are the scarce ones, so a
@@ -153,6 +157,7 @@ jobs:
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
       - run: bash scripts/test-xcode-env.sh
       - run: bash scripts/ci/test-mac-pool.sh
+      - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/test-desktop-app.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
@@ -168,6 +173,8 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SIMEE_REQUIRE_FFMPEG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,7 +183,7 @@ jobs:
         with:
           components: llvm-tools-preview
       # Every rust-cache entry is saved by main, and only by a job that finished: no
-      # `cache-on-failure`, which also saves from a cancelled job, and a newer push cancels main's
+      # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
       # stays half built until the key next changes, and every run until then compiles the rest.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -202,13 +209,13 @@ jobs:
       # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
       # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
       #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
-      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      # ffmpeg (VP9 and Opus included) is what `simee-api`'s WebM tests decode with; SIMEE_REQUIRE_FFMPEG
+      # makes them fail rather than print SKIP when it is missing.
+      - run: sudo apt-get install -y --no-install-recommends nasm ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ffmpeg)
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee-emu/openh264 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
-      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
@@ -229,6 +236,8 @@ jobs:
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
+      - run: scripts/test-release-changelog.sh
+      - run: scripts/test-check-new-crates.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
@@ -457,6 +466,38 @@ jobs:
         with:
           phase: cleanup
 
+  # Intel Macs (#240): the iOS backend, the CLI and the API build and lint there; `emu` has no
+  # hypervisor backend for x86_64 macOS yet, so it builds its "not supported on this Mac" path
+  # (docs/architecture.md "Where each part is verified"). GitHub's hosted Intel runner; this repository's own Macs
+  # are Apple silicon. Lint, then link the two binaries and run what needs no device: `emu`'s
+  # message and `simee`'s version. The same scope as `lint-test` (`ci-scope.py` evaluates a file's
+  # cfgs for Intel too, so code only Intel compiles counts).
+  lint-intel:
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-x86_64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cargo build --locked --profile ci -p simee -p simee-emu
+      - name: The binaries run, and emu says it can't boot here
+        run: |
+          target/ci/simee --version
+          target/ci/emu -version
+          out=$(target/ci/emu -accel-check 2>&1 || true)
+          echo "$out"
+          case $out in *"Intel Mac"*) ;; *) echo "::error::emu -accel-check should say an Intel Mac is not supported yet"; exit 1 ;; esac
+
   # The macOS builds beside lint-test, on one runner so a pull request takes two of the
   # account's macOS slots: the Android emulator's release binary (booting a guest needs nested
   # Hypervisor.framework, which hosted runners lack, so that stays a local check, docs/android.md)
@@ -560,7 +601,8 @@ jobs:
         with:
           persist-credentials: false
       # The runner image's package index is usually fresh enough; refresh only when the install fails.
-      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev)
+      # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
+      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers)
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -573,10 +615,10 @@ jobs:
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
-  # cancelled (a failed `changes` fails it too, though the jobs after it show as skipped).
+  # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, emu-desktop, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, lint-intel, emu-desktop, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

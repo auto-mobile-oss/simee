@@ -334,7 +334,7 @@ fn decode_user_data(udhi: bool, dcs: u8, udl: usize, ud: &[u8]) -> Result<UserDa
 
 /// Builds the SMS-DELIVER TPDUs (no SMSC prefix) carrying `text` from `from`: GSM 7-bit when
 /// every character has a septet, UCS2 otherwise, split into concatenated parts (8-bit
-/// reference `reference`) when it does not fit one PDU. `scts` is the service-centre time
+/// reference `reference`) when it does not fit one PDU. `scts` is the service-center time
 /// stamp from [`scts`].
 pub fn build_deliver(from: &str, text: &str, scts: [u8; 7], reference: u8) -> Vec<Vec<u8>> {
     let oa = encode_address(from);

@@ -10,13 +10,13 @@
 //!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
 //!   it on every poll with whether the pane is the one on screen in a visible window with a
 //!   device running. Another pane, a closed sidebar, a hidden
-//!   or minimised window or no device releases every camera.
+//!   or minimized window or no device releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
 //!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
 //!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
 //!   the device; the answer carries the device's links, which replace what the pane shows.
 //! - A source is linked by pressing its caption (to the camera the "Link to" switch names), by
-//!   dragging its thumbnail onto the device (its back camera; the main window only), or, for a
+//!   dragging its thumbnail onto the device (the selected target; the main window only), or, for a
 //!   file, by dropping an image or a movie on the device. Rune's drag-and-drop carries files
 //!   between apps and has no in-window payload, so the thumbnail drag is a pointer drag whose
 //!   release is tested against the device's rect ([`dropped_on`]), as the bezel's edge drag is.
@@ -27,8 +27,13 @@
 //!   camera can take a second, so the captures run on a thread of their own ([`Previews`]).
 //!
 //! The permission is this process's: the desktop is the app that started the in-process API, so
-//! the status `camera_sources` reports is the one the previews need, and the pane's buttons ask
-//! for access (the one explicit prompt) or open System Settings.
+//! the status `camera_sources` reports is the one the previews need. macOS holds it for the
+//! desktop's *responsible app* (simee.app when opened as an app; the terminal, IDE or agent that
+//! ran it otherwise), which the banner names (#1346). Its one button is what `camera_sources`'
+//! `action` says can help ([`Permission::button`]): ask (the one explicit prompt), open System
+//! Settings, or reset a rebuilt simee.app's stale grant and ask again. A hardened app without the
+//! camera entitlement (an agent's shell) is never asked by macOS, so it gets no button, only
+//! where to start simee instead.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,6 +137,20 @@ pub struct Permission {
     /// before the first answer.
     pub status: String,
     pub fix: Option<String>,
+    /// `none`, `ask`, `open-settings` or `reset-and-ask`; empty from a server that doesn't say.
+    pub action: String,
+    /// The app macOS holds the grant for, as `Name (bundle id)`.
+    pub app: Option<String>,
+    /// Its bundle id: what a reset forgets.
+    pub bundle_id: Option<String>,
+}
+
+/// The banner's one button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionButton {
+    Ask,
+    Settings,
+    Reset,
 }
 
 impl Permission {
@@ -139,6 +158,29 @@ impl Permission {
     /// leaves it to the capture to fail with its own reason).
     pub fn allows(&self) -> bool {
         !matches!(self.status.as_str(), "denied" | "restricted" | "not-determined")
+    }
+
+    /// The button that can help, as the server's `action` says; a server that doesn't say gets
+    /// the status's old one (ask when not asked yet, else System Settings).
+    pub fn button(&self) -> Option<PermissionButton> {
+        match self.action.as_str() {
+            "ask" => Some(PermissionButton::Ask),
+            "open-settings" => Some(PermissionButton::Settings),
+            "reset-and-ask" if self.bundle_id.is_some() => Some(PermissionButton::Reset),
+            "reset-and-ask" => Some(PermissionButton::Settings),
+            "" if self.status == "not-determined" => Some(PermissionButton::Ask),
+            "" => Some(PermissionButton::Settings),
+            _ => None,
+        }
+    }
+
+    /// The banner's title: the status and, when known, whose it is.
+    pub fn title(&self) -> String {
+        let status = self.status.replace('-', " ");
+        match &self.app {
+            Some(app) => format!("Camera access for {app}: {status}"),
+            None => format!("Camera access: {status}"),
+        }
     }
 }
 
@@ -172,9 +214,19 @@ impl Link {
 /// couldn't be listed. A source that needs an argument (a file's path) or this build can't serve
 /// has no thumbnail to show, so it isn't listed: a file is linked by dropping it on the device.
 pub fn parse_sources(v: &Value) -> (Vec<Source>, Permission, Option<String>) {
+    let p = &v["permission"];
+    let who = &p["responsible"];
+    let bundle_id = who["bundle_id"].as_str().map(str::to_owned);
+    let app = who["name"].as_str().map(|name| match &bundle_id {
+        Some(id) if id != name => format!("{name} ({id})"),
+        _ => name.to_owned(),
+    });
     let permission = Permission {
-        status: v["permission"]["status"].as_str().unwrap_or_default().to_owned(),
-        fix: v["permission"]["fix"].as_str().map(str::to_owned),
+        status: p["status"].as_str().unwrap_or_default().to_owned(),
+        fix: p["fix"].as_str().map(str::to_owned),
+        action: p["action"].as_str().unwrap_or_default().to_owned(),
+        app,
+        bundle_id,
     };
     let sources = v["sources"].as_array().map(|a| a.iter().filter_map(source_row).collect()).unwrap_or_default();
     (sources, permission, v["cameras_error"].as_str().map(str::to_owned))
@@ -202,7 +254,7 @@ fn friendly(prefix: &str) -> String {
         "pattern" => "Test card".into(),
         "qr" => "QR code".into(),
         "text" => "Text".into(),
-        "solid" => "Solid colour".into(),
+        "solid" => "Solid color".into(),
         other => other.to_owned(),
     }
 }
@@ -465,6 +517,9 @@ pub enum Op {
     Allow,
     /// Opens the host's camera privacy settings.
     OpenSettings,
+    /// Forgets a rebuilt simee.app's stale camera grant (`tccutil reset Camera <bundle id>`), then
+    /// shows the prompt.
+    Reset(String),
     /// Lists the cameras and the device's links again (after an error).
     Retry,
 }
@@ -488,7 +543,7 @@ pub struct Model {
     pub target: Facing,
     /// The last call's error, until the next call.
     pub error: Option<String>,
-    /// What the last link call said (an iOS device's two cameras share one feed).
+    /// What the last link call said (apps that need a relaunch, a boot that needs a server).
     pub note: Option<String>,
     pub dragging: Option<Dragging>,
     /// A drag or a file over the device: the device is drawn as the drop target.
@@ -514,10 +569,34 @@ impl Model {
     /// Shows the host's camera prompt, on a thread (it waits for the answer): the next
     /// [`crate::debug::Debug::camera_tick`] then lists the cameras and the permission again.
     pub fn request_access(&mut self) {
+        self.ask(None);
+    }
+
+    /// Forgets `bundle_id`'s camera grant, then asks: a rebuilt, ad-hoc signed simee.app reads as
+    /// denied while System Settings shows the grant of its earlier build turned on.
+    pub fn reset_and_ask(&mut self, bundle_id: String) {
+        self.ask(Some(bundle_id));
+    }
+
+    fn ask(&mut self, reset: Option<String>) {
         let (answered, waker, refusal) = (self.answered.clone(), self.waker.clone(), self.refusal.clone());
         let asked = std::thread::Builder::new().name("simee-camera-access".into()).spawn(move || {
-            if let Err(e) = sim_camera::tcc::request_access() {
-                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+            let was_reset = reset.is_some();
+            let mut why = reset.and_then(|id| reset_grant(&id).err());
+            if why.is_none() {
+                why = match sim_camera::tcc::request_access() {
+                    Err(e) => Some(e.to_string()),
+                    // Still denied after a reset: this process read the old grant; a new one asks.
+                    // A plain Allow the user answered Don't Allow to stays denied: the next tick
+                    // shows the denied advice (System Settings) instead.
+                    Ok(sim_camera::Authorization::Denied) if was_reset => {
+                        Some("camera access is still denied: quit and reopen simee to be asked again".into())
+                    }
+                    Ok(_) => None,
+                };
+            }
+            if let Some(why) = why {
+                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
             }
             answered.store(true, Ordering::SeqCst);
             if let Some(wake) = waker {
@@ -646,15 +725,15 @@ impl Model {
     }
 }
 
-/// Whether a drag that ended at `at` links the device whose screen is `screen`: it travelled far
-/// enough to be a drag, wasn't cancelled and ended on the screen.
-pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, cancelled: bool) -> bool {
+/// Whether a drag that ended at `at` links the device whose screen is `screen`: it traveled far
+/// enough to be a drag, wasn't canceled and ended on the screen.
+pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, canceled: bool) -> bool {
     let [x, y, w, h] = screen;
-    !cancelled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
+    !canceled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
 }
 
 /// A thumbnail's drag (`id`, shown as `name`): it follows the pointer, the device lights up when
-/// the pointer is over it, and releasing there links the source to the device's back camera.
+/// the pointer is over it, and releasing there links the source to the selected target.
 fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx) {
     let screen = s.screen();
     let Some(at) = s.camera().pointer(id, d) else { return };
@@ -672,11 +751,26 @@ fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx
         Phase::Up => {
             camera.dragging = None;
             camera.over_device = false;
+            let target = camera.target;
             if dropped_on(screen, at, travel, d.cancelled()) {
-                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source: id.to_owned() })));
+                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: target, source: id.to_owned() })));
                 tx.request_poll();
             }
         }
+    }
+}
+
+/// Forgets the camera grant TCC holds for `bundle_id` (`tccutil reset Camera <id>`), so the next
+/// request asks.
+fn reset_grant(bundle_id: &str) -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", "Camera", bundle_id])
+        .output()
+        .map_err(|e| format!("couldn't run tccutil: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("tccutil reset Camera {bundle_id} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
@@ -707,15 +801,16 @@ pub fn file_source(path: &std::path::Path) -> Option<String> {
     Some(format!("{kind}:{}", path.to_str()?))
 }
 
-/// Makes the device's screen a drop target for an image or a movie file, linking it to the back
-/// camera, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
+/// Makes the device's screen a drop target for an image or a movie file, linking it to the
+/// selected target, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
 /// the same way ([`Model::over_device`]).
 pub fn on_device(device: El, m: &Model, dark: bool) -> El {
     let device = device
         .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
             s.debug.camera.over_device = false;
+            let facing = s.debug.camera.target;
             let Some(source) = files.iter().find_map(|f| file_source(f)) else { return };
-            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source })));
+            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing, source })));
             tx.request_poll();
         })
         .accepts_files(|p| file_source(p).is_some())
@@ -817,6 +912,24 @@ fn preview(s: &Env, id: Option<&str>, w: f32, h: f32, t: Theme) -> El {
     b
 }
 
+/// What a drop links, for the selected target (`Both` links the two).
+fn drop_target(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "its back camera",
+        Facing::Front => "its front camera",
+        Facing::Both => "both cameras",
+    }
+}
+
+/// The drag hint: which camera a drop links.
+fn drag_hint(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "Drag a source onto the device to link its back camera, or drop an image or a movie file there.",
+        Facing::Front => "Drag a source onto the device to link its front camera, or drop an image or a movie file there.",
+        Facing::Both => "Drag a source onto the device to link both cameras, or drop an image or a movie file there.",
+    }
+}
+
 /// The permission banner: what blocks the previews and the button that fixes it.
 fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
     let p = &s.m.permission;
@@ -829,15 +942,21 @@ fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
             .gap(6.0)
             .center_y()
             .child(icon(&icons::ALERT, 15.0).color(problem_color(s.dark)))
-            .child(text(format!("Camera access: {}", p.status.replace('-', " "))).font(type_::LABEL).color(t.text)),
+            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0).wrap()),
     );
     if let Some(fix) = &p.fix {
         c = c.child(text(fix.clone()).key("camera-permission-fix").font(type_::LABEL).color(t.text_secondary).wrap());
     }
-    let button = if p.status == "not-determined" {
-        icon_button("camera-allow", &icons::CAMERA, "Allow camera access", true, t, queue::<S>(Op::Allow))
-    } else {
-        icon_button("camera-open-settings", &icons::GLOBE, "Open Camera settings", true, t, queue::<S>(Op::OpenSettings))
+    let button = match p.button() {
+        Some(PermissionButton::Ask) => icon_button("camera-allow", &icons::CAMERA, "Allow camera access", true, t, queue::<S>(Op::Allow)),
+        Some(PermissionButton::Settings) => {
+            icon_button("camera-open-settings", &icons::GLOBE, "Open Camera settings", true, t, queue::<S>(Op::OpenSettings))
+        }
+        Some(PermissionButton::Reset) => {
+            let id = p.bundle_id.clone().unwrap_or_default();
+            icon_button("camera-reset", &icons::CAMERA, "Reset and ask again", true, t, queue::<S>(Op::Reset(id)))
+        }
+        None => return Some(c),
     };
     Some(c.child(button.self_start()))
 }
@@ -921,7 +1040,7 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
     let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
         .key(thumb_key(&src.id))
-        .help(if S::DRAG { format!("{name}: drag onto the device to link its back camera") } else { name.clone() })
+        .help(if S::DRAG { format!("{name}: drag onto the device to link {}", drop_target(m.target)) } else { name.clone() })
         .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
     let mut caption = row()
@@ -992,18 +1111,12 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.children(permission_banner::<S>(s, t));
     c = c.child(heading("THIS DEVICE", t));
     c = c.child(link_row::<S>(s, Facing::Back, t)).child(link_row::<S>(s, Facing::Front, t));
+    // An iOS device's back and front cameras link independently, as an AVD's do (#691): only
+    // what an unlinked camera is differs.
     if s.android {
         c = c.child(
             text("An unlinked camera is the AVD's own (config.ini hw.camera.*).")
                 .key("camera-android-note")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    } else {
-        c = c.child(
-            text("An iOS device's back and front cameras read one feed: linking either links both.")
-                .key("camera-ios-note")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -1030,9 +1143,9 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
     c = c.child(
         text(if S::DRAG {
-            "Drag a source onto the device to link its back camera, or drop an image or a movie file there."
+            drag_hint(m.target).to_owned()
         } else {
-            "Press a source's name to link it, or drop an image or a movie file on the device."
+            "Press a source's name to link it, or drop an image or a movie file on the device.".to_owned()
         })
         .key("camera-hint")
         .font(type_::LABEL)
@@ -1091,10 +1204,10 @@ pub fn demo(m: &mut Model) {
         host("webcam:0x1424000005ac8600", "FaceTime HD Camera", false, "Apple Inc."),
         host("webcam:obs-virtual-camera", "OBS Virtual Camera", true, ""),
         host("webcam:0x8020000046d085c", "Logitech BRIO", false, "Logitech"),
-        host("pattern:testcard", "Test card", false, "colour bars, a moving marker, the frame number"),
+        host("pattern:testcard", "Test card", false, "color bars, a moving marker, the frame number"),
         host("qr:hello", "QR code", false, "a QR code of the text"),
     ];
-    m.permission = Permission { status: "authorized".into(), fix: None };
+    m.permission = Permission { status: "authorized".into(), ..Permission::default() };
     m.loaded = true;
     let link = |facing: &str, source: &str, name: &str| Link {
         facing: facing.into(),
@@ -1119,7 +1232,13 @@ pub fn demo(m: &mut Model) {
 pub fn blocked_scene(s: &mut State) {
     crate::sidebar::scene(s, PaneId::Camera, false, true);
     let m = &mut s.debug.camera;
-    m.permission = Permission { status: "denied".into(), fix: sim_camera::Authorization::Denied.fix().map(str::to_owned) };
+    m.permission = Permission {
+        status: "denied".into(),
+        fix: sim_camera::Authorization::Denied.fix().map(str::to_owned),
+        action: "open-settings".into(),
+        app: Some("Terminal (com.apple.Terminal)".into()),
+        bundle_id: Some("com.apple.Terminal".into()),
+    };
     m.error = Some("camera_link: the host camera permission is denied".into());
 }
 
@@ -1141,7 +1260,7 @@ mod tests {
             "sources": [
                 {"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false, "manufacturer": "Apple Inc."},
                 {"source": "webcam:obs", "name": "OBS Virtual Camera", "kind": "virtual", "virtual": true, "manufacturer": null},
-                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "colour bars", "supported": true},
+                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "color bars", "supported": true},
                 {"source": "qr:hello", "name": "qr", "kind": "synthetic", "virtual": false, "description": "a QR code", "supported": true},
                 {"source": "image:/path/to/photo.jpg", "name": "image", "kind": "synthetic", "virtual": false, "description": "a still", "supported": true},
                 {"source": "video:/path/to/clip.mp4", "name": "video", "kind": "synthetic", "virtual": false, "description": "a movie", "supported": false}
@@ -1267,7 +1386,7 @@ mod tests {
         let screen = [100.0, 50.0, 200.0, 400.0];
         assert!(dropped_on(screen, (150.0, 100.0), 80.0, false));
         assert!(!dropped_on(screen, (150.0, 100.0), 2.0, false), "a press is not a drag");
-        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "cancelled");
+        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "canceled");
         assert!(!dropped_on(screen, (50.0, 100.0), 80.0, false), "left of it");
         assert!(!dropped_on(screen, (150.0, 460.0), 80.0, false), "below it");
         assert!(!dropped_on([0.0; 4], (0.0, 0.0), 80.0, false), "no screen laid out yet");
@@ -1447,13 +1566,12 @@ mod tests {
     const OBS: &str = "webcam:obs-virtual-camera";
 
     /// The same keys on both platforms (the owner's rule): the cameras, each source's tile with
-    /// its thumbnail and caption, the virtual badge; only the note under the cameras differs.
+    /// its thumbnail and caption, the virtual badge; only the AVD's note under the cameras
+    /// differs. An iOS device has no note: its cameras link independently (#691).
     #[test]
     fn the_section_is_the_same_on_ios_and_android() {
         let mut keys = Vec::new();
-        for (scene, note, other) in
-            [(scene as fn(&mut State), "camera-ios-note", "camera-android-note"), (android_scene, "camera-android-note", "camera-ios-note")]
-        {
+        for (scene, note) in [(scene as fn(&mut State), None), (android_scene, Some("camera-android-note"))] {
             let rt = runtime(scene);
             for key in [
                 "panel-camera",
@@ -1479,7 +1597,8 @@ mod tests {
                     assert!(rt.find(&k).is_some(), "{k} rendered");
                 }
             }
-            assert!(rt.find(note).is_some() && rt.find(other).is_none(), "{note} only");
+            assert_eq!(rt.find("camera-android-note").is_some(), note.is_some(), "{note:?}");
+            assert!(rt.find("camera-ios-note").is_none(), "no iOS note: its cameras link independently");
             assert!(rt.find("camera-permission").is_none() && rt.find("camera-error").is_none());
             keys.push(
                 rt.elements()
@@ -1572,7 +1691,7 @@ mod tests {
     }
 
     /// Dragging a webcam's thumbnail onto the device links its back camera (#324); a drag that
-    /// ends elsewhere, a cancelled one and a mere click link nothing.
+    /// ends elsewhere, a canceled one and a mere click link nothing.
     #[test]
     fn dragging_a_source_onto_the_device_links_its_back_camera() {
         for scene in [scene as fn(&mut State), android_scene] {
@@ -1650,11 +1769,93 @@ mod tests {
         // Not asked yet: the one explicit prompt.
         let mut rt = runtime(|s| {
             scene(s);
-            s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()) };
+            s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()), ..Permission::default() };
         });
         assert!(rt.find("camera-open-settings").is_none());
         press(&mut rt, "camera-allow");
         assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Allow))]);
+        // A rebuilt simee.app: its stale grant is reset, then asked.
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.set_sources(&json!({"permission": {"status": "denied", "fix": "this build", "action": "reset-and-ask",
+                "responsible": {"name": "simee", "bundle_id": "dev.simee.desktop", "path": "/x/simee.app", "is_self": true}}, "sources": []}));
+        });
+        let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("camera-permission-title")).and_then(|e| e.text);
+        assert_eq!(title.as_deref(), Some("Camera access for simee (dev.simee.desktop): denied"));
+        press(&mut rt, "camera-reset");
+        assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Reset("dev.simee.desktop".into())))]);
+        // An agent's shell: macOS never asks it, so no button, only the fix.
+        let rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
+                "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
+                "sources": []}));
+        });
+        assert!(rt.find("camera-permission-fix").is_some());
+        for button in ["camera-allow", "camera-open-settings", "camera-reset"] {
+            assert!(rt.find(button).is_none(), "{button}");
+        }
+    }
+
+    /// The banner's title wraps inside the pane at its minimum width, so its status word is
+    /// never cut off (#1435).
+    #[test]
+    fn the_banner_title_fits_the_pane_at_its_minimum_width() {
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.prefs.current.inspector.width = crate::panes::Side::Inspector.range().min;
+            s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
+                "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
+                "sources": []}));
+        });
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).clone();
+        let (banner, title) = (get("camera-permission"), get("camera-permission-title"));
+        assert!(title.text.as_deref().is_some_and(|t| t.ends_with("not determined")));
+        let (b, t) = (banner.rect, title.rect);
+        assert!(t[0] + t[2] <= b[0] + b[2] + 0.5, "the title ends inside the banner: {t:?} in {b:?}");
+        assert!(t[3] > type_::LABEL.size * 1.5, "the long title takes more than one line: {t:?}");
+    }
+
+    /// The drag hint, the thumbnail's tooltip and a drop all name the selected target (#1435).
+    #[test]
+    fn the_drag_hint_follows_the_selected_facing() {
+        for scene in [scene as fn(&mut State), android_scene] {
+            for facing in Facing::ALL {
+                let words = drop_target(facing);
+                assert!(drag_hint(facing).contains(words), "{facing:?}");
+                let mut rt = runtime(scene);
+                press(&mut rt, &format!("camera-target-{}", facing.id()));
+                let all = rt.elements();
+                let text = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone());
+                let hint = text("camera-hint").expect("the hint is on screen");
+                assert!(hint.contains(words), "{facing:?}: {hint}");
+                let tile = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("camera-thumb:"))).expect("a thumbnail");
+                let tip = tile.help.clone().unwrap_or_default();
+                assert!(tip.ends_with(&format!("link {words}")), "{facing:?}: {tip}");
+            }
+        }
+    }
+
+    /// The button follows the server's `action`; an older server's answer falls back by status.
+    #[test]
+    fn the_permission_button_follows_the_action() {
+        let p = |status: &str, action: &str, id: Option<&str>| Permission {
+            status: status.into(),
+            action: action.into(),
+            bundle_id: id.map(str::to_owned),
+            ..Permission::default()
+        };
+        assert_eq!(p("not-determined", "ask", None).button(), Some(PermissionButton::Ask));
+        assert_eq!(p("denied", "open-settings", None).button(), Some(PermissionButton::Settings));
+        assert_eq!(p("denied", "reset-and-ask", Some("dev.simee.desktop")).button(), Some(PermissionButton::Reset));
+        assert_eq!(p("denied", "reset-and-ask", None).button(), Some(PermissionButton::Settings), "nothing to reset");
+        assert_eq!(p("not-determined", "none", None).button(), None);
+        assert_eq!(p("restricted", "none", None).button(), None);
+        assert_eq!(p("not-determined", "", None).button(), Some(PermissionButton::Ask), "an older server");
+        assert_eq!(p("denied", "", None).button(), Some(PermissionButton::Settings));
+        assert_eq!(p("denied", "", None).title(), "Camera access: denied");
     }
 
     #[test]
@@ -1710,7 +1911,7 @@ mod tests {
     // ----- the pane's visibility ----------------------------------------------------------------
 
     /// Capture runs only while the Camera pane is the one on screen in a visible window with a
-    /// device: another pane, a closed sidebar (no pane), a hidden or minimised window and no
+    /// device: another pane, a closed sidebar (no pane), a hidden or minimized window and no
     /// device each release every camera, on every poll, with or without a device.
     #[test]
     fn captures_stop_whenever_the_pane_cannot_be_seen() {
@@ -1746,7 +1947,7 @@ mod tests {
         d.camera_tick(None, true);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);
-        // A hidden or minimised window.
+        // A hidden or minimized window.
         d.camera_tick(Some("A1"), false);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);

@@ -56,7 +56,7 @@ in turn (the order is reversed every other round):
   directory (`--out`). One is the home screen. The other is Settings search
   (`am start -a com.android.settings.action.SETTINGS_SEARCH`) with Gboard up. The script checks
   that Gboard is shown with `dumpsys input_method`. Each region is scored by the share of its
-  dominant colour (a blank buffer is one flat colour: 1.0) and by the share of pixels that
+  dominant color (a blank buffer is one flat color: 1.0) and by the share of pixels that
   differ by more than 32 from the lavapipe arm's shot.
 - **Cold renderer init**, with no device: `emu -warm-renderer <lib64>` is an API 36 boot's
   renderer init without a guest, timed from launch to exit. Each run uses a copy of emu whose
@@ -174,15 +174,15 @@ ANGLE-Metal warm boots on API 30; KosmicKrisp + ANGLE-Metal had none in 3.
 | API 30: launcher icons | draw 2/2 (the round-2 boot crashed) | draw 3/3 | draw 3/3 | draw 3/3 | draw 2/3 (an ANR dialog over the third) | no boot |
 | API 30: Gboard keyboard | draws 2/2 | draws 3/3 | draws 3/3 | draws 3/3 | draws 2/3 (the same ANR) | no boot |
 
-On API 36, the dominant colour covers 0.486 of every arm's Gboard region, against 1.0 for a
+On API 36, the dominant color covers 0.486 of every arm's Gboard region, against 1.0 for a
 blank buffer. MoltenVK draws Gboard on API 36: the blank keyboard of the Gboard note in
 [android.md](../android.md#performance-notes) is gone now that the UI draws with Skia on Vulkan.
 The home screens differ from lavapipe's in 8% of pixels, all in the wallpaper's gradient; the
 icons, dock and search bar match.
 
 On API 30, Gboard took a dark theme on some boots and a light one on others, whatever the arm.
-That flipped its colour count (34 or 84 to 88), so its pixel difference from lavapipe's shot
-doesn't measure correctness there. None of its shots is blank: the dominant colour covers at most
+That flipped its color count (34 or 84 to 88), so its pixel difference from lavapipe's shot
+doesn't measure correctness there. None of its shots is blank: the dominant color covers at most
 0.70 of the region. The lavapipe shot that had an ANR over it ("Pixel Launcher isn't
 responding") was taken at host load 84.
 

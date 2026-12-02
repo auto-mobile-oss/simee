@@ -1,0 +1,314 @@
+//! `environment` (#1378): the environment a device's 3D render is lit by: a named place and time
+//! (the glare, reflections and motion over the screen, `sim_core::environment`), with overrides.
+//! It is saved per device under `<state dir>/environment/<device>.json`, which the desktop reads,
+//! so an agent or a test sets "daylight at 14:00, glossy glass, screen at 40%" and reviews the UI
+//! under it. It changes how the device is drawn in the desktop's 3D view, never the device or the
+//! frames `screenshot`, a stream or a recording return.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sim_core::environment::{Coating, OFF, PRESETS, Quality, Settings, Weather};
+
+use crate::methods::Session;
+use crate::params::str_param;
+
+pub const METHODS: &[&str] = &["environment"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// Where the settings live.
+fn store() -> Result<Store, String> {
+    crate::state_dir().map(|d| Store::at(d.join("environment"))).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
+}
+
+pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "environment" => {
+            let (_, device) = crate::methods::resolve(s, p)?;
+            run(&store()?, &device, p)
+        }
+        other => Err(format!("unknown environment method `{other}`")),
+    }
+}
+
+fn number(p: &Value, key: &str) -> Result<Option<f32>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(|n| Some(n as f32)).ok_or_else(|| format!("`{key}` is a number")),
+    }
+}
+
+/// The settings `p` asks for on top of `base` (none: the call only reads).
+fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, String> {
+    let name = str_param(p, "name");
+    let (time_of_day, intensity, brightness) = (number(p, "time_of_day")?, number(p, "intensity")?, number(p, "brightness")?);
+    let heading = number(p, "heading")?;
+    let (cloud_cover, tilt, roll) = (number(p, "cloud_cover")?, number(p, "tilt")?, number(p, "roll")?);
+    let polarized = match p.get("polarized") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or("`polarized` is true or false")?),
+    };
+    let weather = str_param(p, "weather").map(Weather::parse).transpose()?;
+    let coating = str_param(p, "coating").map(Coating::parse).transpose()?;
+    let quality = match str_param(p, "render_quality") {
+        None => None,
+        Some("auto") => Some(None),
+        Some(q) => Some(Some(Quality::parse(q)?)),
+    };
+    let overrides = time_of_day.is_some()
+        || intensity.is_some()
+        || brightness.is_some()
+        || heading.is_some()
+        || cloud_cover.is_some()
+        || tilt.is_some()
+        || roll.is_some()
+        || polarized.is_some()
+        || weather.is_some()
+        || coating.is_some()
+        || quality.is_some();
+    if name.is_none() && !overrides {
+        return Ok(None);
+    }
+    let mut s = match (name, current) {
+        // A new name starts over: its own time and weather.
+        (Some(name), _) => Settings { name: name.to_owned(), ..Settings::default() },
+        (None, Some(cur)) if !cur.is_off() => cur,
+        (None, _) => return Err("no environment is set on this device: give a `name` (one of daylight, sunlight, off)".into()),
+    };
+    s.time_of_day = time_of_day.or(s.time_of_day);
+    s.intensity = intensity.or(s.intensity);
+    s.brightness = brightness.or(s.brightness);
+    s.heading = heading.or(s.heading);
+    s.cloud_cover = cloud_cover.or(s.cloud_cover);
+    s.tilt = tilt.or(s.tilt);
+    s.roll = roll.or(s.roll);
+    s.polarized = polarized.or(s.polarized);
+    s.weather = weather.or(s.weather);
+    s.coating = coating.or(s.coating);
+    if let Some(q) = quality {
+        s.quality = q;
+    }
+    s.check()?;
+    Ok(Some(s))
+}
+
+/// Where a device's settings are kept: `<dir>/<device>.json`, one file each, read by the desktop
+/// and written by the API. Here and not in `sim-core`: that crate does no file I/O (AGENTS.md).
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    /// The file for a device: its id must be plain (letters, digits and `_ - .`, no leading dot),
+    /// so no id leaves the directory.
+    pub fn file(&self, device: &str) -> Result<PathBuf, String> {
+        let ok = !device.is_empty()
+            && device.len() <= 128
+            && !device.starts_with('.')
+            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !ok {
+            return Err(format!("`{device}` is not a device id"));
+        }
+        Ok(self.dir.join(format!("{device}.json")))
+    }
+
+    pub fn read(&self, device: &str) -> Result<Option<Settings>, String> {
+        let path = self.file(device)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Writes by renaming a temporary file over it, so a reader never sees half a file.
+    pub fn write(&self, device: &str, settings: &Settings) -> Result<(), String> {
+        let path = self.file(device)?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Removes the device's file (a deleted device keeps no environment).
+    pub fn remove(&self, device: &str) -> Result<(), String> {
+        let path = self.file(device)?;
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        }
+    }
+
+    /// When the device's file last changed, for a cheap poll.
+    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// One call against a store; the dispatcher's body, apart from resolving the device.
+pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, String> {
+    let current = store.read(device)?;
+    let settings = match asked(p, current.clone())? {
+        Some(s) => {
+            store.write(device, &s)?;
+            s
+        }
+        None => current.unwrap_or_else(|| Settings { name: OFF.into(), ..Settings::default() }),
+    };
+    let resolved = settings.resolve()?;
+    let mut out = json!({
+        "device": device,
+        "environment": if settings.is_off() { OFF } else { settings.name.as_str() },
+        "on": resolved.is_some(),
+        "settings": settings,
+        "environments": PRESETS.iter().map(|e| json!({"name": e.name, "label": e.label, "summary": e.summary})).collect::<Vec<_>>(),
+    });
+    if let Some(r) = resolved {
+        out["summary"] = r.describe().into();
+        out["sun_elevation_deg"] = json!(r.sun_elevation);
+        out["sun_lux"] = json!(r.sun_lux);
+        out["screen_nits"] = json!(r.screen_nits);
+        out["contrast_ratio"] = json!(r.contrast_at(r.motion.pose(0.0)));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("simee-env-api-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Store::at(dir)
+    }
+
+    #[test]
+    fn sunlight_takes_cloud_tilt_roll_and_polarized_and_reports_its_contrast() {
+        let st = temp("sunlight");
+        let r = run(&st, "A1", &json!({"name": "sunlight", "time_of_day": 12.0, "tilt": 35.0})).expect("set");
+        let glint = r["contrast_ratio"].as_f64().expect("contrast");
+        assert_eq!(r["settings"]["tilt"], 35.0);
+        // Overrides stack on the saved settings; cloud and a lens each change the answer.
+        let cloudy = run(&st, "A1", &json!({"cloud_cover": 1.0})).expect("cloud");
+        assert_eq!(cloudy["settings"]["tilt"], 35.0, "kept");
+        assert!(cloudy["contrast_ratio"].as_f64().expect("c") > glint);
+        let lens = run(&st, "A1", &json!({"cloud_cover": 0.0, "polarized": true})).expect("lens");
+        assert_eq!(lens["settings"]["polarized"], true);
+        assert!(lens["contrast_ratio"].as_f64().expect("c") > glint);
+        for bad in [json!({"cloud_cover": 2.0}), json!({"tilt": 200.0}), json!({"roll": 300.0}), json!({"polarized": "yes"})] {
+            assert!(run(&st, "A1", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_store_round_trips_and_keeps_ids_inside_its_directory() {
+        let dir = std::env::temp_dir().join(format!("simee-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        assert_eq!(store.read("A1-B2"), Ok(None));
+        let s = Settings { name: "daylight".into(), time_of_day: Some(9.5), coating: Some(Coating::Matte), ..Settings::default() };
+        store.write("A1-B2", &s).expect("write");
+        assert_eq!(store.read("A1-B2"), Ok(Some(s.clone())));
+        assert!(store.modified("A1-B2").is_some());
+        let json = std::fs::read_to_string(dir.join("A1-B2.json")).expect("file");
+        assert!(json.contains("\"matte\"") && !json.contains("weather"), "{json}");
+        for bad in ["", "../x", "a/b", ".hidden", "a b"] {
+            assert!(store.file(bad).is_err(), "{bad}");
+        }
+        std::fs::write(dir.join("broken.json"), b"{").expect("write");
+        assert!(store.read("broken").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_has_no_environment_until_one_is_set_and_off_clears_it() {
+        let st = temp("set");
+        let r = run(&st, "A1", &json!({})).expect("read");
+        assert_eq!((r["on"].clone(), r["environment"].clone()), (json!(false), json!("off")));
+        assert_eq!(r["environments"][0]["name"], "daylight");
+        let r = run(&st, "A1", &json!({"name": "daylight", "time_of_day": 14.0, "coating": "matte", "brightness": 0.4})).expect("set");
+        assert_eq!(r["on"], true);
+        assert_eq!(r["settings"]["coating"], "matte");
+        assert!(r["sun_lux"].as_f64().expect("lux") > 50_000.0 && r["summary"].as_str().expect("s").contains("14:00"));
+        // The next call reads what was saved; another device has its own.
+        assert_eq!(run(&st, "A1", &json!({})).expect("again")["settings"]["time_of_day"], 14.0);
+        assert_eq!(run(&st, "B2", &json!({})).expect("other")["on"], false);
+        assert_eq!(run(&st, "A1", &json!({"name": "off"})).expect("off")["on"], false);
+        assert_eq!(st.read("A1").expect("read").map(|s| s.is_off()), Some(true));
+    }
+
+    #[test]
+    fn overrides_change_the_saved_environment_and_a_new_name_starts_over() {
+        let st = temp("over");
+        run(&st, "A1", &json!({"name": "daylight", "weather": "rain", "intensity": 2.0})).expect("set");
+        let r = run(&st, "A1", &json!({"time_of_day": 9.0})).expect("override");
+        assert_eq!((r["settings"]["weather"].clone(), r["settings"]["time_of_day"].clone()), (json!("rain"), json!(9.0)));
+        let r = run(&st, "A1", &json!({"render_quality": "low"})).expect("pin");
+        assert_eq!(r["settings"]["quality"], "low");
+        let r = run(&st, "A1", &json!({"render_quality": "auto"})).expect("unpin");
+        assert!(r["settings"].get("quality").is_none());
+        let r = run(&st, "A1", &json!({"name": "daylight"})).expect("again");
+        assert!(r["settings"].get("weather").is_none(), "{r}");
+    }
+
+    #[test]
+    fn nonsense_is_refused_and_leaves_the_saved_environment_alone() {
+        let st = temp("bad");
+        assert!(run(&st, "A1", &json!({"time_of_day": 9.0})).expect_err("none set").contains("give a `name`"));
+        run(&st, "A1", &json!({"name": "daylight"})).expect("set");
+        for bad in [
+            json!({"name": "mars"}),
+            json!({"time_of_day": 30.0}),
+            json!({"intensity": -1.0}),
+            json!({"brightness": 2.0}),
+            json!({"heading": 270.0}),
+            json!({"weather": "snow"}),
+            json!({"coating": "shiny"}),
+            json!({"render_quality": "ultra"}),
+            json!({"time_of_day": "noon"}),
+        ] {
+            assert!(run(&st, "A1", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(st.read("A1").expect("read").map(|s| s.time_of_day), Some(None));
+        assert!(run(&st, "../x", &json!({})).is_err(), "an id can't leave the directory");
+    }
+
+    #[test]
+    fn the_docs_and_the_schema_agree_with_the_method_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
+            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
+            return;
+        };
+        let (method, params, doc) = crate::METHODS.iter().find(|(m, ..)| *m == "environment").expect("in METHODS");
+        let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
+        let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
+        assert!(api.contains(&row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
+        assert!(crate::output_schema(method).is_some(), "no output schema");
+        // The spec's choices are the catalog's names.
+        let schema = crate::input_schema(method).expect("schema");
+        let choices = |k: &str| schema["properties"][k]["enum"].as_array().cloned().unwrap_or_default();
+        let mut names: Vec<_> = PRESETS.iter().map(|p| json!(p.name)).collect();
+        names.push(json!(OFF));
+        assert_eq!(choices("name"), names, "name's choices");
+        assert_eq!(choices("weather"), Weather::ALL.map(|w| json!(w.as_str())));
+        assert_eq!(choices("coating"), Coating::ALL.map(|c| json!(c.as_str())));
+        let mut q: Vec<_> = Quality::ALL.map(|q| json!(q.as_str())).to_vec();
+        q.push(json!("auto"));
+        assert_eq!(choices("render_quality"), q);
+    }
+}

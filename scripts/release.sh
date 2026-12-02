@@ -4,6 +4,7 @@
 # PR. Merging it runs .github/workflows/release.yml, which builds the binaries, publishes the
 # crates to crates.io and creates the tag and GitHub release.
 #   scripts/release.sh 0.2.0
+# It stops first if a publishable crate is not on crates.io yet (scripts/check-new-crates.sh).
 set -euo pipefail
 new="${1:?usage: scripts/release.sh <version>}"
 [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
@@ -15,6 +16,9 @@ cd "$(dirname "$0")/.."
   echo "working tree not clean" >&2
   exit 1
 }
+
+# A crate new to crates.io needs a manual first publish before CI can publish it (#1430).
+scripts/check-new-crates.sh
 
 git fetch -q origin main --tags
 git rev-parse -q --verify "refs/tags/v$new" >/dev/null && {
@@ -35,16 +39,7 @@ cargo update --workspace --offline
 (cd website && cargo metadata --offline --format-version 1 >/dev/null)
 
 # "## [Unreleased]" keeps its heading; its entries move under the new version.
-python3 - "$new" "$(date +%Y-%m-%d)" <<'EOF'
-import pathlib, sys
-version, day = sys.argv[1], sys.argv[2]
-p = pathlib.Path("CHANGELOG.md")
-s = p.read_text()
-head = "## [Unreleased]\n"
-if head not in s:
-    sys.exit("CHANGELOG.md has no '## [Unreleased]' section")
-p.write_text(s.replace(head, f"{head}\n## [{version}] - {day}\n", 1))
-EOF
+python3 scripts/release-changelog.py "$new" "$(date +%Y-%m-%d)"
 
 git commit -qam "release: v$new"
 git push -q -u origin "$branch"

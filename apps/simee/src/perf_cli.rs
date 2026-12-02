@@ -158,6 +158,15 @@ pub struct CheckArgs {
     /// ios or android (default: iOS for a simulator UDID, else Android).
     #[arg(long)]
     pub platform: Option<String>,
+    /// Fewer samples than this in a rule's window make it not evaluated (default 10).
+    #[arg(long)]
+    pub min_samples: Option<u64>,
+    /// Judge percentiles read from rollups' means (windows older than raw retention).
+    #[arg(long)]
+    pub allow_inexact: bool,
+    /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
+    #[arg(long, value_name = "LOAD")]
+    pub max_host_load: Option<f64>,
     /// Print the report as JSON.
     #[arg(long)]
     pub json: bool,
@@ -191,6 +200,12 @@ pub struct BaselineArgs {
     /// Fold this window into the existing baseline at this weight, in (0, 1].
     #[arg(long)]
     pub weight: Option<f64>,
+    /// Start the baseline over, dropping the runs it has folded in.
+    #[arg(long)]
+    pub replace: bool,
+    /// Runnable tasks a CPU above which the host counts as loaded (default 1.0): a dense farm that sits above it raises it.
+    #[arg(long, value_name = "LOAD")]
+    pub max_host_load: Option<f64>,
     /// Print the baseline as JSON.
     #[arg(long)]
     pub json: bool,
@@ -243,6 +258,11 @@ fn cli_terms(msg: &str) -> String {
         ("`from`", "--from"),
         ("`to`", "--to"),
         ("`app`", "--app"),
+        ("`replace: true`", "--replace"),
+        ("`replace`", "--replace"),
+        ("`min_samples`", "--min-samples"),
+        ("`max_host_load`", "--max-host-load"),
+        ("`allow_inexact`", "--allow-inexact"),
         ("perf_baselines", "simee perf baselines"),
         ("perf_baseline", "simee perf baseline"),
         ("perf_metrics", "simee perf metrics"),
@@ -428,17 +448,38 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
                 )?;
             }
         }
-        PerfCmd::Check(CheckArgs { device, budget, baseline, app, from, to, last, fail_on, tolerance, form_factor, platform, json }) => {
+        PerfCmd::Check(CheckArgs {
+            device,
+            budget,
+            baseline,
+            app,
+            from,
+            to,
+            last,
+            fail_on,
+            tolerance,
+            min_samples,
+            allow_inexact,
+            max_host_load,
+            form_factor,
+            platform,
+            json,
+        }) => {
             let r = call(
                 "perf_check",
                 json!({"device": device, "budget": budget_param(budget)?, "baseline": baseline, "app": app, "from": from, "to": to,
-                    "last_s": last, "fail_on": fail_on, "tolerance": tolerance, "form_factor": form_factor, "platform": platform}),
+                    "last_s": last, "fail_on": fail_on, "tolerance": tolerance, "min_samples": min_samples, "allow_inexact": allow_inexact.then_some(true),
+                    "max_host_load": max_host_load,
+                    "form_factor": form_factor, "platform": platform}),
             )?;
             if json {
                 print_json(out, &r)?;
             } else {
                 for o in r["results"].as_array().unwrap_or(&empty) {
                     writeln!(out, "{}", outcome_line(o))?;
+                }
+                for n in r["notes"].as_array().unwrap_or(&empty) {
+                    writeln!(out, "note: {}", cli_terms(&text(n)))?;
                 }
             }
             let c = &r["counts"];
@@ -464,12 +505,13 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
                 _ => return Err(CheckExit { code: 1, message: format!("check failed: {tally}{recorded}{note}") }.into()),
             }
         }
-        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, json }) => {
+        PerfCmd::Baseline(BaselineArgs { device, name, from, to, last, metrics, app, ttl_days, weight, replace, max_host_load, json }) => {
             let metrics = (!metrics.is_empty()).then_some(metrics);
             let r = call(
                 "perf_baseline",
                 json!({"device": device, "name": name, "from": from, "to": to, "last_s": last, "metrics": metrics, "app": app,
-                    "ttl_d": ttl_days, "weight": weight}),
+                    "ttl_d": ttl_days, "weight": weight, "replace": replace.then_some(true),
+                    "max_host_load": max_host_load}),
             )?;
             if json {
                 return print_json(out, &r);
@@ -578,6 +620,9 @@ mod tests {
             last: Some(60),
             fail_on: None,
             tolerance: None,
+            min_samples: None,
+            allow_inexact: false,
+            max_host_load: None,
             form_factor: None,
             platform: None,
             json,
@@ -673,9 +718,12 @@ mod tests {
             app: None,
             ttl_days: Some(7),
             weight: Some(0.25),
+            replace: false,
+            max_host_load: Some(2.5),
             json: false,
         });
         let (out, calls) = printed(cmd, reply);
+        assert_eq!(calls[0].1["max_host_load"].as_f64(), Some(2.5));
         assert_eq!(
             out,
             "merged baseline main of pixel over 1970-01-01 00:00:00 .. 1970-01-01 00:00:00 UTC: cpu.pct, frames.fps (2 runs, expires 1970-01-01 00:00:00 UTC)\n"
@@ -695,6 +743,10 @@ mod tests {
     fn api_names_become_flags_and_commands_and_the_window_clock_times() {
         assert_eq!(cli_terms("missing `budget` or `baseline`: the rules to check"), "missing --budget or --baseline: the rules to check");
         assert_eq!(
+            cli_terms("pass `allow_inexact`, `min_samples` or `max_host_load`"),
+            "pass --allow-inexact, --min-samples or --max-host-load"
+        );
+        assert_eq!(
             cli_terms("`pixel` has no baseline `b1` (perf_baselines lists them; perf_baseline records one)"),
             "`pixel` has no baseline `b1` (simee perf baselines lists them; simee perf baseline records one)"
         );
@@ -712,6 +764,25 @@ mod tests {
         let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
         let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!("missing `budget` or `baseline`")), &mut Vec::new()).expect_err("fails");
         assert_eq!(err.to_string(), "missing --budget or --baseline");
+    }
+
+    #[test]
+    fn a_replace_error_names_the_flag() {
+        let msg = "`pixel` already has baseline `main` (2 runs): pass `weight` to fold this window in, or `replace: true` to start over";
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
+        let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!(msg)), &mut Vec::new()).expect_err("fails");
+        assert_eq!(
+            err.to_string(),
+            "`pixel` already has baseline `main` (2 runs): pass --weight to fold this window in, or --replace to start over"
+        );
+    }
+
+    #[test]
+    fn the_weight_and_replace_error_names_both_flags() {
+        let cmd = PerfCmd::Baselines(BaselinesArgs { device: None, name: None, json: false });
+        let msg = "`weight` folds a window in and `replace` starts over: pass one";
+        let err = run(cmd, &mut |_, _| Err(anyhow::anyhow!(msg)), &mut Vec::new()).expect_err("fails");
+        assert_eq!(err.to_string(), "--weight folds a window in and --replace starts over: pass one");
     }
 
     #[test]

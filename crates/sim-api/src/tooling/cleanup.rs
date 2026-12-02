@@ -19,7 +19,7 @@
 //!
 //! Never offered: what a device uses or may use (`in_use` not `false`), what any scanned home or
 //! golden references, what is pinned or named by the lock file, the SDK's own `emulator`
-//! package, `platform-tools`. The iOS side (device caches, runtimes) is #864's follow-up.
+//! package, `platform-tools`. The iOS side is `cleanup_ios.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,7 +32,7 @@ use sim_core::tooling_policy::{Action, Class};
 use super::change::{HostView, Rules};
 use super::policy::RENDERER_ID;
 use crate::params::{opt_bool, str_param};
-use crate::progress::{call_cancelled, call_step};
+use crate::progress::{call_canceled, call_step};
 
 /// How old a partial download or an unapplied stage must be to be offered, unless `older_than_days`
 /// says otherwise.
@@ -44,6 +44,8 @@ const MIN_COMPACT_BYTES: u64 = 1 << 20;
 /// `tooling_cleanup`'s parameters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
+    /// The Apple side (`platform: ios`): device caches and unused runtimes.
+    pub ios: bool,
     /// Only plan (the default): nothing is changed.
     pub dry_run: bool,
     pub compact: bool,
@@ -62,12 +64,13 @@ pub struct Options {
 
 impl Options {
     /// What the token binds besides the candidates: the options that decide the plan.
-    fn canonical(&self) -> String {
-        format!("compact={};older_than_days={:?};include_devices={}", self.compact, self.older_than_days, self.include_devices)
+    pub(super) fn canonical(&self) -> String {
+        let platform = if self.ios { "platform=ios;" } else { "" };
+        format!("{platform}compact={};older_than_days={:?};include_devices={}", self.compact, self.older_than_days, self.include_devices)
     }
 }
 
-fn strings(p: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+pub(super) fn strings(p: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(a)) => a
@@ -80,16 +83,27 @@ fn strings(p: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
 }
 
 pub fn options(p: &Value) -> Result<Options, String> {
-    if let Some(platform) = str_param(p, "platform").filter(|p| *p != "android") {
-        return Err(format!(
-            "tooling_cleanup cleans Android's tools; '{platform}' has none yet (the iOS side, device caches and unused runtimes, is #864's follow-up)"
-        ));
+    let ios = match str_param(p, "platform") {
+        None | Some("android") => false,
+        Some("ios") => true,
+        Some(other) => return Err(format!("`platform` is android or ios, not '{other}'")),
+    };
+    if ios {
+        for key in ["compact", "include_devices", "all_devices", "confirm_all_devices"] {
+            if opt_bool(p, key)?.unwrap_or(false) {
+                return Err(format!("`{key}` is for Android's SDK: iOS cleans device caches and unused runtimes, never a device"));
+            }
+        }
+        if !strings(p, "devices")?.unwrap_or_default().is_empty() {
+            return Err("`devices` is for Android's AVDs: iOS cleanup never deletes a simulator device".into());
+        }
     }
     let older_than_days = match p.get("older_than_days") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().ok_or("`older_than_days` is a number of days")?),
     };
     let o = Options {
+        ios,
         dry_run: opt_bool(p, "dry_run")?.unwrap_or(true),
         compact: opt_bool(p, "compact")?.unwrap_or(false),
         older_than_days,
@@ -139,23 +153,23 @@ struct Plan {
     compactable: u64,
 }
 
-fn unix(t: SystemTime) -> u64 {
+pub(super) fn unix(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn text<'a>(item: &'a Value, key: &str) -> &'a str {
+pub(super) fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or("")
 }
 
 /// Whether something last used at `at` (unix seconds) is older than `days` at `now`; unknown ages
 /// don't qualify.
-fn older(at: Option<u64>, days: u64, now: SystemTime) -> bool {
+pub(super) fn older(at: Option<u64>, days: u64, now: SystemTime) -> bool {
     let cutoff = unix(now).saturating_sub(days.saturating_mul(86_400));
     at.is_some_and(|t| t <= cutoff)
 }
 
 /// Why pins or the lock file keep `policy_id` out of a cleanup.
-fn protection(rules: &Rules, policy_id: &str) -> Option<String> {
+pub(super) fn protection(rules: &Rules, policy_id: &str) -> Option<String> {
     if rules.pins.contains(policy_id) {
         Some(format!("{policy_id} is pinned (`tooling_pin` with `unpin` releases it)"))
     } else if rules.lock.as_ref().and_then(|l| l.get(policy_id)).is_some() {
@@ -165,7 +179,7 @@ fn protection(rules: &Rules, policy_id: &str) -> Option<String> {
     }
 }
 
-fn in_use_why(item: &Value) -> Option<String> {
+pub(super) fn in_use_why(item: &Value) -> Option<String> {
     match item["in_use"].as_bool() {
         Some(false) => None,
         Some(true) => {
@@ -425,7 +439,7 @@ fn plans_dir(state: &Path) -> PathBuf {
 
 /// Saves a plan under its token; best effort (a plan that can't be saved still runs when a fresh
 /// plan hashes to its token), and old ones go.
-fn save_plan(state: &Path, token: &str, candidates: &[Candidate]) {
+pub(super) fn save_plan(state: &Path, token: &str, candidates: &[Candidate]) {
     let dir = plans_dir(state);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -451,7 +465,7 @@ fn save_plan(state: &Path, token: &str, candidates: &[Candidate]) {
 
 /// The plan saved under `token`, if it is there, intact (it hashes to `token` with `options`) and
 /// the token is shaped like one.
-fn load_plan(state: &Path, token: &str, options: &str) -> Option<Vec<Candidate>> {
+pub(super) fn load_plan(state: &Path, token: &str, options: &str) -> Option<Vec<Candidate>> {
     if !plan::is_token(token) {
         return None;
     }
@@ -460,21 +474,39 @@ fn load_plan(state: &Path, token: &str, options: &str) -> Option<Vec<Candidate>>
     plan::token_matches(token, options, &candidates).then_some(candidates)
 }
 
-/// `tooling_cleanup`.
+/// `tooling_cleanup` on the Android SDK.
 pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     let rules = Rules::read(v.host.state);
     let inv = (v.sized)();
     let p = make_plan(v, &rules, o, &inv);
     let token = plan::token(&o.canonical(), &p.candidates);
-    let mut out = plan_json(&p, &token, &inv);
+    let out = plan_json(&p, &token, &inv);
+    finish(v.host.state, o, &rules, out, &token, &p.candidates, &|picked, fresh| run(v, &rules, o, picked, fresh))
+}
+
+/// Runs the picked candidates, given the lines of what a fresh plan still offers.
+pub(super) type RunPicked<'a> = dyn Fn(&[&Candidate], &std::collections::BTreeSet<String>) -> Vec<Value> + 'a;
+
+/// The two steps both platforms share: a dry run saves the plan under its token; a run needs the
+/// token of a reviewed plan and runs `run` on that plan's picked candidates, given the lines of
+/// what a fresh plan still offers.
+pub(super) fn finish(
+    state: &Path,
+    o: &Options,
+    rules: &Rules,
+    mut out: Value,
+    token: &str,
+    candidates: &[Candidate],
+    run: &RunPicked,
+) -> Result<Value, String> {
     if let Some(note) = &rules.problem {
         out["policy_note"] = json!(note);
     }
     if o.dry_run {
-        save_plan(v.host.state, &token, &p.candidates);
+        save_plan(state, token, candidates);
         out["dry_run"] = json!(true);
         out["executed"] = json!(false);
-        out["next"] = json!(if p.candidates.is_empty() {
+        out["next"] = json!(if candidates.is_empty() {
             "nothing to clean".to_owned()
         } else {
             format!(
@@ -491,10 +523,10 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
         );
     };
     // The reviewed candidates: the saved plan of that token, else a fresh plan that hashes to it.
-    let reviewed = load_plan(v.host.state, given, &o.canonical())
-        .or_else(|| plan::token_matches(given, &o.canonical(), &p.candidates).then(|| p.candidates.clone()));
+    let reviewed = load_plan(state, given, &o.canonical())
+        .or_else(|| plan::token_matches(given, &o.canonical(), candidates).then(|| candidates.to_vec()));
     let Some(reviewed) = reviewed else {
-        save_plan(v.host.state, &token, &p.candidates);
+        save_plan(state, token, candidates);
         out["executed"] = json!(false);
         out["status"] = json!("replanned");
         out["note"] = json!(
@@ -506,7 +538,7 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     out["plan_token"] = json!(given.trim().to_ascii_lowercase());
     out["candidates"] = json!(reviewed);
     // Offered now but not reviewed: never run by this call.
-    out["new_since_plan"] = json!(p.candidates.iter().filter(|c| !reviewed_lines.contains(&c.line())).map(|c| &c.path).collect::<Vec<_>>());
+    out["new_since_plan"] = json!(candidates.iter().filter(|c| !reviewed_lines.contains(&c.line())).map(|c| &c.path).collect::<Vec<_>>());
     // A device name two homes share would delete both: it must be named by its path.
     for name in &o.devices {
         let same: Vec<&str> = reviewed.iter().filter(|c| c.device && c.id == *name).map(|c| c.path.as_str()).collect();
@@ -520,12 +552,12 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     }
     // What a fresh plan still offers: a reviewed candidate that isn't in it changed since (a partial
     // download resumed, a stage replaced, a golden's image came back) and is left alone.
-    let fresh: std::collections::BTreeSet<String> = p.candidates.iter().map(Candidate::line).collect();
-    let results = run(v, &rules, o, &picked, &fresh);
+    let fresh: std::collections::BTreeSet<String> = candidates.iter().map(Candidate::line).collect();
+    let results = run(&picked, &fresh);
     let count = |s: &str| results.iter().filter(|r| r["status"] == s).count();
     let freed: u64 = results.iter().filter_map(|r| r["freed_bytes"].as_u64()).sum();
     out["executed"] = json!(true);
-    out["done"] = json!(count("deleted") + count("compacted"));
+    out["done"] = json!(count("deleted") + count("compacted") + count("cleared"));
     out["already_done"] = json!(count("already_done"));
     out["freed_bytes"] = json!(freed);
     out["needs_confirmation"] = json!(count("needs_confirmation") > 0);
@@ -538,7 +570,7 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     Ok(out)
 }
 
-fn result(c: &Candidate, status: &str, fields: Value) -> Value {
+pub(super) fn result(c: &Candidate, status: &str, fields: Value) -> Value {
     let mut v = json!({"id": c.id, "kind": c.kind, "step": c.step.name(), "path": c.path, "status": status});
     if let (Some(out), Some(extra)) = (v.as_object_mut(), fields.as_object()) {
         out.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -560,8 +592,8 @@ fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate], fresh: 
     let total = picked.len() as u64;
     let mut out = Vec::new();
     for (n, c) in picked.iter().enumerate() {
-        if call_cancelled() {
-            out.push(result(c, "cancelled", json!({"reason": "the call was cancelled before it got to this one"})));
+        if call_canceled() {
+            out.push(result(c, "canceled", json!({"reason": "the call was canceled before it got to this one"})));
             continue;
         }
         call_step("cleaning", n as u64, total, format!("{}: checking", c.id));
@@ -626,8 +658,8 @@ fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate, fresh: &std
             json!({"reason": "deleting a device that isn't named in `devices` is a bulk delete: it needs `confirm_all_devices: true` on top", "would": "delete the device"}),
         );
     }
-    if call_cancelled() {
-        return result(c, "cancelled", json!({"reason": "cancelled before it was touched"}));
+    if call_canceled() {
+        return result(c, "canceled", json!({"reason": "canceled before it was touched"}));
     }
     match c.step {
         Step::Compact => {
@@ -641,6 +673,7 @@ fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate, fresh: &std
             compact(c)
         }
         Step::Delete => delete(v, c),
+        Step::Clear => result(c, "refused", json!({"reason": "an iOS step: the Android SDK has no directories to clear"})),
     }
 }
 

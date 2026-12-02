@@ -12,6 +12,54 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
 `cargo run -p simee-coresim --example frame_watch -- <udid>`. The AutoMobile harness
 (`scripts/automobile-harness.sh`) ran on the oldest and newest runtimes.
 
+## Set up Xcode
+
+`simee tooling setup` (the API's `tooling_setup_plan` and `tooling_setup`, #1357) gets a Mac to an
+Xcode and its simulator runtimes with the user's own installers; simee bundles none of them. It
+plans first from what is there: Homebrew (`brew`), `xcodes` and `aria2c` with their versions, each
+Xcode with whether its license is accepted and its first launch done, the runtimes its SDKs are
+paired with, and the `xcode-select` path. The plan is the exact commands, in order:
+
+| When | Command |
+| --- | --- |
+| Homebrew is missing and an Xcode is to be installed | `/usr/bin/curl -fsSL -o <state dir>/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh`, then `NONINTERACTIVE=1 /bin/bash <state dir>/tooling/setup/homebrew-install.sh` (Homebrew's official installer, from the default branch of github.com/Homebrew/install: downloaded to a file first, so a failed download stops the run instead of running nothing) |
+| `xcodes` or `aria2` is missing and an Xcode is to be installed | `$PREFIX/bin/brew install xcodes aria2` (only what is missing; homebrew/core only, never a third-party tap; `HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set). `$PREFIX` is the installed brew's (`/usr/local` for an Intel Homebrew on Apple silicon), else where the installer puts it on this Mac |
+| `--xcode` names a release that isn't installed | `xcodes install 26.4 --directory /Applications --aria2 <aria2c> --experimental-unxip --no-superuser --no-color` |
+| The license isn't accepted | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -license accept` |
+| The first launch isn't done | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch` |
+| `--select`, and `xcode-select` names another | `sudo /usr/bin/xcode-select -s <Xcode>/Contents/Developer` |
+| A `--runtime` (default iOS) isn't paired with an installed runtime | `<Xcode>/Contents/Developer/usr/bin/xcodebuild -downloadPlatform iOS` |
+
+Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` names, else the
+newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
+Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
+installed already; it covers the runtimes `-downloadPlatform` fetches, and the Command Line Tools
+Homebrew's installer adds when they are missing.
+
+**One consent.** The plan carries a token that hashes the options and every command. The CLI shows
+the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with
+`--plan` (the plan as JSON) or `--plan-token`, so the question is never asked for a plan you
+haven't seen. Planning installs and runs nothing, but saves the plan under its token in
+`<state dir>/tooling/setup/plans/` (the newest 20, none older than a day), which a run checks its
+token against. The API runs nothing without
+the token, and a plan that changed (another Xcode, a new step) needs a new one. A plan that is a
+part of the reviewed one, because steps were done since, runs what is left. The MCP server asks the
+user before every `tooling_setup`, so an agent can't accept a license on its own.
+
+**What stays yours.** A step that needs root runs as `sudo -n`: when sudo wants a password the run
+stops and names the command to type in your terminal, then `simee tooling setup` again finishes the
+plan. `xcodes` signs in to Apple with your Apple ID: simee never reads, stores or types it or your
+password. When xcodes has no session the run stops and asks you to run `xcodes signin` in your own
+terminal. One run at a time: a second `tooling setup` while one runs is refused (`run.lock`). Each
+step runs in its own process group, so cancelling the call stops what it started (xcodes and its
+downloads, sudo and the command it runs): SIGINT, then SIGTERM and SIGKILL 5 seconds apart. Each
+step (a failed one with its exit status and reason) and each accepted license (name, version,
+Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
+a 0700 directory).
+
+xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
+speedup.
+
 ## iPhone
 
 | Feature | iOS 18.0 | iOS 18.6 | iOS 26.5 | iOS 27.0 | iOS 27.1 (Duo) | iOS 27.2 | iOS 27.2 (Duo) |
@@ -67,9 +115,39 @@ things in the runtime:
   calls it; the runtime's CarKit lacks it). That is an Apple bug. `carplay on` builds a small
   shim (`crates/sim-api/native/carplay_shim.c`, with the simulator SDK, cached like the network
   shaper), puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (another inserted library
-  stays) and restarts `com.apple.CarPlayApp`; the shim adds the method, returning 0, only in
+  stays) and stops a `com.apple.CarPlayApp` running without it; the shim adds the method, returning 0, only in
   CarPlayApp and only where the class lacks it, so a fixed runtime is untouched. `carplay off`
   takes it out of launchd's environment.
+- CarPlayApp keeps running after the display detaches and `enableCarPlay:NO` (in either order),
+  and ignores SIGTERM (still running 30 s after one). launchd's own stop, at the next
+  `kickstart -k` or the device's shutdown, kills it after the job's 3 s exit timeout, and the host
+  writes a CarPlay crash report (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`). A SIGKILL sent with
+  `launchctl kill` writes none, so `carplay off` ends with one, and `carplay on` stops a
+  CarPlayApp running without the shim the same way, for the attach to launch it with the shim
+  (#1084). `launchctl kill` reports no exit status, so each kill is checked against the job: the
+  process must be gone, or replaced by one launchd started (it keeps CarPlayApp alive while CarPlay
+  is enabled), within 3 s, or `carplay off` reports the kill as refused and names what launchctl
+  said (the shim still comes out). After the attach, `carplay on` waits up to 12 s for CarPlayApp
+  to be running, runs `launchctl kickstart` if it isn't, and fails (CarPlay left off) if it still
+  isn't: an `on` over an attached CarPlay, or one that stopped a CarPlayApp running without the
+  shim, depends on that restart (#1180). Measured on iOS 27.2 (24B8117), a debug build, 2026-12-01: `on` over
+  an attached CarPlay keeps the running CarPlayApp (same pid, it has the shim); with the shim
+  removed from launchd behind simee's back, `on` replaces it (new pid, running within the 6 to 8 s
+  the attach takes). `launchctl kill SIGKILL` of CarPlayApp while CarPlay is enabled is answered
+  by launchd with a new process at once, so a kill only holds after the display is detached.
+- A device shutdown with CarPlay still attached used to write the SIGTERM-timeout report too
+  (reproduced on 27.2). `shutdown` now runs `carplay off`'s steps first on an iOS 27 iPhone whose
+  CarPlayApp is running (best effort: a device that can't be asked is shut down anyway); the same
+  shutdown through simee leaves no report, and takes the shim out of launchd's environment, so the
+  next boot starts without CarPlay set up. The same step runs before `network_shape`
+  `inject:"boot"`'s reboot, a parked device's delete and the desktop's Shut Down. A shutdown
+  through `simctl` or Simulator.app doesn't: it keeps the CarPlay setup and still writes the
+  report (#1180). `carplay on` polls CarPlayApp holding the device's launchd environment lock only
+  for each `launchctl` call, so a concurrent `carplay off` or `network_shape` isn't blocked for
+  the wait.
+- iOS 26.5 needs none of this: its CarPlayApp exits on SIGTERM. `carplay off` leaves it running
+  (no kill, no shim), and a device shutdown with CarPlay attached, and after `off`, wrote no
+  CarPlay report (checked 2026-12-01; a `kickstart -k` of it wasn't tried).
 
 The experiment behind it (2026-11-30, Xcode 27.2, iOS 27.2 24B8117, iPhone 17, headless):
 
@@ -112,15 +190,62 @@ Reading it: on iOS 27 the guest rejects 800×480, and at 720×480 CarPlayApp cra
 is in; with both the dashboard renders. On iOS 26.5 the attach works at 800×480 without the shim
 since #831's `enableCarPlay:` call. The screenshots and logs: `bench/results/carplay-<date>/`.
 
+## dtuhidd input switch (Xcode 27)
+
+Xcode 27's CoreSimulator (1174.21 in Xcode 27.2) puts `dtuhidd`, a UniversalHID daemon, and its
+own `SimulatorHID` into every runtime it boots. `SimulatorHID`, inside the device's `backboardd`,
+watches the Darwin notification `com.apple.coredevice.dtuhidd.active`. When its state turns
+non-zero (Device Hub sets it), it disconnects the legacy services that Simulator.app's Indigo HID
+messages reach, and those are the messages simee sends. Before #1177 simee didn't notice: `tap`
+and `type` reported success and nothing happened.
+
+Measured on iOS 27.2 (24B8117), iPhone 17 Pro, 2026-12-01. The flag was set the way Device Hub
+does it (`notifyutil -s com.apple.coredevice.dtuhidd.active 1` and `-p` in the device):
+
+| Case | Result |
+| --- | --- |
+| Flag set, then `tap` on an icon (×3), `type` | Dropped. Every call reported success. backboardd logged "Disconnecting service" for `ExternalKeyboardService` and the main screen's `ScreenTouchService`, then "Connecting dtuhidd-suppressed service due to IndigoHID event" on the first touch and key, but no touch arrived |
+| Flag set, then `button home` | Arrives (`MainScreenButtonsService` isn't disconnected, or comes back on its first press) |
+| Flag cleared and posted, nothing else | Touches still dropped |
+| `launchctl kickstart -k system/com.apple.backboardd` | Touches arrive again. SpringBoard restarts with backboardd: a tap 6 s after the restart was lost, one at 9 s arrived, and SpringBoard posted `com.apple.springboard.finishedstartup` at 7 s |
+| Flag set after a backboardd restart | Only the keyboard service was disconnected and taps still arrived. Which services the switch takes depends on the device's history, so simee refuses every input but buttons while the flag is set |
+
+What simee does now (`sim_core::dtuhidd`):
+
+- Before each input call it reads the flag through `-[SimDevice darwinNotificationGetState:name:error:]`,
+  at most once every 2 s per device. While the flag is set, `tap`, `swipe`, `touch`, `type`, `key`,
+  `stylus`, `pointer` and the other HID input fail with an error that names `dtuhidd`, says what
+  sets it and how to repair it. `button` is still sent. A CoreSimulator without that selector reads
+  as clear.
+- `repair_input` (`simee repair-input <device>`) clears and posts the flag, starts waiting for
+  SpringBoard's `finishedstartup`, restarts `backboardd`, waits for the notification and then
+  3 s more (a tap 1 s after the notification was still lost). That takes about 10 s and sends the
+  app in front to the background. It returns the flag before and after. `repair: true` on an input
+  call repairs first and then sends the input.
+- `info` reports `input`: `{dtuhidd_active, path: legacy|dtuhidd|unknown, note?}` for a booted
+  device.
+
+Live run (lane-owned iPhone 17 Pro, iOS 27.2, a fresh boot with the flag set): `button home`
+arrived, `tap` failed with the dtuhidd error, `repair-input` printed "input path: dtuhidd before,
+legacy after (9780 ms)", and the next tap opened Settings. `tap {repair: true}` with the flag set
+also opened Settings.
+
+Not measured: the same on iOS 26.5 under Xcode 27's CoreSimulator (the runtimes don't ship
+`SimulatorHID`, so the overlay and its switch apply there too), watchOS and tvOS input, and running
+with Device Hub open. Device Hub may set the flag again after a repair, and simee then refuses
+input again.
+
 ## iPhone Duo
 
 The iPhone Duo (`iPhone19,4`) is iOS's foldable: simee lists it as `form_factor: foldable`,
 sub-platform `ios` ([form-factors.md](form-factors.md)). It has two built-in screens: the outer one (`LCD`, 1398×2034, the
 device type's main screen) and the inner one (`LCD-1`, 2007×2853, a landscape panel its
 framebuffer holds a quarter turn from upright). SpringBoard shows the device on one at a time and
-leaves the other black. Neither Xcode 26.6's Simulator.app nor Xcode 27.2 (whose DeviceHub replaces
-it) has a fold control, and the simulator has no hinge sensor: the guest boots closed, on the outer
-screen.
+leaves the other black. Xcode 26.6's Simulator.app has no fold control, and the simulator has no
+hinge sensor: the guest boots closed, on the outer screen. The `iOS-27-2-iPhone19-4` runtime does
+take a continuous hinge angle through `locationd`'s device-state relay, the route Xcode 27.2's
+hinge slider uses ([the spike](research/duo-continuous-hinge.md); simee has a prototype, not yet
+an API).
 
 - **Fold and unfold.** SpringBoard's display tool service (`SBSDisplayToolService`, which its
   internal `suiatool display swap` drives) sweeps a synthetic hinge to a position and moves the

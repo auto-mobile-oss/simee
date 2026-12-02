@@ -103,7 +103,7 @@ fn clear_with(area: &GuestRam, off: u64, len: u64, discard: Discard) -> bool {
     true
 }
 
-/// Free extents of one kind, indexed by offset (to merge neighbours) and by size (best fit).
+/// Free extents of one kind, indexed by offset (to merge neighbors) and by size (best fit).
 /// Adjacent extents are always merged, so no two touch.
 #[derive(Default)]
 struct Extents {
@@ -123,7 +123,7 @@ impl Extents {
         Some(len)
     }
 
-    /// Frees `[off, off + len)`, merging it with its neighbours.
+    /// Frees `[off, off + len)`, merging it with its neighbors.
     fn insert(&mut self, off: u64, len: u64) {
         let (mut start, mut size) = (off, len);
         if let Some((&prev, &plen)) = self.by_off.range(..off).next_back()
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn extents_take_the_best_fit_and_merge_neighbours() {
+    fn extents_take_the_best_fit_and_merge_neighbors() {
         let mut e = Extents::default();
         e.insert(0x8000, 0x2000);
         e.insert(0x3000, 0x3000);

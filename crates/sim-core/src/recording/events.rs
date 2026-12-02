@@ -5,7 +5,7 @@
 //!
 //! Every line is one JSON object whose first key is `t`, the line's time in non-negative
 //! nanoseconds from the manifest's origin: [`crate::recording::track`] reads `t` without parsing
-//! the rest. Field order here is the serialised order, so keep `t` first.
+//! the rest. Field order here is the serialized order, so keep `t` first.
 
 use std::collections::BTreeMap;
 
@@ -18,9 +18,16 @@ pub trait Line: Serialize {
     fn t_ns(&self) -> i64;
 }
 
-/// One serialised line (no newline) for [`crate::recording::track::TrackSink::append`].
+/// One serialized line (no newline) for [`crate::recording::track::TrackSink::append`].
 pub fn encode<T: Line>(line: &T) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(line)
+}
+
+/// Whether the span `[t, end]` overlaps the range `[from, to)`: it starts before the range ends
+/// and ends after it starts, and an instant (`end <= t`) at `from` is inside. The one rule every
+/// export uses for flows, event spans and instants alike.
+pub fn overlaps(t: i64, end: i64, from: i64, to: i64) -> bool {
+    t < to && (end.max(t) > from || t >= from)
 }
 
 /// An input, device or app event, or a marker. `d_ns` is the call's span, so a `swipe` is a range.
@@ -59,6 +66,8 @@ pub struct LogLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Flow {
     pub t: i64,
+    /// A flow with no end is the instant `t`.
+    #[serde(default)]
     pub end: i64,
     pub method: String,
     pub url: String,
@@ -70,6 +79,9 @@ pub struct Flow {
     pub bytes_out: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
+    /// `HTTP/1.1`, `h2`... as the proxy saw it, when it recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_version: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
 }
@@ -120,9 +132,20 @@ mod tests {
             bytes_in: 1,
             bytes_out: 2,
             ttfb_ms: Some(1.5),
+            http_version: None,
             headers: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_slice::<Flow>(&encode(&f).unwrap()).unwrap(), f);
         assert_eq!(f.t_ns(), 1);
+    }
+
+    #[test]
+    fn a_span_overlaps_a_range_when_it_shares_time_with_it_or_is_an_instant_inside() {
+        // [from, to) = [10, 20)
+        let o = |t, end| overlaps(t, end, 10, 20);
+        assert!(o(5, 15) && o(15, 30) && o(0, 100), "a span sharing time");
+        assert!(!o(0, 10) && !o(20, 30) && !o(25, 25), "touching or outside");
+        assert!(o(10, 10) && o(15, 15) && o(10, 0), "an instant at from or inside, or with no end");
+        assert!(!o(9, 9) && !o(20, 20), "an instant outside");
     }
 }

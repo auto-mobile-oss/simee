@@ -49,7 +49,7 @@ pub(super) fn live(take: &Take, now: Instant) -> Value {
 
 /// A recording that isn't a take of this process, from its manifest: finished, or (with
 /// `elsewhere`) still being written by another process.
-pub(super) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
+pub(crate) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
     let video = m.video.as_ref();
     let mut v = json!({
         "id": m.id,
@@ -66,6 +66,9 @@ pub(super) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
         "markers": m.markers,
         "warnings": m.warnings,
     });
+    if let Some(p) = crate::transcode::progress_of(&m.id) {
+        v["video"]["progress"] = json!((p * 1000.0).round() / 1000.0);
+    }
     if elsewhere {
         v["elsewhere"] = json!(true);
     }
@@ -74,7 +77,7 @@ pub(super) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
 
 /// One line of `recordings`.
 pub(super) fn summary(m: &Manifest) -> Value {
-    json!({
+    let mut v = json!({
         "id": m.id,
         "device": m.device.id,
         "name": m.device.name,
@@ -82,10 +85,16 @@ pub(super) fn summary(m: &Manifest) -> Value {
         "state": m.state,
         "origin": m.origin,
         "keep": m.keep,
+        "label": m.label,
         "started_unix_ms": m.clock.origin_unix_ns / 1_000_000,
         "span": m.span,
         "video": m.video.as_ref().map(|v| json!({"state": v.state, "codec": v.codec, "width": v.width, "height": v.height, "bytes": v.bytes})),
         "markers": m.markers,
         "warnings": m.warnings,
-    })
+    });
+    // How far the transcode is, for a listing's progress bar (the process doing it knows).
+    if let Some(p) = crate::transcode::progress_of(&m.id) {
+        v["video"]["progress"] = json!((p * 1000.0).round() / 1000.0);
+    }
+    v
 }

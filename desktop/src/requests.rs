@@ -32,6 +32,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// How far apart two readings of one socket's open time may be and still be that socket.
+const OPENED_TOLERANCE_MS: u64 = 5;
+
 use crate::debug::{DebugAction, Queue, act, bytes};
 use crate::icons;
 
@@ -260,7 +263,7 @@ impl Gap {
             (Gap::App, Source::Proxy) => "The proxy sees connections, not the process that opened them",
             (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
             (Gap::Path | Gap::Status, Source::Proxy) => {
-                "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunnelled), so there's no path or status"
+                "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunneled), so there's no path or status"
             }
             (Gap::Path | Gap::Status, Source::Socket) => "A socket, not a request: requests show with Inspect HTTPS on (the Network pane)",
             (Gap::Size, Source::Socket) => {
@@ -539,7 +542,7 @@ impl Stream {
                 other => (Outcome::Failed, Some(other.strip_prefix("failed: ").unwrap_or(other).to_owned())),
             };
             if f.inspect.as_deref() == Some("pinned") && error.is_none() {
-                error = Some(format!("pinned: {}", f.inspect_note.as_deref().unwrap_or("tunnelled undecrypted")));
+                error = Some(format!("pinned: {}", f.inspect_note.as_deref().unwrap_or("tunneled undecrypted")));
             }
             // A decrypted request's sizes are its bodies' (as AutoMobile's), else the bytes moved.
             let (sent, received) = match (f.request_body_size, f.response_body_size) {
@@ -605,8 +608,9 @@ impl Stream {
                 && r.method == c.protocol
                 && r.local.as_deref() == Some(c.local.as_str())
                 && r.remote.as_deref() == Some(c.remote.as_str())
-                // The same ends opened again are another socket, when the device times them apart.
-                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a == b)
+                // The same ends opened again are another socket, when the device times them apart
+                // by more than the rounding of two readings of one open time.
+                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a.abs_diff(b) <= OPENED_TOLERANCE_MS)
         };
         for r in self.rows.iter_mut().filter(|r| r.source == Source::Socket && r.outcome == Outcome::Open) {
             if !live.iter().any(|c| same(r, c)) {
@@ -947,7 +951,7 @@ fn red() -> Color {
     tok::accent(2, true)
 }
 
-/// The colour of a row's outcome: an HTTP status by its class (2xx green, 3xx yellow, 4xx and
+/// The color of a row's outcome: an HTTP status by its class (2xx green, 3xx yellow, 4xx and
 /// 5xx red, 0 red), else by how it ended.
 pub fn outcome_color(r: &Request, t: Theme) -> Color {
     match (r.status, r.outcome) {
@@ -1308,7 +1312,7 @@ fn export_button<S: Streams>(t: Theme) -> El {
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
          [redacted] and bodies are left out. The API's `network_har` with bodies: true or reveal: true writes them, but only the \
          process that holds the proxy (this window) can answer it: send it to the window's socket, `$TMPDIR/simee-desktop.sock` \
-         (or `$SIMEE_SOCKET`)"
+         (`/tmp/simee-desktop-<hash>.sock` when that path is too long; or `$SIMEE_SOCKET`)"
             .to_owned(),
     )
 }
@@ -1878,6 +1882,17 @@ mod tests {
     }
 
     #[test]
+    fn a_socket_whose_open_time_reads_a_millisecond_apart_stays_one_row() {
+        let open = |opened| Connection { opened, ..sock(7, "TCP", "1.2.3.4:443") };
+        let mut st = Stream::default();
+        st.merge_sockets(&[open(Some(4_000))], 10_000);
+        st.merge_sockets(&[open(Some(4_001))], 12_000);
+        st.merge_sockets(&[open(Some(3_999))], 14_000);
+        assert_eq!(st.rows.len(), 1);
+        assert_eq!(st.rows[0].outcome, Outcome::Open);
+    }
+
+    #[test]
     fn a_device_reported_open_time_starts_the_row_and_times_it_exactly() {
         let open = |opened| Connection { opened, ..sock(7, "TCP", "1.2.3.4:443") };
         let mut st = Stream::default();
@@ -2022,7 +2037,7 @@ mod tests {
         assert_eq!((feed.protocol.as_str(), feed.url()), ("h2", "https://api.example.com/v1/feed?page=2".to_owned()));
         assert_eq!(feed.response_headers[0], ("content-type".to_owned(), "application/json".to_owned()));
         assert_eq!(feed.bodies, Bodies::Unloaded);
-        // A failed 422 is coloured as one.
+        // A failed 422 is colored as one.
         let events = st.rows.iter().find(|r| r.method == "POST").expect("post");
         assert_eq!(outcome_color(events, tok::theme(true)), red());
         // Pinned: the error says so.
@@ -2663,7 +2678,7 @@ mod tests {
         }
 
         /// Save and Remove change what the device's apps are answered, so each asks first: Cancel
-        /// sets nothing, Yes queues the whole list for `network_mock`.
+        /// sets nothing, Yes queues the list it makes for `network_mock`.
         #[test]
         fn saving_and_removing_a_rule_ask_first() {
             use crate::debug::DebugAction::MockSet;
@@ -2679,7 +2694,8 @@ mod tests {
             assert!(rt.state.actions.is_empty());
             press(&mut rt, "mock-save");
             press(&mut rt, "tool-confirm-yes");
-            let [crate::Action::Debug(MockSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            let [crate::Action::Debug(MockSet(rules, expect))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            assert_eq!(expect, std::slice::from_ref(&existing), "the list is built from, and checked against, what was listed");
             assert_eq!((rules.len(), rules[0]["id"].as_str()), (2, Some("old")), "the new rule joins the list");
             assert_eq!(rules[1]["match"]["path"], "/v1/feed");
             // Remove asks the same way and sends the list without the rule.
@@ -2689,13 +2705,80 @@ mod tests {
             press(&mut rt, "mock-remove-0");
             assert!(rt.find("tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
             press(&mut rt, "tool-confirm-yes");
-            assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![]))]);
+            assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![], vec![existing.clone()]))]);
+        }
+
+        /// The editor's rows sit apart (#1204): the response body's box holds its text, the Save and
+        /// Cancel row is under it and inside the section, and the request table starts below the
+        /// section, however tall the body is.
+        #[test]
+        fn the_mock_form_and_the_table_do_not_overlap() {
+            fn bottom(r: [f32; 4]) -> f32 {
+                r[1] + r[3]
+            }
+            for long_body in [false, true] {
+                let mut rt = runtime(crate::network_mocks_scene);
+                if long_body {
+                    rt.update(|s, _| {
+                        if let Some(e) = s.debug.requests.mocks.editor.as_mut() {
+                            e.body = rune::TextEdit::new((0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+                        }
+                    });
+                    settle(&mut rt);
+                }
+                let els = rt.elements();
+                let rect = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+                let (body, fields, actions, save, section, table) = (
+                    rect("mock-box-body"),
+                    rect("mock-fields"),
+                    rect("mock-form-actions"),
+                    rect("mock-save"),
+                    rect("mocks"),
+                    rect("requests-scroll"),
+                );
+                assert!(bottom(fields) <= actions[1] + 0.5, "the fields {fields:?} run into the Save row {actions:?}");
+                assert!(bottom(save) <= bottom(section) + 0.5, "Save {save:?} sits inside the section {section:?}");
+                assert!(bottom(section) <= table[1] + 0.5, "the section {section:?} ends above the table {table:?}");
+                assert!(table[3] >= super::TABLE_MIN_H - 0.5, "the table keeps its rows: {table:?}");
+                // The text is held by a viewport inside the box, which scrolls it rather than
+                // letting it run past, and the box stops growing at a few lines.
+                let held = els
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("scroll") && e.rect[1] >= body[1] - 0.5 && bottom(e.rect) <= bottom(body) + 0.5);
+                assert!(held, "the body's text is clipped to its box {body:?}");
+                assert!(body[3] <= 6.0 * 20.0 + 16.0, "the box is bounded: {body:?}");
+                let (x, y) = rt.find("mock-save").expect("Save is on screen");
+                assert!(y < 870.0 && x < 1240.0, "Save is inside the window");
+            }
+        }
+
+        /// Save and Remove are dimmed, and say why, until a listing has answered and again after one
+        /// failed: the rules shown then are no basis for a change (#1209).
+        #[test]
+        fn save_and_remove_wait_for_a_listing() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            press(&mut rt, "detail-mock");
+            rt.poll = None;
+            assert!(help(&rt, "mock-save").is_some_and(|h| h.contains("haven't been listed")));
+            press(&mut rt, "mock-save");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "nothing to base a change on");
+            let old = serde_json::json!({"id": "old", "respond": {"status": 404}});
+            rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": [old.clone()]})));
+            settle(&mut rt);
+            assert!(help(&rt, "mock-save").is_none() && help(&rt, "mock-remove-0").is_none());
+            rt.update(|s, _| s.debug.requests.mocks.failed("proxy gone".into()));
+            settle(&mut rt);
+            assert!(help(&rt, "mock-save").is_some() && help(&rt, "mock-remove-0").is_some());
+            press(&mut rt, "mock-save");
+            press(&mut rt, "mock-remove-0");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty());
         }
 
         /// A bad form says why and asks nothing.
         #[test]
         fn a_bad_form_says_why_and_asks_nothing() {
             let mut rt = runtime(crate::network_inspected_scene);
+            rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": []})));
             press(&mut rt, "detail-mock");
             rt.update(|s, _| {
                 if let Some(e) = s.debug.requests.mocks.editor.as_mut() {
@@ -2759,7 +2842,7 @@ mod tests {
     }
 
     #[test]
-    fn status_colours_by_outcome() {
+    fn status_colors_by_outcome() {
         let t = tok::theme(true);
         let mut st = Stream::default();
         demo(&mut st, false);

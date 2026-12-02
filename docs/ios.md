@@ -87,7 +87,7 @@ as it is made, and the store files, which cfprefsd writes about every 10 s.
   one line on stderr) until a `snap` of it comes again. The feed reads at most 1 MiB of a line. While
   it waits the observer sits in the run loop with no timer. The feed signals it when the feed ends,
   the device shuts down, or its output can't be followed (a line that isn't one of these, or too
-  long); a helper that has exited (its output closed) is never signalled. It also exits by itself
+  long); a helper that has exited (its output closed) is never signaled. It also exits by itself
   when the host process exits (a process-exit source on the host's pid), or at its next line once
   its output is closed. Each wrapped class's handler keeps that class's own original, so a
   subclass's handler calling `super` runs each original once.
@@ -133,8 +133,8 @@ apps one by injecting a capture shim (`shims/ios-camera`) and feeding it live fr
 
 **Pieces.**
 
-- The feed (`simee_camera::ios_feed::Feed`) serves one device's linked source on a Unix socket:
-  `cam.sock` in the device's data directory, or a name in the host's temp directory when that path
+- The feed (`simee_camera::ios_feed::Feed`) serves one device camera's linked source on a Unix
+  socket: `cam.sock` (the back camera) or `cam-front.sock` (the front) in the device's data directory, or a name in the host's temp directory when that path
   is over the 103-byte socket limit (`ios_feed::socket_path`, which creates and checks a private 0700 per-user directory there; the socket itself is 0600). Each reader says the size and rate it
   wants and is sent BGRA frames, each with its size, the source's frame number and the link's
   generation, as the source produces them. Readers of one source share one capture. Relinking
@@ -144,7 +144,8 @@ apps one by injecting a capture shim (`shims/ios-camera`) and feeding it live fr
   bytes, about a tenth of the CPU ([research/camera-feed-v2.md](research/camera-feed-v2.md)); it
   falls back to bytes on a feed without surfaces, and `SIMEE_CAMERA_PROTOCOL=1` asks for bytes.
 - `libsimee-camera.dylib` is the library to insert. It links only libSystem and does nothing unless
-  `SIMEE_CAMERA_SOCKET` is set and the process is a user-installed app (its executable is under
+  `SIMEE_CAMERA_SOCKET` (the back camera's feed) or `SIMEE_CAMERA_SOCKET_FRONT` (the front's;
+  unset, the front reads the back's feed) names a feed and the process is a user-installed app (its executable is under
   `Containers/Bundle/Application`, not in an `.appex`). Then it loads `libsimee-camera-hooks.dylib`
   from beside itself, which checks the bundle id again and skips `com.apple.*`.
 - The hooks give AVFoundation a back and a front camera ("simee Back Camera", "simee Front
@@ -153,17 +154,20 @@ apps one by injecting a capture shim (`shims/ios-camera`) and feeding it live fr
   `AVCaptureSession` (with the `running` KVO and the start and stop notifications), video data
   output sample buffers, preview layer content, QR codes through `AVCaptureMetadataOutput` (read from
   the live frames about twice a second) and `AVCapturePhotoOutput` stills of the latest frame. A
-  process holds one connection to the feed while a session runs, and reconnects if the feed restarts.
+  camera whose variable is `none` is left out. A process holds one connection while a session runs,
+  to the feed of the camera the session started or reconfigured last has open: switching cameras
+  reconnects to the other camera's feed (#691). It reconnects too if the feed restarts.
 - `CameraFixture.app` (`dev.simee.camerafixture`) shows the preview and reports the test card's frame
   number read back from each sample buffer's pixels, the frame rate and QR codes, on screen and in
-  `Documents/camera-report.json`. `-position front` in its launch arguments opens the front camera.
+  `Documents/camera-report.json`. `-position front` in its launch arguments opens the front camera,
+  and a tap switches to the other camera in the running session, as a flip button does.
 
 `shims/ios-camera/build.sh [OUT_DIR]` builds all three for the simulator with `xcrun clang`.
 
 **Through the API** (#323, [camera.md "iOS simulators"](camera.md#ios-simulators)):
 `camera_link {device, facing, source}` (`simee camera link <udid> <source>`), `camera_unlink`,
 `camera_links` and `boot`'s `camera_back` / `camera_front` do the device-wide steps below: the
-simee server serves the device's feed on `cam.sock`, injects the shim found at
+simee server serves each linked camera's feed (`cam.sock`, `cam-front.sock`), injects the shim found at
 `$SIMEE_CAMERA_SHIM` or `target/ios-camera/` (the error names `build.sh` when it is missing),
 saves the link in `<data>/simee/cameras.ini` and reapplies it when simee boots the device. A
 booted device can be linked only through a running `simee serve`, which holds the feed. Running
@@ -188,7 +192,8 @@ when the device is unlinked:
 ```bash
 simee exec <udid> launchctl setenv DYLD_INSERT_LIBRARIES <out>/libsimee-camera.dylib
 simee exec <udid> launchctl setenv SIMEE_CAMERA_SOCKET <data dir>/cam.sock
-simee exec <udid> launchctl unsetenv DYLD_INSERT_LIBRARIES   # and SIMEE_CAMERA_SOCKET, to unlink
+simee exec <udid> launchctl setenv SIMEE_CAMERA_SOCKET_FRONT <data dir>/cam-front.sock   # optional: the front camera's own feed
+simee exec <udid> launchctl unsetenv DYLD_INSERT_LIBRARIES   # and the socket variables, to unlink
 ```
 
 Measured 2026-11-27 on an iPhone 17 simulator (iOS 26.5), `pattern:testcard` at 720x960@30 from
@@ -197,6 +202,14 @@ front camera with the decoded frame number advancing, both when launched through
 and when tapped on the home screen after `launchctl setenv`. Relinking to `qr:hello` reached the
 app's sample buffers in 0.17-0.27 s and its metadata output in 0.43-0.51 s (n=2). Settings, launched
 after the device-wide `setenv`, did not load the hooks.
+
+Checked 2026-12-01 on an iPhone 17 Pro simulator (iOS 27.2) through `simee serve` (#691): `simee
+camera link <udid> pattern:testcard` and `simee camera link --front <udid> qr:hello`, then
+CameraFixture: the back camera showed the test card (31 fps, frame number advancing), a tap
+switched the running session to the front camera, which showed the QR code and decoded `hello`,
+and another tap went back to the test card. With the front unlinked (`camera unlink --front`), a
+relaunched fixture discovered one camera and its tap found no front camera; unlinking the back
+took the shim and both variables out of the device's launchd.
 
 **Limits.**
 

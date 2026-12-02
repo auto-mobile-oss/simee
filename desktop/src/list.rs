@@ -44,8 +44,8 @@ use crate::{Action, State, icons};
 /// The search field's key (⌘K focuses it).
 pub const SEARCH_KEY: &str = "device-search";
 
-/// The search field's height: fixed, with its text centred by `El::align_y`, so a type-scale
-/// change leaves the text centred (#574).
+/// The search field's height: fixed, with its text centered by `El::align_y`, so a type-scale
+/// change leaves the text centered (#574).
 pub const SEARCH_HEIGHT: f32 = 26.0;
 
 /// A device row's height, and what an unmeasured row of any kind is taken to be until it is
@@ -632,6 +632,8 @@ pub fn activate(s: &mut State, udid: &str, select_only: bool) {
     if !select_only && s.popouts.is_open(udid) && s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Shutdown) {
         s.status = Some(format!("{} stopped in its own window: close it to boot it here", s.device_name(udid)));
     }
+    // A device's own view replaces a page of the fleet group (`SIMEE_LAYOUT=placed`, #1348).
+    s.layouts.page = None;
     s.actions.push(Action::Select(udid.to_owned()));
     if boots {
         s.actions.push(Action::Boot(udid.to_owned()));
@@ -736,7 +738,7 @@ pub fn row_extras(s: &State, d: &DeviceInfo, t: Theme) -> Option<El> {
 }
 
 /// The sort control beside the search field: an icon button whose help and label name the sort
-/// in use (accent-coloured when it isn't the default), and whose press opens [`sort_menu`]. It
+/// in use (accent-colored when it isn't the default), and whose press opens [`sort_menu`]. It
 /// is there in every mode.
 pub fn sort_button(s: &State, t: Theme) -> El {
     let now = sort(s);

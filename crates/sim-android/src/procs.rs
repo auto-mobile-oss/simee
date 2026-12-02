@@ -65,7 +65,7 @@ const PID_MARK: &str = "simee-exec-pid:";
 /// of clock ticks; `ps`'s date where there is no /proc).
 const PID_LINE_MAX: usize = 96;
 
-/// Processes the device can't run without, by `ps` name: signalling one reboots the framework or
+/// Processes the device can't run without, by `ps` name: signaling one reboots the framework or
 /// the guest (init restarts zygote, and the framework with it, when one of them dies; a `critical`
 /// one that dies again reboots the device), or cuts simee off from it (adbd).
 const ESSENTIAL: &[&str] = &[
@@ -374,9 +374,31 @@ garbage line
         _fake: FakeEmulator,
     }
 
+    impl Drop for Fixture {
+        /// A failing test leaves nothing for a later run that reuses this pid to trip over.
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    /// An empty directory for `tag`'s fixture: one a failed earlier run left (nextest reuses pids,
+    /// and a persistent runner keeps `/tmp`) is cleared, not tripped over as "AVD already exists".
+    fn fresh_root(tag: &str) -> PathBuf {
+        let root = PathBuf::from("/tmp").join(format!("sa-procs-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        root
+    }
+
+    #[test]
+    fn a_fixture_directory_left_by_an_earlier_run_is_cleared() {
+        let stale = fresh_root("stale");
+        std::fs::create_dir_all(stale.join("avd/phone.avd")).expect("leftover");
+        assert!(!fresh_root("stale").exists(), "the leftover AVD is gone before `create` runs");
+    }
+
     /// A running AVD whose adb is the fake.
     fn fixture(tag: &str) -> Fixture {
-        let root = PathBuf::from("/tmp").join(format!("sa-procs-{tag}-{}", std::process::id()));
+        let root = fresh_root(tag);
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -461,7 +483,7 @@ garbage line
                 assert_eq!(err, format!("pid {pid} is {name}, which the device can't run without; pass force to signal it anyway"));
             }
         }
-        assert!(f.calls.calls().iter().all(|c| c.starts_with("shell ps ")), "nothing was signalled: {:?}", f.calls.calls());
+        assert!(f.calls.calls().iter().all(|c| c.starts_with("shell ps ")), "nothing was signaled: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -540,10 +562,12 @@ garbage line
         std::fs::remove_dir_all(&f.root).ok();
     }
 
-    /// Whether `pid` is gone (or a zombie, which has stopped), within 30 s; one that isn't is
-    /// stopped here, so a failing test leaves nothing running.
+    /// Whether `pid` is gone (or a zombie, which has stopped), within 12 s: under nextest's 30 s
+    /// kill time even where a test waits on two of them, so a failure is an assertion that says
+    /// which program lived, not a timeout that leaves it running. One that isn't gone is stopped
+    /// here, so a failing test leaves nothing running.
     fn gone(pid: i32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps");
             let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
@@ -612,7 +636,7 @@ garbage line
         let out = f.adb.exec("sh", &strings(&["-c", "printf %1003s x >&2"]), &[], limits).expect("exec");
         assert_eq!(out.stderr.len(), 1000);
         assert!(out.truncated, "3 bytes past the cap were dropped silently");
-        // The program had exited by itself: its status stands, and nothing is signalled.
+        // The program had exited by itself: its status stands, and nothing is signaled.
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(f.calls.calls().len(), 1, "{:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
@@ -643,7 +667,7 @@ garbage line
         assert!(!start.is_empty(), "no start time for {pid}");
         // The program exited and another process now has its pid: a later start time.
         f.adb.run(&["shell", &stop_line(pid, "1")], Duration::from_secs(5)).expect("stop");
-        assert!(other.try_wait().expect("try_wait").is_none(), "a process reusing the pid was signalled");
+        assert!(other.try_wait().expect("try_wait").is_none(), "a process reusing the pid was signaled");
         f.adb.run(&["shell", &stop_line(pid, &start)], Duration::from_secs(5)).expect("stop");
         let killed = gone(pid);
         let status = other.wait().expect("wait");

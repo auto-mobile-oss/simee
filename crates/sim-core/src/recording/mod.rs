@@ -21,8 +21,16 @@
 /// A live recording's video segment: about two GOPs of 1 s, cut at an IDR (design: "Segments").
 pub const SEGMENT_NS: u64 = 2_000_000_000;
 
+pub mod attach;
 pub mod events;
+pub mod feed;
+pub mod har;
+pub mod listing;
 pub mod manifest;
+pub mod perfetto_export;
+pub mod plan_export;
+pub mod queue;
+pub mod ring;
 pub mod store;
 pub mod track;
 

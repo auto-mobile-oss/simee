@@ -112,8 +112,22 @@ measured yet: [docs/benchmarks.md](docs/benchmarks.md). The full comparison:
 
 ## Quick start
 
-Needs macOS on Apple silicon, Rust (pinned in `rust-toolchain.toml`) and, for iOS, Xcode with a
-simulator runtime. `simee doctor` says what this Mac can run and why.
+Install a release:
+
+```bash
+brew install kaeawc/tap/simee                 # macOS (Apple silicon) and Linux
+```
+
+```powershell
+scoop bucket add simee https://github.com/kaeawc/scoop-simee
+scoop install simee                           # Windows: Android devices only
+```
+
+Or `cargo install simee simee-emu`, or download an archive from the
+[releases](https://github.com/kaeawc/simee/releases).
+
+Needs macOS on Apple silicon and, for iOS, Xcode with a simulator runtime; building from source
+needs Rust (pinned in `rust-toolchain.toml`). `simee doctor` says what this Mac can run and why.
 
 | | Apple silicon (M1 and later) | Intel |
 | --- | --- | --- |
@@ -131,6 +145,10 @@ simee boot "iPhone 17"                       # headless; waits until it has boot
 simee screenshot booted out.png
 simee tap booted 600 1300
 ```
+
+No Xcode yet? `simee tooling setup --xcode 26.4` prints every command it would run (Homebrew,
+`xcodes`, `aria2`, `xcodebuild -license accept`, the runtime download) and every license it would
+accept, asks once, then runs them with your own tools: [docs/ios-versions.md](docs/ios-versions.md#set-up-xcode).
 
 Android, with no Android Studio and no Java:
 

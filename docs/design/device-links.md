@@ -17,7 +17,7 @@ What exists today and what this builds on:
 | Portable bundles (#169/#170) | `crates/emu-avd/src/bundle.rs` (`allowed_path`), `crates/sim-bundle/` | What an export carries and leaves out |
 | Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
 | MCP resources | `crates/sim-mcp/src/resources.rs` | A link-state resource read through `links` |
-| emu's Bluetooth controller | `crates/emu-vmm/src/bt/` and [research/bluetooth.md](../research/bluetooth.md) | A controller with no peers; the netsimd bridge is the planned next step |
+| emu's Bluetooth controller | `crates/emu-vmm/src/bt/` and [research/bluetooth.md](../research/bluetooth.md) | A controller with no peers by default; bridged to a netsimd per group with `-bt-netsim` or a `bt-netsim` link (#435) |
 | emu's user-mode NAT | `crates/emu-vmm/src/net/mod.rs`, [android.md](../android.md) (Network row) | Each Android guest is alone at 10.0.2.15; the host's loopback is 10.0.2.2; no inbound `redir` yet |
 | Form factors and sub-platforms | `crates/sim-core/src/form_factor.rs`, `crates/sim-core/src/platform.rs` | Roles and kind inference |
 
@@ -220,6 +220,118 @@ screen on the phone may stay manual. Two mechanisms:
      `params.removed`, the next `rev`): it outranks every older copy, is never listed or linked,
      and the next boot of that device applies it (takes its half down) and deletes it. Its port
      stays reserved until then.
+   **Account-free pairing** (#1230, from #424's device research; `sim_core::wear_direct`,
+   `sim_android::wear_direct`): on a phone with no Play Store, `link` doesn't need a companion
+   app, a Google account or the Play Store. The phone's Play services refuse to start Wear
+   without a companion unless its Phenotype flag `may_run_without_wearable_app` (package
+   `com.google.android.gms.wearable`) is true; with it set, a server row in the Wearable
+   module's `connectionconfig.db` (`connectionType=2` network, `role=2` server,
+   `connectionEnabled=1`) makes it listen on 127.0.0.1:5601, and the watch's own Play services
+   dials through the same bridge as above (a free host port, `wear::bridge`).
+
+   - Chosen when the phone has no Play Store and the preflight passes: `su 0` gives root (as
+     `google_apis` images do; no `adb root` restart, which would drop the adb server's
+     forwards), the guest has `sqlite3`, and Play services has the Wearable service. Otherwise
+     `link` takes the companion path, and its error adds why the account-free one isn't
+     available ("without a companion: ..."). A phone with the Play Store takes it only through
+     one debug boot ("Play Store phones" below).
+   - Once per phone, each step looking first so a second run changes nothing: the override
+     broadcast (always the same value), then, unless the row is there and the phone listens,
+     `am force-stop` of Play services, the row inserted `where not exists` one, and Play services
+     nudged to start until 5601 is open (about 40 s).
+   - The bridge, and `verify`: the phone's WearableService dump is read per connection
+     (`PeerNodeId`, `EmulatorAddr`, `IsConnected`, as `Key=value` or `Key: value`), so another
+     watch's connection never stands for this one: it lists the watch's node (or its address)
+     connected, and the watch's lists a connected peer. `prepare` restarts a phone that has no
+     connection table yet and waits half of its 60 s for it. `link_status` reads the same dumps (`watch connected`),
+     there is no `companion installed` check, and the link JSON says `"pairing": "account-free"`
+     (the record has `params.direct`, and no `companion`). A failed verify takes the new bridge
+     down and saves nothing, and removes the server row when that call wrote it; the flag stays,
+     which is once per phone and harmless.
+   - After a phone reboot the flag and row survive, so the reconciler only re-adds the forward:
+     nothing is rooted or written again.
+   - `unlink` takes the bridge down as above and, for the last account-free pair on the phone,
+     removes the server row (a stopped phone's tombstone does it at its next boot). The flag
+     stays: it only lets Play services run Wear, and `sim_android::wear_direct::remove` can reset
+     it. Clearing a companion's data is skipped: there is none.
+   - Risks: the flag name and the table's schema are private to GMS, so a GMS update, or a
+     server-side flag sync, can undo or break this, and the WearableService dump's `IsConnected`
+     and `PeerNodeId` lines are read as #424 saw them on GMS 25.26.35. Companion-only features (notification bridging, the
+     companion's settings and the Play Store's install of apps on the watch) are likely absent.
+     On a device (2026-12-01, android-34 `google_apis` phone, android-37.0 `android-wear-signed` watch): paired
+     account-free; both WearableService dumps list the other node `IsConnected=true`, and the Data Layer
+     stores on the two sides hold the same items from both origins. `google_apis` images ship a stub
+     under `com.android.vending` (`LicenseChecker`), which is not the Play Store (`has_play_store`).
+   #### Play Store phones (#424)
+
+   A Play image is a user build: no `su`, no `sqlite3`, `adb root` refused, and the Phenotype
+   override broadcast needs a signature permission a shell lacks. When the phone has the Play
+   Store but not the watch's companion app (installing it needs a Google sign-in), `link` sets
+   the phone up in **one debug boot** (`sim_android::wear_debug`) and then pairs account-free as
+   above. A phone with the companion installed pairs through it as before.
+
+   - `emu -debug-boot` (`emu_avd::debug_boot`): for that boot only, emu appends a second ramdisk
+     archive (legacy LZ4, after the image's own) with `force_debuggable`, AOSP's `adb_debug.prop`
+     (`ro.debuggable=1`, `ro.adb.secure=0`) and `userdebug_plat_sepolicy.cil`, and tells the guest
+     `androidboot.verifiedbootstate=orange` (init honors the debug ramdisk only on an unlocked
+     device). The policy is the `plat_sepolicy.cil` of the `google_apis` (userdebug) image of the
+     same API level and ABI, read out of its `system.img` (GPT, the super partition's metadata,
+     then ext4: `emu_ext4::read`) with no mount and no host tools. No such image: `emu` refuses
+     and names `emu -provision <api> -tag google_apis -abi <abi>`. Nothing in the AVD or the image
+     changes; the next boot without the flag is a normal user-build boot.
+   - The sequence: nothing when the phone already listens on 5601 (set up before); else the
+     console's `kill`, emu with `-debug-boot` on the same console port, `adb root`, the userdebug
+     image's `/system/bin/sqlite3` pushed to `/data/local/tmp/simee-sqlite3`, the same steps as
+     above run through adbd's root instead of `su 0` (`Root::Adbd`), the pushed binary removed, a
+     `sync` (Play services' databases commit without one), and a normal boot on the same port. The
+     normal boot is attempted whenever the phone was stopped, even when the debug boot itself
+     fails (it times out, or emu exits) or a step during it does; the error names the first
+     failure and says whether that normal boot worked. Then the bridge and `verify` as above, and the
+     link JSON carries a `note` saying the phone was debug-booted once.
+   - The guest's `sqlite3` runs only on a database file that exists: run on a missing one it
+     creates it owned by root, and Play services then crashes starting Wear
+     (`SQLiteCantOpenDatabaseException`, seen on GMS 26.45.31). Wear reads the flag when Play
+     services starts, so the setup restarts Play services when the table doesn't appear within 10 s.
+   - `unlink` can't remove the row on a Play phone (no root after the setup boot): the phone keeps
+     serving, which is harmless; resetting it would take another debug boot.
+   - On a freshly wiped Play phone (GMS 25.08.34) the first override broadcast makes Play services upgrade its
+     Phenotype database (`Adding source column to flag_overrides`) and is lost: setup repeats the broadcast when
+     the table doesn't exist yet, after waiting (a quarter of the wait, then going on regardless) for
+     `flag_overrides` to have its `source` column.
+   - A watch keeps the network id of the first phone it connected to. Linked to a phone whose data
+     was wiped since (a new identity), it refuses it (`Wear_Transport: networkid mismatch` in the
+     watch's logcat) and `verify` times out; wipe the watch's data too.
+   - On a device (2026-11-30, android-36 Play phone with GMS 26.45.31, android-37.0
+     `android-wear-signed` watch, both freshly wiped): `simee link` took 64 s (debug boot, setup,
+     normal boot, bridge, verify) and returned `active`, `"pairing": "account-free"`, with the
+     note. After `simee shutdown` and `simee boot` of the phone (a normal boot: no
+     `verifiedbootstate`, `ro.debuggable=0`, `adb root` refused), `link-status` rebuilt the
+     bridge and every check passed; both WearableService dumps list the other side connected.
+
+   What the debug boot changes, measured on one android-36 `google_apis_playstore` AVD
+   (BE2A.250530.026.D1, GMS 25.08.34, later self-updated to 26.45.31) on 2026-11-30: stock
+   emulator 37.2.13, simee's normal boot before any debug boot, during it, and normal boots after.
+
+   | | Stock emulator | simee, before | `-debug-boot` | simee, after |
+   |---|---|---|---|---|
+   | `ro.boot.verifiedbootstate` | unset | unset | `orange` | unset |
+   | `ro.boot.vbmeta.device_state`, `ro.boot.flash.locked` | unset | unset | unset | unset |
+   | `ro.debuggable` / `ro.build.type` | 0 / user | 0 / user | 1 / user | 0 / user |
+   | `adb root` | refused | refused | uid 0, `u:r:su:s0`, SELinux enforcing | refused |
+   | Key attestation, new EC key | Software KeyMint, `Verified`, `deviceLocked=false` | same | same: the emulator's KeyMint ignores the boot state | same |
+   | Keys made earlier sign and verify | n/a | yes | yes | yes |
+   | PIN set before (CE storage) | n/a | set | verifies, unlocks | verifies, unlocks |
+   | GMS check-in | completes | completes | completes (last success during this boot) | completes |
+   | Play Store, About, Play Protect certification (no sign-in) | not certified | not certified | not certified | not certified |
+
+   Data written during the debug boot (files on `/data` and `/sdcard`, keystore keys, settings)
+   reads back after it; `/data` stays decryptable and `ro.boot.veritymode` is `enforcing`
+   throughout. Persistent properties are unchanged (a root shell lists more of them only because
+   it may read them). So on this emulator the debug boot changes the boot's debuggability and
+   nothing a user or an app checking attestation sees afterwards; the stock emulator already
+   reports the same unlocked, software-attested state. The Play Integrity verdict itself wasn't
+   checked (it needs a test app and a signed-in Play Store).
+
 2. **`bt-netsim`** (later): a real Bluetooth link, not needed for Wear OS pairing but required for
    AAOS below. emu's controller answers the stack but has no peers (`crates/emu-vmm/src/bt/mod.rs`:
    "Neither radio has peers yet"). The next step in [research/bluetooth.md](../research/bluetooth.md)
@@ -258,8 +370,10 @@ Neither visionOS nor Android XR headsets have a watch-style pairing in the simul
 `headset-phone` with a headset is a `network` link with roles: the same mechanism, plus the
 headset and phone roles so the desktop can draw them as a pair. Android XR audio and display
 glasses do pair: stock pairs a glasses AVD with one phone AVD over Bluetooth, and the app runs on
-the phone. A glasses member gets `bt-netsim` under the same kind, and is refused until the
-netsimd bridge (#435) exists. Details: [research/headset-pairing.md](../research/headset-pairing.md).
+the phone. A glasses member gets `bt-netsim` under the same kind (#1455): each member's emu joins
+the link's netsimd at boot (the link's id is the group), the link is pending until both did, and
+the phone's Glasses app pairs them (`needs` says how; `bluetooth.paired` reads the phone's
+companion associations). Details: [research/headset-pairing.md](../research/headset-pairing.md).
 
 Implemented (#535, `crates/sim-api/src/links/records.rs`): an iOS pair gets mechanism `network`
 (no transport: the simulators already share the host's network) and an Android XR headset with a
@@ -278,13 +392,13 @@ the saved port again, and refuses with `broken` when it is taken. A forward that
 port (its member was shut down when linked) gets a new one, saved with a higher `rev` in every
 member's copy, and a copy that can't be written takes it back down. A link with a deleted member
 is said once per server process, not on every boot.
-Not yet: `create {companion}` (it waits on #427's API). `boot {companions}` is built (#1190), as a boolean: see "A companion on `create` and `boot`".
+`create {companion}` and `boot {companions}` are built (#427, #1190): see "A companion on `create` and `boot`".
 
 Device checks still owed (no device was available to the lanes that built this): a booted visionOS
 and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
-an Android XR headset and a phone with a forward, the phone dialling `10.0.2.2:<host port>`, then
+an Android XR headset and a phone with a forward, the phone dialing `10.0.2.2:<host port>`, then
 a reboot of the headset (and a restart of the adb server): `link_status` active again with no
-`link` call and the phone still dialling the same `10.0.2.2:<saved host port>`.
+`link` call and the phone still dialing the same `10.0.2.2:<saved host port>`.
 
 ### A shared virtual network (`network`)
 
@@ -385,11 +499,14 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
 
 ### A companion on `create` and `boot`
 
-- `create {..., companion: <device>, kind?}` creates the device and links it in one call: "New
-  Apple Watch paired to iPhone 17". `plan` runs first, so an incompatible companion fails before
-  anything is created. If `link` fails after the create, the new device is deleted, as a cancelled
-  `create` already is (`methods.rs`: "a `create` or `clone` cancelled while it ran deletes the
-  device it made").
+- `create {..., companion: <device>, kind?}` (built, #427; `simee create ... --companion <device>`)
+  creates the device and links it in one call: "New Apple Watch paired to iPhone 17". The
+  companion is resolved first, so one that doesn't exist fails before anything is created. `plan`
+  runs inside `link`, after the create: the new device's form factor is known only then (a
+  `create` may leave it to the device type or system image). If `link` fails, the new device is
+  deleted again, as a canceled `create` already is, and the error says so. The result is the
+  device with its `link`. Not yet: the new device and its companion are not admitted as one
+  group (below).
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
   linked to (kept links and iOS watch pairs), the phone first, then the device, then its watches and
   headsets, each through `boot` with the call's timeout and admission. A companion that fails is
@@ -417,7 +534,7 @@ phone's error as its reason.
 | Event | What happens |
 | --- | --- |
 | A member shuts down (simee, `adb emu kill`, crash) | Links go `pending`, reason names the member. Its peers keep running (open question 3). The next boot of it runs `member_booted`. |
-| A member is deleted through simee | `delete` unlinks it first (every link, every member's copy, `teardown` on the rest) and returns `unlinked: [ids]`. No broken link is left behind. |
+| A member is deleted through simee | `delete` unlinks it first (every link, every member's copy, `teardown` on the rest) and returns `unlinked: [ids]` with `teardown` (built, #427; `null` as before when it had no links). No broken link is left behind: an unlink that fails refuses the delete. A running member is refused by `delete` before anything is unlinked. |
 | A member is deleted outside simee (`simctl delete`, `emu -delete-avd`) | Its peers' copies name a device that is gone: `broken`, "wear-5 no longer exists". `unlink` clears it. CoreSimulator drops its own pair with the device. |
 | A member is erased | iOS: links kept (the file is saved around `erase`); the guest's own pairing state is gone, so the link goes `pending` and `member_booted` re-establishes it. (`erase` is iOS-only today; an Android erase, when it comes, keeps `simee/links.json` the same way.) |
 | A member is cloned | The clone isn't a member; its copied `links.json` (iOS) is ignored and removed. |
@@ -469,14 +586,15 @@ A linked group is one unit:
   hook as `boot` does.
 - None of them goes in `IN_CALLER` (`crates/sim-api/src/forward.rs`): no link state lives in the
   calling process, so a matching server gives the same result.
-- Resources in `crates/sim-mcp/src/resources.rs`: `simee://links` (read through `links`) and
-  `simee://devices/{device}/links`, both subscribable through the existing watcher, so the desktop
-  and an agent see a link go `active` or `broken` without polling the tool.
+- Resources in `crates/sim-mcp/src/resources.rs` (built, #427): `simee://links` (read through
+  `links`) and `simee://devices/{device}/links`, both subscribable through the existing watcher, so
+  the desktop and an agent see a link go `active` or `broken` without polling the tool. They are
+  served with the `links` tool, so from `lifecycle` while `links` stays out of `core`.
 - `docs/mcp.md`'s tool table and toolset rows change in the same PR (a test fails otherwise).
 
 ## Testing
 
-Per the owner's rule of 2026-11-28, lanes cover behaviour with fakes and the harness, merge on
+Per the owner's rule of 2026-11-28, lanes cover behavior with fakes and the harness, merge on
 green, and list the device checks that run on main afterwards.
 
 With fakes, in each PR:
@@ -507,6 +625,19 @@ Device checks after merge, each with the result expected:
   companion app shows the watch connected, and a Data Layer message reaches the watch (#424,
   #446). Restart the adb server: the next `link_status` re-adds both and the link returns to
   `active`.
+- Wear OS, account-free (#1230; needs a device): a `google_apis` phone (no Play Store) and a Wear
+  OS AVD. `simee link <phone> <watch>` reports `"pairing": "account-free"`, both WearableService
+  dumps (`adb -s <serial> shell dumpsys activity service
+  com.google.android.gms/com.google.android.gms.wearable.service.WearableService`) show
+  `IsConnected=true` and a PeerNodeId, `link_status` is `active`, and a Data Layer round trip
+  works: a message (or RPC) from a test app on the phone is answered by one on the watch. Then a
+  second `link` changes nothing, a phone reboot plus `link_status` re-adds the forward without
+  rooting again, and `unlink` removes the row (`sqlite3 .../connectionconfig.db 'select * from
+  connectionConfigurations'`) when it was the last pair. Check the dump's `IsConnected` and
+  `PeerNodeId` spelling and the `dumpsys package` check for the Wearable module on the GMS in
+  use: both are read from #424's notes, not from a guest's output here.
+- Wear OS, Play Store phone (#424): pairing and a normal reboot verified on a device (see "Play
+  Store phones"); a Data Layer round trip, as for the account-free check above, is still owed.
 - Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
   AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
 - Farm: `boot_many` over two watch pairs with `admission: "wait"`: each group starts whole.

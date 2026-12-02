@@ -1,23 +1,28 @@
 //! The compositor: with the 3D view off it draws Rune's default frame (`Frame::draw_ui`), so the
 //! window is what it is without one. With it on it draws the frame through
 //! `Renderer::draw_with_backdrop`; at the scene's slot, while the pass is closed, it renders the
-//! body into its own 4x MSAA colour and depth targets (Rune's passes have neither), sampling the
+//! body into its own 4x MSAA color and depth targets (Rune's passes have neither), sampling the
 //! flat screen's rect of the backdrop copy for the live screen, then draws the resolved picture
 //! into the slot. The body is shaded as glass and metal under a studio fixed to the camera, over
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
+
+/// The scene shader: scene.wgsl with environment.wgsl appended (#1378). One module, so the two
+/// files share one namespace: a test checks no name is defined twice.
+pub(crate) const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"));
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
+use sim_core::body::{self, Body, Bounds, Detail, Display, Face, HingeAxis, Mesh, Role};
 use sim_core::hinge::{face_source, rigid_inverse};
 use sim_core::screen_hold::{Hold, Show};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
 use super::layout::{self, STRIDE};
+use super::pick::{Pick, Solid, Target};
 use super::{MARK, Placement};
 use crate::State;
 
@@ -25,9 +30,9 @@ const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
-const FRAME_BYTES: u64 = 192;
+const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
-/// How dark the contact shadow is at its middle (a share of the stage's colour taken away), how
+/// How dark the contact shadow is at its middle (a share of the stage's color taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
 /// two as shares of the body's height.
 const SHADOW: f32 = 0.62;
@@ -74,8 +79,8 @@ pub struct Mate {
 }
 
 impl Mate {
-    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32) -> Mate {
-        let mesh = body::cached_mesh(&body);
+    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32, detail: Detail) -> Mate {
+        let mesh = body::cached_mesh_at(&body, detail);
         Mate { back: facing_back(&body, &placement), body, mesh, placement, aspect }
     }
 }
@@ -95,14 +100,31 @@ struct Solved {
     eye: [f32; 3],
     /// The scene's [`Turn`] about the middle of its box, applied after each body's placement.
     turn: Mat4,
-    /// Where the second body's centre moves to stand beside the first (the placement's, before
+    /// Where the second body's center moves to stand beside the first (the placement's, before
     /// the turn).
     shift: [f32; 3],
-    /// Where the live screen's corners land, slot device pixels, when it faces the camera.
+    /// Where the live screen's corners land, slot device pixels, when it faces the camera (where
+    /// the screen was at rest: tests hold the camera's maths to the flat view's with it, and
+    /// [`Job::pick`] is what the pointer uses).
+    #[cfg(test)]
     screen: Option<[[f32; 2]; 4]>,
-    /// The box the turned scene fills (its centre and half size, world): what the floor lies under.
+    /// The box the turned scene fills (its center and half size, world): what the floor lies under.
     body: ([f32; 3], [f32; 3]),
 }
+
+/// What [`Item::bounds`] was asked: the mesh's identity and the bits of each panel's transform.
+#[derive(PartialEq, Eq, Hash)]
+struct BoundsKey {
+    mesh: usize,
+    indices: usize,
+    models: [[[u32; 4]; 4]; 2],
+}
+
+/// Boxes already walked. A turning body asks under a new transform each frame, so the map is
+/// emptied at a size rather than grown without end.
+static BOUNDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<BoundsKey, Bounds>>> =
+    std::sync::LazyLock::new(Default::default);
+const BOUNDS_CAP: usize = 256;
 
 impl Item<'_> {
     /// The box the live screen's face fills, placed (without the turn).
@@ -140,21 +162,38 @@ impl Item<'_> {
     fn bounds(&self, root: &Mat4) -> Bounds {
         let models = [self.panel(root, 0), self.panel(root, 1)];
         let mesh = self.mesh;
+        // A view build asks again and again for the same box (the camera, the margins, `bleed`),
+        // each time a walk over every vertex of a mesh of up to 600k indices: remember it by the
+        // mesh (cached meshes live as long as the process) and the transforms it was walked under.
+        let key = BoundsKey {
+            mesh: mesh as *const Mesh as usize,
+            indices: mesh.indices.len() + mesh.positions.len(),
+            models: models.map(|m| m.map(|r| r.map(f32::to_bits))),
+        };
+        if let Some(b) = BOUNDS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return *b;
+        }
         // Each vertex once: a part's positions, and a panel's skin (three parts on the same
         // vertices) by its band alone.
         let points = mesh.parts.iter().filter(|p| !matches!(p.role, Role::Glass | Role::Back)).flat_map(move |part| {
             let m = models[part.panel.min(1)];
             mesh.part_positions(part).iter().map(move |&p| camera::apply(&m, p))
         });
-        camera::bounds(points)
+        let b = camera::bounds(points);
+        let mut cache = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= BOUNDS_CAP {
+            cache.clear();
+        }
+        cache.insert(key, b);
+        b
     }
 }
 
 impl Job {
     fn from_state(s: &State) -> Option<Job> {
-        let body = super::active(s)?;
+        let body = crate::look::styled(s, super::active(s)?);
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh(&body);
+        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s, &body));
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -172,6 +211,32 @@ impl Job {
             back,
             mate: super::mate(s),
             hold: s.hinge.hold.clone(),
+        })
+    }
+
+    /// A split view's 3D pane (#1457): its device's body under its own camera, or the window's
+    /// own job while it is the focused pane mid-gesture.
+    fn for_pane(s: &State, p: &crate::split_view::PaneScene) -> Option<Job> {
+        if p.focused {
+            return Job::from_state(s);
+        }
+        // Its own device's case color, not the focused device's.
+        let body = crate::look::styled_for(s, &p.device, p.body.clone());
+        let raw = super::place(&p.body, p.size, p.turn)?;
+        let mesh = sim_core::body::cached_mesh_at(&p.body, super::detail(s, &p.body));
+        let back = facing_back(&p.body, &raw);
+        Some(Job {
+            body,
+            mesh,
+            placement: Placement { hinge: HingeAxis::FLAT, ..raw },
+            hinge: raw.hinge,
+            rest: raw.hinge,
+            device: p.device.clone(),
+            camera: p.view.camera_now(),
+            turn: p.view.turn_now(),
+            back,
+            mate: None,
+            hold: Hold::default(),
         })
     }
 
@@ -201,7 +266,7 @@ impl Job {
         Item { placement: Placement { hinge: self.rest, ..self.placement }, ..self.item() }.screen_box(root)
     }
 
-    /// Where the second body's centre moves to stand beside the first, placed and not turned.
+    /// Where the second body's center moves to stand beside the first, placed and not turned.
     fn shift(&self) -> [f32; 3] {
         let Some(mate) = self.mate_item() else { return [0.0; 3] };
         let first = self.bounds(&self.root());
@@ -220,8 +285,13 @@ impl Job {
     }
 
     /// The camera and turn for a slot of `size` device pixels whose flat screen is `flat` (its
-    /// centre off the slot's centre and its height, device pixels).
+    /// center off the slot's center and its height, device pixels).
     fn solve(&self, size: (u32, u32), flat: [f32; 3]) -> Solved {
+        self.solve_in((size.0 as f32, size.1 as f32), flat)
+    }
+
+    /// [`Job::solve`] for a slot of `size` in any unit, `flat` in the same one.
+    fn solve_in(&self, size: (f32, f32), flat: [f32; 3]) -> Solved {
         let root = self.root();
         let shift = self.shift();
         let (center, placed) = self.scene_box(&camera::IDENTITY, shift);
@@ -230,20 +300,114 @@ impl Job {
         // The fit is the turned scene's box: a spun phone lies across the slot and fits that way.
         let half = if self.turn == Turn::default() { placed } else { self.scene_box(&turn, shift).1 };
         let framing = Framing { center, half, screen: camera::apply(&turn, screen), screen_h: 2.0 * screen_half[1], flat };
-        let (view_proj, eye) = self.camera.solve(&framing, size, self.back);
-        // The screen's corners on its face's plane, and whether that face looks at the eye.
-        let normal = camera::turn(&turn, [0.0, 0.0, if self.back { -1.0 } else { 1.0 }]);
-        let to_eye: [f32; 3] = std::array::from_fn(|k| eye[k] - framing.screen[k]);
-        let facing = (0..3).map(|k| normal[k] * to_eye[k]).sum::<f32>() > 0.0;
-        let (w, h) = (size.0 as f32, size.1 as f32);
-        let corners = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].map(|[sx, sy]: [f32; 2]| {
-            let p = camera::apply(&turn, [screen[0] + sx * screen_half[0], screen[1] + sy * screen_half[1], screen[2]]);
-            camera::apply(&view_proj, p)
-        });
-        let in_front = corners.iter().all(|c| (0.0..=1.0).contains(&c[2]));
-        let screen = (facing && in_front).then(|| corners.map(|[x, y, _]| [(x + 1.0) / 2.0 * w, (1.0 - y) / 2.0 * h]));
-        Solved { view_proj, eye, turn, shift, screen, body: (center, half) }
+        let (view_proj, eye) = self.camera.solve_in(&framing, size, self.back);
+        #[cfg(test)]
+        let screen = {
+            // The screen's corners on its face's plane, and whether that face looks at the eye.
+            let normal = camera::turn(&turn, [0.0, 0.0, if self.back { -1.0 } else { 1.0 }]);
+            let to_eye: [f32; 3] = std::array::from_fn(|k| eye[k] - framing.screen[k]);
+            let facing = (0..3).map(|k| normal[k] * to_eye[k]).sum::<f32>() > 0.0;
+            let (w, h) = size;
+            let corners = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].map(|[sx, sy]: [f32; 2]| {
+                let p = camera::apply(&turn, [screen[0] + sx * screen_half[0], screen[1] + sy * screen_half[1], screen[2]]);
+                camera::apply(&view_proj, p)
+            });
+            let in_front = corners.iter().all(|c| (0.0..=1.0).contains(&c[2]));
+            (facing && in_front).then(|| corners.map(|[x, y, _]| [(x + 1.0) / 2.0 * w, (1.0 - y) / 2.0 * h]))
+        };
+        Solved {
+            view_proj,
+            eye,
+            turn,
+            shift,
+            #[cfg(test)]
+            screen,
+            body: (center, half),
+        }
     }
+
+    /// [`Job::solve_in`] for a slot of `size` points whose payload is `data` (what [`super::slot`]
+    /// carries): the flat screen lies where the stage lays it out, and at 1:1 the camera frames
+    /// that.
+    fn solve_slot(&self, size: (f32, f32), data: [f32; 4]) -> Solved {
+        let right = if self.mate.is_some() { self.bleed()[1] } else { data[2] };
+        let [x, y, w, h] = super::screen_rect_sides([0.0, 0.0, size.0, size.1], 1.0, data, right);
+        self.solve_in(size, [x + w / 2.0 - size.0 / 2.0, y + h / 2.0 - size.1 / 2.0, h])
+    }
+
+    /// Each panel's model, local to world, as drawn this frame: the first body's, or with
+    /// `mate` the companion's.
+    fn models(&self, solved: &Solved, mate: bool) -> Option<[Mat4; 2]> {
+        if !mate {
+            let root = self.root();
+            return Some([0, 1].map(|panel| camera::mul(&solved.turn, &self.drawn_panel(&root, panel))));
+        }
+        let item = self.mate_item()?;
+        let root = camera::mul(&solved.turn, &camera::mul(&camera::translate(solved.shift), &item.root()));
+        Some([0, 1].map(|panel| item.panel(&root, panel)))
+    }
+
+    /// The scene as drawn this frame, to cast the pointer's rays into: for a slot of `size`
+    /// points whose payload is `data`.
+    pub fn pick(&self, size: (f32, f32), data: [f32; 4]) -> Option<Pick> {
+        let solved = self.solve_slot(size, data);
+        let screen = self.body.screen(self.placement.display)?;
+        let mut solids = vec![Solid::new(
+            Target::Device,
+            self.mesh.clone(),
+            self.models(&solved, false)?,
+            screen.display,
+            screen.rect(),
+            screen.face,
+            self.placement.quarters,
+        )];
+        if let Some(mate) = &self.mate {
+            let screen = mate.body.screen(mate.placement.display)?;
+            solids.push(Solid::new(
+                Target::Companion,
+                mate.mesh.clone(),
+                self.models(&solved, true)?,
+                screen.display,
+                screen.rect(),
+                screen.face,
+                mate.placement.quarters,
+            ));
+        }
+        Pick::new(&solved.view_proj, size, solids)
+    }
+
+    /// Where the point `uv` of the upright frame of `target`'s screen is drawn in the slot, slot
+    /// points: the forward path the pointer's ray is the inverse of (for tests).
+    #[cfg(test)]
+    pub fn project(&self, size: (f32, f32), data: [f32; 4], target: Target, uv: [f32; 2]) -> [f32; 2] {
+        let solved = self.solve_slot(size, data);
+        let (body, placement) = match (&self.mate, target) {
+            (Some(m), Target::Companion) => (&m.body, m.placement),
+            _ => (&self.body, self.placement),
+        };
+        let models = self.models(&solved, target == Target::Companion).expect("a body to draw");
+        let screen = body.screen(placement.display).expect("its screen");
+        let [l, r, bottom, top] = screen.rect();
+        // The frame's point on the face: undo the roll, then the mirror of a back face.
+        let [u, v] = super::frame_uv(uv, (4 - placement.quarters % 4) % 4);
+        let u = if screen.face == Face::Front { u } else { 1.0 - u };
+        let (x, y) = (l + u * (r - l), top - v * (top - bottom));
+        let z = if screen.face == Face::Front { body.size[2] / 2.0 } else { -body.size[2] / 2.0 };
+        let [cx, cy, _] = camera::apply(&solved.view_proj, camera::apply(&models[body.panel_at([x, y])], [x, y, z]));
+        [(cx + 1.0) / 2.0 * size.0, (1.0 - cy) / 2.0 * size.1]
+    }
+}
+
+/// The scene as `s` draws it now, for a slot of `size` points (`None` with the 3D view off).
+pub fn pick(s: &State, size: [f32; 2]) -> Option<Pick> {
+    Job::from_state(s)?.pick((size[0], size[1]), crate::view::slot_data(s))
+}
+
+/// Where the point `uv` of `target`'s upright frame is drawn in `s`'s 3D slot of `size` points
+/// (for tests: the forward path [`pick`] inverts).
+#[cfg(test)]
+pub fn project(s: &State, size: [f32; 2], target: Target, uv: [f32; 2]) -> Option<[f32; 2]> {
+    Some(Job::from_state(s)?.project((size[0], size[1]), crate::view::slot_data(s), target, uv))
 }
 
 /// What [`bleed`] adds to each side's reach, as a share of the screen: so float rounding between
@@ -329,7 +493,7 @@ pub fn facing_back(body: &Body, placement: &Placement) -> bool {
 struct Floor {
     /// The unit quad (`layout::floor_quad`) scaled over the shadow and set at the floor's height.
     model: Mat4,
-    /// Centre x and z, half width and half depth of the body's box on the floor, mm.
+    /// Center x and z, half width and half depth of the body's box on the floor, mm.
     foot: [f32; 4],
     /// How far the shadow fades beyond the footprint, mm.
     blur: f32,
@@ -353,25 +517,41 @@ impl Floor {
 #[derive(Default)]
 pub struct Scene {
     gpu: Option<Gpu>,
+    /// A split view's other 3D panes (#1457), by their slot's mark: each its own targets, camera
+    /// and draw, at the same time as the focused one's.
+    panes: Vec<(u32, Gpu)>,
     drew: bool,
 }
 
 impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        let Some(job) = Job::from_state(&f.rt.state) else {
-            self.drew = false;
+        let job = Job::from_state(&f.rt.state);
+        let panes: Vec<(u32, Job)> =
+            crate::split_view::scenes(&f.rt.state).iter().filter_map(|p| Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j))).collect();
+        // A pane that left 3D lets go of its targets.
+        self.panes.retain(|(mark, _)| panes.iter().any(|(m, _)| m == mark));
+        if job.is_none() {
             // 3D is off (or nothing is selected): the MSAA, depth and resolve targets (~107 MB at
             // 2x) and the displays' last frames go until it is on again.
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.targets = None;
                 gpu.cache.clear();
             }
+        }
+        if job.is_none() && panes.is_empty() {
+            self.drew = false;
             f.draw_ui();
             return;
-        };
+        }
         let key = f.device_key();
         if self.gpu.as_ref().is_none_or(|g| g.key != key) {
             self.gpu = Some(Gpu::new(f.device, key));
+        }
+        self.panes.retain(|(_, g)| g.key == key);
+        for (mark, _) in &panes {
+            if !self.panes.iter().any(|(m, _)| m == mark) {
+                self.panes.push((*mark, Gpu::new(f.device, key)));
+            }
         }
         let (device, queue) = (f.device, f.queue);
         let clear = f.rt.clear_color();
@@ -379,20 +559,30 @@ impl Compositor<State> for Scene {
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.ready = false;
-        let mut screen = None;
+        let side = &mut self.panes;
+        side.iter_mut().for_each(|(_, g)| g.ready = false);
+        // An environment lights the glass (#1378); its frame time is measured while it does.
+        let env = super::environment::draw_of(&f.rt.state);
+        let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
-            if site.mark != MARK {
-                return;
-            }
+            let (gpu, job) = match (site.mark == MARK, &job) {
+                (true, Some(job)) => (&mut *gpu, job),
+                (true, None) => return,
+                (false, _) => {
+                    let Some(job) = panes.iter().find(|(m, _)| *m == site.mark).map(|(_, j)| j) else { return };
+                    let Some((_, gpu)) = side.iter_mut().find(|(m, _)| *m == site.mark) else { return };
+                    (gpu, job)
+                }
+            };
             match phase {
-                EffectPhase::Backdrop(encoder) => screen = gpu.draw_scene(device, queue, encoder, site, &job),
+                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, job, env.as_ref()),
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, site),
             }
         });
-        self.drew = gpu.ready;
-        // Where the screen was drawn, for the next press to tell the camera's drags from the
-        // device's.
-        f.rt.state.view3d.view.screen_quad = screen;
+        self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
+        if let Some(began) = began {
+            super::environment::frame_end(began);
+        }
     }
 
     fn draws_own(&self) -> bool {
@@ -401,6 +591,7 @@ impl Compositor<State> for Scene {
 
     fn release_gpu(&mut self) {
         self.gpu = None;
+        self.panes.clear();
         self.drew = false;
     }
 }
@@ -446,6 +637,10 @@ struct Gpu {
     cache: Vec<Cached>,
     /// The scene was drawn this frame, so the slot shows it.
     ready: bool,
+    /// The scene pass's GPU time, where the adapter has timestamp queries (#1479).
+    timer: Option<super::gputime::GpuTimer>,
+    /// Whether the timer was tried (an adapter without timestamp queries tries once).
+    timer_tried: bool,
 }
 
 /// One display's copies of its live frame, made as the job's [`Hold`] asks: a staged copy of the
@@ -586,9 +781,10 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
 
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
+        super::set_software(device.adapter_info().device_type == wgpu::DeviceType::Cpu);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
         });
         let frame_layout = textured_layout(device, FRAME_BYTES);
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -668,10 +864,12 @@ impl Gpu {
             blit_u: uniform_buffer(device, "simee scene blit", 48),
             cache: Vec::new(),
             ready: false,
+            timer: None,
+            timer_tried: false,
         }
     }
 
-    /// The MSAA colour and depth targets and the resolve texture, at the slot's size.
+    /// The MSAA color and depth targets and the resolve texture, at the slot's size.
     fn targets(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
@@ -750,8 +948,7 @@ impl Gpu {
     }
 
     /// Renders the body into the MSAA targets and resolves it, with the screen sampled from
-    /// `site.backdrop` (the frame up to the slot, the flat screen included). Returns where the
-    /// live screen was drawn (slot points), when it faces the camera.
+    /// `site.backdrop` (the frame up to the slot, the flat screen included).
     fn draw_scene(
         &mut self,
         device: &wgpu::Device,
@@ -759,8 +956,9 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         site: &EffectSite<'_>,
         job: &Job,
-    ) -> Option<[[f32; 2]; 4]> {
-        let backdrop = site.backdrop?;
+        env: Option<&super::environment::Draw>,
+    ) {
+        let Some(backdrop) = site.backdrop else { return };
         let r = site.instance.rect;
         let size = ((r[2].round() as u32).max(1), (r[3].round() as u32).max(1));
         self.targets(device, size);
@@ -784,16 +982,18 @@ impl Gpu {
             // A body that doesn't fold keeps no last frames: a foldable's go with it.
             self.cache.clear();
         }
-        let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return None };
+        let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return };
 
         let root = job.root();
         let flat_screen = [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h];
-        let Solved { view_proj, eye, turn, shift, screen, body: (center, half) } = job.solve(size, flat_screen);
+        let Solved { view_proj, eye, turn, shift, body: (center, half), .. } = job.solve(size, flat_screen);
         // The studio is fixed to the camera: its axes in the world.
         let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| job.camera.world(v, job.back));
         // The floor lies just under the turned body, which casts its footprint on it.
         let floor = Floor::under(center, half);
         let bg = super::background();
+        // The sky tints the stage the floor and the clear color share.
+        let bg = env.map_or([bg.r, bg.g, bg.b], |e| e.stage);
         // The glass's reflection leaves the live screen as the view comes face on (1:1).
         let sheen = screen_sheen(&job.camera);
         let bd = backdrop.texture();
@@ -808,8 +1008,9 @@ impl Gpu {
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
             frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
-            frame.extend([bg.r, bg.g, bg.b, SHADOW]);
+            frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
+            frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
         queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
@@ -900,7 +1101,18 @@ impl Gpu {
                 })
             })
             .collect();
-        let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
+        let [cr, cg, cb] = bg.map(f64::from);
+        // Metered only while an environment lights the glass: that is when the governor runs.
+        if env.is_some() && !self.timer_tried {
+            self.timer_tried = true;
+            self.timer = super::gputime::GpuTimer::new(device, queue);
+        }
+        let mut timer = if env.is_some() { self.timer.take() } else { None };
+        if let Some(t) = timer.as_mut() {
+            for (ms, epoch) in t.collect(device) {
+                super::environment::gpu_sample(ms, epoch);
+            }
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -917,7 +1129,7 @@ impl Gpu {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: timer.as_mut().and_then(|t| t.writes()),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -956,9 +1168,11 @@ impl Gpu {
         pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
         pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         drop(pass);
+        if let Some(mut t) = timer {
+            t.finish(encoder, super::environment::epoch());
+            self.timer = Some(t);
+        }
         self.ready = true;
-        let scale = site.scale.max(f32::EPSILON);
-        screen.map(|q| q.map(|[x, y]| [x / scale, y / scale]))
     }
 
     /// Draws the resolved scene over the slot's rect.
@@ -1152,6 +1366,47 @@ mod tests {
     use super::camera::IDENTITY;
     use super::*;
 
+    /// A remembered box (#1441) is the box a walk finds: asking again under the same transform
+    /// returns it, and a new transform gets its own. (Not an assert on the shared map, which a
+    /// parallel test can empty at its cap.)
+    #[test]
+    fn a_bodys_bounds_are_the_same_each_time_and_follow_the_transform() {
+        let body = body::get("CarPlay-800x480").expect("a head unit");
+        let mesh = body::cached_mesh(&body);
+        let item = Item {
+            body: &body,
+            mesh: &mesh,
+            placement: Placement { display: Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 },
+            back: false,
+        };
+        let root = item.root();
+        let first = item.bounds(&root);
+        assert_eq!(item.bounds(&root), first);
+        let turned = camera::mul(&camera::rot_z(0.5), &root);
+        assert_ne!(item.bounds(&turned), first, "a turn is another box");
+    }
+
+    /// #1443: scene.wgsl and environment.wgsl are one shader module, so a function both define
+    /// (two PRs each adding `hash21`) fails every 3D render at pipeline creation. No module-scope
+    /// function, constant or struct is defined twice.
+    #[test]
+    fn the_scene_shader_defines_each_name_once() {
+        let mut seen = std::collections::HashSet::new();
+        for line in SCENE_WGSL.lines() {
+            let line = line.trim_start();
+            for kw in ["fn ", "const ", "struct ", "alias ", "override "] {
+                if let Some(rest) = line.strip_prefix(kw) {
+                    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    // Locals are indented; only module scope (column 0) counts.
+                    let module_scope = !SCENE_WGSL.lines().any(|l| l.trim_start() == line && l.starts_with(' '));
+                    if !name.is_empty() && module_scope {
+                        assert!(seen.insert((kw, name.clone())), "`{kw}{name}` is defined twice across scene.wgsl and environment.wgsl");
+                    }
+                }
+            }
+        }
+    }
+
     /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
     /// offset, not shifted to the cache's corner; one past the right or bottom is cut short; both
     /// leave the rest to be cleared. One inside is copied whole.
@@ -1244,7 +1499,7 @@ mod tests {
     #[test]
     fn uniform_layouts_match_the_shader() {
         // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
-        assert_eq!(FRAME_BYTES, 64 + 8 * 16);
+        assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
         // model, base, params.
         assert_eq!(DRAW_BYTES, 64 + 2 * 16);
         assert_eq!(bytes(&[1.0, -2.0]).len(), 8);
@@ -1330,7 +1585,7 @@ mod tests {
     }
 
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
-    /// there: 1404 px high (the stage's 24-point bezel band each side), centred.
+    /// there: 1404 px high (the stage's 24-point bezel band each side), centered.
     const SLOT: (u32, u32) = (1700, 1500);
     fn flat_rect() -> [f32; 4] {
         super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [crate::bezel::BAND, 1206.0 / 2622.0, 0.0, 0.0])
@@ -1344,7 +1599,7 @@ mod tests {
     const SMALL_SLOT: (u32, u32) = (776, 920);
 
     /// The flat screen the stage lays out for `job` showing a frame `shown` pixels in `slot`
-    /// (centre offset and height, device pixels at 2x): its margin the band or, with `margin`
+    /// (center offset and height, device pixels at 2x): its margin the band or, with `margin`
     /// (the 3D view's stage), the body's bleed where that is wider.
     fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
         let [kx, _, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 3] };
@@ -1367,7 +1622,7 @@ mod tests {
         if all { Ok(()) } else { Err(format!("drawn at {q:?}, the flat screen is {want:?}")) }
     }
 
-    /// The farthest any corner of the solved body's box lands from the slot's centre, in clip
+    /// The farthest any corner of the solved body's box lands from the slot's center, in clip
     /// space (1 is the slot's edge).
     fn reach(job: &Job, slot: (u32, u32), flat: [f32; 3]) -> f32 {
         let solved = job.solve(slot, flat);
@@ -1430,7 +1685,7 @@ mod tests {
     }
 
     /// `id`'s body showing a `shown` frame turned `turn`, face on, and the flat screen the 3D
-    /// view's stage lays out for it in `slot` (centre offset and height, device pixels).
+    /// view's stage lays out for it in `slot` (center offset and height, device pixels).
     fn shown(id: &str, shown: (u32, u32), turn: sim_core::rotation::Rotation, slot: (u32, u32)) -> (Job, [f32; 3]) {
         let body = sim_core::body::get(id).unwrap();
         let placement = super::super::place(&body, shown, turn).unwrap();
@@ -1483,7 +1738,7 @@ mod tests {
                         let d = dist(eye);
                         assert!(
                             d > radius * 1.01,
-                            "{name}: the eye is {d} mm from the centre, inside the {radius} mm sphere ({:?})",
+                            "{name}: the eye is {d} mm from the center, inside the {radius} mm sphere ({:?})",
                             job.camera
                         );
                         // Smoothly: a 2° step moves the eye a little, never a jump.
@@ -1567,7 +1822,7 @@ mod tests {
         // (a body spun across it, a frame whose layout is behind) is. Where the bezel fits the
         // band the view stays 1:1; where it doesn't, the camera backs off just far enough that the
         // body's farthest corner touches the slot's edge (#625): measured from where it looks,
-        // not from the box's centre, so never early. A watch's crown and a foldable's hinge
+        // not from the box's center, so never early. A watch's crown and a foldable's hinge
         // stand off one side only.
         let fold = sim_core::body::get("pixel_fold").unwrap();
         let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
@@ -1612,10 +1867,10 @@ mod tests {
     /// stage lays out for the phone in `slot` (the margin made for both bodies).
     fn pair(slot: (u32, u32)) -> (Job, [f32; 3]) {
         use sim_core::rotation::Rotation;
-        let head_unit = sim_core::body::get(super::super::CARPLAY_BODY).unwrap();
+        let head_unit = sim_core::body::get(super::super::PAIR_BODY).unwrap();
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
-        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32);
+        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
         let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
         job.mate = Some(mate.clone());
         let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Some(mate));
@@ -1624,7 +1879,7 @@ mod tests {
         (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
     }
 
-    /// Where a screen's face (`centre`, `half` extents, world) lands in `slot` device pixels:
+    /// Where a screen's face (`center`, `half` extents, world) lands in `slot` device pixels:
     /// left, right, top and bottom.
     fn projected(view_proj: &Mat4, (center, half): Bounds, slot: (u32, u32)) -> [f32; 4] {
         let at = |sx: f32, sy: f32| {
@@ -1647,7 +1902,7 @@ mod tests {
         assert!((at[0] - mate_box.1[0] - (mine.0[0] + mine.1[0] + sim_core::body::PAIR_GAP)).abs() < 1e-3);
         assert!((at[1] - mine.0[1]).abs() < 1e-3);
         assert!(((at[2] + mate_box.1[2]) - (mine.0[2] + mine.1[2])).abs() < 1e-3);
-        // The scene's box holds both bodies, the phone's centre off it.
+        // The scene's box holds both bodies, the phone's center off it.
         let (center, half) = job.scene_box(&camera::IDENTITY, shift);
         assert!(half[0] > mine.1[0] + mate_box.1[0], "wider than the two bodies' widths: {half:?}");
         assert!(center[0] > mine.0[0], "the scene's middle is toward the head unit");
@@ -1729,7 +1984,7 @@ mod tests {
 
     #[test]
     fn a_pair_fills_the_slot_with_small_margins_and_a_phone_you_can_read() {
-        // Face on, the box both bodies fill spans the slot: neither side leaves more than a tenth
+        // Face on, the box both bodies fill spans the slot: neither side leaves more than about a tenth
         // empty (the margins are per side, not the farther reach twice), and the phone's screen is
         // as wide as the stage lets it be, not a tenth of the slot.
         for slot in [DEFAULT_SLOT, (1700, 1500), WIDE_SLOT] {
@@ -1742,7 +1997,9 @@ mod tests {
             });
             let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             let what = format!("in {slot:?}: the pair spans {lo}..{hi}");
-            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.12, "{what}");
+            // The unit alone has no dash, so in the widest slot the pair is a little narrower than it
+            // was with one: a seventh empty at most.
+            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.14, "{what}");
             let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), slot);
             let wide = phone[1] - phone[0];
             // Height-limited slots show a bigger phone; the default slot's is at least this wide.

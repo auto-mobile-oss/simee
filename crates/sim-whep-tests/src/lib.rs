@@ -3,14 +3,14 @@
 //! The pieces, each testable alone:
 //!
 //! - [`display`]: a synthetic device, an emulator's display socket serving a screen the test
-//!   controls (a colour that can change, a bar that can animate, or stillness).
+//!   controls (a color that can change, a bar that can animate, or stillness).
 //! - [`publish`]: the stream under test: that display through `AndroidSource`, the host's H.264
 //!   encoder and `simee-rtc`'s WHIP publisher into MediaMTX, the loop `stream_start` runs, with
 //!   its stages timed and a way to stall the network.
 //! - [`mediamtx`]: the MediaMTX harness of `simee-rtc`'s tests (its source file, included).
 //! - [`chrome`], [`cdp`]: Chromium on a temporary profile and a blocking DevTools client.
 //! - [`viewer`]: a WHEP player page (`player.js`) and what it reports.
-//! - [`timeline`]: stage percentiles, freeze detection and colour comparison.
+//! - [`timeline`]: stage percentiles, freeze detection and color comparison.
 //!
 //! `docs/streaming.md` "Chromium playback tests" says how to run them and what they check. They
 //! print `SKIP` where a piece is missing, unless `SIMEE_REQUIRE_CHROME` or

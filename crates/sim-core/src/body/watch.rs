@@ -40,13 +40,13 @@ struct Watch {
 
 /// Polished natural titanium over a dark ceramic back, the crystal curving down to the band.
 const NATURAL: Finish = Finish::new(Surface::Polished, [0.58, 0.56, 0.52], Surface::Ceramic, [0.02, 0.02, 0.022]).wrapped();
-/// Jet black: polished anodized aluminium.
+/// Jet black: polished anodized aluminum.
 const JET: Finish = Finish::new(Surface::Polished, [0.02, 0.02, 0.022], Surface::Ceramic, [0.02, 0.02, 0.022]).wrapped();
-/// Starlight satin aluminium.
-const STARLIGHT: Finish = Finish::new(Surface::Aluminium, [0.70, 0.67, 0.61], Surface::Ceramic, [0.03, 0.03, 0.032]).wrapped();
+/// Starlight satin aluminum.
+const STARLIGHT: Finish = Finish::new(Surface::Aluminum, [0.70, 0.67, 0.61], Surface::Ceramic, [0.03, 0.03, 0.032]).wrapped();
 /// Brushed titanium under a flat sapphire crystal (no wrap): the Ultra.
 const ULTRA: Finish = Finish::new(Surface::Titanium, [0.50, 0.48, 0.44], Surface::Ceramic, [0.025, 0.025, 0.027]);
-/// A Wear OS case: polished silver aluminium under a domed crystal.
+/// A Wear OS case: polished silver aluminum under a domed crystal.
 const WEAR_CASE: Finish = Finish::new(Surface::Polished, [0.66, 0.66, 0.67], Surface::Plastic, [0.03, 0.03, 0.033]).wrapped();
 
 const fn apple_watch(id: &'static str, name: &'static str, size: [f32; 3], px: (u32, u32), area: f32, corner: f32) -> Watch {
@@ -225,6 +225,7 @@ fn watch(p: &Watch) -> Body {
         crown: Some(Crown { side: Side::Right, at: 0.16 * h, diameter: p.crown, length: guard + 2.2 }),
         fold: None,
         extras: Vec::new(),
+        rings: Vec::new(),
         finish: p.finish,
     };
     body.extras = straps(&body, p.band);
@@ -301,6 +302,7 @@ fn wear_case(platform: Platform, id: &str, name: String, screen: Screen, source:
         crown: Some(crown),
         fold: None,
         extras: vec![back_crystal(t, 0.62 * w.min(h))],
+        rings: Vec::new(),
         finish: WEAR_CASE,
     }
 }
@@ -311,7 +313,7 @@ fn round_side_button(radius: f32) -> Button {
     Button { name: "button", side: Side::Right, at: -0.17 * 2.0 * radius, length: 0.12 * 2.0 * radius, depth: 0.45, width: 2.8 }
 }
 
-/// How far a case's outline stands in from its bounding box at a distance `x` from the centre
+/// How far a case's outline stands in from its bounding box at a distance `x` from the center
 /// line, at the top and bottom edges, mm (corners taken as circular arcs).
 fn edge_inset(size: [f32; 3], corner: Corner, x: f32) -> f32 {
     let r = corner.radius;
@@ -345,7 +347,7 @@ const BAND_SEGMENT: f32 = 7.0;
 fn straps(body: &Body, band: f32) -> Vec<Block> {
     let [w, h, t] = body.size;
     let inset = edge_inset(body.size, body.corner, band / 2.0);
-    // The lug reaches 3mm past the case's edge at the centre line; the band starts inside it.
+    // The lug reaches 3mm past the case's edge at the center line; the band starts inside it.
     let (lug_len, lug_t) = (inset + 1.5 + 3.0, 0.5 * t);
     let band_t = 2.6;
     let strap_w = band.min(w - 4.0);
@@ -519,7 +521,7 @@ mod checks {
                 let r = box_xy(x.center[0], x.center[1], x.size[0], x.size[1]);
                 assert!(x.size[0] < w, "{id}: narrower than the case");
                 assert!(x.size[2] <= t, "{id}: within the case's thickness");
-                assert!(x.center[0].abs() < 1e-6, "{id}: on the centre line");
+                assert!(x.center[0].abs() < 1e-6, "{id}: on the center line");
                 if x.center[1] > 0.0 {
                     up += 1;
                 } else {
@@ -586,7 +588,7 @@ mod checks {
     #[test]
     fn apple_straps_use_the_band_families() {
         let width = |id: &str| get(id).expect("row").extras[1].size[0];
-        // Stubs are a millimetre narrower than the lugs.
+        // Stubs are a millimeter narrower than the lugs.
         assert_eq!(width("Apple-Watch-Series-10-42mm"), 19.0);
         assert_eq!(width("Apple-Watch-SE-40mm-2nd-generation"), 19.0);
         assert_eq!(width("Apple-Watch-Series-10-46mm"), 21.0);
@@ -617,7 +619,10 @@ mod tests {
     /// come from IEEE arithmetic and `sqrt` and are the same everywhere. The shared mesh tests
     /// cover the triangles.
     fn fingerprint(b: &Body) -> u64 {
-        format!("{b:?}").bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
+        format!("{b:?}")
+            .replace(", rings: []", "")
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
     }
 
     /// Every watch body's fields. #500 pinned these (with their meshes) as the code moved out of
@@ -631,25 +636,25 @@ mod tests {
     }
 
     const PINS: [(&str, u64); 20] = [
-        ("Apple-Watch-Series-10-46mm", 0x3043513cffb5e78e),
-        ("Apple-Watch-Series-10-42mm", 0x19b22d5239729950),
-        ("Apple-Watch-Series-11-46mm", 0x384ed1683299b3c5),
-        ("Apple-Watch-Series-11-42mm", 0xf023e13f941c3cb3),
-        ("Apple-Watch-Ultra-2-49mm", 0xf9f77e47ec34cdf2),
-        ("Apple-Watch-Ultra-3-49mm", 0x674c77dbe8906109),
-        ("Apple-Watch-SE-3-44mm", 0x5219e00738440f84),
-        ("Apple-Watch-SE-3-40mm", 0x7f4348bbd93957c9),
-        ("Apple-Watch-SE-44mm-2nd-generation", 0x8d8d571f7a58fea6),
-        ("Apple-Watch-SE-40mm-2nd-generation", 0xcb9c5d90bbe7b0eb),
-        ("wearos_small_round", 0x48af1d2da4d6ac07),
-        ("wearos_large_round", 0x238f097501148134),
-        ("wearos_xl_round", 0x8918188e98e76b4a),
-        ("wearos_square", 0x13693e929e2d06c5),
-        ("wearos_rect", 0x4fbf9ca8dac38a7b),
-        ("android-watch-454x454-320dpi-round", 0x2cf5b75740279887),
-        ("android-watch-454x454-320dpi-rectangle", 0x47e780b4e58b53a6),
-        ("android-watch-454x454-320dpi-rounded", 0x58943d8f23ed3fe4),
-        ("android-watch-384x384-320dpi-round", 0x3389a947c7cf9262),
-        ("ios-watch-416x496-2x-rounded", 0xd1532b7afe3f1b8b),
+        ("Apple-Watch-Series-10-46mm", 0xde09f9702a93e794),
+        ("Apple-Watch-Series-10-42mm", 0x88e8c4a0ba6e14b6),
+        ("Apple-Watch-Series-11-46mm", 0x200852478e4e3843),
+        ("Apple-Watch-Series-11-42mm", 0x75cf5253e5d71fb1),
+        ("Apple-Watch-Ultra-2-49mm", 0x8515dc174e4f6466),
+        ("Apple-Watch-Ultra-3-49mm", 0x9c51f757a6d43905),
+        ("Apple-Watch-SE-3-44mm", 0xfce193f20a8af86d),
+        ("Apple-Watch-SE-3-40mm", 0xbe57ee5bfb2c8dc6),
+        ("Apple-Watch-SE-44mm-2nd-generation", 0xec4567f0c6854a13),
+        ("Apple-Watch-SE-40mm-2nd-generation", 0xf9502dc9d5a1138c),
+        ("wearos_small_round", 0x30f95f717edf027d),
+        ("wearos_large_round", 0xde403cb09cd500c2),
+        ("wearos_xl_round", 0xd76ca9124da2bad8),
+        ("wearos_square", 0xb47c1a28f98f3f53),
+        ("wearos_rect", 0x6291416e48aa4c81),
+        ("android-watch-454x454-320dpi-round", 0xc71983c540c69afd),
+        ("android-watch-454x454-320dpi-rectangle", 0x56cd34cddd8459e4),
+        ("android-watch-454x454-320dpi-rounded", 0x27d478788baa22b2),
+        ("android-watch-384x384-320dpi-round", 0x57252059f178e4d0),
+        ("ios-watch-416x496-2x-rounded", 0x53b638a7f21cd4d1),
     ];
 }

@@ -267,6 +267,90 @@ pub fn attach_flows(sockets: &mut [Socket], flows: &[Flow]) {
     }
 }
 
+/// When the kernel says one flow of a process was opened: a TCP source of the network statistics
+/// `nettop` reads (`sim_coresim::nstat`), with its ends as the raw `sockaddr` bytes it reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowStart {
+    pub pid: i32,
+    /// The IP protocol number: 6 (TCP).
+    pub protocol: i32,
+    pub local: Vec<u8>,
+    pub remote: Vec<u8>,
+    /// `startAbsoluteTime`: when the kernel created the flow, in `mach_continuous_time` ticks
+    /// (which keep counting while the host sleeps).
+    pub start: u64,
+}
+
+/// The host's clocks read together, to turn a [`FlowStart::start`] into a wall-clock time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostClock {
+    /// Unix nanoseconds at `mach_continuous_time` zero. Fixed for the process by the caller, so
+    /// a start converts to the same millisecond on every poll.
+    pub epoch_ns: i128,
+    /// `mach_timebase_info`: nanoseconds are ticks × numer / denom (125/3 on Apple silicon).
+    pub numer: u64,
+    pub denom: u64,
+}
+
+impl HostClock {
+    /// The unix milliseconds of `ticks` on the continuous clock; none for a zero timebase or a
+    /// time before the epoch.
+    pub fn unix_ms_of(&self, ticks: u64) -> Option<u64> {
+        if self.numer == 0 || self.denom == 0 {
+            return None;
+        }
+        let ns = u128::from(ticks) * u128::from(self.numer) / u128::from(self.denom);
+        let unix_ns = self.epoch_ns.checked_add(i128::try_from(ns).ok()?)?;
+        u64::try_from(unix_ns.checked_div(1_000_000)?).ok()
+    }
+}
+
+/// A BSD `sockaddr_in` or `sockaddr_in6` (`sin_len`, `sin_family`, the port in network order,
+/// then the address; an IPv6 address after its 4-byte flow label), as the network statistics
+/// report a flow's ends.
+pub fn sockaddr(bytes: &[u8]) -> Option<SocketAddr> {
+    const AF_INET: u8 = 2;
+    const AF_INET6: u8 = 30;
+    let port = u16::from_be_bytes([*bytes.get(2)?, *bytes.get(3)?]);
+    match *bytes.get(1)? {
+        AF_INET => {
+            let ip: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
+            Some(SocketAddr::new(IpAddr::from(ip), port))
+        }
+        AF_INET6 => {
+            let ip: [u8; 16] = bytes.get(8..24)?.try_into().ok()?;
+            Some(SocketAddr::new(IpAddr::from(ip), port))
+        }
+        _ => None,
+    }
+}
+
+/// What names an end: an IPv4-mapped IPv6 address as IPv4, without an IPv6 scope or flow label
+/// (libproc and the network statistics may spell a dual-stack socket's ends differently).
+fn end_key(addr: SocketAddr) -> (IpAddr, u16) {
+    (addr.ip().to_canonical(), addr.port())
+}
+
+/// Gives each socket the time the kernel says its flow was opened, from the source with the same
+/// process, protocol and ends (a listener's remote end is the unspecified address on both sides);
+/// a socket with no such source keeps none.
+pub fn attach_opened(sockets: &mut [Socket], starts: &[FlowStart], clock: &HostClock) {
+    type Key = (i32, i32, (IpAddr, u16), (IpAddr, u16));
+    // The same ends can appear twice (a dual-stack socket spelled both ways, a reused port):
+    // keep the earliest, the flow that has been open the longest.
+    let mut by_ends: HashMap<Key, u64> = HashMap::new();
+    for f in starts {
+        let (Some(local), Some(remote)) = (sockaddr(&f.local), sockaddr(&f.remote)) else { continue };
+        let Some(ms) = clock.unix_ms_of(f.start) else { continue };
+        by_ends.entry((f.pid, f.protocol, end_key(local), end_key(remote))).and_modify(|e| *e = (*e).min(ms)).or_insert(ms);
+    }
+    for s in sockets.iter_mut() {
+        if let Some(&opened) = by_ends.get(&(s.pid, s.protocol, end_key(s.local), end_key(s.remote))) {
+            s.opened = Some(opened);
+        }
+    }
+}
+
 /// Traffic of the given processes, busiest first.
 pub fn traffic(pids: &[i32]) -> Result<Vec<Traffic>, String> {
     let all = parse_nettop(&crate::run("/usr/bin/nettop", &["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"])?);
@@ -460,6 +544,109 @@ tcp4 10.0.0.2:5000<->17.1.2.3:443,7,8,
             ],
             "the pid is part of the key (two processes may share ends), a socket with no flow keeps none, a listener has none"
         );
+    }
+
+    /// Hex as NetworkStatistics prints a `localAddress` or `remoteAddress` (`0x1002…`).
+    fn hex(text: &str) -> Vec<u8> {
+        let text = text.trim_start_matches("0x");
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex")).collect()
+    }
+
+    /// `[::1]:port` as a 28-byte `sockaddr_in6`.
+    fn v6_loopback(port: u16) -> Vec<u8> {
+        let mut b = vec![28, 30];
+        b.extend(port.to_be_bytes());
+        b.extend([0; 4]);
+        b.extend(std::net::Ipv6Addr::LOCALHOST.octets());
+        b.extend([0; 4]);
+        b
+    }
+
+    /// Captured on an M3 Max (evidence/649-nstat-host-sockets.txt): a host process that took the
+    /// wall clock (1796078870579), then connected 127.0.0.1:58516 to 127.0.0.1:8787 and
+    /// [::1]:58517 to its own listener [::1]:58515; the probe read the sources 1.55 s later.
+    const READ_TICKS: u64 = 22_018_030_218_545;
+    const READ_UNIX_MS: i128 = 1_796_078_872_131;
+    const CLOCK: HostClock = HostClock { epoch_ns: READ_UNIX_MS * 1_000_000 - READ_TICKS as i128 * 125 / 3, numer: 125, denom: 3 };
+
+    fn captured() -> Vec<FlowStart> {
+        let start = |local, remote, start| FlowStart { pid: 52118, protocol: 6, local, remote, start };
+        vec![
+            start(hex("0x1002e4947f0000010000000000000000"), hex("0x100222537f0000010000000000000000"), 22_017_993_090_360),
+            start(v6_loopback(58517), v6_loopback(58515), 22_017_993_093_672),
+            start(v6_loopback(58515), v6_loopback(58517), 22_017_993_094_800),
+            start(v6_loopback(58515), hex("0x1c1e0000000000000000000000000000000000000000000000000000"), 22_017_992_983_885),
+        ]
+    }
+
+    #[test]
+    fn a_flows_ends_are_read_from_the_sockaddrs_the_network_statistics_report() {
+        let addr = |b: &[u8]| sockaddr(b).map(|a| a.to_string());
+        assert_eq!(addr(&hex("0x1002e4947f0000010000000000000000")).as_deref(), Some("127.0.0.1:58516"));
+        assert_eq!(addr(&hex("0x1002c746c0a8017f0000000000000000")).as_deref(), Some("192.168.1.127:51014"), "apsd's, from a simulator");
+        assert_eq!(addr(&v6_loopback(58517)).as_deref(), Some("[::1]:58517"));
+        assert_eq!(addr(&hex("0x1c1e0000000000000000000000000000000000000000000000000000")).as_deref(), Some("[::]:0"));
+        assert_eq!(addr(&[]), None);
+        assert_eq!(addr(&hex("0x1002e494")), None, "cut short");
+        assert_eq!(addr(&hex("0x1001e4947f0000010000000000000000")), None, "AF_UNIX");
+    }
+
+    #[test]
+    fn two_flows_with_the_same_ends_give_the_earliest_open_time() {
+        let mut starts = captured();
+        let mut early = starts[0].clone();
+        early.start -= 10_000_000;
+        starts.insert(0, early);
+        starts.push(starts[1].clone());
+        let mut sockets = vec![sock(52118, 4, 6, "127.0.0.1:58516", "127.0.0.1:8787", None)];
+        attach_opened(&mut sockets, &starts, &CLOCK);
+        assert_eq!(sockets[0].opened, CLOCK.unix_ms_of(starts[0].start));
+    }
+
+    #[test]
+    fn a_start_reads_as_the_wall_clock_time_it_was_on_the_continuous_clock() {
+        // The connect came 5 ms after the process read the wall clock.
+        assert_eq!(CLOCK.unix_ms_of(22_017_993_090_360), Some(1_796_078_870_583));
+        assert_eq!(CLOCK.unix_ms_of(READ_TICKS), Some(READ_UNIX_MS as u64));
+        assert_eq!(HostClock { numer: 0, ..CLOCK }.unix_ms_of(1), None);
+        assert_eq!(HostClock { epoch_ns: -5_000_000, ..CLOCK }.unix_ms_of(0), None, "before the epoch");
+        // The same ticks give the same time however often they are converted.
+        let a = CLOCK.unix_ms_of(22_017_993_090_360);
+        assert!((0..100).all(|_| CLOCK.unix_ms_of(22_017_993_090_360) == a));
+    }
+
+    #[test]
+    fn sockets_take_the_open_time_of_their_own_flow() {
+        let mut sockets = vec![
+            sock(52118, 3, 6, "[::1]:58515", "[::]:0", Some(1)),
+            sock(52118, 4, 6, "127.0.0.1:58516", "127.0.0.1:8787", Some(4)),
+            sock(52118, 5, 6, "[::1]:58517", "[::1]:58515", Some(4)),
+            sock(52118, 6, 17, "127.0.0.1:58516", "127.0.0.1:8787", None),
+            sock(52119, 7, 6, "127.0.0.1:58516", "127.0.0.1:8787", Some(4)),
+            sock(52118, 8, 6, "127.0.0.1:58520", "127.0.0.1:8787", Some(4)),
+        ];
+        attach_opened(&mut sockets, &captured(), &CLOCK);
+        let opened: Vec<(i32, i32, Option<u64>)> = sockets.iter().map(|s| (s.pid, s.fd, s.opened)).collect();
+        assert_eq!(
+            opened,
+            [
+                (52118, 3, Some(1_796_078_870_579)),
+                (52118, 4, Some(1_796_078_870_583)),
+                (52118, 5, Some(1_796_078_870_584)),
+                (52118, 6, None),
+                (52119, 7, None),
+                (52118, 8, None),
+            ],
+            "the listener has its own; protocol and pid are part of the key; a socket with no source keeps none"
+        );
+        assert_eq!(connections(&sockets)[1].opened, Some(1_796_078_870_583), "the row carries it");
+    }
+
+    #[test]
+    fn a_dual_stack_socket_matches_its_flow_whichever_way_its_ends_are_spelled() {
+        let mut mapped = vec![sock(52118, 4, 6, "[::ffff:127.0.0.1]:58516", "[::ffff:127.0.0.1]:8787", Some(4))];
+        attach_opened(&mut mapped, &captured(), &CLOCK);
+        assert_eq!(mapped[0].opened, Some(1_796_078_870_583));
     }
 
     #[test]

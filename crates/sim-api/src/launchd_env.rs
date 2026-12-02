@@ -203,6 +203,16 @@ pub(crate) mod tests {
         pub refuses: Option<&'static str>,
         /// Whether `launchctl print` shows CarPlayApp running.
         pub app_running: bool,
+        /// Whether `launchctl print` fails.
+        pub fails_print: bool,
+        /// The running process's pid.
+        pub pid: u32,
+        /// Whether `launchctl kill` is refused: it says so and kills nothing.
+        pub refuses_kill: bool,
+        /// Whether launchd starts CarPlayApp again after a kill (CarPlay is enabled: keep-alive).
+        pub keep_alive: bool,
+        /// Whether `launchctl kickstart` starts CarPlayApp.
+        pub kickstarts: bool,
     }
 
     impl Launchd {
@@ -235,7 +245,21 @@ pub(crate) mod tests {
                     Ok(Default::default())
                 }
                 ["kickstart", "-k", _] => Ok(Default::default()),
-                ["print", _] => Ok((format!("\tstate = {}\n", if self.app_running { "running" } else { "not running" }), String::new())),
+                ["kill", "SIGKILL", _] if self.refuses_kill => Ok((String::new(), "Operation not permitted while SIP is engaged\n".into())),
+                ["kill", "SIGKILL", _] => {
+                    self.app_running = self.keep_alive;
+                    self.pid += 1;
+                    Ok(Default::default())
+                }
+                ["kickstart", _] => {
+                    self.app_running = self.kickstarts;
+                    Ok(Default::default())
+                }
+                ["print", _] if self.fails_print => Err("launchctl print: no answer".into()),
+                ["print", _] if self.app_running => {
+                    Ok((format!("\tstate = running\n\tpid = {}\n\tjob state = running\n", self.pid), String::new()))
+                }
+                ["print", _] => Ok(("\tstate = not running\n\tjob state = exited\n".to_owned(), String::new())),
                 other => panic!("launchctl {other:?}"),
             }
         }

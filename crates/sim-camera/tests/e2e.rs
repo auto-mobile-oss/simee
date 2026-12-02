@@ -2,9 +2,9 @@
 //! over a fake screen backend, through the path an iOS simulator's camera reads: the source, the
 //! hub, the camera feed's Unix socket, and a reader speaking the capture shim's protocol
 //! ([`FeedReader`]: the 20-byte hello, then 32-byte frame headers and BGRA pixels, as
-//! `shims/ios-camera/hooks.m` reads them). A simulator's back and front cameras share its one feed
-//! (one socket per device), so each check runs a back and a front reader on it, at different sizes,
-//! at the same time (a thread each): the feed drops a reader that stops reading for its 2 s write
+//! `shims/ios-camera/hooks.m` reads them). Two readers of one feed (a camera two apps have open, or
+//! a shim given one socket for both cameras) are the hardest case, so each check runs a back and a
+//! front reader on it, at different sizes, at the same time (a thread each): the feed drops a reader that stops reading for its 2 s write
 //! timeout, so neither camera may wait while the other is checked.
 //!
 //! The checks are structural, never timed (a loaded CI runner breaks timing thresholds; every wait
@@ -122,8 +122,8 @@ fn serve(tag: &str, source: SourceSpec) -> (Arc<Hub>, Feed) {
     (hub, feed)
 }
 
-/// A simulator's back and front cameras: two shim sessions on the device's one feed, each at its
-/// own size and rate. Both are 4:3, as the fake screens are, so no edge of the counter strip is
+/// Two shim sessions on one feed (named for the cameras that once shared it), each at its own size
+/// and rate. Both are 4:3, as the fake screens are, so no edge of the counter strip is
 /// cropped, and their widths are multiples of 32, so the strip's cells scale whole. The front's
 /// size is no simple fraction of the back's, so a still fitted from the back's frame (instead of
 /// drawn at the front's size) differs from the one drawn.
@@ -209,14 +209,14 @@ enum Shows {
     Other,
 }
 
-/// The test card's colour bars, where `synth`'s own test samples them: a frame without them isn't a
+/// The test card's color bars, where `synth`'s own test samples them: a frame without them isn't a
 /// test card, whatever its top strip reads (a black frame's strip reads 0).
 fn has_bars(f: &CameraFrame) -> bool {
     let y = f.height / 3;
     synth::BARS.iter().enumerate().all(|(i, c)| f.pixel((f.width / 7) * i as u32 + f.width / 14, y) == c.bgra())
 }
 
-/// The fixture PNG's four quadrants, checked against the file's colours themselves (not only
+/// The fixture PNG's four quadrants, checked against the file's colors themselves (not only
 /// against what the image source draws): red, green / blue, yellow.
 fn quadrants_ok(f: &CameraFrame) -> bool {
     let (w, h) = (f.width, f.height);
@@ -300,7 +300,7 @@ impl Drop for Fixture {
     }
 }
 
-/// A 4x4 PNG of four colour quadrants, lossless, so a frame of it can be compared exactly.
+/// A 4x4 PNG of four color quadrants, lossless, so a frame of it can be compared exactly.
 fn png_fixture(tag: &str) -> Fixture {
     let path = PathBuf::from("/tmp").join(format!("simee-e2e-{tag}-{}.png", std::process::id()));
     let mut rgba = Vec::new();
@@ -334,11 +334,11 @@ fn image_frames_are_the_file_on_both_cameras() {
                 g.header.width,
                 g.header.height
             );
-            assert!(quadrants_ok(&g.frame), "{} camera: the PNG's own colours", cam.name);
+            assert!(quadrants_ok(&g.frame), "{} camera: the PNG's own colors", cam.name);
         }
     });
     drop(feed);
-    // A JPEG decodes too (lossy: compared by colour, not byte for byte).
+    // A JPEG decodes too (lossy: compared by color, not byte for byte).
     let jpeg = SourceSpec::Image(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/red-16x16.jpg"));
     let (_hub, feed) = serve("jpeg", jpeg);
     on_both(&mut cameras(&feed), |cam| {
@@ -452,7 +452,7 @@ fn a_host_camera_through_the_feed() {
 fn a_video_file_plays_at_its_own_rate_and_loops_on_both_cameras() {
     let clip = mov::write("simee-e2e-video");
     let (_hub, feed) = serve("video", SourceSpec::Video(clip.0.clone()));
-    let pass = mov::interval_ns() * mov::COLOURS.len() as u64;
+    let pass = mov::interval_ns() * mov::COLORS.len() as u64;
     on_both(&mut cameras(&feed), |cam| {
         let started = Instant::now();
         let mut prev: Option<FrameHeader> = None;
@@ -472,7 +472,7 @@ fn a_video_file_plays_at_its_own_rate_and_loops_on_both_cameras() {
                     p.pts_ns
                 );
             }
-            let due = (h.pts_ns / mov::interval_ns()) as usize % mov::COLOURS.len();
+            let due = (h.pts_ns / mov::interval_ns()) as usize % mov::COLORS.len();
             assert_eq!(
                 mov::which(&g.frame),
                 Some(due),

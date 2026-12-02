@@ -199,7 +199,7 @@ impl Hinge {
 }
 
 /// Where Android draws a display whose size is forced to `size` on a `screen` (`wm size`):
-/// scaled to fit, keeping its aspect, and centred (`LogicalDisplay.configureDisplayLocked`).
+/// scaled to fit, keeping its aspect, and centered (`LogicalDisplay.configureDisplayLocked`).
 pub fn letterbox((w, h): (u32, u32), (sw, sh): (u32, u32)) -> Rect {
     if w == 0 || h == 0 {
         return Rect { x: 0, y: 0, width: sw, height: sh };
@@ -528,7 +528,7 @@ mod tests {
         let fold = pixel_fold().hinge;
         assert!(fold.folded_at(0.0) && !fold.folded_at(90.0) && !fold.folded_at(180.0));
         // The outer screen is taller than the inner one: the guest lays out for all of it, drawn
-        // scaled to the inner screen's height and centred.
+        // scaled to the inner screen's height and centered.
         assert_eq!(fold.logical_size(0.0, (2208, 1840)), (1080, 2092));
         assert_eq!(fold.visible(0.0, (2208, 1840)), Rect { x: 629, y: 0, width: 949, height: 1840 });
         assert_eq!(fold.visible(180.0, (2208, 1840)), Rect { x: 0, y: 0, width: 2208, height: 1840 });

@@ -1,31 +1,31 @@
-//! Drawing for the synthetic sources: a BGRA canvas, filled rectangles, colours by name or hex,
+//! Drawing for the synthetic sources: a BGRA canvas, filled rectangles, colors by name or hex,
 //! and text in the public-domain 8x8 bitmap font.
 
 use crate::error::{Error, Result};
 
-/// An opaque colour.
+/// An opaque color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Colour {
+pub struct Color {
     pub r: u8,
     pub g: u8,
     pub b: u8,
 }
 
-impl Colour {
-    pub const BLACK: Colour = Colour::rgb(0, 0, 0);
-    pub const WHITE: Colour = Colour::rgb(255, 255, 255);
+impl Color {
+    pub const BLACK: Color = Color::rgb(0, 0, 0);
+    pub const WHITE: Color = Color::rgb(255, 255, 255);
 
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Colour {
-        Colour { r, g, b }
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b }
     }
 
-    /// The colour's pixel in BGRA order.
+    /// The color's pixel in BGRA order.
     pub const fn bgra(self) -> [u8; 4] {
         [self.b, self.g, self.r, 0xff]
     }
 
-    /// Parses a colour name (`red`, `grey`, …) or hex (`#rgb`, `#rrggbb`, with or without `#`).
-    pub fn parse(s: &str) -> Result<Colour> {
+    /// Parses a color name (`red`, `gray`, …) or hex (`#rgb`, `#rrggbb`, with or without `#`).
+    pub fn parse(s: &str) -> Result<Color> {
         let s = s.trim();
         if let Some(&(_, c)) = NAMED.iter().find(|(name, _)| name.eq_ignore_ascii_case(s)) {
             return Ok(c);
@@ -33,28 +33,29 @@ impl Colour {
         let hex = s.strip_prefix('#').unwrap_or(s);
         let digits: Option<Vec<u8>> = hex.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
         match digits.as_deref() {
-            Some(&[r, g, b]) => Ok(Colour::rgb(r * 17, g * 17, b * 17)),
-            Some(&[r1, r0, g1, g0, b1, b0]) => Ok(Colour::rgb(r1 << 4 | r0, g1 << 4 | g0, b1 << 4 | b0)),
+            Some(&[r, g, b]) => Ok(Color::rgb(r * 17, g * 17, b * 17)),
+            Some(&[r1, r0, g1, g0, b1, b0]) => Ok(Color::rgb(r1 << 4 | r0, g1 << 4 | g0, b1 << 4 | b0)),
             _ => {
                 let names: Vec<&str> = NAMED.iter().map(|(n, _)| *n).collect();
-                Err(Error::Invalid(format!("unknown colour {s:?}: use #rrggbb, #rgb or one of {}", names.join(", "))))
+                Err(Error::Invalid(format!("unknown color {s:?}: use #rrggbb, #rgb or one of {}", names.join(", "))))
             }
         }
     }
 }
 
-const NAMED: &[(&str, Colour)] = &[
-    ("black", Colour::rgb(0, 0, 0)),
-    ("white", Colour::rgb(255, 255, 255)),
-    ("red", Colour::rgb(255, 0, 0)),
-    ("green", Colour::rgb(0, 255, 0)),
-    ("blue", Colour::rgb(0, 0, 255)),
-    ("yellow", Colour::rgb(255, 255, 0)),
-    ("cyan", Colour::rgb(0, 255, 255)),
-    ("magenta", Colour::rgb(255, 0, 255)),
-    ("orange", Colour::rgb(255, 165, 0)),
-    ("grey", Colour::rgb(128, 128, 128)),
-    ("gray", Colour::rgb(128, 128, 128)),
+const NAMED: &[(&str, Color)] = &[
+    ("black", Color::rgb(0, 0, 0)),
+    ("white", Color::rgb(255, 255, 255)),
+    ("red", Color::rgb(255, 0, 0)),
+    ("green", Color::rgb(0, 255, 0)),
+    ("blue", Color::rgb(0, 0, 255)),
+    ("yellow", Color::rgb(255, 255, 0)),
+    ("cyan", Color::rgb(0, 255, 255)),
+    ("magenta", Color::rgb(255, 0, 255)),
+    ("orange", Color::rgb(255, 165, 0)),
+    ("gray", Color::rgb(128, 128, 128)),
+    // The British spelling, still accepted.
+    ("grey", Color::rgb(128, 128, 128)),
 ];
 
 /// The width and height of one glyph, in font pixels.
@@ -68,18 +69,18 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(width: u32, height: u32, background: Colour) -> Canvas {
+    pub fn new(width: u32, height: u32, background: Color) -> Canvas {
         let bgra = background.bgra().repeat(width as usize * height as usize);
         Canvas { width, height, bgra }
     }
 
     /// Fills a rectangle, clipped to the canvas.
-    pub fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, colour: Colour) {
+    pub fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: Color) {
         let (x1, y1) = (x.saturating_add(w).min(self.width), y.saturating_add(h).min(self.height));
         if x >= x1 || y >= y1 {
             return;
         }
-        let px = colour.bgra();
+        let px = color.bgra();
         let stride = self.width as usize * 4;
         for row in self.bgra.chunks_exact_mut(stride).take(y1 as usize).skip(y as usize) {
             for p in row[x as usize * 4..x1 as usize * 4].as_chunks_mut::<4>().0 {
@@ -90,7 +91,7 @@ impl Canvas {
 
     /// Draws `text` with its top-left corner at (x, y), each font pixel `scale` pixels square.
     /// Characters outside ASCII draw as `?`.
-    pub fn text(&mut self, x: u32, y: u32, scale: u32, text: &str, colour: Colour) {
+    pub fn text(&mut self, x: u32, y: u32, scale: u32, text: &str, color: Color) {
         let scale = scale.max(1);
         for (i, ch) in text.chars().enumerate() {
             let gx = x.saturating_add(i as u32 * GLYPH * scale);
@@ -101,23 +102,23 @@ impl Canvas {
                 for col in 0..GLYPH {
                     // The font stores each row's leftmost pixel in bit 0.
                     if bits >> col & 1 == 1 {
-                        self.rect(gx + col * scale, y + row as u32 * scale, scale, scale, colour);
+                        self.rect(gx + col * scale, y + row as u32 * scale, scale, scale, color);
                     }
                 }
             }
         }
     }
 
-    /// Draws lines of text centred on the canvas, at the largest scale (up to `max_scale`) at
+    /// Draws lines of text centered on the canvas, at the largest scale (up to `max_scale`) at
     /// which every line fits; lines are wrapped at spaces when even scale 1 is too wide.
-    pub fn centred_text(&mut self, text: &str, colour: Colour, max_scale: u32) {
+    pub fn centered_text(&mut self, text: &str, color: Color, max_scale: u32) {
         let (lines, scale) = layout(text, self.width, self.height, max_scale);
         let line_h = GLYPH * scale + scale * 2;
         let total = line_h * lines.len() as u32;
         let mut y = self.height.saturating_sub(total) / 2;
         for line in &lines {
             let w = line.chars().count() as u32 * GLYPH * scale;
-            self.text(self.width.saturating_sub(w) / 2, y + scale, scale, line, colour);
+            self.text(self.width.saturating_sub(w) / 2, y + scale, scale, line, color);
             y += line_h;
         }
     }
@@ -181,28 +182,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_parse_by_name_and_hex() {
-        assert_eq!(Colour::parse("Red"), Ok(Colour::rgb(255, 0, 0)));
-        assert_eq!(Colour::parse("#0f8"), Ok(Colour::rgb(0, 255, 136)));
-        assert_eq!(Colour::parse("102030"), Ok(Colour::rgb(0x10, 0x20, 0x30)));
-        assert_eq!(Colour::parse("grey"), Colour::parse("gray"));
-        let err = Colour::parse("mauve").expect_err("must fail").to_string();
+    fn colors_parse_by_name_and_hex() {
+        assert_eq!(Color::parse("Red"), Ok(Color::rgb(255, 0, 0)));
+        assert_eq!(Color::parse("#0f8"), Ok(Color::rgb(0, 255, 136)));
+        assert_eq!(Color::parse("102030"), Ok(Color::rgb(0x10, 0x20, 0x30)));
+        assert_eq!(Color::parse("grey"), Color::parse("gray"));
+        let err = Color::parse("mauve").expect_err("must fail").to_string();
         assert!(err.contains("#rrggbb") && err.contains("magenta"), "{err}");
-        assert!(Colour::parse("#12345").is_err());
+        assert!(Color::parse("#12345").is_err());
     }
 
     #[test]
     fn rect_clips_to_the_canvas() {
-        let mut c = Canvas::new(4, 4, Colour::BLACK);
-        c.rect(2, 2, 10, 10, Colour::WHITE);
-        let white = c.bgra.as_chunks::<4>().0.iter().filter(|p| **p == Colour::WHITE.bgra()).count();
+        let mut c = Canvas::new(4, 4, Color::BLACK);
+        c.rect(2, 2, 10, 10, Color::WHITE);
+        let white = c.bgra.as_chunks::<4>().0.iter().filter(|p| **p == Color::WHITE.bgra()).count();
         assert_eq!(white, 4);
     }
 
     #[test]
     fn text_draws_the_font_glyphs() {
-        let mut c = Canvas::new(16, 8, Colour::BLACK);
-        c.text(0, 0, 1, "A?", Colour::WHITE);
+        let mut c = Canvas::new(16, 8, Color::BLACK);
+        c.text(0, 0, 1, "A?", Color::WHITE);
         for (y, bits) in glyph('A').iter().enumerate() {
             for x in 0..8 {
                 let i = (y * 16 + x) * 4;

@@ -51,8 +51,10 @@ for entry in demo:iphone android:pixel duo:duo-open duo-half:duo-half duo-17:duo
   scene=${entry%%:*}
   name=${entry#*:}
   extra=()
-  [[ $name == duo-folded ]] && extra=(--script "$work/close.json")
-  SIMEE_VIEW=3d snap "$name" "$scene" --scale 1.5 --crop scene-3d ${extra[@]+"${extra[@]}"}
+  media=1
+  # The folded Duo is closed by a tap on the hinge control, so that one keeps it.
+  [[ $name == duo-folded ]] && extra=(--script "$work/close.json") media=
+  SIMEE_MEDIA=$media SIMEE_VIEW=3d snap "$name" "$scene" --scale 1.5 --crop scene-3d ${extra[@]+"${extra[@]}"}
   webp "$work/$name.png" "$name" 420 85
 done
 du -ch "$out"/*.webp | tail -1 | sed "s|total|in $out|"

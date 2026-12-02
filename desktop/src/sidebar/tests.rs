@@ -59,7 +59,20 @@ fn the_pane_table_is_in_order_and_complete() {
     let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
     assert_eq!(
         names,
-        ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera", "Tooling"]
+        [
+            "Tools",
+            "Logs",
+            "Network",
+            "Storage",
+            "Processes",
+            "Preferences",
+            "Database",
+            "Certificates",
+            "Memory",
+            "Camera",
+            "Tooling",
+            "Recordings"
+        ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
     assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
@@ -146,7 +159,7 @@ fn every_pane_builds_on_both_platforms() {
         match (pane, android) {
             (PaneId::Tools, false) => &["ios-tools", "tools-pane", "overlay-blended-layers"],
             (PaneId::Tools, true) => &["android-tools-pane", "tools-pane", "log-0"],
-            (PaneId::Logs, false) => &["log-0", "logs-2m"],
+            (PaneId::Logs, false) => &["pane-log-0", "logs-2m"],
             (PaneId::Logs, true) => &["pane-log-0"],
             (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],
             (PaneId::Storage, _) => &["panel-storage", "container-0"],
@@ -162,6 +175,9 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
             (PaneId::Tooling, _) => &["panel-tooling", "tooling-inventory", "tooling-updates", "tooling-cleanup", "tooling-cand-0"],
+            (PaneId::Recordings, _) => {
+                &["panel-recordings", "recordings-total", "recording-20261201-110000", "recording-20261128-090000-delete"]
+            }
         }
     };
     for pane in PaneId::ALL {
@@ -369,7 +385,7 @@ fn polling_stops_when_the_pane_is_not_on_screen() {
     assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
 }
 
-/// #718: a hidden or minimised window loads nothing, as a closed sidebar doesn't: its pane is let
+/// #718: a hidden or minimized window loads nothing, as a closed sidebar doesn't: its pane is let
 /// go (Preferences releases its feed, Camera its previews) and nothing wakes the window; shown
 /// again, the pane loads afresh.
 #[test]

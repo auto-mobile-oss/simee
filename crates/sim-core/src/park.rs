@@ -10,7 +10,7 @@
 //!
 //! The rules it keeps:
 //!
-//! - Only a descendant of the device's `launchd_sim` is ever signalled, never `launchd_sim`
+//! - Only a descendant of the device's `launchd_sim` is ever signaled, never `launchd_sim`
 //!   itself (CoreSimulatorService keeps answering only because it runs), never pid 1 or below,
 //!   and never by name.
 //! - A process is named by its pid and its start time. Each signal is sent only after a fresh
@@ -198,7 +198,7 @@ pub fn park<H: Host>(
 }
 
 /// Continues `mine` (what a failed park stopped), newest first, dropping each from `ledger`;
-/// returns how many were continued. A process is signalled only when a fresh read shows its start
+/// returns how many were continued. A process is signaled only when a fresh read shows its start
 /// time and a parent in the root's tree; with the root gone, none is (they went with the device).
 /// One that can't be continued but still runs under its pid and start time (reparented out of
 /// the tree) stays recorded, so its stop is never one nobody knows of.
@@ -252,7 +252,7 @@ fn stop_passes<H: Host>(
         // that may run, never a stopped process with no record.
         ledger.stopped.extend(&new);
         if let Err(e) = save(ledger) {
-            // Never signalled: not this ledger's to name.
+            // Never signaled: not this ledger's to name.
             for &p in &new {
                 ledger.forget(p);
             }
@@ -301,7 +301,7 @@ pub struct Unparked {
     /// Recorded processes that have exited, or whose pid now names another process.
     pub gone: usize,
     /// Recorded processes still running under the same pid and start time that are no longer in
-    /// the tree (or whose root is gone): left alone, since only the tree is ever signalled.
+    /// the tree (or whose root is gone): left alone, since only the tree is ever signaled.
     pub skipped: usize,
     /// Signals that failed for another reason, with the pid.
     pub errors: Vec<String>,
@@ -429,6 +429,9 @@ const NEVER: &[&str] = &[
     "link_status",
     "park",
     "unpark",
+    // The 3D view's scene: state of this process, no device (#156).
+    "scene_get",
+    "scene_set",
     // The performance store (#664): files on the host, keyed by device id, never the device.
     "perf_series",
     "perf_metrics",
@@ -440,6 +443,9 @@ const NEVER: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    "mem_artifacts",
+    "mem_artifact",
+    "mem_artifact_delete",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:
@@ -538,7 +544,7 @@ mod tests {
             v
         }
 
-        fn signalled(&self) -> HashSet<i32> {
+        fn signaled(&self) -> HashSet<i32> {
             self.sent.iter().map(|(p, _)| *p).collect()
         }
     }
@@ -600,9 +606,9 @@ mod tests {
         let (parked, saves) = park_all(&mut host, &mut l);
         assert_eq!(host.stopped(), [101, 102, 103, 104]);
         assert_eq!(parked, Parked { stopped: 4, passes: 2, gone: 0, errors: vec![] }, "the second pass finds nothing new");
-        let signalled = host.signalled();
+        let signaled = host.signaled();
         for never in [1, ROOT, 200, 201, 300] {
-            assert!(!signalled.contains(&never), "{never} was signalled");
+            assert!(!signaled.contains(&never), "{never} was signaled");
         }
         assert_eq!(l.stopped.len(), 4);
         // Recorded before the first signal: the first save already names every process stopped.
@@ -667,13 +673,13 @@ mod tests {
     }
 
     #[test]
-    fn a_pid_reused_before_its_signal_is_never_signalled() {
+    fn a_pid_reused_before_its_signal_is_never_signaled() {
         let mut host = Fake::device();
         // Between the table and the signal, 102 exits and its pid is another process's.
         host.reuse_before_row.push(102);
         let mut l = ledger();
         park(&mut host, &mut l, 1, |_| Ok(())).expect("park");
-        assert!(!host.signalled().contains(&102));
+        assert!(!host.signaled().contains(&102));
         assert!(!l.has(Proc { pid: 102, start: start(102) }));
     }
 
@@ -779,7 +785,7 @@ mod tests {
         host.sent.clear();
         let u = unpark(&mut host, &l);
         assert_eq!((u.continued, u.gone, u.skipped), (1, 2, 1));
-        assert_eq!(host.signalled(), HashSet::from([103]));
+        assert_eq!(host.signaled(), HashSet::from([103]));
     }
 
     #[test]
@@ -846,6 +852,9 @@ mod tests {
             "perf_check",
             "perf_baseline",
             "perf_baselines",
+            "mem_artifacts",
+            "mem_artifact",
+            "mem_artifact_delete",
         ];
         for m in never {
             assert_eq!(before(m), Before::Nothing, "{m}");

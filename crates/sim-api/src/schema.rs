@@ -54,8 +54,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // perf_check, perf_baseline, perf_baselines (#670)
         "budget" => Doc,
         "baseline" => Str,
-        "tolerance" | "weight" => Num,
-        "ttl_d" => Int,
+        "tolerance" | "weight" | "max_host_load" => Num,
+        "ttl_d" | "min_samples" => Int,
+        "allow_inexact" => Bool,
+        "replace" if method == "perf_baseline" => Bool,
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
@@ -66,13 +68,19 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
         // mem_* (and launch's stack logging for them)
-        "address" | "record" => Str,
+        "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
+        // mem_* keeping a report, mem_artifact's content (#686)
+        "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,
-        // type (#1120): put the guest clipboard back after a paste.
-        "restore_clipboard" => Bool,
+        // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore_clipboard" | "clear" => Bool,
+        // iOS input (#1177): repair a dtuhidd input switch before sending.
+        "repair" => Bool,
+        // select (#1120): what to extend the selection over, and by how many steps.
+        "extent" => Str,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -83,13 +91,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
         "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
-        "link" => Str,
+        "link" | "companion" => Str,
         "active" => Bool,
         "ports" if method == "link" => Obj,
         "state" if method == "links" => Str,
         // boot, boot_many, create and clone's admission, and admission_check (#275)
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
+        // scene_get and scene_set (#156): the 3D view's camera in degrees and a device's turn in quarters
+        "view" => Str,
+        "zoom" | "pan_x" | "pan_y" | "one_to_one" => Num,
+        "flip" | "reset" => Bool,
+        "spin" => Int,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)
@@ -104,7 +117,23 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "video" => Obj,
         "lease_s" => Int,
         "lease_token" | "label" => Str,
+        // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
+        "seconds" if matches!(method, "record_ring" | "record_save") => Int,
+        "bytes" if method == "record_ring" => Int,
+        "logs" if method == "record_ring" => Bool,
+        // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
+        "from_ns" | "to_ns" | "t_ns" => Int,
+        "q" | "track" => Str,
+        "reverse" => Bool,
         "keep" => Bool,
+        // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
+        "record_id" => Str,
+        "t0_ns" | "t1_ns" => Int,
+        // recording_export (#1069): `range` is {from_ns?, to_ns?}.
+        "range" => Obj,
+        "redact" => Bool,
+        // recording_export: false refuses a file already at `path`.
+        "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
@@ -166,8 +195,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "motion" | "band" => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
-        | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "restart" | "stream" | "all" | "allow_mismatch" | "fresh"
-        | "bytes" => Bool,
+        | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "all"
+        | "allow_mismatch" | "fresh" | "bytes" => Bool,
         // iOS points in the framebuffer's pixels as stored, not upright (#943).
         "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
@@ -184,8 +213,15 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         "intensity" => Num,
+        // environment (#1378)
+        "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
+        "weather" | "coating" | "render_quality" => Str,
+        // device_finish (#1471)
+        "finish" | "body" => Str,
+        "polarized" => Bool,
         "values" => Numbers,
-        "rules" => Objects,
+        // network_mock's compare-and-set (#1209): the rules the new list was built from.
+        "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
@@ -202,6 +238,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
+        // tooling_setup_plan and tooling_setup (#1357)
+        "xcode" => Str,
+        "runtimes" => Strings,
+        "select" if method.starts_with("tooling_setup") => Bool,
+        // vision (#1134): head turns in degrees, moves in meters.
+        "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
     })
 }
@@ -345,7 +387,10 @@ pub(crate) fn one_of(method: &str) -> Vec<Vec<String>> {
 
 /// Parameters a method takes that its grammar can't write as a list of names (`xr`'s actions each
 /// read different ones).
-const IRREGULAR: &[(&str, &[&str])] = &[("xr", &["x", "y", "z", "environment", "passthrough", "mode", "phase", "press", "gesture"])];
+const IRREGULAR: &[(&str, &[&str])] = &[
+    ("xr", &["x", "y", "z", "environment", "passthrough", "mode", "phase", "press", "gesture"]),
+    ("vision", &["x", "y", "phase", "yaw", "pitch", "dx", "dy", "dz"]),
+];
 
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
@@ -401,6 +446,12 @@ pub fn input_schema(method: &str) -> Option<Value> {
         }
         properties.insert("package".into(), json!({"type": "string"}));
     }
+    // `device` is looked up across both platforms; `platform` picks one when a name is both an iOS
+    // device and an AVD (docs/api.md). `create`'s `device` is a hardware profile, not a lookup.
+    if method != "create" && properties.contains_key("device") && !properties.contains_key("platform") {
+        // No description: it is on every device tool, and every agent reads the list each turn.
+        properties.insert("platform".into(), json!({"type": "string", "enum": ["ios", "android"]}));
+    }
     let mut schema = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
         schema["required"] = Value::Array(required);
@@ -416,8 +467,8 @@ fn object(v: Value) -> Map<String, Value> {
 }
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
-/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and metres.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer"];
+/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
+const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
@@ -476,6 +527,11 @@ fn property(method: &str, param: &Param) -> Value {
         }
     }
     let mut notes = Vec::new();
+    if method == "type" && param.name == "text" {
+        // A longer text is refused (#1420); a number in the schema lets a client check first.
+        prop.insert("maxLength".into(), sim_core::paste::MAX_TYPE_CHARS.into());
+        notes.push(format!("at most {} characters per call; send longer text in several calls", sim_core::paste::MAX_TYPE_CHARS));
+    }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
     }
@@ -501,6 +557,26 @@ mod tests {
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
+    }
+
+    #[test]
+    fn type_text_says_its_cap() {
+        let text = &schema("type")["properties"]["text"];
+        assert_eq!(text["maxLength"], 5000);
+        assert!(text["description"].as_str().expect("description").contains("5000 characters"));
+    }
+
+    #[test]
+    fn a_method_that_looks_a_device_up_takes_the_platform_to_look_it_up_in() {
+        for method in ["boot", "shutdown", "tap", "info", "launch"] {
+            assert_eq!(schema(method)["properties"]["platform"]["enum"], json!(["ios", "android"]), "{method}");
+        }
+        // `create`'s `device` is a hardware profile, and a method that names no device has no use for it.
+        assert!(schema("create")["properties"]["platform"]["enum"].is_array(), "create's own `platform` stays");
+        assert!(schema("create")["properties"]["device"].is_object());
+        assert!(schema("boot_many")["properties"].get("device").is_none());
+        // Where a method lists `platform` itself, its own description and choices are kept.
+        assert_eq!(schema("devices")["properties"]["platform"]["enum"], json!(["android", "ios"]));
     }
 
     #[test]
@@ -599,8 +675,8 @@ mod tests {
         assert_eq!(schema("console")["required"], json!(["device"]));
         assert!(schema("console")["properties"]["commands"].is_object());
         // `audio_route`'s `uid | "default"` is the uid alone, and required: the quoted word is a value, not a name
-        // (beside `device`, `scope` and the device set).
-        assert_eq!(schema("audio_route")["properties"].as_object().map(|p| p.len()), Some(4));
+        // (beside `device`, `platform`, `scope` and the device set).
+        assert_eq!(schema("audio_route")["properties"].as_object().map(|p| p.len()), Some(5));
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));
@@ -690,6 +766,8 @@ mod tests {
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
+            (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
+            (_, "tooling_setup") => text(crate::tooling::setup::options(p)),
             // It needs the package to read the rest.
             (_, "tooling_rollback") => text(crate::tooling::change::rollback_options(&{
                 let mut p = p.clone();
@@ -697,6 +775,7 @@ mod tests {
                 p
             })),
             (_, "network_replay") => text(crate::inspect::replay_options(p)),
+            (_, "perf_check") => text(crate::perf::check_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]

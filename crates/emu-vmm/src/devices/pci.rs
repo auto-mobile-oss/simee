@@ -2,7 +2,7 @@
 //!
 //! BARs are assigned by us and the guest keeps them (`linux,pci-probe-only`), so BAR-backed
 //! MMIO sits at fixed addresses on the ordinary bus and RAM-like BARs are mapped once at boot.
-//! Only what's needed for config cycles is modelled: IDs, command/status, class, BAR sizing.
+//! Only what's needed for config cycles is modeled: IDs, command/status, class, BAR sizing.
 use std::sync::{Arc, Mutex};
 
 use crate::bus::{MmioDevice, le_value, set_le};

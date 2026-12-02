@@ -87,6 +87,10 @@ pub trait ShmWindow: Send + Sync {
     /// Maps blob `id` (`len` bytes, whole pages) at `offset`; `host` is its host mapping when
     /// [`ShmWindow::needs_host_mapping`].
     fn map(&self, id: u32, host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String>;
+    /// The alignment, in bytes, of the offsets [`ShmWindow::map`] can map a blob at. The Vulkan
+    /// capset tells the guest to allocate in it (`emu_gfxstream::capset::for_guest`, #1260).
+    /// Required: a default would let a window that maps a coarser granule advertise 4096.
+    fn page(&self) -> u32;
     /// Removes the mapping at `offset` (`len` bytes) that [`ShmWindow::map`] made.
     fn unmap(&self, offset: u64, len: usize);
     /// [`ShmWindow::unmap`] while the device is being stopped. A frontend may be the one stopping
@@ -103,6 +107,8 @@ pub trait ShmWindow: Send + Sync {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub struct HvWindow {
     pub base: u64,
+    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before.
+    pub page: u32,
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -114,6 +120,10 @@ impl ShmWindow for HvWindow {
 
     fn unmap(&self, offset: u64, len: usize) {
         let _ = crate::hv::unmap_raw(self.base + offset, len);
+    }
+
+    fn page(&self) -> u32 {
+        self.page
     }
 }
 
@@ -175,7 +185,7 @@ pub fn fence_handler() -> Arc<dyn Fn(Fence) + Send + Sync> {
 /// Longest a reset waits for the renderer to signal the fences the guest still waits on, so the
 /// work they stand for is done before the guest's mappings go and its contexts are released. They
 /// normally signal within a frame; a renderer stuck on one costs a reset (or a shutdown) this
-/// long, no more. One signalled later completes nothing ([`FenceIds`]).
+/// long, no more. One signaled later completes nothing ([`FenceIds`]).
 const FENCE_SETTLE: Duration = Duration::from_millis(100);
 
 /// The last fence id any GPU device gave the renderer (see [`FenceIds`]).
@@ -207,7 +217,7 @@ impl FenceIds {
         self.counter.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// Whether `f` is an earlier activation's fence (one the renderer signalled after its reset).
+    /// Whether `f` is an earlier activation's fence (one the renderer signaled after its reset).
     fn stale(&self, f: &Fence) -> bool {
         f.fence_id <= self.base
     }
@@ -391,7 +401,7 @@ struct Pending {
     len: u32,
 }
 
-/// Takes the requests signalled fence `f` completes out of `pending`: those on its timeline with
+/// Takes the requests signaled fence `f` completes out of `pending`: those on its timeline with
 /// a fence id up to its own.
 fn retire(pending: &mut Vec<Pending>, f: &Fence) -> Vec<Pending> {
     let ringed = f.flags & emu_gfxstream::FENCE_FLAG_RING_IDX != 0;
@@ -515,7 +525,8 @@ impl Hdr {
     }
 }
 
-/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal to stderr.
+/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob mapping,
+/// to stderr.
 fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EMU_GPU_TRACE").is_some())
@@ -597,7 +608,7 @@ struct Worker {
     body: Vec<u8>,
 }
 
-/// When this activation's first command came and its first fence signalled (`-verbose`).
+/// When this activation's first command came and its first fence signaled (`-verbose`).
 struct Timing {
     activated: Instant,
     first_command: bool,
@@ -638,7 +649,7 @@ impl Worker {
         }
     }
 
-    /// Empties the device once the fences the guest still waits on have signalled or
+    /// Empties the device once the fences the guest still waits on have signaled or
     /// [`FENCE_SETTLE`] has passed: removes the guest's blob mappings and leaves its resources and
     /// contexts for the next activation ([`Release`]). Writes nothing to guest memory: after a
     /// reset the rings are no longer the device's.
@@ -653,7 +664,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
-        let unsignalled = self.pending.len();
+        let unsignaled = self.pending.len();
         self.pending.clear();
         self.scanout = None;
         let r = &self.cfg.renderer;
@@ -666,9 +677,9 @@ impl Worker {
         for &id in &release.resources {
             self.cfg.window.forget(id);
         }
-        if self.cfg.verbose || trace() || unsignalled > 0 {
+        if self.cfg.verbose || trace() || unsignaled > 0 {
             eprintln!(
-                "emu: gpu reset: {} mappings removed in {} ms, {} contexts and {} resources left for the next boot; {unsignalled} of {waited} fences never signalled",
+                "emu: gpu reset: {} mappings removed in {} ms, {} contexts and {} resources left for the next boot; {unsignaled} of {waited} fences never signaled",
                 release.unmap.len(),
                 t.elapsed().as_millis(),
                 release.contexts.len(),
@@ -814,7 +825,7 @@ impl Worker {
             self.timing.fence_reported = true;
             let now = Instant::now();
             eprintln!(
-                "emu: gpu: first fence signalled {} ms after it was made ({} ms after activation)",
+                "emu: gpu: first fence signaled {} ms after it was made ({} ms after activation)",
                 now.saturating_duration_since(made).as_millis(),
                 self.timing.ms(now)
             );
@@ -866,7 +877,7 @@ impl Worker {
                 }
             }
             cmd::GET_CAPSET => {
-                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28)));
+                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page()));
                 cmd::OK_CAPSET
             }
             cmd::CTX_CREATE => {
@@ -1115,7 +1126,14 @@ impl Worker {
             return cmd::ERR_UNSPEC;
         }
         res.mapped = Some((offset, len));
-        body.extend_from_slice(&(r.map_info(id) & 0x0f).to_le_bytes());
+        let info = r.map_info(id) & 0x0f;
+        if trace() {
+            // Where the guest's view of the blob comes from on the host, and the caching it maps
+            // it with: what to compare when a guest reads stale or misplaced blob contents (#1133).
+            let at = range.map_or(0, |h| h.as_ptr() as usize);
+            eprintln!("gpu: map blob {id} at +{offset:#x} ({len:#x} bytes) from host {at:#x}, caching {info}");
+        }
+        body.extend_from_slice(&info.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
         cmd::OK_MAP_INFO
     }
@@ -1216,7 +1234,7 @@ mod tests {
         let mut renderer = FakeRenderer::default();
         let guest_ids = |v: &[Pending]| v.iter().map(|p| p.head).collect::<Vec<_>>();
         // The last boot: fences up to the guest's 4000 on (ctx 1, ring 0); the last hasn't
-        // signalled when the reset drops what was pending.
+        // signaled when the reset drops what was pending.
         let old = FenceIds::after(&COUNTER);
         let mut pending = Vec::new();
         for id in [3998, 3999, 4000] {
@@ -1313,7 +1331,7 @@ mod tests {
         route_fences(old, old_tx);
         handler(fence(None, 1));
         assert!(matches!(old_rx.try_recv(), Ok(Event::Fence(f)) if f.fence_id == 1));
-        // The device reset: its worker stopped, and a fence signalled late reaches no one.
+        // The device reset: its worker stopped, and a fence signaled late reaches no one.
         unroute_fences(old);
         handler(fence(None, 2));
         assert!(old_rx.try_recv().is_err());

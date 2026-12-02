@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
+use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{EventsTrack, RecordingStore, State, Video, VideoState};
+use sim_core::recording::{EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
 use super::segments::Segmenter;
+use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
 const POLL: Duration = Duration::from_millis(50);
@@ -41,6 +43,8 @@ pub(super) struct Progress {
     pub end_ns: u64,
     /// Units the shared encoder dropped from this take's queue.
     pub dropped: u64,
+    /// Flows meant for this take that never reached it.
+    pub flows_dropped: u64,
     pub markers: u64,
     pub warnings: Vec<String>,
     /// Why the take ended early, when it did.
@@ -69,6 +73,9 @@ pub(super) struct Setup {
     pub max_size_requested: u32,
     pub events: DiskSink,
     pub live: Option<std::fs::File>,
+    pub preset: Preset,
+    /// Whether to start the transcode worker when the take ends (off in tests).
+    pub transcode_worker: bool,
 }
 
 pub(super) struct Take {
@@ -83,6 +90,8 @@ pub(super) struct Take {
     pub fps: u32,
     pub max_size: Option<u32>,
     max_size_requested: u32,
+    preset: Preset,
+    transcode_worker: bool,
     token: String,
     lease_until: Mutex<Option<Instant>>,
     mono: fn() -> u64,
@@ -93,11 +102,20 @@ pub(super) struct Take {
     /// Tests: the next tick fails as a full disk would.
     #[cfg(test)]
     pub fail_tick: AtomicBool,
+    /// Tests: the final segment fails to seal.
+    #[cfg(test)]
+    pub fail_seal: AtomicBool,
     /// The lock that says a process is writing this recording: held while the take runs, and released
     /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
     live: Mutex<Option<std::fs::File>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
+    /// `network/flows.jsonl`, opened by the first flow fed.
+    network: Mutex<Option<(DiskSink, bool)>>,
+    /// `perf/samples.jsonl` (#1045), opened by the first sample fed, with the metrics seen.
+    perf: Mutex<Option<(DiskSink, Vec<String>)>>,
+    /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
+    finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -124,6 +142,16 @@ fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// `head` (an open object whose last key is its last field) followed by `body`'s fields.
+pub(super) fn splice(head: &str, body: &serde_json::Value) -> Result<String, String> {
+    let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    // `t` must be the line's first key: the track's index reads it without parsing the rest.
+    Ok(match rest.strip_prefix('{').filter(|r| r.len() > 1) {
+        Some(fields) => format!("{head},{fields}"),
+        None => format!("{head}}}"),
+    })
+}
+
 impl Take {
     pub fn new(setup: Setup) -> Take {
         Take {
@@ -138,6 +166,8 @@ impl Take {
             fps: setup.fps,
             max_size: setup.max_size_in_force,
             max_size_requested: setup.max_size_requested,
+            preset: setup.preset,
+            transcode_worker: setup.transcode_worker,
             token: setup.token,
             lease_until: Mutex::new(setup.lease_until),
             mono: setup.mono,
@@ -147,9 +177,14 @@ impl Take {
             stop: AtomicBool::new(false),
             #[cfg(test)]
             fail_tick: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_seal: AtomicBool::new(false),
             live: Mutex::new(setup.live),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
+            network: Mutex::default(),
+            perf: Mutex::default(),
+            finished: AtomicBool::new(false),
             worker: Mutex::default(),
         }
     }
@@ -187,6 +222,15 @@ impl Take {
     /// Whether `token` is the one `record_start` answered with.
     pub fn token_matches(&self, token: &str) -> bool {
         same_token(&self.token, token)
+    }
+
+    /// Counts `n` flows lost on the way here; the warning (`gap:network`) says how many so far.
+    pub fn lose_flows(&self, n: u64) {
+        let mut p = self.progress();
+        p.flows_dropped += n;
+        let warning = format!("{} ({} flows lost)", gap_warning("network"), p.flows_dropped);
+        p.warnings.retain(|w| !w.starts_with(&gap_warning("network")));
+        p.warnings.push(warning);
     }
 
     pub fn warn(&self, warning: String) {
@@ -238,6 +282,124 @@ impl Take {
         Ok(t)
     }
 
+    /// Appends a line a process fed (`record_feed`) to `track` at the recording's time for
+    /// `mono_ns`: `{"t": …}` first, then `body`'s fields.
+    pub fn feed(&self, track: &str, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        match track {
+            "events" => {}
+            "network" => return self.feed_flow(mono_ns, body),
+            "perf" => return self.feed_perf(mono_ns, body),
+            _ => return Err(format!("track `{track}` isn't fed to recordings: `events`, `network` and `perf` are")),
+        }
+        let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
+        let line = splice(&format!("{{\"t\":{t}"), body)?;
+        let mut sink = self.events();
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        sink.append(t, line.as_bytes());
+        match sink.error() {
+            Some(e) => Err(format!("events.jsonl: {e}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Appends one perf sample (`{"m", "v"}`) to `perf/samples.jsonl` at the recording's time for
+    /// `mono_ns`; one from before the recording began isn't the recording's. The manifest names the
+    /// track when it appears and each metric when it first does.
+    fn feed_perf(&self, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        let Some(t) = mono_ns.checked_sub(self.origin_mono_ns) else { return Ok(()) };
+        let t = i64::try_from(t).unwrap_or(i64::MAX);
+        let metric = body.get("m").and_then(|m| m.as_str()).ok_or("a perf sample has an `m` (its metric)")?.to_owned();
+        let line = splice(&format!("{{\"t\":{t}"), body)?;
+        let mut guard = self.perf.lock().unwrap_or_else(|p| p.into_inner());
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if guard.is_none() {
+            let sink = DiskSink::open(&self.dir.join(super::perf_window::FILE)).map_err(|e| format!("perf/samples.jsonl: {e}"))?;
+            *guard = Some((sink, Vec::new()));
+        }
+        let (sink, seen) = guard.as_mut().ok_or("no perf sink")?;
+        sink.append(t, line.as_bytes());
+        if let Some(e) = sink.error() {
+            return Err(format!("perf/samples.jsonl: {e}"));
+        }
+        if !seen.contains(&metric) {
+            seen.push(metric);
+            let metrics = seen.clone();
+            // The guard stays through the manifest write: `finish` can't close the track between them.
+            self.update(|m| m.tracks.perf = Some(PerfTrack { file: super::perf_window::FILE.into(), metrics }))?;
+        }
+        Ok(())
+    }
+
+    /// Appends a completed flow to `network/flows.jsonl`: it started at `mono_ns` and ran for
+    /// `body`'s `dur_ns`. A flow that began before the recording is clipped to `t` 0 and marked
+    /// `clipped`; one that ended before it isn't the recording's. `inspected` in the body says
+    /// whether the proxy decrypted it (it sets the track's `kind`); neither is written.
+    fn feed_flow(&self, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        let mut fields = body.as_object().cloned().ok_or("a flow is a JSON object")?;
+        let dur = fields.remove("dur_ns").and_then(|d| d.as_u64()).unwrap_or(0);
+        let inspected = fields.remove("inspected").and_then(|d| d.as_bool()).unwrap_or(false);
+        let signed = |ns: u64| i128::from(ns) - i128::from(self.origin_mono_ns);
+        let (start, end) = (signed(mono_ns), signed(mono_ns.saturating_add(dur)));
+        if end < 0 {
+            return Ok(());
+        }
+        let clip = |n: i128| i64::try_from(n.max(0)).unwrap_or(i64::MAX);
+        if start < 0 {
+            fields.insert("clipped".into(), true.into());
+        }
+        let (t, end) = (clip(start), clip(end));
+        let line = splice(&format!("{{\"t\":{t},\"end\":{end}"), &serde_json::Value::Object(fields))?;
+        let mut guard = self.network.lock().unwrap_or_else(|p| p.into_inner());
+        // The recording is complete: no file is reopened and no manifest rewritten.
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let new = guard.is_none();
+        if new {
+            let sink = DiskSink::open(&self.dir.join("network/flows.jsonl")).map_err(|e| format!("network/flows.jsonl: {e}"))?;
+            *guard = Some((sink, false));
+        }
+        let (sink, seen_inspected) = guard.as_mut().ok_or("no network sink")?;
+        sink.append(t, line.as_bytes());
+        if let Some(e) = sink.error() {
+            return Err(format!("network/flows.jsonl: {e}"));
+        }
+        // The manifest is rewritten when the track appears and when it first holds a decrypted flow.
+        let changed = new || (inspected && !*seen_inspected);
+        *seen_inspected |= inspected;
+        // The guard stays through the manifest write: `finish` can't close the track between them.
+        if changed {
+            let kind = if inspected { "inspect" } else { "proxy" };
+            self.update(|m| {
+                let track =
+                    m.tracks.network.get_or_insert_with(|| NetworkTrack { file: "network/flows.jsonl".into(), ..NetworkTrack::default() });
+                if inspected || track.kind.is_none() {
+                    track.kind = Some(kind.into());
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Fills the gaps of `perf/samples.jsonl` from the perf store over the recording's wall-clock
+    /// span ending at `unix_ns`: the track's manifest entry, when there is one.
+    fn close_perf(&self, map: &ClockMap, unix_ns: u64) -> Option<PerfTrack> {
+        let from = map.snapshots.first()?.unix_ns / 1_000_000;
+        let window = (i64::try_from(from).ok()?, i64::try_from(unix_ns / 1_000_000 + 1).ok()?);
+        let store = sim_core::perf::store::Store::new(self.store.root().parent()?);
+        match super::perf_window::close(&self.dir, &self.device, &store, map, self.origin_mono_ns, window) {
+            Ok(track) => track,
+            Err(e) => {
+                self.warn(format!("error: {e}"));
+                None
+            }
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
@@ -256,8 +418,14 @@ impl Take {
             let _ = ready.send(Err(why));
         }
         drop(sub);
-        self.progress().ended = true;
+        // The lock goes before `ended` says so: whoever sees the take over finds no holder.
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.progress().ended = true;
+        // After the live lock: the worker skips a recording someone is still writing.
+        // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
+        if self.transcode_worker && self.preset != Preset::Off && crate::holds_across_calls() {
+            crate::transcode::kick(self.store.root().to_owned());
+        }
     }
 
     fn pump(&self, sub: &Subscription, ready: &mut Option<SyncSender<Result<(), String>>>) -> Result<(), String> {
@@ -351,7 +519,9 @@ impl Take {
         }
         let (fps, requested) = (self.fps, self.max_size_requested);
         let shared = self.shared_encoder;
+        let preset = self.preset;
         self.update(|m| {
+            m.transcode_off = preset == Preset::Off;
             m.video = Some(Video {
                 state: VideoState::Segments,
                 codec: "h264".into(),
@@ -367,7 +537,7 @@ impl Take {
                 bitrate_min_bps: None,
                 bytes: 0,
                 shared_encoder: shared,
-                transcode: None,
+                transcode: Some(Transcode { preset: preset.as_str().into(), ..Transcode::default() }),
                 extra: Default::default(),
             });
             m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
@@ -396,7 +566,11 @@ impl Take {
         if self.fail_tick.load(Ordering::SeqCst) {
             return Err("manifest: injected write failure".into());
         }
-        self.events().tick(i64::try_from(self.now_ns()).unwrap_or(i64::MAX));
+        let now = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
+        self.events().tick(now);
+        if let Some((sink, _)) = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            sink.tick(now);
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
         let changed = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
@@ -423,7 +597,11 @@ impl Take {
         let mut tail = None;
         if let Some(mut seg) = segmenter {
             let end = seg.last_t_ns().map_or(seg.end_ns, |t| seg.final_end(t));
-            match seg.seal(end) {
+            #[cfg(test)]
+            let sealed = if self.fail_seal.load(Ordering::SeqCst) { Err("injected seal failure".to_owned()) } else { seg.seal(end) };
+            #[cfg(not(test))]
+            let sealed = seg.seal(end);
+            match sealed {
                 Ok(lines) if !lines.is_empty() => {
                     result = self.sealed(&seg);
                     tail = Some(seg.end_ns);
@@ -432,20 +610,41 @@ impl Take {
                 Err(e) => result = Err(e),
             }
         }
+        // A final segment that didn't land (a full disk) ends the take `partial`, saying why.
+        if let Err(e) = &result {
+            self.warn(format!("error: {e}"));
+            self.progress().error.get_or_insert_with(|| e.clone());
+        }
         let count = {
             let mut sink = self.events();
+            self.finished.store(true, Ordering::SeqCst);
             sink.flush();
             sink.lines()
         };
+        let flows = {
+            let mut guard = self.network.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_mut().map(|(sink, _)| {
+                sink.flush();
+                (sink.lines(), sink.error().map(|e| e.to_string()))
+            })
+        };
+        if let Some(why) = flows.as_ref().and_then(|f| f.1.clone()) {
+            self.warn(format!("error: network/flows.jsonl: {why}"));
+        }
+        // The sink is closed before the window is read back and filled.
+        let closing = self.perf.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some((mut sink, _)) = closing {
+            sink.flush();
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
-        let snapshots = {
+        let (snapshots, perf) = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
             map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
-            map.snapshots.clone()
+            (map.snapshots.clone(), self.close_perf(&map, unix))
         };
-        let (warnings, bytes, markers) = {
+        let (warnings, bytes, markers, flows_dropped) = {
             let p = self.progress();
-            (p.warnings.clone(), p.bytes, p.markers)
+            (p.warnings.clone(), p.bytes, p.markers, p.flows_dropped)
         };
         let failed = self.progress().error.is_some();
         let done = self.update(|m| {
@@ -453,12 +652,27 @@ impl Take {
             if let Some(end) = tail {
                 m.span.t1_ns = m.span.t1_ns.max(end);
             }
+            // Stopped before its first keyframe: no sealed segment moved the span, so it ends where the clock stopped.
+            if m.span.t1_ns == 0 {
+                m.span.t1_ns = mono.saturating_sub(m.clock.origin_mono_ns);
+            }
             if let Some(v) = m.video.as_mut() {
                 v.bytes = bytes;
             }
             m.markers = m.markers.max(markers);
             m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            if let (Some((lines, _)), Some(track)) = (flows, m.tracks.network.as_mut()) {
+                track.count = lines;
+            }
+            if flows_dropped > 0 {
+                let track =
+                    m.tracks.network.get_or_insert_with(|| NetworkTrack { file: "network/flows.jsonl".into(), ..NetworkTrack::default() });
+                track.dropped = flows_dropped;
+            }
             m.clock.snapshots = snapshots;
+            if let Some(track) = perf {
+                m.tracks.perf = Some(track);
+            }
             for w in warnings {
                 if !m.warnings.contains(&w) {
                     m.warnings.push(w);

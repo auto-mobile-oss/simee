@@ -56,7 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use simee_emu_gfxstream::flags;
     let t = std::time::Instant::now();
     if as_emu {
-        let features = "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled";
+        let features = format!(
+            "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
+            simee_emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
+        );
+        let features = features.as_str();
         let flags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN;
         r.init_with_features(720, 1280, flags, Some(features), false, std::sync::Arc::new(|_| {}))?;
     } else {

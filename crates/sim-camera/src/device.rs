@@ -9,7 +9,7 @@
 //! ([`crate::feed`]). Here a `device:` source opens to [`served_by_simee`]'s error.
 //!
 //! Each subscriber size is drawn in one pass from the device frame: the region cropped, the result
-//! scaled to fill the size (aspect kept, overflow cropped from both sides, nearest neighbour) and
+//! scaled to fill the size (aspect kept, overflow cropped from both sides, nearest neighbor) and
 //! swizzled to BGRA. Pacing follows the device: a capture tick takes a frame the device presented
 //! since the last one, waiting up to one tick for it, and repeats the last frame (shared, not
 //! redrawn) while the screen is still. A region the screen no longer covers (the device rotated)
@@ -50,6 +50,36 @@ pub struct DeviceSpec {
 }
 
 const EXAMPLE: &str = "device:Pixel_9 or device:<udid>:0,0,540,960";
+
+/// Which kind of device a `device:` source names: what `camera_link` saves in front of the identity
+/// it resolved (`android:<avd>`, `ios:<udid>`), so the feed opens that kind and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKind {
+    Android,
+    Ios,
+}
+
+impl DeviceKind {
+    /// `id` written in front of an identity of this kind.
+    pub fn tag(self, id: &str) -> String {
+        match self {
+            DeviceKind::Android => format!("android:{id}"),
+            DeviceKind::Ios => format!("ios:{id}"),
+        }
+    }
+}
+
+/// Splits a saved `device:` name into its kind (`None`: written without one, as before) and the
+/// name. An AVD's name can't hold a `:`, so the prefix is never part of one.
+pub fn split_kind(device: &str) -> (Option<DeviceKind>, &str) {
+    if let Some(rest) = device.strip_prefix("android:") {
+        (Some(DeviceKind::Android), rest)
+    } else if let Some(rest) = device.strip_prefix("ios:") {
+        (Some(DeviceKind::Ios), rest)
+    } else {
+        (None, device)
+    }
+}
 
 impl DeviceSpec {
     /// Parses what follows `device:`. A last `:x,y,w,h` (four numbers) is the region; anything
@@ -414,7 +444,7 @@ fn black(width: u32, height: u32) -> Vec<u8> {
 
 /// Draws `window` of an RGBA picture into a `dst_w`x`dst_h` BGRA frame the way a camera fills
 /// its sensor: aspect kept, the whole frame covered, the overflow cropped equally from both sides
-/// (nearest neighbour), every pixel opaque.
+/// (nearest neighbor), every pixel opaque.
 pub fn crop_fill(src: &[u8], src_w: u32, src_h: u32, window: Region, dst_w: u32, dst_h: u32) -> Result<Vec<u8>> {
     let (sw, sh) = (src_w as usize, src_h as usize);
     if src.len() < sw * sh * 4

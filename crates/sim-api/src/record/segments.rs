@@ -3,7 +3,9 @@
 //! trusts the index never sees a half-written segment (docs/design/record-playback.md "Segments").
 //!
 //! Times are nanoseconds on the recording clock (from the take's origin); the muxer's `tfdt` is
-//! the segment's first sample on that clock, so `Video::tfdt_base_ns` is 0.
+//! the segment's first sample on that clock, so `Video::tfdt_base_ns` is 0. [`Cutter`] is the
+//! cutting in memory, shared with the ring (#1049), whose saves [`write_saved`] writes: their
+//! `tfdt` stay on the ring's clock and `tfdt_base_ns` is the saved origin on it.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -13,7 +15,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use sim_core::fmp4::{self, Fmp4Muxer, Sample};
 use sim_core::perf::{private_dir, private_file};
-use sim_core::recording::SEGMENT_NS;
+use sim_core::recording::{SEGMENT_NS, ring};
 use sim_encode::annexb::{self, NAL_PPS, NAL_SPS};
 use sim_encode::stream::AccessUnit;
 
@@ -39,6 +41,7 @@ pub(super) struct IndexLine {
     pub init: Option<String>,
 }
 
+#[derive(Clone)]
 struct Pending {
     unit: Arc<AccessUnit>,
     t_ns: u64,
@@ -65,41 +68,95 @@ pub(super) fn parameter_sets(unit: &AccessUnit) -> Option<ParameterSets> {
     Some(ParameterSets { sps, pps, size })
 }
 
-pub(super) struct Segmenter {
-    dir: PathBuf,
+/// Where a run of samples is muxed: the muxer, the next segment's number and the init segment in
+/// force. Cloned to mux the open segment of a ring without disturbing it.
+#[derive(Clone)]
+struct Muxing {
     muxer: Fmp4Muxer,
-    index: File,
-    pending: Vec<Pending>,
     next_seq: u32,
-    /// What has been written: segment bytes, and the end of the last sealed one.
-    pub bytes: u64,
-    pub sealed: u32,
-    pub end_ns: u64,
+    init: Arc<[u8]>,
 }
 
-impl Segmenter {
-    /// Makes `<take>/video/` with its `init.mp4` for the first IDR's parameter sets.
-    pub fn create(take_dir: &Path, unit: &AccessUnit) -> Result<(Segmenter, (u32, u32)), String> {
+/// One segment cut from the stream, still in memory.
+pub(super) struct Cut {
+    pub seq: u32,
+    pub t_ns: u64,
+    pub end_ns: u64,
+    pub idr_t_ns: Vec<u64>,
+    pub samples: u32,
+    pub media: Vec<u8>,
+    /// The init segment this one needs, and whether it is new with this segment.
+    pub init: Arc<[u8]>,
+    pub new_init: bool,
+}
+
+impl Cut {
+    pub fn into_ring(self) -> ring::Segment {
+        ring::Segment {
+            t_ns: self.t_ns,
+            end_ns: self.end_ns,
+            idr_t_ns: self.idr_t_ns,
+            samples: self.samples,
+            media: Arc::from(self.media),
+            init: self.init,
+        }
+    }
+}
+
+/// Cuts access units into segments (about two GOPs, cut at an IDR) in memory: what a take writes
+/// to `video/` and a ring keeps.
+pub(super) struct Cutter {
+    mux: Muxing,
+    pending: Vec<Pending>,
+}
+
+/// A copy of a cutter's open segment, muxed apart from it ([`Cutter::open_run`]).
+pub(super) struct OpenRun {
+    mux: Muxing,
+    pending: Vec<Pending>,
+}
+
+impl OpenRun {
+    /// The open segment as cut segments, ending one frame gap after its last sample.
+    pub fn seal(mut self) -> Result<Vec<Cut>, String> {
+        let Some(last) = self.pending.last().map(|p| p.t_ns) else { return Ok(Vec::new()) };
+        let end = last + gap(&self.pending);
+        let mut out = Vec::new();
+        mux_run(&mut self.mux, std::mem::take(&mut self.pending), end, &mut out)?;
+        Ok(out)
+    }
+}
+
+fn gap(pending: &[Pending]) -> u64 {
+    match pending {
+        [.., a, b] => b.t_ns.saturating_sub(a.t_ns),
+        _ => 0,
+    }
+}
+
+impl Cutter {
+    /// A cutter for a stream whose first unit is `unit` (an IDR with its SPS and PPS), and the
+    /// picture's size.
+    pub fn new(unit: &AccessUnit) -> Result<(Cutter, (u32, u32)), String> {
         let ParameterSets { sps, pps, size: (w, h) } = parameter_sets(unit)
             .ok_or_else(|| "the encoder's first access unit has no readable SPS and PPS, so there is no init segment".to_owned())?;
-        let dir = take_dir.join("video");
-        let io = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
-        private_dir(&dir).map_err(io("video directory"))?;
         let mut muxer = Fmp4Muxer::new(
             u16::try_from(w).map_err(|_| format!("a {w} px wide picture"))?,
             u16::try_from(h).map_err(|_| format!("a {h} px tall picture"))?,
             fmp4::TIMESCALE,
         );
         let init = muxer.init(&sps, &pps).map_err(|e| e.to_string())?;
-        write_new(&dir.join("init.mp4"), &init).map_err(io("init.mp4"))?;
-        let index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
-        let segmenter = Segmenter { dir, muxer, index, pending: Vec::new(), next_seq: 0, bytes: init.len() as u64, sealed: 0, end_ns: 0 };
-        Ok((segmenter, (w, h)))
+        Ok((Cutter { mux: Muxing { muxer, next_seq: 0, init: Arc::from(init) }, pending: Vec::new() }, (w, h)))
+    }
+
+    /// The first init segment (before any segment changed it).
+    pub fn first_init(&self) -> Arc<[u8]> {
+        self.mux.init.clone()
     }
 
     /// Takes the next unit (at `t_ns`, never before the last one's). A keyframe that arrives once
-    /// the segment holds enough seals it first; the sealed segment's index line is returned.
-    pub fn push(&mut self, unit: Arc<AccessUnit>, t_ns: u64) -> Result<Vec<IndexLine>, String> {
+    /// the segment holds enough seals it first.
+    pub fn push(&mut self, unit: Arc<AccessUnit>, t_ns: u64) -> Result<Vec<Cut>, String> {
         let mut sealed = Vec::new();
         if unit.keyframe && self.pending.first().is_some_and(|first| t_ns.saturating_sub(first.t_ns) >= CUT_AFTER_NS) {
             sealed = self.seal(t_ns)?;
@@ -113,20 +170,16 @@ impl Segmenter {
     }
 
     /// Seals what is held, ending at `end_ns` (the stop, or the next segment's start).
-    pub fn seal(&mut self, end_ns: u64) -> Result<Vec<IndexLine>, String> {
+    pub fn seal(&mut self, end_ns: u64) -> Result<Vec<Cut>, String> {
         let samples = std::mem::take(&mut self.pending);
         let mut out = Vec::new();
-        self.seal_run(samples, end_ns, &mut out)?;
+        mux_run(&mut self.mux, samples, end_ns, &mut out)?;
         Ok(out)
     }
 
     /// The end of a final segment whose last sample is at `last_t_ns`: one more frame gap.
     pub fn final_end(&self, last_t_ns: u64) -> u64 {
-        let gap = match self.pending.as_slice() {
-            [.., a, b] => b.t_ns.saturating_sub(a.t_ns),
-            _ => 0,
-        };
-        last_t_ns + gap
+        last_t_ns + gap(&self.pending)
     }
 
     #[cfg(test)]
@@ -138,54 +191,186 @@ impl Segmenter {
         self.pending.last().map(|p| p.t_ns)
     }
 
-    fn seal_run(&mut self, samples: Vec<Pending>, end_ns: u64, out: &mut Vec<IndexLine>) -> Result<(), String> {
-        if samples.is_empty() {
-            return Ok(());
+    /// A copy of the open segment (the units are shared, not copied), to mux apart.
+    pub fn open_run(&self) -> OpenRun {
+        OpenRun { mux: self.mux.clone(), pending: self.pending.clone() }
+    }
+}
+
+/// Muxes `samples` as the next segment (two, when the encoder changed its parameter sets at an
+/// IDR inside them).
+fn mux_run(mux: &mut Muxing, samples: Vec<Pending>, end_ns: u64, out: &mut Vec<Cut>) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let run: Vec<Sample<'_>> = samples.iter().map(|p| Sample { annexb: &p.unit.data, pts_ns: p.t_ns, keyframe: p.unit.keyframe }).collect();
+    let seq = mux.next_seq;
+    let made = match mux.muxer.segment(&run, seq + 1) {
+        Ok(made) => made,
+        // The encoder changed its parameter sets at an IDR inside this run: cut there.
+        Err(fmp4::Error::ParameterSetsChangedMidSegment { index }) if index > 0 => {
+            drop(run);
+            let mut head = samples;
+            let tail = head.split_off(index);
+            let split = tail[0].t_ns;
+            mux_run(mux, head, split, out)?;
+            return mux_run(mux, tail, end_ns, out);
         }
-        let run: Vec<Sample<'_>> =
-            samples.iter().map(|p| Sample { annexb: &p.unit.data, pts_ns: p.t_ns, keyframe: p.unit.keyframe }).collect();
-        let seq = self.next_seq;
-        let made = match self.muxer.segment(&run, seq + 1) {
-            Ok(made) => made,
-            // The encoder changed its parameter sets at an IDR inside this run: cut there.
-            Err(fmp4::Error::ParameterSetsChangedMidSegment { index }) if index > 0 => {
-                drop(run);
-                let mut head = samples;
-                let tail = head.split_off(index);
-                let split = tail[0].t_ns;
-                self.seal_run(head, split, out)?;
-                return self.seal_run(tail, end_ns, out);
-            }
-            Err(e) => return Err(format!("segment {seq}: {e}")),
-        };
-        let mut init = None;
-        if let Some(bytes) = &made.new_init {
-            let name = format!("init-{seq:06}.mp4");
-            write_new(&self.dir.join(&name), bytes).map_err(|e| format!("{name}: {e}"))?;
-            self.bytes += bytes.len() as u64;
-            init = Some(name);
+        Err(e) => return Err(format!("segment {seq}: {e}")),
+    };
+    let new_init = made.new_init.is_some();
+    if let Some(bytes) = made.new_init {
+        mux.init = Arc::from(bytes);
+    }
+    mux.next_seq += 1;
+    out.push(Cut {
+        seq,
+        t_ns: samples[0].t_ns,
+        end_ns: end_ns.max(samples.last().map_or(0, |p| p.t_ns)),
+        idr_t_ns: samples.iter().filter(|p| p.unit.keyframe).map(|p| p.t_ns).collect(),
+        samples: samples.len() as u32,
+        media: made.media,
+        init: mux.init.clone(),
+        new_init,
+    });
+    Ok(())
+}
+
+/// A take's `video/`: the cutter's segments written as they seal.
+pub(super) struct Segmenter {
+    dir: PathBuf,
+    cutter: Cutter,
+    index: File,
+    /// What has been written: segment bytes, and the end of the last sealed one.
+    pub bytes: u64,
+    pub sealed: u32,
+    pub end_ns: u64,
+}
+
+impl Segmenter {
+    /// Makes `<take>/video/` with its `init.mp4` for the first IDR's parameter sets.
+    pub fn create(take_dir: &Path, unit: &AccessUnit) -> Result<(Segmenter, (u32, u32)), String> {
+        let (cutter, size) = Cutter::new(unit)?;
+        let dir = take_dir.join("video");
+        let io = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
+        private_dir(&dir).map_err(io("video directory"))?;
+        let init = cutter.first_init();
+        write_new(&dir.join("init.mp4"), &init).map_err(io("init.mp4"))?;
+        let index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
+        Ok((Segmenter { dir, cutter, index, bytes: init.len() as u64, sealed: 0, end_ns: 0 }, size))
+    }
+
+    /// Takes the next unit (at `t_ns`, never before the last one's). A keyframe that arrives once
+    /// the segment holds enough seals it first; the sealed segment's index line is returned.
+    pub fn push(&mut self, unit: Arc<AccessUnit>, t_ns: u64) -> Result<Vec<IndexLine>, String> {
+        let cuts = self.cutter.push(unit, t_ns)?;
+        self.write(cuts)
+    }
+
+    /// Seals what is held, ending at `end_ns` (the stop, or the next segment's start).
+    pub fn seal(&mut self, end_ns: u64) -> Result<Vec<IndexLine>, String> {
+        let cuts = self.cutter.seal(end_ns)?;
+        self.write(cuts)
+    }
+
+    /// The end of a final segment whose last sample is at `last_t_ns`: one more frame gap.
+    pub fn final_end(&self, last_t_ns: u64) -> u64 {
+        self.cutter.final_end(last_t_ns)
+    }
+
+    #[cfg(test)]
+    pub fn held(&self) -> usize {
+        self.cutter.held()
+    }
+
+    pub fn last_t_ns(&self) -> Option<u64> {
+        self.cutter.last_t_ns()
+    }
+
+    fn write(&mut self, cuts: Vec<Cut>) -> Result<Vec<IndexLine>, String> {
+        let mut out = Vec::new();
+        for cut in cuts {
+            let line = cut.line(0, cut.new_init);
+            let bytes = write_cut(&self.dir, &mut self.index, &line, &cut.media, &cut.init)?;
+            self.sealed += 1;
+            self.bytes += bytes;
+            self.end_ns = line.end_ns;
+            out.push(line);
         }
-        let name = format!("seg-{seq:06}.m4s");
-        write_new(&self.dir.join(&name), &made.media).map_err(|e| format!("{name}: {e}"))?;
+        Ok(out)
+    }
+}
+
+impl Cut {
+    /// Its index line, with times `base_ns` earlier than its own.
+    fn line(&self, base_ns: u64, new_init: bool) -> IndexLine {
+        IndexLine {
+            seq: self.seq,
+            t_ns: self.t_ns - base_ns,
+            end_ns: self.end_ns - base_ns,
+            bytes: self.media.len() as u64,
+            idr_t_ns: self.idr_t_ns.iter().map(|t| t - base_ns).collect(),
+            samples: self.samples,
+            init: new_init.then(|| format!("init-{:06}.mp4", self.seq)),
+        }
+    }
+}
+
+/// Writes one segment's `media` (and `init`, when its line names a new one) into `video/`, then
+/// its index line; the bytes written.
+fn write_cut(dir: &Path, index: &mut File, line: &IndexLine, media: &[u8], init: &[u8]) -> Result<u64, String> {
+    let mut bytes = 0;
+    if let Some(name) = &line.init {
+        write_new(&dir.join(name), init).map_err(|e| format!("{name}: {e}"))?;
+        bytes += init.len() as u64;
+    }
+    let name = format!("seg-{:06}.m4s", line.seq);
+    write_new(&dir.join(&name), media).map_err(|e| format!("{name}: {e}"))?;
+    let mut text = serde_json::to_vec(line).map_err(|e| e.to_string())?;
+    text.push(b'\n');
+    index.write_all(&text).map_err(|e| format!("index.jsonl: {e}"))?;
+    Ok(bytes + media.len() as u64)
+}
+
+/// What [`write_saved`] wrote.
+pub(super) struct Saved {
+    /// Bytes of video (init segments included), and the last segment's end on the saved clock.
+    pub bytes: u64,
+    pub end_ns: u64,
+}
+
+/// Writes a ring's `segments` as `<dir>/video/`, renumbered from 0, with the index's times
+/// `base_ns` earlier than the ring's (the segments' own `tfdt` stay on the ring's clock: the
+/// manifest's `tfdt_base_ns` says how far). An init segment is written where one changes.
+pub(super) fn write_saved(take_dir: &Path, segments: &[ring::Segment], base_ns: u64) -> Result<Saved, String> {
+    let first = segments.first().ok_or("the ring holds no video yet")?;
+    let dir = take_dir.join("video");
+    let io = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
+    private_dir(&dir).map_err(io("video directory"))?;
+    write_new(&dir.join("init.mp4"), &first.init).map_err(io("init.mp4"))?;
+    let mut index = private_file().append(true).create(true).open(dir.join("index.jsonl")).map_err(io("index.jsonl"))?;
+    let mut saved = Saved { bytes: first.init.len() as u64, end_ns: 0 };
+    let mut init = first.init.clone();
+    for (seq, s) in segments.iter().enumerate() {
+        let new_init = !Arc::ptr_eq(&init, &s.init) && *init != *s.init;
+        init = s.init.clone();
+        let seq = u32::try_from(seq).map_err(|_| "too many segments")?;
+        // As a reader maps a sample: its `tfdt` read back, less the base.
+        let at = |t: u64| fmp4::tick_floor_ns(t, fmp4::TIMESCALE).saturating_sub(base_ns);
         let line = IndexLine {
             seq,
-            t_ns: samples[0].t_ns,
-            end_ns: end_ns.max(samples.last().map_or(0, |p| p.t_ns)),
-            bytes: made.media.len() as u64,
-            idr_t_ns: samples.iter().filter(|p| p.unit.keyframe).map(|p| p.t_ns).collect(),
-            samples: samples.len() as u32,
-            init,
+            t_ns: at(s.t_ns),
+            end_ns: at(s.end_ns),
+            bytes: s.media.len() as u64,
+            idr_t_ns: s.idr_t_ns.iter().map(|&t| at(t)).collect(),
+            samples: s.samples,
+            init: new_init.then(|| format!("init-{seq:06}.mp4")),
         };
-        let mut text = serde_json::to_vec(&line).map_err(|e| e.to_string())?;
-        text.push(b'\n');
-        self.index.write_all(&text).map_err(|e| format!("index.jsonl: {e}"))?;
-        self.next_seq += 1;
-        self.sealed += 1;
-        self.bytes += line.bytes;
-        self.end_ns = line.end_ns;
-        out.push(line);
-        Ok(())
+        saved.bytes += write_cut(&dir, &mut index, &line, &s.media, &s.init)?;
+        saved.end_ns = line.end_ns;
     }
+    index.flush().map_err(io("index.jsonl"))?;
+    Ok(saved)
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {

@@ -1,26 +1,54 @@
 //! Recordings (`record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`,
-//! `recording`, `recording_delete`; #1040, epic #1031, design: docs/design/record-playback.md
-//! sections 3 and 6).
+//! `recording`, `recording_delete`; #1040, epic #1031, and the read side, `recording_events` and
+//! `recording_frame`: #1050; design: docs/design/record-playback.md sections 3 and 6).
 //!
 //! A take is a subscription to the device's shared encoder ([`sim_encode::hub`]: a stream to the
 //! same device shares its encode, and a second recorder adds none), muxed into 2 s fMP4 segments
 //! under `recordings/<device>/<id>/video/` while its manifest is kept current ([`take`],
-//! [`segments`]). Takes live in this process's registry ([`Recorders`]); another process's takes
-//! are #1064's. Files are read and deleted through [`sim_core::recording::RecordingStore`].
+//! [`segments`]). Takes live in this process's registry ([`Recorders`]) and a device has one
+//! owner process ([`owner`]: `owner.lock`, `owner.json`, `owner.sock`; #1064): the process that
+//! starts the first take on a device owns it, and every other process sends `record_start`,
+//! `record_stop`, `record_status`, `record_mark` and `recording_delete` to it. Events and flows
+//! from other processes reach it through `record_feed` ([`feed`]). Files are read and deleted
+//! through [`sim_core::recording::RecordingStore`]; the host's quota and transcode queue are
+//! [`sim_core::recording::queue`]'s, drained by [`worker`].
 //!
 //! The lease is the holder's: `record_start` answers with a random `lease_token`, and only
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
+mod attach;
+#[cfg(test)]
+mod attach_tests;
+pub(crate) mod events;
+mod export;
+#[cfg(test)]
+mod export_plan_tests;
+#[cfg(test)]
+mod export_tests;
+mod export_webm;
+mod feed;
+mod frame;
+#[cfg(any(feature = "inspect", test))]
+pub(crate) mod network;
+mod owner;
+mod perf_window;
+mod read;
+#[cfg(test)]
+mod read_tests;
+mod ring;
+#[cfg(test)]
+mod ring_tests;
 mod segments;
-mod status;
+pub(crate) mod status;
 mod take;
 #[cfg(test)]
 mod tests;
+mod worker;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -28,22 +56,48 @@ use sim_core::device::DeviceState;
 use sim_core::perf::valid_device;
 use sim_core::platform::Platform;
 use sim_core::recording::Clock as RecordingClock;
+use sim_core::recording::feed::gap_warning;
+use sim_core::recording::queue::{self, Limits};
 use sim_core::recording::{Device, Origin, OriginKind, RecordingStore, valid_id};
 use sim_encode::EncoderConfig;
 use sim_encode::hub::{Hubs, SubscriberConfig, Want};
 
 use crate::methods::Session;
 use crate::params::{need_str, opt_bool, str_param};
-use crate::stream::{Clock, Lookup, Media, hub_opener, opt_int};
+use crate::stream::{Clock, Lookup, Media, Target, hub_opener, opt_int};
+use crate::transcode::Preset;
+use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub(crate) const METHODS: [&str; 7] =
-    ["record_start", "record_stop", "record_status", "record_mark", "recordings", "recording", "recording_delete"];
+pub(crate) const METHODS: [&str; 13] = [
+    "record_start",
+    "record_stop",
+    "record_status",
+    "record_mark",
+    "record_ring",
+    "record_save",
+    "recordings",
+    "recording",
+    "recording_events",
+    "recording_frame",
+    "recording_attach",
+    "recording_export",
+    "recording_delete",
+];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
 }
+
+/// The methods that resolve the device's recorder owner instead of running where they are called
+/// or on a matching server: they never use the server-forwarding handshake (`forward::forwards`).
+/// The file-reading ones (`recordings`, `recording`) stay in the caller.
+pub(crate) const OWNER_ROUTED: [&str; 7] =
+    ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"];
+
+/// The internal call one process sends an owner for what it saw: not in `METHODS`, not in `help`, not a tool.
+pub(crate) const FEED: &str = "record_feed";
 
 /// Runs one record method on this process's recordings.
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -57,6 +111,52 @@ pub(crate) fn stop_all() {
     }
 }
 
+pub(crate) use attach::auto_attach;
+pub use events::{as_source, note_input};
+pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
+
+/// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
+/// recorders, or the owner's in another process through `record_feed`. Never waits for the owner;
+/// whether anyone records the device. `body` is the line's object without `t`, `mono_ns` when it
+/// happened on the host's monotonic clock.
+pub(crate) fn feed_line(device: &str, track: &str, mono_ns: u64, body: Value) -> bool {
+    // No recorder here, and none in `GLOBAL` yet: asking would create the registry just to say no.
+    let Ok(recorders) = global() else { return false };
+    recorders.feed(device, track, mono_ns, body) != Fed::NoRecorder
+}
+
+/// The rings this process holds: how many, their budgets and what they hold now. Admission
+/// reserves what they may still grow to (`dd10ade` counts emu's guest RAM the same way, once).
+pub(crate) fn ring_usage() -> ring::RingUsage {
+    GLOBAL.get().map(|r| r.ring_usage()).unwrap_or_default()
+}
+
+/// What the host's recordings take and what waits for the transcode, for `farm_status`; `null`
+/// when the directory can't be read.
+pub(crate) fn host_usage() -> Value {
+    let read = || -> Result<Value, String> {
+        let root = crate::perf::host_store()?.root().join("recordings");
+        let limits = Limits::from_var(std::env::var(queue::QUOTA_VAR).ok().as_deref())?;
+        let usage = RecordingStore::new(&root).usage(None).map_err(|e| e.to_string())?;
+        let waiting = queue::backlog(&usage);
+        Ok(json!({
+            "dir": root,
+            "recordings": usage.len(),
+            "bytes": queue::used(&usage),
+            "kept_bytes": usage.iter().filter(|u| u.keep).map(|u| u.bytes).sum::<u64>(),
+            "quota": limits.quota,
+            "backlog": {"recordings": waiting.recordings, "bytes": waiting.bytes, "ceiling": limits.backlog},
+            "rings": rings_json(ring_usage()),
+        }))
+    };
+    read().unwrap_or(Value::Null)
+}
+
+/// `farm_status`'s `rings`: the rings of the process that answers (each lives in its device's owner).
+fn rings_json(u: ring::RingUsage) -> Value {
+    json!({"devices": u.devices, "budget_bytes": u.budget, "resident_bytes": u.resident, "reserved_bytes": u.reserved()})
+}
+
 /// How long a take lives without `record_status {id, lease_token}`, when `lease_s` isn't given.
 const DEFAULT_LEASE_S: u64 = 120;
 /// The longest lease: a day.
@@ -68,6 +168,8 @@ const CANCEL_POLL: Duration = Duration::from_millis(25);
 const TAKE_QUEUE: usize = 128;
 /// While a recorder is subscribed the shared encoder is never retargeted below this (bit/s).
 const BITRATE_FLOOR: u64 = 1_000_000;
+/// How long a process remembers who owns a device (events ask on every call).
+const OWNER_TTL: Duration = Duration::from_millis(250);
 /// The longest marker label.
 const MAX_LABEL: usize = 1000;
 
@@ -80,18 +182,27 @@ static GLOBAL: OnceLock<Arc<Recorders>> = OnceLock::new();
 
 /// This process's recorders, on the host's encoder, the perf store's directory (`recordings/` in
 /// it) and the host's clocks, with the thread that ends takes whose lease lapsed.
+/// Whether some process is writing the recording `id` of `device`: the transcode leaves it alone.
+pub(crate) fn has_live_owner(store: &RecordingStore, device: &str, id: &str) -> bool {
+    store.dir(device, id).map_or(true, |dir| take::has_live_owner(&dir))
+}
+
 fn global() -> Result<&'static Arc<Recorders>, String> {
     if let Some(recorders) = GLOBAL.get() {
         return Ok(recorders);
     }
     let root = crate::perf::host_store()?.root().join("recordings");
     Ok(GLOBAL.get_or_init(|| {
-        let recorders = Arc::new(Recorders::new(
+        let recorders = Recorders::with_limits(
             root,
             Arc::new(crate::stream::SystemClock),
             Arc::new(crate::stream::HostMedia),
             sim_encode::hub::Hubs::process(),
-        ));
+            // What the owner serves other processes with: a session of its own finds the device.
+            Arc::new(|p, screen| crate::stream::lookup(&mut Session::default(), p, screen)),
+            Limits::from_var(std::env::var(queue::QUOTA_VAR).ok().as_deref()),
+        );
+        perf_window::spawn(Arc::downgrade(&recorders));
         let reaper = recorders.clone();
         // Without it a lapsed lease is still seen by the next record call, but nothing else would end the take.
         let _ = std::thread::Builder::new().name("simee-record-leases".into()).spawn(move || {
@@ -114,6 +225,14 @@ pub(crate) struct Options {
     bitrate: u32,
     lease: Option<Duration>,
     keep: Option<bool>,
+    preset: Preset,
+}
+
+impl Options {
+    #[cfg(all(test, unix))]
+    pub(crate) fn preset(&self) -> Preset {
+        self.preset
+    }
 }
 
 pub(crate) fn options(p: &Value) -> Result<Options, String> {
@@ -121,12 +240,12 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let video = match p.get("video") {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(o)) => {
-            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate"].contains(&k.as_str())) {
-                return Err(format!("`video` takes fps, max_size and bitrate, not `{unknown}`"));
+            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate", "transcode"].contains(&k.as_str())) {
+                return Err(format!("`video` takes fps, max_size, bitrate and transcode, not `{unknown}`"));
             }
             v.clone()
         }
-        Some(other) => return Err(format!("`video` is an object {{fps?, max_size?, bitrate?}}, not {other}")),
+        Some(other) => return Err(format!("`video` is an object {{fps?, max_size?, bitrate?, transcode?}}, not {other}")),
     };
     let asked = |key: &str| opt_int(&video, key).and_then(|n| n.map(|n| narrow(key, n)).transpose());
     let (fps, max_size, bitrate) = (asked("fps")?, asked("max_size")?, asked("bitrate")?);
@@ -141,6 +260,11 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         bitrate: bitrate.unwrap_or(2_500_000),
         lease: (lease_s > 0).then(|| Duration::from_secs(lease_s)),
         keep: opt_bool(p, "keep")?,
+        preset: match video.get("transcode") {
+            None | Some(Value::Null) => Preset::Size,
+            Some(Value::String(s)) => Preset::parse(s)?,
+            Some(other) => return Err(format!("`transcode` is size, fast or off, not {other}")),
+        },
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
@@ -159,16 +283,73 @@ fn encoder_config(o: &Options) -> EncoderConfig {
     }
 }
 
-/// Every take of this process.
+/// Finds the device a request that reached an owner names (it has no caller's session).
+pub(crate) type ServeLookup = dyn Fn(&Value, bool) -> Result<Target, String> + Send + Sync;
+
+/// Every take of this process, and the devices it owns.
 pub(crate) struct Recorders {
+    me: Weak<Recorders>,
     clock: Arc<dyn Clock>,
     media: Arc<dyn Media>,
     hubs: Arc<Hubs>,
     store: RecordingStore,
     mono: fn() -> u64,
     wall: fn() -> u64,
+    /// What decodes an H.264 GOP and what finds ffmpeg for a WebM: the host's, and a test's own.
+    decode: Mutex<frame::DecodeGop>,
+    /// The frames `recording_frame` decoded lately, so stepping through a GOP decodes it once.
+    frames: Mutex<frame::Cache>,
+    ffmpeg: fn() -> sim_core::ffmpeg::Status,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
+    /// Whether a finished take starts the transcode worker (off under test).
+    transcode_worker: bool,
+    lookup: Arc<ServeLookup>,
+    /// The quota, or why `SIMEE_RECORDINGS_QUOTA` can't be read.
+    limits: Result<Limits, String>,
+    /// The devices this process owns: the lock, the socket, and what is using them right now.
+    owned: Mutex<HashMap<String, Owned>>,
+    /// Who owns a device that this process doesn't, for the events it feeds.
+    owners: OwnerCache,
+    feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
+    /// The always-on rings, by device (#1049).
+    rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// Whether this process outlives the call (a server, the desktop, `simee mcp`): only such a
+    /// process arms a ring.
+    long_lived: fn() -> bool,
+    /// Tests: this process is a one-shot caller.
+    #[cfg(test)]
+    short_lived: std::sync::atomic::AtomicBool,
+    /// Whether a recorder exists, remembered for a moment, with its epoch: see `any_recorder`.
+    seen: std::sync::atomic::AtomicU64,
+}
+
+/// A device this process owns.
+struct Owned {
+    _guard: Guard,
+    _server: Server,
+    /// Calls running on the device: it isn't released under them.
+    busy: usize,
+}
+
+/// How long a stop waits for the flows still queued for the recording.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// The tracks other processes (and this one's taps) feed to a recording: input and device events,
+/// the capture proxy's flows and the perf window's samples (#1045).
+const FED_TRACKS: [&str; 3] = ["events", "network", "perf"];
+
+/// What became of a line [`Recorders::feed`] was given.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Fed {
+    /// Appended to this process's own recordings of the device (how many).
+    Local(usize),
+    /// Queued: for the device's owner in another process, or (a flow) for this process's own
+    /// recordings, whose thread appends it off the caller's. [`Recorders::stop`] drains the
+    /// latter, so a flow logged before a stop is in the recording.
+    Queued,
+    /// Nobody records the device.
+    NoRecorder,
 }
 
 fn wall_ns() -> u64 {
@@ -176,17 +357,65 @@ fn wall_ns() -> u64 {
 }
 
 impl Recorders {
-    pub(crate) fn new(root: std::path::PathBuf, clock: Arc<dyn Clock>, media: Arc<dyn Media>, hubs: Arc<Hubs>) -> Recorders {
-        Recorders {
+    /// Recorders with the default limits; `lookup` is how a request that reaches this process as
+    /// an owner finds its device.
+    #[cfg(test)]
+    pub(crate) fn new(
+        root: std::path::PathBuf,
+        clock: Arc<dyn Clock>,
+        media: Arc<dyn Media>,
+        hubs: Arc<Hubs>,
+        lookup: Arc<ServeLookup>,
+    ) -> Arc<Recorders> {
+        Recorders::with_limits(root, clock, media, hubs, lookup, Ok(Limits::default()))
+    }
+
+    pub(crate) fn with_limits(
+        root: std::path::PathBuf,
+        clock: Arc<dyn Clock>,
+        media: Arc<dyn Media>,
+        hubs: Arc<Hubs>,
+        lookup: Arc<ServeLookup>,
+        limits: Result<Limits, String>,
+    ) -> Arc<Recorders> {
+        Arc::new_cyclic(|me| Recorders {
+            me: me.clone(),
             clock,
             media,
             hubs,
             store: RecordingStore::new(root),
             mono: sim_hostclock::mono_ns,
             wall: wall_ns,
+            decode: Mutex::new(frame::decoder()),
+            frames: Mutex::default(),
+            ffmpeg: sim_core::ffmpeg::status,
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
+            transcode_worker: !cfg!(test),
+            lookup,
+            limits,
+            owned: Mutex::default(),
+            owners: OwnerCache::new(OWNER_TTL),
+            feeders: Mutex::default(),
+            rings: Mutex::default(),
+            long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
+            #[cfg(test)]
+            short_lived: std::sync::atomic::AtomicBool::new(false),
+            seen: Default::default(),
+        })
+    }
+
+    /// Whether this process outlives the call, so may hold a ring.
+    fn is_long_lived(&self) -> bool {
+        #[cfg(test)]
+        if self.short_lived.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
         }
+        (self.long_lived)()
+    }
+
+    fn owned(&self) -> MutexGuard<'_, HashMap<String, Owned>> {
+        self.owned.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn takes(&self) -> MutexGuard<'_, HashMap<String, Arc<Take>>> {
@@ -197,15 +426,131 @@ impl Recorders {
         self.takes().get(id).cloned()
     }
 
+    /// Runs `method`: here when this process owns the device or no one does (and `record_start`
+    /// makes it the owner), else on the owner's socket.
     pub(crate) fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
+        if !OWNER_ROUTED.contains(&method) {
+            return self.call_local(method, p, lookup);
+        }
+        let Some(device) = self.device_of(method, p, lookup) else {
+            // A start that can't name its device doesn't run where no lock is held: it says why.
+            return match method {
+                "record_start" => Err(lookup(p, false).err().unwrap_or_else(|| "record_start names no device".to_owned())),
+                _ => self.call_local(method, p, lookup),
+            };
+        };
+        if let Some(result) = self.in_owner(&device, method, p, lookup) {
+            return result;
+        }
+        if let Some(info) = owner::find(&self.store, &device) {
+            return owner::call(&info, method, p);
+        }
+        if !starts_owner(method, p) {
+            return self.call_local(method, p, lookup);
+        }
+        if method == "record_ring" && !self.is_long_lived() {
+            return Err(ring::NEEDS_LONG_LIVED.into());
+        }
+        match owner::acquire(&self.store, &device).map_err(|e| format!("recorder owner: {e}"))? {
+            Role::Client(info) => owner::call(&info, method, p),
+            Role::Owner(guard) => {
+                self.own(&device, guard)?;
+                // Ours now, unless the call that ends the last take got in before it: then ask again.
+                match self.in_owner(&device, method, p, lookup) {
+                    Some(result) => result,
+                    None => self.call(method, p, lookup),
+                }
+            }
+        }
+    }
+
+    /// The device a call names: a recording's by its directory, else the one `device` finds (for
+    /// the methods that take a device: `record_stop` and `recording_delete` name a recording only,
+    /// and never look a device up).
+    fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
+        match opt_id(p) {
+            Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
+            // `record_stop {device}` is answered (an error naming the takes) where they run.
+            Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
+            Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
+            _ => None,
+        }
+    }
+
+    /// Serves `device` on its socket from now on: this process is its owner.
+    fn own(&self, device: &str, guard: Guard) -> Result<(), String> {
+        let me = self.me.clone();
+        let lookup = self.lookup.clone();
+        let handler: Arc<owner::Handler> = Arc::new(move |method, p| {
+            let rec = me.upgrade().ok_or("the recorder owner is shutting down")?;
+            match method {
+                FEED => rec.feed_in(p),
+                owner::IDENTITY => Ok(json!({"build": crate::forward::build()})),
+                m if OWNER_ROUTED.contains(&m) => {
+                    let mut find = |p: &Value, screen: bool| lookup(p, screen);
+                    let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
+                    match owned {
+                        Some(result) => result,
+                        // Not ours any more: a start asks again who owns the device, the rest read files.
+                        None if starts_owner(m, p) => rec.call(m, p, &mut find),
+                        None => rec.call_local(m, p, &mut find),
+                    }
+                }
+                other => Err(format!("`{other}` isn't served on owner.sock")),
+            }
+        });
+        let server =
+            owner::serve(&guard.info().socket, handler).map_err(|e| format!("recorder owner: {}: {e}", guard.info().socket.display()))?;
+        self.owned().insert(device.to_owned(), Owned { _guard: guard, _server: server, busy: 0 });
+        self.recorder_started();
+        Ok(())
+    }
+
+    /// `method` on a device this process owns, or `None` when it doesn't (any more). The claim is
+    /// made under the registry's lock, so the owner lock stays while the call runs, and goes with
+    /// the last take: a start never runs in a process that has let go of it.
+    fn in_owner(&self, device: &str, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<Result<Value, String>> {
+        self.owned().get_mut(device)?.busy += 1;
+        let result = self.call_local(method, p, lookup);
+        if let Some(o) = self.owned().get_mut(device) {
+            o.busy -= 1;
+        }
+        self.release_if_idle(device);
+        Some(result)
+    }
+
+    /// Lets go of `device`'s owner lock and socket when no take of this process records it and no
+    /// call is using them.
+    fn release_if_idle(&self, device: &str) {
+        // The registry stays locked across both checks (always before `takes`): a start that
+        // claims the device in between sees it still owned, and its take is counted here.
+        let mut owned = self.owned();
+        let recording = self.takes().values().any(|t| t.device == device) || self.rings().contains_key(device);
+        if !recording && owned.get(device).is_some_and(|o| o.busy == 0) {
+            owned.remove(device);
+        }
+    }
+
+    /// Runs `method` on this process's own recordings.
+    fn call_local(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
         self.reap();
         match method {
             "record_start" => self.start(p, lookup),
-            "record_stop" => self.stop(need_id(p)?),
+            "record_stop" => match opt_id(p)? {
+                Some(id) => self.stop(id),
+                None if str_param(p, "device").is_some() => self.stop_by_device(p, lookup),
+                None => Err("missing `id`".into()),
+            },
+            "record_ring" => self.ring(p, lookup),
+            "record_save" => self.save(p, lookup),
             "record_status" => self.status(p, lookup),
             "record_mark" => self.mark(p, lookup),
             "recordings" => self.list(p),
             "recording" => self.recording(p),
+            "recording_events" => self.events(p),
+            "recording_frame" => self.frame(p),
+            "recording_attach" => self.attach(p),
+            "recording_export" => self.export(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
         }
@@ -227,6 +572,7 @@ impl Recorders {
             return Err(format!("unsupported: {} is an iOS device, and iOS simulators run only on macOS", target.name));
         }
         self.recover_dead(&target.udid);
+        self.make_room()?;
         let (origin_mono, origin_unix) = ((self.mono)(), (self.wall)());
         let clock = RecordingClock::start(CLOCK_SOURCE, origin_mono, origin_unix);
         let device = Device {
@@ -243,8 +589,11 @@ impl Recorders {
             let what = what.to_owned();
             move |e: std::io::Error| format!("{what}: {e}")
         };
-        let recording =
-            self.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock.clone()).map_err(io("recording"))?;
+        // The live lock first: a reader that finds the manifest finds the take held, never dead.
+        let (recording, live) = self
+            .store
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock.clone(), take::hold_live)
+            .map_err(io("recording"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
             let _ = self.store.delete(&target.udid, &id);
@@ -254,7 +603,6 @@ impl Recorders {
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
         }
-        let live = take::hold_live(&dir).map_err(|e| discard(format!("{}: {e}", take::LIVE_LOCK)))?;
         let events =
             sim_core::recording::track::DiskSink::open(&dir.join("events.jsonl")).map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
@@ -295,6 +643,8 @@ impl Recorders {
             max_size_requested: options.max_size.unwrap_or(0),
             events,
             live: Some(live),
+            preset: options.preset,
+            transcode_worker: self.transcode_worker,
         }));
         self.takes().insert(id.clone(), take.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -308,8 +658,8 @@ impl Recorders {
         }
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
-            if crate::progress::call_cancelled() {
-                break Err("cancelled: record_start was cancelled".to_owned());
+            if crate::progress::call_canceled() {
+                break Err("canceled: record_start was canceled".to_owned());
             }
             match ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(CANCEL_POLL)) {
                 Ok(outcome) => break outcome,
@@ -346,11 +696,21 @@ impl Recorders {
 
     /// Ends a take of this process (or, finished already, answers what it left): its manifest.
     fn stop(&self, id: &str) -> Result<Value, String> {
+        // Flows queued for this take are appended first: they need the take registered.
+        if let Some(take) = self.take(id) {
+            let mark = self.backlog(&take);
+            self.drain_local(&take, mark, Instant::now() + DRAIN);
+        }
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
         if let Some(take) = taken {
             take.request_stop();
             take.join();
+            // A finished take may put the host over its quota: what isn't pinned goes, oldest first.
+            if let Ok(limits) = &self.limits {
+                let _ = self.store.prune(limits.quota);
+            }
+            self.release_if_idle(&take.device);
         }
         let (_, manifest) = self.read(id)?;
         if !ours && manifest.state.is_live() {
@@ -384,7 +744,8 @@ impl Recorders {
             return Ok(status::of_manifest(&manifest, manifest.state.is_live()));
         }
         let takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| status::live(t, now)).collect();
-        Ok(json!({"ring": "off", "takes": takes}))
+        let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).map_or_else(|| json!("off"), |r| r.status());
+        Ok(json!({"ring": ring, "takes": takes}))
     }
 
     /// The takes of this process on the device `p` names, oldest first.
@@ -410,14 +771,20 @@ impl Recorders {
             return Ok(json!({"t_ns": take.mark(label, "api")?}));
         }
         let takes = self.takes_on(p, lookup)?;
-        if takes.is_empty() {
-            return Err("no recording is running on that device: `record_start` one first".into());
+        let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid));
+        if takes.is_empty() && ring.is_none() {
+            return Err("no recording is running and no ring is armed on that device: `record_start` or `record_ring` first".into());
         }
         let mut marked = Vec::new();
         for take in &takes {
             marked.push(json!({"id": take.id, "t_ns": take.mark(label, "api")?}));
         }
-        Ok(json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked}))
+        let mut answer = json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked});
+        // The ring keeps the marker too, so a clip saved later carries it (on the ring's clock here).
+        if let Some(ring) = ring {
+            answer["ring_t_ns"] = json!(ring.mark(label, "api")?);
+        }
+        Ok(answer)
     }
 
     fn list(&self, p: &Value) -> Result<Value, String> {
@@ -425,7 +792,13 @@ impl Recorders {
         if let Some(d) = device.filter(|d| !valid_device(d)) {
             return Err(format!("`{d}` isn't a device id"));
         }
-        let all = self.store.list(device).map_err(|e| e.to_string())?;
+        let mut all = self.store.list(device).map_err(|e| e.to_string())?;
+        // One that says it is live but that no process holds is a crash's: it reads as `partial`, as `recording` does.
+        for m in &mut all {
+            if m.state.is_live() && self.take(&m.id).is_none() && !has_live_owner(&self.store, &m.device.id, &m.id) {
+                *m = self.recover_one(&m.device.id, &m.id)?;
+            }
+        }
         let limit = match opt_int(p, "limit")? {
             None => all.len().max(1),
             Some(0) => return Err("`limit` is at least 1".into()),
@@ -438,11 +811,23 @@ impl Recorders {
     fn recording(&self, p: &Value) -> Result<Value, String> {
         let id = need_id(p)?;
         let (device, mut manifest) = self.read(id)?;
-        if let Some(keep) = opt_bool(p, "keep")? {
+        let keep = opt_bool(p, "keep")?;
+        // An empty label clears it.
+        let label = match str_param(p, "label").map(str::trim) {
+            Some(l) if l.len() > MAX_LABEL => return Err(format!("`label` is at most {MAX_LABEL} bytes of text")),
+            Some(l) => Some(Some(l.to_owned()).filter(|l| !l.is_empty())),
+            None => None,
+        };
+        if keep.is_some() || label.is_some() {
             manifest = self
                 .store
                 .update(&device, id, |m| {
-                    m.keep = keep;
+                    if let Some(keep) = keep {
+                        m.keep = keep;
+                    }
+                    if let Some(label) = &label {
+                        m.label.clone_from(label);
+                    }
                     m.clone()
                 })
                 .map_err(|e| e.to_string())?;
@@ -512,16 +897,157 @@ impl Recorders {
         }
     }
 
-    /// Ends every take, finishing its files.
+    /// The flow queue of `take`'s device and where it stands now: what a stop must see written.
+    fn backlog(&self, take: &Take) -> Option<(Arc<feed::Feeder>, u64)> {
+        let key = (take.device.clone(), "network:local".to_owned());
+        let feeder = self.feeders.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned()?;
+        let mark = feeder.mark();
+        Some((feeder, mark))
+    }
+
+    /// Waits until `deadline` for the flows queued before `backlog` was read to be appended, and
+    /// counts in the recording (`gap:network`, the network track's `dropped`) the ones that
+    /// weren't. Lines queued later, for the device's other takes, stay queued.
+    fn drain_local(&self, take: &Take, backlog: Option<(Arc<feed::Feeder>, u64)>, deadline: Instant) {
+        if let Some((feeder, mark)) = backlog {
+            let lost = feeder.drain(mark, deadline);
+            if lost > 0 {
+                take.lose_flows(lost);
+            }
+        }
+    }
+
+    /// Ends every take, finishing its files, and lets go of the devices it owned.
     pub(crate) fn stop_all(&self) {
-        let all: Vec<Arc<Take>> = self.takes().drain().map(|(_, t)| t).collect();
+        let all: Vec<Arc<Take>> = self.takes().values().cloned().collect();
+        // One deadline for all of them, each take waiting on its own thread.
+        let deadline = Instant::now() + DRAIN;
+        let marks: Vec<_> = all.iter().map(|take| self.backlog(take)).collect();
+        std::thread::scope(|scope| {
+            for (take, mark) in all.iter().zip(marks) {
+                scope.spawn(move || self.drain_local(take, mark, deadline));
+            }
+        });
+        self.takes().clear();
         for take in &all {
             take.request_stop();
         }
         for take in &all {
             take.join();
         }
+        self.stop_rings();
+        self.owned().clear();
     }
+
+    /// Makes room for a new recording: what isn't pinned goes, oldest first, while the host is
+    /// over its quota; refused (with the numbers) when that isn't enough, or when too much
+    /// video waits for the transcode.
+    fn make_room(&self) -> Result<(), String> {
+        let limits = self.limits.as_ref().map_err(Clone::clone)?;
+        let usage = || self.store.usage(None).map_err(|e| format!("recordings: {e}"));
+        if queue::admit(&usage()?, limits).is_ok() {
+            return Ok(());
+        }
+        // Pruning to one byte under the quota, so the take that follows has room to start.
+        let _ = self.store.prune(limits.quota.saturating_sub(1));
+        queue::admit(&usage()?, limits)
+    }
+
+    /// Hands a line seen in this process (an event, a flow) to the recorders of `device`: the ones
+    /// here when this process owns it, else the owner's, through a queue that never makes the
+    /// caller wait. `body` is the line's object without `t`; `mono_ns` is when it happened on the
+    /// host's monotonic clock, which each recording maps to its own time.
+    pub(crate) fn feed(&self, device: &str, track: &str, mono_ns: u64, body: Value) -> Fed {
+        if self.owned().contains_key(device) {
+            // A flow comes from a proxy's connection thread, which a disk write must not hold up.
+            if track == "network" {
+                self.queue(device, track, true, mono_ns, body);
+                return Fed::Queued;
+            }
+            return Fed::Local(self.feed_local(device, track, mono_ns, &body, 0).unwrap_or(0));
+        }
+        let Some(_) = self.owners.route(&self.store, device, Instant::now()) else { return Fed::NoRecorder };
+        self.queue(device, track, false, mono_ns, body);
+        Fed::Queued
+    }
+
+    /// Puts a line in the bounded queue of `device`'s `track` (a thread of its own empties it): sent
+    /// to the owner in another process, or with `local` appended to this process's recordings.
+    fn queue(&self, device: &str, track: &str, local: bool, mono_ns: u64, body: Value) {
+        let key = (device.to_owned(), format!("{track}{}", if local { ":local" } else { "" }));
+        let feeder = self
+            .feeders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(key)
+            .or_insert_with(|| {
+                let (me, device, track) = (self.me.clone(), device.to_owned(), track.to_owned());
+                feed::Feeder::new(
+                    feed::QUEUE,
+                    Arc::new(move |fed| {
+                        let rec = me.upgrade().ok_or("gone")?;
+                        if local {
+                            return rec.feed_local(&device, &track, fed.line.mono_ns, &fed.line.body, fed.dropped).map(drop);
+                        }
+                        let info = rec.owners.route(&rec.store, &device, Instant::now()).ok_or("the device has no recorder owner")?;
+                        let params = json!({"device": device, "track": track, "mono_ns": fed.line.mono_ns, "line": fed.line.body, "dropped": fed.dropped});
+                        owner::call(&info, FEED, &params).map(drop).inspect_err(|_| rec.owners.forget(&device))
+                    }),
+                )
+            })
+            .clone();
+        feeder.push(feed::Line { mono_ns, body });
+    }
+
+    #[cfg(any(feature = "inspect", test))]
+    /// Whether anything records `device`: this process's recorders, or an owner in another
+    /// process. Cheap (an owner lookup is cached), so a tap asks before it builds a line.
+    pub(crate) fn records(&self, device: &str) -> bool {
+        self.owned().contains_key(device) || self.owners.route(&self.store, device, Instant::now()).is_some()
+    }
+
+    /// Appends a line to this process's recordings of `device`; how many it reached. `dropped`
+    /// lines were lost on the way: each recording says `gap:<track>`.
+    fn feed_local(&self, device: &str, track: &str, mono_ns: u64, body: &Value, dropped: u64) -> Result<usize, String> {
+        if !FED_TRACKS.contains(&track) {
+            return Err(format!("track `{track}` isn't fed to recordings: `events`, `network` and `perf` are"));
+        }
+        let takes: Vec<Arc<Take>> = self.takes().values().filter(|t| t.device == device).cloned().collect();
+        for take in &takes {
+            if dropped > 0 {
+                if track == "network" {
+                    take.lose_flows(dropped);
+                } else {
+                    take.warn(gap_warning(track));
+                }
+            }
+            take.feed(track, mono_ns, body)?;
+        }
+        let ring = self.ring_of(device);
+        if let Some(ring) = &ring {
+            ring.feed(track, mono_ns, body)?;
+        }
+        Ok(takes.len() + usize::from(ring.is_some()))
+    }
+
+    /// `record_feed`, as an owner answers it.
+    fn feed_in(&self, p: &Value) -> Result<Value, String> {
+        let device = need_str(p, "device")?;
+        if !valid_device(device) {
+            return Err(format!("`{device}` isn't a device id"));
+        }
+        let track = need_str(p, "track")?;
+        let mono_ns = opt_int(p, "mono_ns")?.ok_or("missing `mono_ns`")?;
+        let body = p.get("line").filter(|l| l.is_object()).ok_or("`line` is the line's object, without `t`")?;
+        let fed = self.feed_local(device, track, mono_ns, body, opt_int(p, "dropped")?.unwrap_or(0))?;
+        Ok(json!({"fed": fed}))
+    }
+}
+
+/// Whether `method` with `p` makes its process the device's owner when none is: a take's start,
+/// or a ring being armed.
+fn starts_owner(method: &str, p: &Value) -> bool {
+    method == "record_start" || (method == "record_ring" && ring::arms(p))
 }
 
 fn no_recording(id: &str) -> String {
@@ -538,4 +1064,10 @@ fn opt_id(p: &Value) -> Result<Option<&str>, String> {
 
 fn need_id(p: &Value) -> Result<&str, String> {
     opt_id(p)?.ok_or_else(|| "missing `id`".to_owned())
+}
+
+/// Marks `dir` as written by this process, for tests of other modules.
+#[cfg(all(test, unix))]
+pub(crate) fn hold_live_for_test(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    take::hold_live(dir)
 }

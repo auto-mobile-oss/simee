@@ -30,11 +30,21 @@ pub struct Flow {
     /// Unix milliseconds when it started, at full precision (0 from a proxy that predates it).
     #[serde(default)]
     pub started_ms: u64,
+    /// The host's monotonic clock (`sim_hostclock::mono_ns`) when it started: the stamp a
+    /// recording places it with. Not serialized (the listings and HAR are unchanged), so 0 from
+    /// another process's proxy.
+    #[serde(skip)]
+    pub started_mono_ns: u64,
     /// This proxy's running count of the flows it has logged, from 1: with `started_ms`, a flow's
     /// identity, so identical retries within a second stay distinct (0 from a proxy that
     /// predates it).
     #[serde(default)]
     pub seq: u64,
+    /// Which proxy instance logged it: a number fixed when the proxy starts and different for
+    /// every start, so a reader can tell a restart (numbers begin again) from a log that only
+    /// aged (0 from a proxy that predates it).
+    #[serde(default)]
+    pub proxy_id: u64,
     pub method: String,
     pub host: String,
     pub port: u16,
@@ -87,7 +97,7 @@ pub struct Flow {
     pub response_body: Option<Body>,
     /// How inspection saw it: `decrypted` (a request read inside an HTTPS tunnel), `plain` (a
     /// plain HTTP request), `pinned` (the app refused simee's certificate, so this host's tunnels
-    /// pass through undecrypted from then on) or `passthrough` (tunnelled undecrypted;
+    /// pass through undecrypted from then on) or `passthrough` (tunneled undecrypted;
     /// `inspect_note` says why). Absent while inspection is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect: Option<String>,
@@ -114,7 +124,9 @@ impl Flow {
         Flow {
             started: ms / 1000,
             started_ms: ms,
+            started_mono_ns: sim_hostclock::mono_ns(),
             seq: 0,
+            proxy_id: 0,
             method: method.to_owned(),
             host: host.to_owned(),
             port,
@@ -178,6 +190,15 @@ impl Flow {
     }
 }
 
+/// Told of each flow the proxy logs, as it completes (the recorder's tap, #1044). `wanted` is asked
+/// first, so a proxy nobody records pays no copy of the flow.
+pub trait FlowObserver: Send + Sync {
+    /// Whether anyone wants the next flow.
+    fn wanted(&self) -> bool;
+    /// A flow just logged, without its bodies.
+    fn flow(&self, flow: &Flow);
+}
+
 /// The most flows a proxy keeps; the oldest go first.
 pub const MAX_FLOWS: usize = 500;
 
@@ -221,6 +242,8 @@ pub(crate) struct Shared {
     log: Mutex<Log>,
     stop: AtomicBool,
     connections: AtomicU64,
+    /// This instance's [`Flow::proxy_id`].
+    id: u64,
     flow_seq: AtomicU64,
     /// Body and header bytes held: the log's and those in flight.
     pub(crate) budget: Arc<crate::capture::Budget>,
@@ -237,6 +260,7 @@ pub(crate) struct Shared {
     pub(crate) mocks: crate::mock::File,
     /// Breakpoints (#709) and the exchanges they hold now.
     pub(crate) breakpoints: Arc<crate::breakpoint::Registry>,
+    observer: Mutex<Option<Arc<dyn FlowObserver>>>,
 }
 
 /// A connection in [`Shared::live`]; it leaves when this drops.
@@ -299,6 +323,15 @@ impl Shared {
     /// has purged the log.
     pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        flow.proxy_id = self.id;
+        // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
+        // bodies out (they would be copied under no lock either, and no observer reads them).
+        let seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
+            let bodies = (flow.request_body.take(), flow.response_body.take());
+            let light = flow.clone();
+            (flow.request_body, flow.response_body) = bodies;
+            (o, light)
+        });
         if let Ok(mut log) = self.log.lock() {
             if generation.is_some_and(|g| g != self.generation()) {
                 return;
@@ -317,6 +350,10 @@ impl Shared {
             log.flows.push_back(flow);
             // Over the budget (bodies in flight count too): the oldest bodies go first.
             Self::free(&mut log, &self.budget, 0);
+        }
+        // Outside the log's lock: the observer may write a file.
+        if let Some((observer, flow)) = seen {
+            observer.flow(&flow);
         }
     }
 
@@ -436,6 +473,21 @@ impl Shared {
     }
 }
 
+/// A number for one proxy start: the wall clock in nanoseconds, bumped past the last id this
+/// process gave, so two starts never share one and it is never 0.
+fn instance_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64).max(1);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 /// A running proxy. Dropping it stops accepting new connections.
 pub struct Proxy {
     pub port: u16,
@@ -456,6 +508,7 @@ impl Proxy {
             log: Mutex::new(Log::default()),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
+            id: instance_id(),
             flow_seq: AtomicU64::new(0),
             budget: crate::capture::Budget::new(MAX_HELD),
             #[cfg(feature = "inspect")]
@@ -465,6 +518,7 @@ impl Proxy {
             live_seq: AtomicU64::new(0),
             mocks: crate::mock::File::default(),
             breakpoints: Arc::default(),
+            observer: Mutex::new(None),
         });
         // A body arriving with the budget spent makes the log give up its oldest bodies.
         let weak = Arc::downgrade(&shared);
@@ -485,6 +539,13 @@ impl Proxy {
             }
         })?;
         Ok(Self { port, shared })
+    }
+
+    /// Sets (`Some`) or clears (`None`) who is told of each flow as it is logged.
+    pub fn set_observer(&self, observer: Option<Arc<dyn FlowObserver>>) {
+        if let Ok(mut o) = self.shared.observer.lock() {
+            *o = observer;
+        }
     }
 
     /// The most recent flows, oldest first, without their bodies.
@@ -521,7 +582,14 @@ impl Proxy {
 
     /// One flow by its sequence number, with its bodies.
     pub fn flow(&self, seq: u64) -> Option<Flow> {
-        self.shared.log.lock().ok().and_then(|l| l.flows.iter().find(|f| f.seq == seq).cloned())
+        self.flow_view(seq, true)
+    }
+
+    /// One flow by its sequence number, with its bodies only when `bodies`: without them they are
+    /// never copied.
+    pub fn flow_view(&self, seq: u64, bodies: bool) -> Option<Flow> {
+        let log = self.shared.log.lock().ok()?;
+        log.flows.iter().find(|f| f.seq == seq).map(|f| if bodies { f.clone() } else { f.without_bodies() })
     }
 
     /// Starts (`Some`) or stops (`None`) inspection: from then on `CONNECT` tunnels are decrypted
@@ -559,7 +627,7 @@ impl Proxy {
         self.shared.live.lock().map_or(0, |l| l.len())
     }
 
-    /// Hosts that refused simee's certificate while inspection was on (tunnelled since).
+    /// Hosts that refused simee's certificate while inspection was on (tunneled since).
     pub fn pinned(&self) -> Vec<String> {
         #[cfg(feature = "inspect")]
         if let Some(i) = self.shared.inspector() {
@@ -1581,12 +1649,33 @@ mod tests {
         let written = serde_json::to_value(Flow::connection("CONNECT", "api.test", 443)).expect("json");
         assert!(written.get("status").is_none() && written.get("request_headers").is_none() && written.get("inspect").is_none());
         let mut new = Flow::connection("GET", "api.test", 443);
+        // The monotonic stamp is the process's own: it isn't written.
+        new.started_mono_ns = 0;
         new.status = Some(200);
         new.request_headers = vec![("accept".into(), "*/*".into())];
         new.response_body = Some(Body { size: 2, encoding: "utf8".into(), data: "{}".into(), ..Body::default() });
         let text = serde_json::to_string(&new).expect("json");
         assert!(text.contains(r#""request_headers":[["accept","*/*"]]"#), "{text}");
         assert_eq!(serde_json::from_str::<Flow>(&text).expect("round trip"), new);
+    }
+
+    /// Every flow carries the id of the proxy that logged it: one per start, kept as the log
+    /// ages, so a reader tells a restart (new id, numbers from 1) from a log that only aged.
+    #[test]
+    fn flows_carry_their_proxy_instance_id() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, b) = (Proxy::start(dir.join("a.conf")).expect("proxy"), Proxy::start(dir.join("b.conf")).expect("proxy"));
+        for p in [&a, &b] {
+            for _ in 0..(MAX_FLOWS + 5) {
+                p.shared.record(Flow::connection("GET", "a.test", 443));
+            }
+        }
+        let ids = |p: &Proxy| p.flows_since(0, false).iter().map(|f| f.proxy_id).collect::<std::collections::HashSet<_>>();
+        let (ia, ib) = (ids(&a), ids(&b));
+        assert!(ia.len() == 1 && ib.len() == 1 && ia != ib, "{ia:?} {ib:?}");
+        assert!(!ia.contains(&0) && !ib.contains(&0));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// The log keeps 500 flows and at most its body budget, dropping the oldest bodies first.
@@ -1701,6 +1790,84 @@ mod tests {
         late.inspect = Some("decrypted".into());
         proxy.shared.record_at(late, Some(before));
         assert_eq!(proxy.flows_since(0, false).len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    struct Seen {
+        want: AtomicBool,
+        flows: Mutex<Vec<Flow>>,
+    }
+
+    impl FlowObserver for Seen {
+        fn wanted(&self) -> bool {
+            self.want.load(Ordering::SeqCst)
+        }
+        fn flow(&self, flow: &Flow) {
+            self.flows.lock().expect("flows").push(flow.clone());
+        }
+    }
+
+    /// The observer is told of a completed flow with the host's monotonic stamp of its start (taken
+    /// around the request, within 5 ms), only while it wants flows, and the stamp stays out of the
+    /// serialized flow (`network_flows`, HAR).
+    #[test]
+    fn an_observer_sees_each_completed_flow_with_its_monotonic_start() {
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for mut s in origin.incoming().flatten() {
+                let mut b = [0u8; 4];
+                if s.read_exact(&mut b).is_ok() {
+                    let _ = s.write_all(b"pong");
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sim-netshape-observer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let seen = Arc::new(Seen { want: AtomicBool::new(true), flows: Mutex::default() });
+        proxy.set_observer(Some(seen.clone()));
+        let tunnel = || {
+            let mut c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
+            c.write_all(format!("CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\n\r\n").as_bytes()).expect("connect line");
+            let mut head = [0u8; 39];
+            c.read_exact(&mut head).expect("head");
+            c.write_all(b"ping").expect("ping");
+            let mut body = Vec::new();
+            c.read_to_end(&mut body).expect("pong");
+        };
+        let wait = |n: usize| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while seen.flows.lock().expect("flows").len() < n && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let before = sim_hostclock::mono_ns();
+        tunnel();
+        let after = sim_hostclock::mono_ns();
+        wait(1);
+        let flows = seen.flows.lock().expect("flows").clone();
+        assert_eq!(flows.len(), 1);
+        let slack = 5_000_000;
+        assert!(
+            flows[0].started_mono_ns >= before.saturating_sub(slack) && flows[0].started_mono_ns <= after + slack,
+            "{} outside {before}..{after}",
+            flows[0].started_mono_ns
+        );
+        assert_eq!((flows[0].method.as_str(), flows[0].seq), ("CONNECT", 1));
+        assert!(serde_json::to_value(&flows[0]).expect("json").get("started_mono_ns").is_none(), "the listing is unchanged");
+        // Not wanted: not told, and the log still has the flow.
+        seen.want.store(false, Ordering::SeqCst);
+        tunnel();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(seen.flows.lock().expect("flows").len(), 1);
+        assert_eq!(proxy.flows().len(), 2);
+        // Cleared: nobody is told.
+        seen.want.store(true, Ordering::SeqCst);
+        proxy.set_observer(None);
+        tunnel();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(seen.flows.lock().expect("flows").len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 
