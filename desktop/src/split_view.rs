@@ -449,6 +449,13 @@ pub fn before_select(s: &mut State, new: &str) {
     if old.as_deref() == Some(new) {
         return;
     }
+    // Head steps, a gaze point or a look drag still waiting were meant for the device being left:
+    // they never go to the next one, even when it is a headset too.
+    s.head.clear();
+    s.gaze = None;
+    s.look_drag = None;
+    s.mouse_look.reset();
+    s.look_around = false;
     if let Some(old) = old
         && !s.split.tree.panes_of(&old).is_empty()
         && !s.popouts.is_open(&old)
@@ -1673,6 +1680,28 @@ mod tests {
         // From here the pane is the stage's own screen, whose moves go to `command_move`.
         assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
         assert!(!s.head.is_empty(), "the move turned the headset's head");
+    }
+
+    /// Head steps still waiting when the selection moves on were for the device being left: they
+    /// are dropped at once, so they can't go to the next device (another headset included).
+    #[test]
+    fn waiting_head_steps_do_not_follow_the_selection_to_another_device() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "G7") {
+                d.state = DeviceState::Booted;
+            }
+            s.split.tree.split(2, Edge::Bottom, Some("G7".into()), false);
+            add_side(s, "G7", (1366, 1024), [60, 60, 120]);
+        });
+        let s = &mut rt.state;
+        assert!(look_at(s, 3, (0.0, 0.5), true));
+        assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
+        s.gaze = Some((0.5, 0.5));
+        assert!(!s.head.is_empty());
+        before_select(s, "A1");
+        assert!(s.head.is_empty() && s.gaze.is_none() && s.look_drag.is_none(), "nothing waits for the device left behind");
+        assert!(!s.mouse_look.active() && !s.look_around);
     }
 
     #[test]
