@@ -6,7 +6,9 @@
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
 //! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
 //! and in each pop-out ([`crate::sidebar`]), the Tools pane's section order, collapsed and hidden
-//! sections and pinned tools ([`crate::registry`]), the layout and the tabs layout's groups ([`crate::tabs`]) and the screenshot folder. It is read once at start; changes are written a
+//! sections and pinned tools ([`crate::registry`]), the layout and the tabs layout's groups ([`crate::tabs`]) and the screenshot folder. The Settings
+//! window ([`crate::settings_window`], ⌘,) edits what is set once rather than used while working.
+//! It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -144,6 +146,7 @@ pub struct Settings {
     /// or `.json` file in `perf_check`'s budget format. Unset: [`crate::perf_pane::DEFAULT_BUDGET`].
     pub perf_budget: Option<PathBuf>,
     /// The window's layout (#1352, [`crate::layouts::Layout::saved`]): `tabs`, else the rail.
+    /// Chosen in the View menu and the Settings window ([`crate::settings_window`], #1370);
     /// `SIMEE_LAYOUT` wins over it for a run.
     pub layout: String,
     /// The tabs layout's own groups (a farm, a project, a test run) and their devices, by UDID
@@ -153,6 +156,9 @@ pub struct Settings {
     pub tabs_booted: bool,
     /// The tabs layout's open tab, by id (`group:1`, `runtime:<runtime id>`).
     pub open_tab: Option<String>,
+    /// The Settings window's page as it was last left, by [`crate::settings_window::Page::id`]:
+    /// it opens there again. Empty is the first page.
+    pub settings_page: String,
 }
 
 impl Default for Settings {
@@ -194,6 +200,7 @@ impl Default for Settings {
             device_groups: Vec::new(),
             tabs_booted: false,
             open_tab: None,
+            settings_page: String::new(),
         }
     }
 }

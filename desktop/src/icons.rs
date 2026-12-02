@@ -91,6 +91,7 @@ icons! {
     // The stage's split controls (#1457): a pane halved side by side, or one above the other.
     SPLIT_RIGHT = "split-right", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M12 4.5v15"/></g>"#;
     SPLIT_DOWN = "split-down", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 12h18"/></g>"#;
+    GEAR = "gear", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/><circle cx="12" cy="12" r="6.3"/></g>"#;
 }
 
 /// Every icon, for tests that check each one renders.
@@ -164,4 +165,5 @@ pub static ALL: &[&Icon] = &[
     &SPLIT_RIGHT,
     &SPLIT_DOWN,
     &RECORDINGS,
+    &GEAR,
 ];

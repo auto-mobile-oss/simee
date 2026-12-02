@@ -1950,6 +1950,8 @@ pub fn on_main_close(s: &mut State, tx: &mut Tx) {
             tx.quit();
         }
     }
+    // The Settings window goes with the main window (#1370).
+    crate::settings_window::close(s);
     // The camera feeds this window serves end with it: remove their sockets (#870).
     sim_api::stop_feeds();
     crate::panes::on_close(s, tx);

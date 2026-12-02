@@ -1260,6 +1260,32 @@ defaults with one line in the status bar. It is copied aside first
 that session. Headless runs never read or write it. The window names the file it uses on
 stderr as it starts (`simee-desktop: settings: <path>`).
 
+### Settings window (#1370)
+
+What is set once rather than used while working, for the host and every device, has a window of
+its own (`desktop/src/settings_window.rs`): ⌘, opens it, as do Settings… in the app menu on
+macOS and the Settings entry in the left pane's bottom group (between Resources and API, pressed
+while the window is open). Opened again, it comes forward. It follows the macOS settings window
+in Apple's Human Interface Guidelines: a toolbar of pages that always marks the open one, the
+title naming the page, no OK or Cancel (each change applies as it is made), a fixed size, and it
+reopens on the page last left (`settings_page`). ⌘W closes it, and it closes with the main window.
+
+| Page | What it sets | Where it goes |
+|---|---|---|
+| General | The screenshot folder (an absolute path; empty is the Desktop) and the device list's sort | `screenshot_dir`, `device_sort` |
+| Layout | The window's layout, rail (the default) or tabs, applied at once; resetting the panes' widths and the Tools pane's sections (pinned tools stay), and showing every hidden device and group | `layout`, `sidebar`, `inspector`, `tool_layout`, `hidden_devices`, `hidden_groups` |
+| Android | The console ports the window's boots pick from, checked as `emu` checks `SIMEE_EMU_PORTS`; it takes effect at the next start | `emu_ports` |
+| Tooling | The tooling approval policy per class (ask, auto, never), the maintenance window, a lock file from what is installed, and pins | `tooling_policy` and `tooling_pin`, the same state the CLI and MCP use |
+| API & MCP | Where the window serves the API (or why it doesn't), how MCP clients reach the host, and the settings file in use | Read only: `SIMEE_SOCKET` and `simee mcp`'s flags set them |
+
+`SIMEE_LAYOUT` and `SIMEE_EMU_PORTS` still win over the settings; the pages say so while they are
+set, and keep the choice for when they are unset. An edit made in the window goes to the main
+window's settings, which write it as they write any change. A field saves on Return or when it
+loses focus; one that doesn't parse says why under it and saves nothing. The headless scenes
+`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-tooling`,
+`settings-tooling-light` and `settings-api` draw its pages over the main window, because headless
+runs open no native windows (#1362); the pages' elements are the same either way.
+
 ## Resource mode
 
 ⌘⌥R, View > Resources, or the Resources toggle at the bottom of the device list turns the list
