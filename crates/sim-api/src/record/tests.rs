@@ -2089,6 +2089,7 @@ pub(super) struct Fake {
     pub stopped: Arc<AtomicBool>,
 }
 
+#[cfg(unix)]
 impl Fake {
     pub fn write(&self, line: &str) {
         std::io::Write::write_all(self.writer.lock().unwrap().as_mut().expect("open"), format!("{line}\n").as_bytes()).unwrap();
