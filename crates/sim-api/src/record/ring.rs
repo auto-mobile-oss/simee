@@ -215,7 +215,7 @@ impl DeviceRing {
         });
         let mut notes = Vec::new();
         if settings.logs {
-            notes.push("logs: the always-on log tap isn't built yet (#1042), so the ring holds no log lines".to_owned());
+            notes.push("logs: the log tap doesn't feed the ring yet (#1049), so the ring holds no log lines".to_owned());
         }
         if cfg!(target_os = "linux") {
             notes.push(LINUX_NOTE.to_owned());
@@ -528,7 +528,7 @@ impl Recorders {
                     Track::Events => "events.jsonl",
                     Track::Network => "network/flows.jsonl",
                     Track::Perf => "perf/samples.jsonl",
-                    // No log tap feeds the ring yet (#1042).
+                    // The log tap doesn't feed the ring yet (#1049).
                     Track::Logs => continue,
                 };
                 let rebased: Vec<(i64, Vec<u8>)> = lines.iter().filter_map(|(_, line)| ring::rebase_line(line, origin_ns, until)).collect();

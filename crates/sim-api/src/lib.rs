@@ -112,7 +112,7 @@ pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::StoreSink;
-pub use record::{as_source, note_input, open_recording};
+pub use record::{LogFormat, LogSource, LogSources, as_source, note_input, open_recording, set_log_sources};
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host

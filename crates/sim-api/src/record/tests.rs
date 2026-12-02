@@ -2081,3 +2081,127 @@ mod events_hook {
         std::fs::remove_dir_all(root).ok();
     }
 }
+
+/// The log tap in a take (#1042): a fake source's lines into `logs/<source>.jsonl` and the
+/// manifest, and no source at all when the take asks for no logs.
+#[cfg(unix)]
+mod log_tap {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use super::logs::{Format, LogSource};
+    use super::*;
+
+    /// A source whose lines the test writes; stopping it closes them.
+    struct Fake {
+        writer: Arc<Mutex<Option<std::io::PipeWriter>>>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl Fake {
+        fn write(&self, line: &str) {
+            writeln!(self.writer.lock().unwrap().as_mut().expect("open"), "{line}").unwrap();
+        }
+    }
+
+    /// Gives every take a logcat in epoch format; how many were started, and the last one.
+    fn fake_sources(rig: &Rig) -> (Arc<AtomicUsize>, Arc<Mutex<Option<Fake>>>) {
+        let (started, last) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
+        let (count, slot) = (started.clone(), last.clone());
+        rig.rec.set_log_sources(Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (reader, writer) = std::io::pipe().unwrap();
+            let writer = Arc::new(Mutex::new(Some(writer)));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (w, s) = (writer.clone(), stopped.clone());
+            *slot.lock().unwrap() = Some(Fake { writer, stopped });
+            Ok(vec![LogSource {
+                name: "logcat".into(),
+                clock: "host-wall".into(),
+                format: Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+                timebase: None,
+                lines: Box::new(std::io::BufReader::new(reader)),
+                stop: Box::new(move || {
+                    s.store(true, Ordering::SeqCst);
+                    w.lock().unwrap().take();
+                }),
+            }])
+        }));
+        (started, last)
+    }
+
+    fn epoch_now() -> String {
+        let ns = wall_ns();
+        format!("{}.{:06}", ns / 1_000_000_000, ns % 1_000_000_000 / 1_000)
+    }
+
+    #[test]
+    fn a_takes_log_lines_land_in_its_logs_file_on_the_recording_clock_and_in_the_manifest() {
+        let rig = Rig::new();
+        let (started, fake) = fake_sources(&rig);
+        let id = id_of(&rig.start(json!({})));
+        assert_eq!(started.load(Ordering::SeqCst), 1, "logs are on by default");
+        let m = rig.manifest(&id);
+        assert_eq!(m.tracks.logs.len(), 1, "the track is named while the take runs");
+        let origin = m.clock.origin_mono_ns;
+        let t0 = sim_hostclock::mono_ns();
+        {
+            let guard = fake.lock().unwrap();
+            let fake = guard.as_ref().unwrap();
+            let now = epoch_now();
+            fake.write(&format!("{now}  10  11 E Crash: boom"));
+            fake.write(&format!("{now}  10  11 E Crash: \tat Foo.bar(Foo.java:1)"));
+            fake.write(&format!("{now}  10  12 I Net: login password=hunter2"));
+        }
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        let t1 = sim_hostclock::mono_ns();
+        assert!(fake.lock().unwrap().as_ref().unwrap().stopped.load(Ordering::SeqCst), "the stop ended the source");
+        let raw = std::fs::read_to_string(rig.dir("pixel", &id).join("logs/logcat.jsonl")).unwrap();
+        let rows: Vec<Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(rows.len(), 2, "{raw}");
+        assert!(raw.lines().all(|l| l.starts_with("{\"t\":")), "t is the first key: {raw}");
+        assert_eq!((rows[0]["lvl"].as_str(), rows[0]["tag"].as_str()), (Some("E"), Some("Crash")));
+        assert_eq!(rows[0]["msg"], "boom\n\tat Foo.bar(Foo.java:1)", "a multi-line message is one row");
+        for row in &rows {
+            let t = row["t"].as_u64().unwrap();
+            // The wall stamp maps through the take's clock to within the logcat's microsecond.
+            assert!(t + origin + 1_000_000 >= t0 && t + origin <= t1, "t {t} is in the take");
+        }
+        let track = &rig.manifest(&id).tracks.logs[0];
+        assert_eq!(
+            (track.source.as_str(), track.file.as_str(), track.count, track.clock.as_str()),
+            ("logcat", "logs/logcat.jsonl", 2, "host-wall")
+        );
+        assert!(
+            stopped["warnings"].as_array().is_none_or(|w| !w.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("clock_")))),
+            "{stopped}"
+        );
+        // The logs track reads back, redacted.
+        let page = rig.call("recording_events", json!({"id": id, "track": "logs"})).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 2, "{page}");
+        assert!(!page.to_string().contains("hunter2"), "{page}");
+    }
+
+    #[test]
+    fn a_take_without_logs_starts_no_source_and_has_no_logs_track() {
+        let rig = Rig::new();
+        let (started, _) = fake_sources(&rig);
+        let id = id_of(&rig.start(json!({"logs": false})));
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(rig.manifest(&id).tracks.logs.is_empty());
+        assert!(!rig.dir("pixel", &id).join("logs").exists());
+        let err = rig.call("record_start", json!({"logs": "yes"})).unwrap_err();
+        assert!(err.contains("logs"), "{err}");
+    }
+
+    #[test]
+    fn a_source_that_cannot_start_is_a_warning_not_a_failed_take() {
+        let rig = Rig::new();
+        rig.rec.set_log_sources(Arc::new(|_, _| Err("adb: not found".into())));
+        let id = id_of(&rig.start(json!({})));
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "error: logs: adb: not found"), "{stopped}");
+    }
+}
