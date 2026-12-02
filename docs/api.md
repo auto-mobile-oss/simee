@@ -1762,7 +1762,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`transcode_interrupted:<reason>`, failed on the fifth); an ffmpeg a signal ended on its own fails
   it with `transcode_failed:ffmpeg_signal_<n>`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
-- **Not yet.** Audio (so the transcode is video only), the live log sources (the tap below writes `logs/<source>.jsonl` from a source, but no device source starts yet: #1043), the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written), and
+- **Not yet.** Audio (so the transcode is video only), the live log sources (the log tap writes `logs/<source>.jsonl` from a source, but no device source starts yet: #1043), the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written), and
   the ring's log lines (`record_ring {logs}` is kept and reported, but the tap doesn't feed the
   ring yet) are the epic's later issues; today a recording is its video, its markers, its flows
   and its manifest.
