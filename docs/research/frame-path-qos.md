@@ -135,17 +135,23 @@ A class can't be set on another thread from user space: `thread_policy_set(THREA
 returns `KERN_INVALID_ARGUMENT` unless the boot arg `-qos-policy-allow` is set
 (`thread_policy.c:280-287`).
 
-**Order matters: a legacy policy drops the class.** `thread_policy.c:311-318`: "Threads without
-static_param set reset their QoS when other policies are applied", so `thread_policy_set` with the
-latency tier, a time-constraint or a precedence policy removes the QoS class set before it
-(`pthread_get_qos_class_np` then reads unspecified). A hosted macOS CI run showed it: after
-`set_qos(UserInteractive)` then the tier-0 request, `qos()` read `None`. **Before this change the
-vCPUs and `post-ticker` (#1621) did exactly that**, so they ran unclassed, with a tier-0 request.
-Now the tier is set first and the class after it (`host::set_frame_thread`), and a test pins the
-order on macOS. Three consequences: a Mac run that compares "UserInitiated vCPUs" with
-"UserInteractive vCPUs" has to say in which order the tier was set; `EMU_FRAME_RT`'s real-time
-policy drops the class too (the thread is real-time without one); and what section 6's runs had
-under the label "UserInteractive" is **unverified**.
+**A legacy policy and a class exclude each other, in either order.** `thread_policy.c:311-318`:
+"Threads without static_param set reset their QoS when other policies are applied", so
+`thread_policy_set` with the latency tier, a time-constraint or a precedence policy removes the QoS
+class set before it. And a thread without a class can't take one: `bsdthread_set_self`
+(`bsd/pthread/pthread_workqueue.c`) answers `EPERM` to a non-workqueue thread that fails
+`thread_has_qos_policy` ("Threads opted out of QoS can't change QoS"), and libpthread writes the
+class into the thread's TSD slot, which `pthread_get_qos_class_np` reads, only when that call
+succeeds (`libpthread/src/qos.c`, `_pthread_set_properties_self`). Hosted macOS CI showed both:
+class then tier read `None` (#1626 at `ef677bd9`), and tier then class read `None` too (#1626 as
+merged, failing `lint-test` on main). **The vCPUs, `post-ticker` and `display-frames` ran
+unclassed until the fix**: `host::set_frame_thread` now sets only `USER_INTERACTIVE`, whose own
+latency tier is 0 (`thread_policy.c`'s `qos_latency_qos` table), so it has the class and tier 0
+with no tier policy, and a test pins that a tier and a class exclude each other. Three
+consequences: a Mac run with a tier policy on a thread compared no class at all, whatever class it
+set; `EMU_FRAME_RT`'s real-time policy drops the class too (the thread is real-time without one);
+and what section 6's runs had under the label "UserInteractive" was unclassed threads with tier 0,
+so the class's own effect is **unmeasured**.
 
 ### 2.2 Latency tier (timer coalescing)
 
@@ -165,12 +171,11 @@ and tier 0 is the *smallest* number (`LATENCY_QOS_TIER_0 = (0xFF<<16)|1`, tier 1
 is the coarsest of the request, the task's and the class's. By this reading a tier-0 request on a
 thread whose class has tier 1 (`USER_INITIATED`, default) yields tier 1: **a request can only make
 timers coarser than the class, never finer**; tier 0 comes from `USER_INTERACTIVE`, or from a
-thread with no class (table entry 0). **This reading is contradicted by measurement**: #1619 (PR 1621) found
-latency tier 0 on the vCPU threads, which run at `USER_INITIATED`, makes the guest's vsync wakeups
-land within 1 ms (tier 1: 0 to 4.2 ms late). So a request does take effect on a `USER_INITIATED`
-thread; where my reading of `thread_policy.c:1801-1812` goes wrong (a different path for a request
-made with `thread_policy_set`, or the table applying elsewhere) I haven't found. Build on the
-measurement, not on this paragraph.
+thread with no class (table entry 0). #1619 (PR 1621) measured latency tier 0 on the vCPU
+threads making the guest's vsync wakeups land within 1 ms (tier 1: 0 to 4.2 ms late), which looked
+like a request beating a `USER_INITIATED` class. It wasn't: the tier policy had removed those
+threads' class (2.1's last paragraph), so they had none, table entry 0, and the measurement agrees
+with this reading. A `USER_INTERACTIVE` thread has tier 0 from its class alone.
 
 Task-level tiers (`task_policy_set(TASK_BASE_LATENCY_QOS_POLICY)`, `task_policy.c:432`) feed the
 same `MAX`, so they can't make anything finer either. Not an option for gfxstream's threads.
@@ -272,10 +277,10 @@ with a `// SAFETY:` comment) and their call sites.
 
 Plan A, decided by the owner: `USER_INTERACTIVE` and latency tier 0 on the frame threads and the vCPUs.
 
-- `host::set_frame_thread()` (`USER_INTERACTIVE` plus `set_timer_latency_tier0`) on `display-frames`
+- `host::set_frame_thread()` (`USER_INTERACTIVE`, whose latency tier is 0; no `set_timer_latency_tier0`, which would unclass the thread) on `display-frames`
   (`display_server.rs`); real-time on top only with `EMU_FRAME_RT=1`.
-- `post-ticker`: `USER_INTERACTIVE` in the spawn closure; `run` calls tier 0 (#1621).
-- vCPUs: `USER_INTERACTIVE` (was `USER_INITIATED`) with tier 0 (#1619), `hv/hvf.rs`.
+- `post-ticker`: `set_frame_thread` in the spawn closure (#1621).
+- vCPUs: `USER_INTERACTIVE` (was `USER_INITIATED`), and so tier 0 (#1619), `hv/hvf.rs`.
 - The desktop's `simee-android-frames` (`desktop/src/android.rs`): `desktop/` has no `emu-hvf`
   dependency and may not hold `unsafe`, so it calls the safe wrapper
   `sim_android::display::prioritize_frame_thread()`, which calls `set_frame_thread`. `sim-android`
