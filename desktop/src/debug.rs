@@ -64,6 +64,8 @@ pub enum Tag {
     CameraSources,
     /// `camera_links` for the device.
     CameraLinks,
+    /// `camera_links` with no device: every device's, for the Camera sources page.
+    CameraAllLinks,
     /// `camera_link` or `camera_unlink`: the answer carries the device's links.
     CameraDone,
     /// `network_har`: the file written, for the status line.
@@ -138,6 +140,9 @@ pub enum DebugAction {
 pub struct Debug {
     /// The sidebar's pane on screen, whose data loads; none while the sidebar is closed.
     pub pane: Option<PaneId>,
+    /// The host page in the stage's place (#1348, #1372), whose data loads too, whatever device
+    /// is selected or none ([`Debug::set_page`]).
+    pub page: Option<PaneId>,
     /// The Network pane's request rows ([`crate::requests`]).
     pub requests: crate::requests::Stream,
     /// When the Network pane next lists, in the window's clock.
@@ -269,6 +274,7 @@ impl Tag {
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
+            Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
             Tag::Replay(_) => "Replay",
             Tag::Mocks | Tag::MockSet => "Network mocks",
@@ -292,6 +298,7 @@ impl Tag {
             | Tag::PrefsStop
             | Tag::Bodies(_)
             | Tag::CameraLinks
+            | Tag::CameraAllLinks
             | Tag::CameraDone
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
@@ -478,6 +485,7 @@ impl Debug {
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
             PaneId::Recordings => self.list_recordings(),
+            PaneId::CameraSources => self.reload_camera_host(),
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             PaneId::Database | PaneId::Memory | PaneId::Tooling | PaneId::Performance => {}
         }
@@ -493,11 +501,32 @@ impl Debug {
         self.list_recordings();
     }
 
-    /// The pane on screen's load with no device on the stage: the recordings are the host's, so
-    /// their pane needs none.
+    /// The host's listings on screen, which need no device: the Recordings pane or page, and the
+    /// Camera sources page or tab.
     pub fn load_host(&mut self) {
-        if self.pane == Some(PaneId::Recordings) {
+        let shown = |p: PaneId| self.pane == Some(p) || self.page == Some(p);
+        let (recordings, sources) = (shown(PaneId::Recordings), shown(PaneId::CameraSources));
+        if recordings {
             self.list_recordings();
+        }
+        if sources {
+            self.reload_camera_host();
+        }
+    }
+
+    /// The host page in the stage's place, `page` (none: no page, or the window is hidden). A
+    /// page that opens loads at once, device or not; one that goes stops its captures.
+    pub fn set_page(&mut self, page: Option<PaneId>) {
+        if page == self.page {
+            return;
+        }
+        self.page = page;
+        // The Camera sources page lists with its first due refresh ([`Debug::due_host`]).
+        if page == Some(PaneId::Recordings) {
+            self.list_recordings();
+        }
+        if page != Some(PaneId::CameraSources) {
+            self.camera.show(self.camera.showing(), false);
         }
     }
 
@@ -513,20 +542,53 @@ impl Debug {
     /// or transcoded, so its state and progress move; otherwise once, when it opens. Returns the
     /// seconds until the next read, for the window's wake.
     pub fn due_host(&mut self, now: f64) -> Option<f64> {
-        if self.pane != Some(PaneId::Recordings) || self.worker.is_none() {
-            return None;
+        self.worker.as_ref()?;
+        let shown = |p: PaneId| self.pane == Some(p) || self.page == Some(p);
+        let (recordings, sources) = (shown(PaneId::Recordings), shown(PaneId::CameraSources));
+        let mut wake: Option<f64> = None;
+        if recordings && let Some((now_due, secs)) = self.recordings.due(now, self.busy == 0) {
+            if now_due {
+                self.list_recordings();
+            }
+            wake = Some(secs);
         }
-        let (now_due, wake) = self.recordings.due(now, self.busy == 0)?;
-        if now_due {
-            self.list_recordings();
+        // The Camera sources page lists on opening, then every few seconds, with or without a
+        // device; a prompt just answered lists again at once.
+        if sources {
+            let (answered, due) = (self.camera.answered(), self.camera.page_refresh_due(now));
+            if answered || due {
+                self.reload_camera_host();
+            }
+            let secs = self.camera.next_page_refresh_in(now);
+            wake = Some(wake.map_or(secs, |w| w.min(secs)));
         }
-        Some(wake)
+        wake
     }
 
     /// The Camera pane's catalog and the device's links.
     fn reload_camera(&mut self, udid: &str) {
-        self.submit(udid, Tag::CameraSources, "camera_sources", json!({}));
+        self.submit_host(Tag::CameraSources, "camera_sources", json!({}));
         self.submit(udid, Tag::CameraLinks, "camera_links", json!({}));
+    }
+
+    /// The Camera sources page's catalog and every device's links: the host's, no device named.
+    fn reload_camera_host(&mut self) {
+        self.submit_host(Tag::CameraSources, "camera_sources", json!({}));
+        self.submit_host(Tag::CameraAllLinks, "camera_links", json!({}));
+    }
+
+    /// A Camera control that is the host's ([`crate::camera_tool::Op::host`]): the permission and
+    /// the catalog, with or without a device. Returns a status line for one that finishes at once.
+    pub fn camera_host(&mut self, op: crate::camera_tool::Op) -> Option<String> {
+        use crate::camera_tool::Op;
+        match op {
+            Op::Allow => self.camera.request_access(),
+            Op::Reset(bundle_id) => self.camera.reset_and_ask(bundle_id),
+            Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
+            Op::Refresh => self.reload_camera_host(),
+            Op::Link { .. } | Op::Unlink(_) | Op::Retry => {}
+        }
+        None
     }
 
     /// The Camera pane's controls, each naming the selected device. A link or an unlink answers
@@ -544,10 +606,8 @@ impl Debug {
                 self.camera.note = None;
                 self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
             }
-            Op::Allow => self.camera.request_access(),
-            Op::Reset(bundle_id) => self.camera.reset_and_ask(bundle_id),
             Op::Retry => self.reload_camera(udid),
-            Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
+            op => return self.camera_host(op),
         }
         None
     }
@@ -556,8 +616,12 @@ impl Debug {
     /// device: `visible` is the window on screen (not hidden or minimized). The previews capture
     /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
     /// device (`udid`) running; otherwise every camera is released.
+    ///
+    /// The Camera sources page (or its tab) captures the catalog's thumbnails while it shows in a
+    /// visible window, device or not.
     pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
-        self.camera.set_visible(visible && udid.is_some() && self.pane == Some(PaneId::Camera));
+        let page = visible && (self.page == Some(PaneId::CameraSources) || self.pane == Some(PaneId::CameraSources));
+        self.camera.show(visible && udid.is_some() && self.pane == Some(PaneId::Camera), page);
     }
 
     /// Reads the Android device's guest log: the console's critical lines and logcat, streamed by
@@ -609,6 +673,9 @@ impl Debug {
         }
         if pane != Some(PaneId::Camera) {
             self.camera.set_visible(false);
+        }
+        if self.pane == Some(PaneId::CameraSources) && pane != self.pane && self.page != Some(PaneId::CameraSources) {
+            self.camera.show(self.camera.showing(), false);
         }
         self.pane = pane;
     }
@@ -903,7 +970,10 @@ impl Debug {
             }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
-            if !matches!(tag, Tag::Done(_) | Tag::Recordings) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+            // The host's listings (the recordings, the camera catalog and every device's links)
+            // are the same whichever device asked.
+            let host = matches!(tag, Tag::Done(_) | Tag::Recordings | Tag::CameraSources | Tag::CameraAllLinks);
+            if !host && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
             if !self.newest(tag, seq) {
@@ -948,7 +1018,7 @@ impl Debug {
                     self.camera.sources_error = Some(e);
                     continue;
                 }
-                Err(e) if tag == Tag::CameraLinks => {
+                Err(e) if matches!(tag, Tag::CameraLinks | Tag::CameraAllLinks) => {
                     self.camera.links_error = Some(e);
                     continue;
                 }
@@ -1067,6 +1137,7 @@ impl Debug {
                 }
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
+                Tag::CameraAllLinks => self.camera.set_all_links(&value),
                 Tag::CameraDone => {
                     self.camera.set_links(&value["links"], &device);
                     self.camera.note = value["note"].as_str().map(str::to_owned);
@@ -2080,7 +2151,7 @@ mod tests {
         // The Camera pane comes on screen: it lists the catalog and the device's links, named.
         d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
         settle(&mut d);
-        assert_eq!(calls_of("camera_sources"), [json!({"device": "A1"})]);
+        assert_eq!(calls_of("camera_sources"), [json!({})], "the catalog is the host's: no device named");
         assert_eq!(calls_of("camera_links"), [json!({"device": "A1"})], "the links of the device on the stage, named");
         assert_eq!(d.camera.sources.len(), 1);
         assert!(d.camera.loaded && d.camera.permission.allows());
@@ -2154,6 +2225,50 @@ mod tests {
         d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
         settle(&mut d);
         assert_eq!(jobs(), before + 1);
+    }
+
+    /// #1372: the Camera sources page lists the catalog and every device's links with no device
+    /// named, with or without one on the stage, on opening and then every few seconds; its
+    /// permission and Refresh need no device either. A Recordings page lists when it opens.
+    #[test]
+    fn host_pages_load_with_or_without_a_device() {
+        use crate::camera_tool::Op;
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        let refresh = crate::camera_tool::REFRESH;
+        assert_eq!(d.due_host(10.0), None, "no host page: nothing to do");
+        d.set_page(Some(PaneId::CameraSources));
+        assert_eq!(d.due_host(10.0), Some(refresh), "opening lists at once");
+        settle(&mut d);
+        assert_eq!(calls_of("camera_sources"), [json!({})]);
+        assert_eq!(calls_of("camera_links"), [json!({})], "every device's links: no device named");
+        assert_eq!(d.camera.sources.len(), 1);
+        assert_eq!(d.camera.all_links.len(), 1, "the other device's row (the fake's first names no device: left out)");
+        assert_eq!(d.camera.used_across("pattern:testcard"), [("other", "Front")]);
+        assert_eq!(d.due_host(11.0), Some(refresh - 1.0));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_sources").len(), 1, "not before its time");
+        // A device on the stage changes nothing: the host's rows are kept whichever it is.
+        d.aim("A1", false);
+        d.due_host(10.0 + refresh);
+        settle(&mut d);
+        assert_eq!(calls_of("camera_links").len(), 2);
+        assert_eq!(d.camera.all_links.len(), 1, "applied with A1 on the stage");
+        d.camera_host(Op::Refresh);
+        settle(&mut d);
+        assert_eq!(calls_of("camera_links").len(), 3, "Refresh lists again");
+        assert!(Op::Refresh.host() && Op::Allow.host() && Op::OpenSettings.host() && Op::Reset("x".into()).host());
+        assert!(!Op::Retry.host() && !Op::Unlink(crate::camera_tool::Facing::Back).host());
+        // The page goes: no more listings, no wake.
+        d.set_page(None);
+        assert_eq!(d.due_host(100.0), None);
+        // A Recordings page lists when it opens, device or not (a page is never the inspector's
+        // pane, so nothing else would).
+        let before = CAMERA_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "recordings").count();
+        d.set_page(Some(PaneId::Recordings));
+        settle(&mut d);
+        assert_eq!(calls_of("recordings").len(), before + 1);
     }
 
     /// A failed `camera_sources` or `camera_links` lands in the pane's own error, not the call's.

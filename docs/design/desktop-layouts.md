@@ -172,14 +172,15 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 |---|---|---|---|
 | Tools | device | both | Sections below. |
 | Logs | device | both | Also a toolbar toggle. |
-| Network | device | both | Shaping presets and one row per request are the device's. The inspecting proxy's CA and listener are host-wide (mixed). |
+| Network | device | both | Shaping presets and one row per request are the device's; Inspect HTTPS is per device (`network_inspect` names it). A host CA view would be a Settings section (#1370). |
 | Storage | device | both | App containers. |
 | Processes | device | both | |
 | Preferences | device | both | App prefs; Android is a placeholder (#179). |
 | Database | device | both | Placeholder on both (#185). |
-| Certificates | device | both | The device's trust store; simee's inspection CA is host-wide (mixed). |
+| Certificates | device | both | The device's trust store, and whether this device trusts simee's inspection CA. Managing the CA itself would be a Settings section (#1370). |
 | Memory | device | both | Android is a placeholder (#415). |
-| Camera | device | both | The device's links. The source catalog (host webcams, patterns, files) is host-wide (mixed). |
+| Camera | device | both | The device's links and a list of sources to link (#1372). The catalog with previews is the Camera sources page. |
+| **Camera sources** | **host** | **both** | The host camera permission and its fix, every source's live thumbnail, and which devices' cameras use each (`camera_links` with no device). Split out of Camera (#1372). |
 | **Tooling** | **host** | **Android and iOS: one section each (#1371); Apple setup later (#1357)** | Android: SDK images, emulator, platform-tools, updates, cleanup. Apple: Xcodes, simulator runtimes, SDK mismatches, simulator cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
 
 ### Tools pane sections (`registry::SECTIONS`)
@@ -212,6 +213,7 @@ D-pad on TVs): that filter is #1350.
 | Resources (⌘⌥R) | fleet | both |
 | API status | fleet | both |
 | *(Tooling: proposed)* | host | Android, then iOS |
+| Recordings, Camera sources (#1372) | host | both |
 
 ### Stage toolbar and menus
 
@@ -227,7 +229,7 @@ D-pad on TVs): that filter is #1350.
 | New device sheet | fleet | both |
 | Pop-out window and its sidebar | device | both |
 
-There is no window for simee's own settings: `settings.rs` is a store (#280) with no UI.
+simee's own settings are a store (`settings.rs`, #280) that the Settings window edits (⌘,, #1370, docs/desktop.md "Settings window").
 
 ## Placement by scope
 
@@ -290,8 +292,20 @@ Done in #1349: Tooling is a page of the left pane's bottom group in every layout
 pane (rail, the default; panes; tabs, whose group list gains the entry), not only under `placed`.
 The inspector never offers a Tooling tab; the palette, a saved Tooling pane and the Tools pane's
 `tooling_*` tools open the page. The grid has no left pane, so its inspector card keeps the tab
-until the grid's future is settled (#1351). Recordings moves only under `placed` until it gets its
-host page (#1372).
+until the grid's future is settled (#1351).
+
+Done in #1372: Recordings and a new Camera sources page join Tooling in every layout with a left
+pane. The Camera pane is split: it keeps the device's links and a list to link from, and the host
+camera permission, the catalog's previews and which devices use each source move to the Camera
+sources page. The bottom group is now Resources, Tooling, Recordings, Camera sources and API: five
+entries, so nothing folds yet; a sixth folds the pages under one "Host pages" disclosure
+(`placement::folds`, `view::entries_for`). A host page loads its data whichever device is
+selected, or with none (`Debug::set_page`). Network and Certificates hold no host-wide controls
+today; a CA view would be a Settings section (#1370).
+
+| The Camera sources page beside the iPhone's Camera pane (`placed-camera-sources`) |
+|---|
+| ![](desktop-layouts/placed-camera-sources.png) |
 
 Remaining gaps: the page replaces the stage instead of sharing it; its title names the platform
 sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are dark only.
@@ -300,8 +314,10 @@ sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are da
 
 - #1349: move Tooling to the left pane's bottom group (this design's option 2).
 - #1350: filter the inspector, the Tools sections and the toolbar by platform and form factor.
-- #1370: a Settings window for host- and fleet-wide configuration.
+- #1370: a Settings window for host- and fleet-wide configuration (built: General, Layout,
+  Android, Tooling policy and pins, API & MCP; `settings-*` scenes).
 - #1371: an Xcode runtimes section on the Tooling page, after #864 (done: the pane's "Xcode and
   simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
-- #1372: split the mixed panes (Camera catalog, inspection CA) and add host pages for them and for
-  Recordings across devices.
+- #1372: split the mixed panes and add host pages (done: Camera sources split from Camera;
+  Recordings and Camera sources are pages in every layout with a left pane and load with or
+  without a device; the group folds past five entries).

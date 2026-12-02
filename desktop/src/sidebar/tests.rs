@@ -72,7 +72,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Camera",
             "Tooling",
             "Recordings",
-            "Performance"
+            "Performance",
+            "Camera sources"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -88,7 +89,8 @@ fn the_pane_table_is_in_order_and_complete() {
 /// menu, in order.
 #[test]
 fn the_tab_bar_plans_names_then_icons_then_overflow() {
-    let all = PaneId::ALL;
+    // The tabs are the device's panes: host panes are pages of the left pane (#1349, #1372).
+    let all = crate::placement::offered(&crate::init());
     let wide = plan(&all, PaneId::Logs, Some(2000.0));
     assert!(wide.more.is_empty() && wide.tabs.iter().all(|p| p.named), "{wide:?}");
     let default = plan(&all, PaneId::Network, Some(INSPECTOR_W));
@@ -180,6 +182,9 @@ fn every_pane_builds_on_both_platforms() {
                 &["panel-recordings", "recordings-total", "recording-20261201-110000", "recording-20261128-090000-delete"]
             }
             (PaneId::Performance, _) => &["panel-performance", "perf-verdict", "perf-plot:frames.fps", "perf-breach:frames.fps:0"],
+            (PaneId::CameraSources, _) => {
+                &["panel-camera-sources", "camera-sources", "camera-thumb:pattern:testcard", "camera-used:pattern:testcard"]
+            }
         }
     };
     for pane in PaneId::ALL {

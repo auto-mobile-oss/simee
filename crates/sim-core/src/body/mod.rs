@@ -442,12 +442,6 @@ pub struct Ring {
     pub tilt: f32,
     /// [`Detail::Low`] leaves it out.
     pub minor: bool,
-    /// Where the circle is cut flat across its bottom, as a share of `radius` below its center (a
-    /// flat-bottomed steering wheel's rim); 0 keeps it round.
-    pub flat: f32,
-    /// The stretch of the circle the tube runs along, radians from local +x toward +y: `[0, TAU]`
-    /// is the whole ring, a shorter span an open arc (a sweeping trim line).
-    pub arc: [f32; 2],
 }
 
 /// A device type's body.
@@ -474,7 +468,7 @@ pub struct Body {
     pub fold: Option<FoldBody>,
     /// Parts beyond the above ([`Block`]): straps, a stand, a knob, lenses.
     pub extras: Vec<Block>,
-    /// Tori: a car interior's wheel and rings.
+    /// Tori ([`Ring`]); no body has one since the car cabin became sculpts (#1450).
     pub rings: Vec<Ring>,
     /// Sculpted parts ([`Sculpt`]): a car interior's dash, wheel, vents and seams.
     pub sculpts: Vec<Sculpt>,

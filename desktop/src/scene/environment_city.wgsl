@@ -29,6 +29,15 @@ const CITY_SLOT: f32 = 0.7;
 const CITY_HEAD: vec3f = vec3f(1.0, 0.94, 0.86);
 const CITY_TAIL: vec3f = vec3f(1.0, 0.04, 0.02);
 
+// Cell `id`'s hash number `salt` (0..1), on environment.wgsl's integer `forest_hash`. Not
+// `hash21`: its sine of arguments in the thousands differs between GPUs past the fourth decimal,
+// and its x43758 makes that a different hash, so a GitHub macOS VM's paravirtual GPU parked no car
+// behind the viewer in the street snapshot where a Mac's GPU and lavapipe do. Every GPU computes
+// this one to the bit, so a snapshot's lights and cars are where its test looks.
+fn city_hash(id: vec2f, salt: i32) -> f32 {
+    return forest_hash(vec2i(id) + vec2i(salt * 65536, 0));
+}
+
 // A disc of radius r at `dist` from its center: flat, with a soft edge.
 fn city_disc(dist: f32, r: f32) -> f32 {
     return 1.0 - smoothstep(r * 0.8, r, dist);
@@ -56,24 +65,24 @@ fn city_field(p: vec2f, r: f32, q: f32, t: f32) -> vec3f {
     let id = vec2f(floor(p.x / wide), row);
     // Fewer lights down at the kerb and high up the towers.
     let dens = c.w * smoothstep(CITY_LOW, CITY_LOW + 0.2, p.y) * (1.0 - smoothstep(CITY_HIGH - 0.4, CITY_HIGH, p.y));
-    let h = hash21(id + vec2f(41.0, 17.0));
+    let h = city_hash(id, 1);
     if (h > dens) { return vec3f(0.0); }
     // Room for high's widest (blue) disc too.
     let room = 0.5 - CITY_LCA.z / CITY_CELL;
-    let jitter = vec2f(hash21(id + 3.1), hash21(id + 8.7)) * 2.0 - 1.0;
+    let jitter = vec2f(city_hash(id, 2), city_hash(id, 3)) * 2.0 - 1.0;
     let center = (id + vec2f(0.5) + room * jitter) * vec2f(wide, size);
     let dist = length(vec2f((p.x - center.x) * cos(p.y), p.y - center.y));
     if (dist > r * CITY_LCA.z) { return vec3f(0.0); }
     // Its color, from the palette's cumulative shares.
-    let k = hash21(id + 12.9);
+    let k = city_hash(id, 4);
     var rgb = fr.env[CITY_AT + 1u].rgb;
     if (k > fr.env[CITY_AT + 1u].w) { rgb = fr.env[CITY_AT + 2u].rgb; }
     if (k > fr.env[CITY_AT + 2u].w) { rgb = fr.env[CITY_AT + 3u].rgb; }
     if (k > fr.env[CITY_AT + 3u].w) { rgb = fr.env[CITY_AT + 4u].rgb; }
     // Most are dim windows, a few far streetlights blaze: three decades round the median.
-    var nits = c.z * exp2(9.0 * (hash21(id + 5.3) - 0.62));
+    var nits = c.z * exp2(9.0 * (city_hash(id, 5) - 0.62));
     // A quarter of the signs blink on a two-second cycle.
-    if (q >= 1.0 && k > fr.env[CITY_AT + 2u].w && hash21(id + 9.9) < 0.25) {
+    if (q >= 1.0 && k > fr.env[CITY_AT + 2u].w && city_hash(id, 6) < 0.25) {
         nits *= step(0.35, fract(t * 0.5 + h * 7.0));
     }
     if (q >= 2.0) { return rgb * nits * city_disc_high(dist, r); }
@@ -92,8 +101,8 @@ fn city_cars(p: vec2f, r: f32, t: f32) -> vec3f {
         let el = st.x + fl * st.y;
         let x = p.x - (1.0 - 2.0 * fl) * car.x * t;
         let id = floor(x / CITY_SLOT);
-        if (hash21(vec2f(id, 5.0 + 11.0 * fl)) > car.w) { continue; }
-        let cx = (id + 0.5 + 0.3 * (hash21(vec2f(id, 2.0 + fl)) - 0.5)) * CITY_SLOT;
+        if (city_hash(vec2f(id, fl), 7) > car.w) { continue; }
+        let cx = (id + 0.5 + 0.3 * (city_hash(vec2f(id, fl), 8) - 0.5)) * CITY_SLOT;
         // The far lane's cars are further off: their lamps are closer together.
         let half = 0.5 * st.z * (1.0 - 0.25 * fl);
         let dy = p.y - el;

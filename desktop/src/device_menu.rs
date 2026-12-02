@@ -1110,8 +1110,9 @@ mod tests {
         crate::demo(&mut s);
         s.api = fake;
         s.device_menu.reveal = fake_reveal;
-        // Tall enough for the demo's whole list above the left pane's bottom group (#1349).
-        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 900.0), Env::new(true, 2.0));
+        // Tall enough for the demo's whole list above the left pane's bottom group, whose pages
+        // are Tooling, Recordings and Camera sources (#1349, #1372).
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 970.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.on_key = Some(crate::on_key);
         rt.frame(0.0);
@@ -1492,6 +1493,9 @@ mod tests {
     #[test]
     fn erase_asks_first() {
         let (mut rt, _g) = window();
+        // The list's last rows sit under its bottom group until scrolled to, as a user would.
+        rt.update(|_, tx| tx.scroll_into_view("device-row:pixel_fold".to_owned()));
+        settle(&mut rt);
         right_click(&mut rt, "device-row:pixel_fold");
         press(&mut rt, "device-menu-erase");
         assert_eq!(text_of(&rt, "confirm-title").as_deref(), Some("Erase “pixel_fold”?"));

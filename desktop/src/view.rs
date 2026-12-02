@@ -10,6 +10,7 @@ use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
 use crate::layouts::Layout;
+use crate::sidebar::PaneId;
 use crate::{Action, Input, State, icons};
 
 /// Seconds the pointer rests on an element before its tooltip shows.
@@ -85,7 +86,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
-    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
+    let root = root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t));
+    // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
+    root.children(crate::settings_window::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labeled for accessibility), with visible text only for the primary
@@ -445,10 +448,16 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 /// What the Resources toggle's tooltip says.
 pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the device list (⌘⌥R)";
 
+/// What the left pane's Settings entry says (#1370).
+pub const SETTINGS_HELP: &str =
+    "Settings for this host and every device: screenshots, layout, Android ports, the tooling policy, the API (⌘,)";
+
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
 /// - **Resources** (performance): resource mode's toggle. It turns the list above it into
 ///   resource mode and back (#701, [`crate::resources::toggle`]), and is pressed while the mode
 ///   is on. ⌘⌥R does the same.
+/// - **Settings**: opens the Settings window ([`crate::settings_window`], #1370), or brings it
+///   forward; pressed while it is open. ⌘, does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
 ///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
 ///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
@@ -481,27 +490,75 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
-    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(page_entries(s, t)).child(api)
+    // Configuration set once, for the host and every device (#1370): the Settings window.
+    let settings = nav_item(
+        NavItem { key: "settings-toggle", glyph: &icons::GEAR, label: "Settings", hint: Some("⌘,"), help: SETTINGS_HELP },
+        s.settings_ui.is_open(),
+        s,
+        t,
+    )
+    .on_press_tx(crate::settings_window::open);
+    col()
+        .key("sidebar-bottom")
+        .w_full()
+        .px(8.0)
+        .pt(4.0)
+        .pb(10.0)
+        .gap(2.0)
+        .child(resources)
+        .children(page_entries(s, t))
+        .child(settings)
+        .child(api)
 }
 
-/// The entries of the pages of what isn't about one device (#1348, #1349): Tooling, the host's
-/// SDKs, in every layout with a left pane ([`crate::placement::pages_in`]). A press opens or
-/// closes the page in the stage's place.
+/// The entries of the pages of what isn't about one device (#1348, #1349, #1372): Tooling (the
+/// host's SDKs), Recordings and Camera sources, in every layout with a left pane
+/// ([`crate::placement::pages_in`]). A press opens or closes the page in the stage's place.
 pub fn page_entries(s: &State, t: Theme) -> Vec<El> {
-    crate::placement::pages_in(s)
-        .into_iter()
-        .map(|pane| {
-            let open = s.layouts.page == Some(pane);
-            let key = format!("{}-toggle", pane.id());
-            nav_item(
-                NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
-                open,
-                s,
-                t,
-            )
-            .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
-        })
-        .collect()
+    entries_for(s, &crate::placement::pages_in(s), t)
+}
+
+/// The bottom group's entries for `pages`, each opening its page in the stage's place. Past
+/// [`crate::placement::GROUP_MAX`] entries in the group they fold under one "Host pages"
+/// disclosure (#1372), which is pressed while one of its pages is open.
+pub fn entries_for(s: &State, pages: &[PaneId], t: Theme) -> Vec<El> {
+    let entry = |pane: PaneId| {
+        let open = s.layouts.page == Some(pane);
+        let key = format!("{}-toggle", pane.id());
+        nav_item(
+            NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
+            open,
+            s,
+            t,
+        )
+        .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
+    };
+    if !crate::placement::folds(pages.len()) {
+        return pages.iter().map(|p| entry(*p)).collect();
+    }
+    let unfolded = s.layouts.pages_open;
+    let names = pages.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+    let help = format!("{} the host's pages: {names}", if unfolded { "Hide" } else { "Show" });
+    let open_inside = s.layouts.page.is_some_and(|p| pages.contains(&p));
+    let disclosure = nav_item(
+        NavItem {
+            key: "pages-disclosure",
+            glyph: if unfolded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT },
+            label: "Host pages",
+            hint: None,
+            help: &help,
+        },
+        open_inside && !unfolded,
+        s,
+        t,
+    )
+    .expanded(unfolded)
+    .on_press(|s: &mut State| s.layouts.pages_open = !s.layouts.pages_open);
+    let mut out = vec![disclosure];
+    if unfolded {
+        out.extend(pages.iter().map(|p| entry(*p).pl(20.0)));
+    }
+    out
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A

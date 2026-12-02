@@ -20,6 +20,7 @@ use rune::render::{EffectPhase, EffectSite};
 #[cfg(test)]
 use sim_core::body::Face;
 use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
+use sim_core::environment::Quality;
 use sim_core::hinge::face_source;
 use sim_core::screen_hold::{Hold, Show};
 
@@ -67,8 +68,9 @@ struct Job {
     /// Which frames of each display to stage and keep, and whether the live face shows its
     /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
     hold: Hold<Display>,
-    /// Whether the mesh is the low level of detail: the shader's costly effects stay off with it.
-    low: bool,
+    /// The quality its materials draw at when it isn't the environment's ([`super::quality`]): low
+    /// with the low mesh or a CPU drawing a cabin, so the shader's costly effects stay off.
+    quality: Option<Quality>,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -194,6 +196,7 @@ impl Job {
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
         let detail = super::detail(s, &body);
         let mesh = sim_core::body::cached_mesh_at(&body, detail);
+        let quality = super::quality(s, &body, detail);
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -211,7 +214,7 @@ impl Job {
             back,
             mate: super::mate(s),
             hold: s.hinge.hold.clone(),
-            low: detail == Detail::Low,
+            quality,
         })
     }
 
@@ -223,7 +226,8 @@ impl Job {
         }
         // Its own device's case color, not the focused device's.
         let body = crate::look::styled_for(s, &p.device, p.body.clone());
-        let job = Job::for_scene(p, super::detail(s, &p.body), body)?;
+        let detail = super::detail(s, &p.body);
+        let job = Job::for_scene(p, detail, super::quality(s, &p.body, detail), body)?;
         // The device's pair stands beside it here as in the window's scene (#1460).
         Some(Job { mate: super::mate_for(s, &p.device), ..job })
     }
@@ -233,6 +237,7 @@ impl Job {
     fn for_scene(
         p: &crate::split_view::PaneScene,
         detail: sim_core::body::Detail,
+        quality: Option<Quality>,
         body: std::sync::Arc<sim_core::body::Body>,
     ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
@@ -250,7 +255,7 @@ impl Job {
             back,
             mate: None,
             hold: Hold::default(),
-            low: detail == Detail::Low,
+            quality,
         })
     }
 
@@ -453,7 +458,7 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
         turn: Turn::default(),
         mate,
         hold: Hold::default(),
-        low: false,
+        quality: None,
     }
     .bleed()
 }
@@ -539,8 +544,12 @@ impl Compositor<State> for Scene {
                 Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j, lit))
             })
             .collect();
-        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, job, panes, env, metered);
+        // With the frame log on (#1384), the window's 3D view is metered with no environment too:
+        // the baseline. A pop-out's never is, so its frames don't mix into the window's.
+        let lit = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
+        let metering = super::environment::Metering { govern: lit, drawn: super::environment::drawn(&f.rt.state) };
+        let metered = lit || (super::environment::logging() && job.is_some());
+        self.render_jobs(f, job, panes, env, metered, metering);
     }
 
     fn draws_own(&self) -> bool {
@@ -563,11 +572,13 @@ impl Compositor<crate::popout::Window> for Scene {
         let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
             .filter_map(|p| {
-                Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
+                let detail = super::default_detail(&p.body);
+                Job::for_scene(p, detail, super::default_quality(&p.body, detail), p.body.clone())
+                    .map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, None, panes, None, metered);
+        self.render_jobs(f, None, panes, None, metered, super::environment::Metering { govern: false, drawn: None });
     }
 
     fn draws_own(&self) -> bool {
@@ -605,6 +616,7 @@ impl Scene {
         panes: Vec<Lit>,
         env: Option<super::environment::Draw>,
         metered: bool,
+        metering: super::environment::Metering,
     ) {
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
@@ -657,7 +669,7 @@ impl Scene {
         });
         self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
-            super::environment::frame_end(began);
+            super::environment::frame_end(began, metering);
         }
     }
 }
@@ -1068,10 +1080,9 @@ impl Gpu {
         let (x, y) = (x - site.origin[0], y - site.origin[1]);
         // A body's frame uniform: the scene's, and where its screen is in the backdrop.
         // A car cabin (#1450): where its pad overhangs the fascia (the shader's shadow under it),
-        // and the quality its materials are drawn at (low with the low mesh, else the
-        // environment's, else high).
+        // and the quality its materials are drawn at (the job's, else the environment's, else high).
         let overhang = job.body.cabin_overhang();
-        let quality = if job.low { 0.0 } else { env.map_or(2.0, |e| e.uniform[2]) };
+        let quality = job.quality.map_or_else(|| env.map_or(2.0, |e| e.uniform[2]), Quality::code);
         let frame = |uv: [f32; 4], quarters: u32, cabin: Option<[f32; 3]>| {
             let mut frame: Vec<f32> = flat(&view_proj).collect();
             frame.extend([eye[0], eye[1], eye[2], sheen]);
@@ -1179,11 +1190,13 @@ impl Gpu {
             })
             .collect();
         let [cr, cg, cb] = bg.map(f64::from);
-        // Metered only while an environment lights a scene on the frame: that is when the
-        // governor runs. An unlit pane beside a lit one is metered too: the frame costs both.
+        // Metered while an environment lights a scene on the frame: that is when the governor
+        // runs. An unlit pane beside a lit one is metered too: the frame costs both. The frame
+        // log (#1384) meters the window's unlit 3D view as well, for the baseline.
         if metered && !self.timer_tried {
             self.timer_tried = true;
             self.timer = super::gputime::GpuTimer::new(device, queue);
+            super::environment::log_adapter(&device.adapter_info(), self.timer.is_some());
         }
         let mut timer = if metered { self.timer.take() } else { None };
         if let Some(t) = timer.as_mut() {
@@ -1671,7 +1684,7 @@ mod tests {
             turn,
             mate: None,
             hold: Hold::default(),
-            low: false,
+            quality: None,
         }
     }
 
@@ -1794,7 +1807,7 @@ mod tests {
             turn: Turn::default(),
             mate: None,
             hold: Hold::default(),
-            low: false,
+            quality: None,
         };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)
