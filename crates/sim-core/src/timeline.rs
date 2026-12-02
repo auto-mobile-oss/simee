@@ -8,6 +8,8 @@
 //!
 //! [`lanes`] is the timeline's render model: what each lane draws for the span on screen.
 
+// Not on wasm: it reads the recording's rows (`crate::recording`, host files).
+#[cfg(not(target_family = "wasm"))]
 pub mod lanes;
 
 /// The lanes of a recording's timeline, top to bottom.
