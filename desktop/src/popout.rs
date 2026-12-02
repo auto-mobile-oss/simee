@@ -2015,6 +2015,18 @@ pub fn split_3_scene(w: &mut Window) {
     w.split.side.extend(crate::split_view::side_device(&s, "D4", (834, 1194), Shape::Rounded, [120, 60, 40]));
 }
 
+/// `popout-vision` (#1536): a Vision Pro popped out alone, its toolbar with Look around, the
+/// turns and Recenter.
+pub fn vision_scene(w: &mut Window) {
+    let mut s = crate::init();
+    crate::vision_pro_scene(&mut s);
+    w.devices = s.devices.clone();
+    w.key = windows::popout_key(1);
+    w.split.listed = true;
+    w.split.tree = Tree::new(Some("G7".into()));
+    w.device = crate::split_view::side_device(&s, "G7", (1366, 1024), Shape::Rectangle, [60, 60, 120]);
+}
+
 /// `popout-split-drop`: a pane of the pop-out dragged over its other pane's left edge.
 pub fn split_drop_scene(w: &mut Window) {
     split_window(w);
@@ -2026,8 +2038,12 @@ pub fn split_drop_scene(w: &mut Window) {
 /// A pop-out scene: its name and what it sets up.
 type PopScene = (&'static str, fn(&mut Window));
 
-pub static SCENES: [PopScene; 3] =
-    [("popout-split", split_scene), ("popout-split-3", split_3_scene), ("popout-split-drop", split_drop_scene)];
+pub static SCENES: [PopScene; 4] = [
+    ("popout-split", split_scene),
+    ("popout-split-3", split_3_scene),
+    ("popout-split-drop", split_drop_scene),
+    ("popout-vision", vision_scene),
+];
 
 /// Whether `args` name one of [`SCENES`].
 pub fn names_scene(args: &[String]) -> bool {
