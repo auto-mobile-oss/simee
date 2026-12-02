@@ -1454,10 +1454,6 @@ pub struct Session {
     /// (#951); `None` records nothing.
     #[cfg(test)]
     pub(crate) fake_state_dir: Option<std::path::PathBuf>,
-    /// The host's processes the tooling inventory looks for a stock emulator among, instead of
-    /// `ps`'s: `None` is an empty list, `Some(None)` processes that can't be listed.
-    #[cfg(test)]
-    pub(crate) fake_processes: Option<Option<Vec<(i32, String)>>>,
 }
 
 impl Session {

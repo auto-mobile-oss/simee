@@ -136,12 +136,12 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             }
             let (view, sdk, _) = changing(s)?;
             let Some(sdk) = sdk else { return Ok(no_sdk("tooling_cleanup")) };
-            let (env, host) = (view.env.clone(), view.host.clone());
+            let env = view.env.clone();
             cleanup::cleanup(
                 &cleanup::CleanView {
                     host: view.with(&sdk),
-                    sized: Box::new(move || inventory(&scan_for(&env, Sizes::All, &host).0, None).unwrap_or_else(|_| json!({"items": []}))),
-                    running_dir: view.host.running_dir.clone(),
+                    sized: Box::new(move || inventory(&scan_for(&env, Sizes::All).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                    running_dir: emu_avd::running_dir(),
                     args: &emu_avd::process_args,
                     now: std::time::SystemTime::now(),
                 },
@@ -162,7 +162,6 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
 struct Changing {
     env: Env,
     state: PathBuf,
-    host: ScanHost,
 }
 
 impl Changing {
@@ -172,9 +171,7 @@ impl Changing {
             state: &self.state,
             // Fresh each time: the processes are listed again, so a device that started or stopped
             // since the last look is seen.
-            inventory: Box::new(|| {
-                inventory(&scan_for(&self.env, Sizes::None, &self.host).0, None).unwrap_or_else(|_| json!({"items": []}))
-            }),
+            inventory: Box::new(|| inventory(&scan_for(&self.env, Sizes::None).0, None).unwrap_or_else(|_| json!({"items": []}))),
             free: &change::free_bytes,
             minute: change::local_minute(),
             poll: std::time::Duration::from_secs(2),
@@ -197,10 +194,9 @@ pub(crate) fn host_inventory(
     // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
     let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
     let env = s.android.backend().env.clone();
-    let host = ScanHost::of(s);
     let (android, apple) = std::thread::scope(|scope| {
         let apple = with_apple.then(|| scope.spawn(|| apple::inventory(kind, sizes)));
-        let (scan, reg_note) = scan_for(&env, sizes, &host);
+        let (scan, reg_note) = scan_for(&env, sizes);
         let android = inventory(&scan, kind).map(|mut out| {
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
@@ -218,8 +214,8 @@ pub(crate) fn host_inventory(
 
 /// The host's view, the SDK handle (`None` when there is no SDK) and the inventory now.
 fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk::Sdk>, Value), String> {
-    let view = Changing { env: s.android.backend().env.clone(), state: state_dir()?, host: ScanHost::of(s) };
-    let scan = scan_for(&view.env, Sizes::None, &view.host).0;
+    let view = Changing { env: s.android.backend().env.clone(), state: state_dir()? };
+    let scan = scan_for(&view.env, Sizes::None).0;
     let inv = inventory(&scan, None)?;
     let sdk = match scan.sdk_root.filter(|r| r.is_dir()) {
         Some(root) => {
@@ -255,43 +251,13 @@ fn state_dir() -> Result<PathBuf, String> {
 /// What `tooling_inventory` scans on this host now, and what to say about the registry.
 fn scan_now(s: &mut crate::methods::Session, sizes: Sizes) -> (Scan, Option<String>) {
     let env = s.android.backend().env.clone();
-    scan_for(&env, sizes, &ScanHost::of(s))
-}
-
-/// The host state an inventory reads beyond the SDK and AVD homes: where the registry of homes
-/// lives, where running emulators advertise themselves, and the processes a stock emulator is
-/// looked for among. Taken from the session, so a test scans fake trees and never this host's.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ScanHost {
-    /// The state directory the registry of AVD homes is read from.
-    state: Option<PathBuf>,
-    /// The Android backend's (`emu_avd::running_dir` unless a test points it elsewhere).
-    running_dir: Option<PathBuf>,
-    /// The processes to look among; `None`: the host's, listed again on every scan.
-    processes: Option<Option<Vec<(i32, String)>>>,
-}
-
-impl ScanHost {
-    fn of(s: &mut crate::methods::Session) -> ScanHost {
-        #[cfg(test)]
-        return ScanHost {
-            state: s.fake_state_dir.clone(),
-            running_dir: s.android.backend().running_dir.clone(),
-            processes: Some(s.fake_processes.clone().unwrap_or(Some(Vec::new()))),
-        };
-        #[cfg(not(test))]
-        ScanHost { state: crate::state_dir(), running_dir: s.android.backend().running_dir.clone(), processes: None }
-    }
-
-    fn processes(&self) -> Option<Vec<(i32, String)>> {
-        self.processes.clone().unwrap_or_else(host_processes)
-    }
+    scan_for(&env, sizes)
 }
 
 /// [`scan_now`] for an environment already read from the session: the processes are listed again
 /// on every call.
-fn scan_for(env: &Env, sizes: Sizes, host: &ScanHost) -> (Scan, Option<String>) {
-    let state = host.state.clone();
+fn scan_for(env: &Env, sizes: Sizes) -> (Scan, Option<String>) {
+    let state = crate::state_dir();
     let (reg, reg_err) = match &state {
         Some(dir) => match registry::read(dir) {
             Ok(r) => (r, None),
@@ -303,9 +269,9 @@ fn scan_for(env: &Env, sizes: Sizes, host: &ScanHost) -> (Scan, Option<String>) 
     let scan = Scan {
         sdk_root: env.sdk_root.clone(),
         homes: known_homes(&env.avd_home, reg),
-        running_dir: host.running_dir.clone(),
+        running_dir: emu_avd::running_dir(),
         sizes,
-        processes: host.processes(),
+        processes: host_processes(),
         args: emu_avd::process_args,
         exe: process_exe,
         ffmpeg: sim_core::ffmpeg::status(),

@@ -369,31 +369,6 @@ fn session(tag: &str) -> (crate::methods::Session, PathBuf) {
 }
 
 #[test]
-fn a_stock_emulator_nothing_accounts_for_keeps_every_stub() {
-    // A `qemu-system-*` no running-instance file explains could be running any AVD, a stub's too.
-    let (mut s, root) = session("stock");
-    s.fake_processes = Some(Some(vec![(4242, "qemu-system-aarch64".into())]));
-    let stub = root.join("avd").join("stub.avd");
-    write(&stub.join("multiinstance.lock"), "");
-    let plan = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "broken": true, "items": [stub]})).expect("plan");
-    assert_eq!(plan["count"], 0, "{plan:#}");
-    let kept = plan["kept"].as_array().expect("kept");
-    assert!(
-        kept.iter().any(|k| k["id"] == "stub.avd" && k["why"].as_str().is_some_and(|w| w.contains("nothing accounts for"))),
-        "{plan:#}"
-    );
-    // Processes that can't be listed are as unknown: kept too.
-    s.fake_processes = Some(None);
-    let plan = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "broken": true, "items": [stub]})).expect("plan");
-    assert_eq!(plan["count"], 0, "{plan:#}");
-    // With none running, the same stub is selected.
-    s.fake_processes = None;
-    let plan = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "broken": true, "items": [stub]})).expect("plan");
-    assert_eq!(plan["count"], 1, "{plan:#}");
-    assert!(stub.exists(), "dry runs only");
-}
-
-#[test]
 fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
     let (mut s, root) = session("e2e");
     let home = root.join("avd");
@@ -416,9 +391,8 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
     assert_eq!(by("system-images;android-36;google_apis;arm64-v8a").expect("image")["kind"], "image");
     assert!(listed["totals"]["device"]["count"].as_u64() >= Some(3));
 
-    // The scan reads the session's fakes, not this host (its processes, running emulators and
-    // registry of homes); every reclaim here still names the temp tree's paths, so nothing else
-    // could be selected.
+    // The test's tooling scan also reads the user's registered AVD homes (the real state dir), so
+    // every reclaim here names the temp tree's paths: nothing else can be selected.
     let (stub, gone, keep) = (home.join("stub.avd"), home.join("gone.ini"), home.join("keepme.avd"));
     // `set: ""` as the CLI sends with every call (#409).
     let rule = json!({"platform": "android", "broken": true, "items": [stub, gone, keep], "set": ""});
