@@ -20,7 +20,7 @@ const DATA: &str = "data/user/0/com.example.app";
 /// Answers `pidof`, `am force-stop`, the launcher query and `am start` from `running` (one
 /// package a line), logging each `am` to `am.log`; everything else goes to the files fake.
 const FAKE_AM: &str = r#"here=$(dirname "$0")
-last=${*##* }
+all="$*"; last=${all##* }
 # A data shell: its input ends once `stop` is there, as a stopped device's shell does.
 case "$*" in *"exec sh'")
   { while IFS= read -r line; do [ -e "$here/stop" ] && break; printf '%s\n' "$line"; done; } | "$here/adb-files" "$@"
