@@ -20,8 +20,18 @@ use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, 
 
 use crate::State;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
-pub const VEC4: usize = 15;
+pub mod city;
+
+/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
+/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
+/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
+/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
+/// follows it at [`city::BASE`].
+pub const FOREST_AT: usize = 14;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
+/// forest's canopy, then the night city's block.
+pub const VEC4: usize = city::BASE + city::VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -193,9 +203,13 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The readability line for an environment that has one: the screen's contrast ratio under the
-/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+/// The readability line for an environment that has one: the night city's screen against its
+/// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
+/// against WCAG's 4.5:1 for body text and 3:1 for large.
 fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    if let Some(c) = &r.city {
+        return Some(city::readout(r, c));
+    }
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
@@ -341,13 +355,17 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    put(14, forest_canopy(r));
+    put(FOREST_AT, forest_canopy(r));
+    city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark to the sky).
 pub fn stage(r: &Resolved) -> [f32; 3] {
+    if let Some(c) = &r.city {
+        return city::stage(r, c);
+    }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     let base = super::background();
@@ -571,6 +589,43 @@ mod tests {
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
+    }
+
+    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
+    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] =
+        &[("forest", FOREST_AT..FOREST_AT + 1), ("night_city", city::BASE..city::BASE + city::VEC4)];
+
+    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
+    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
+    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
+    /// reads each where it is packed.
+    #[test]
+    fn every_environments_uniform_slots_are_its_own() {
+        let mut end = FOREST_AT;
+        for (name, block) in BLOCKS {
+            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
+            end = block.end;
+        }
+        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        for p in sim_core::environment::PRESETS {
+            // At night, so the city's lights are on; the forest's canopy is there at any hour.
+            let r = resolved(Settings { name: p.name.into(), time_of_day: Some(22.0), ..Settings::default() });
+            let d = pack(&r, Quality::High, 0.0);
+            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            if let Some(b) = &own {
+                assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+            }
+            for slot in FOREST_AT..VEC4 {
+                let v = &d.uniform[slot * 4..slot * 4 + 4];
+                if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                    assert_eq!(v, [0.0; 4], "{} writes slot {slot}, which isn't its own", p.name);
+                }
+            }
+        }
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
     }
 
     #[test]

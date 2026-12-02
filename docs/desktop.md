@@ -498,6 +498,34 @@ tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` 
 two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
 means nothing redraws while it is still.
 
+**Night city lights** (#1380) is the `night_city` environment: a phone held in the hand on a city
+street at 22:00, the glass mirroring the street's lights. Every light it mirrors is far from the
+screen the eyes are focused on, so it is out of focus: a disc whose angle is the pupil's diameter
+times the defocus in diopters (Thibos et al.; Sprague et al., "The natural statistics of blur", JOV
+2016). A dark-adapted 6 mm pupil focused at 35 cm blurs anything past a few meters to nearly one size
+(0.0166 rad across at 12 m, 0.0170 at 200 m), which is why a phone's reflections at night are rows
+of equal discs. The lights: two streetlights overhead (a 4000 K LED head at 12 m and a 2100 K sodium
+one at 20 m, about 1e5 cd/m² at the lens, defocused with their light kept); a field of distant
+lights up the facades (warm windows, white LED streetlights, pink and cyan neon signs; a median of
+300 cd/m², the ILP's PLG05 night limit for a sign in a city center, over three decades, so most are
+faint and a few blaze); and cars passing on the street below the eye, headlights in the near lane
+and taillights in the far one. The sky is the city's glow (0.02 cd/m² overhead, 0.15 at the
+horizon's light dome, 3000 K), the ground the lit road (1 cd/m², EN 13201's M3 class), and the
+lights come on through dusk (off with the sun up, fully on at the end of civil twilight). The stage is
+exposed for an eye adapted to the street, so it reads dark and warm. With no `brightness`, the
+screen is dimmed for the night (0.15, about 35 cd/m² at white). The HUD's third line and the API's
+`surround_ratio` are the screen's white against the street it is read in, rated by IES RP-1's
+luminance ratios: `balanced` within 3:1, `comfortable` within 10:1, `glaring` past it. That is where
+dark mode, Night Shift and Extra Dim matter: set them on the device and lower `brightness` to match.
+Quality low draws the field's discs flat; medium adds the streetlights, the cars and a few blinking
+signs; high adds each disc's brighter rim (the eye's spherical aberration) and its colored fringe
+(the eye's chromatic aberration: red's disc smaller, blue's larger). Each disc is one cell's lookup
+(a light's center keeps inside its cell), so the cost doesn't grow with the number of lights. The
+lights are fixed data in `sim_core::environment::city` and the shader is `scene/environment_city.wgsl`.
+The street behind the device isn't drawn: the stage stays one color, as for the other environments,
+and the bokeh is in the glass. Scenes: `night-city` (the reading angle at 3/4), `night-city-street`
+(held upright, face on: the street and its cars), `night-city-low` and `night-city-dim` (the screen at
+its floor).
 **Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
 (`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
 closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
