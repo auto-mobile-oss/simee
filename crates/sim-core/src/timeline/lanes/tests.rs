@@ -45,8 +45,8 @@ fn fixture() -> (View, Data) {
     d.push_event(&marker);
     // Network, pushed out of order as flows are written at completion.
     d.push_flow(&flow(5 * S, 5 * S + 300 * MS, Some(500)));
-    d.push_flow(&flow(1 * S, 1 * S + 200 * MS, Some(200)));
-    d.push_flow(&flow(1 * S + 100 * MS, 1 * S + 400 * MS, Some(404)));
+    d.push_flow(&flow(S, S + 200 * MS, Some(200)));
+    d.push_flow(&flow(S + 100 * MS, S + 400 * MS, Some(404)));
     d.push_flow(&flow(7 * S, 7 * S, None));
     // Logs: ten lines in column 10, two of them errors; one warning in column 80.
     for i in 0..10 {
