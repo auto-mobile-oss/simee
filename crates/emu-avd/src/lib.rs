@@ -466,6 +466,11 @@ impl Avd {
         self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| (1..=240).contains(hz)).unwrap_or(60)
     }
 
+    /// Whether the AVD is a phone (a screen simee may shrink; [`check_profile`]).
+    pub fn is_phone(&self) -> bool {
+        self.profile().kind.form_factor == FormFactor::Phone
+    }
+
     pub fn has_sdcard(&self) -> bool {
         self.flag("hw.sdCard")
     }

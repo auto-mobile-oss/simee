@@ -277,8 +277,9 @@ jobs:
           # The KVM run lets emu choose (auto) and checks it chose KVM; the TCG run turns KVM off.
           # The TCG run also streams logcat to a file, for the forced exit's tail check below.
           if [ "$ACCEL" = kvm ]; then accel=(); else accel=(-accel off -logcat-output "$RUNNER_TEMP/logcat.txt"); fi
+          # CI is set, which would boot the lite profile (540x960); the check below wants the AVD's 720x1280.
           start=$(date +%s.%N)
-          target/release/emu -avd ci -verbose "${accel[@]}" > emu.log 2>&1 &
+          target/release/emu -avd ci -verbose -profile full "${accel[@]}" > emu.log 2>&1 &
           pid=$!
           # A fresh userdata's first boot under TCG: 375 s on a 4-vCPU Xeon; allow 30 minutes.
           for _ in $(seq 1 900); do

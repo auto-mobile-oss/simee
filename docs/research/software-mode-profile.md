@@ -538,6 +538,8 @@ started and 7.8 GiB when it ended, at an unrecorded time in between, and the gue
 than in the first run, so do not compare memory across the runs (details in benchmarks.md).
 
 The decision: the profile ships, opt-in (`-profile software-lite`), with the default AVD unchanged.
+(Revisited in #1655: a headless software-mode boot now defaults to it, `-profile full` opting out;
+docs/android.md "The software-lite profile".)
 It buys about a tenth less idle CPU and about 17% less swiping CPU on a shared host, and it costs
 a 540x960, 30 Hz display for the apps; it is not faster to boot or lighter. Default, owner may
 override. What this doesn't cover: one host, one image (API 36 `default` x86_64), a 1.5 GB guest,
