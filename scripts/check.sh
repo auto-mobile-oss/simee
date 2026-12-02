@@ -9,7 +9,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); rustfmt; clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
+# one); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
@@ -40,6 +41,13 @@ changed=$( (
 touches() { [[ $mode == all ]] || command grep -qE "$1" <<<"$changed"; }
 
 total=$(date +%s)
+# What to do when a step fails, where its own output doesn't say (xtask's `fix_hint`, kept equal by a test).
+fix_hint() {
+  case $1 in
+    "sim-core (wasm32-unknown-unknown)") echo 'the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it' ;;
+    *) ;;
+  esac
+}
 step() {
   local name=$1
   shift
@@ -51,6 +59,9 @@ step() {
     printf 'ok  (%ss)\n' $(($(date +%s) - start))
   else
     printf 'FAILED (%ss)\n\n%s\n\n  rerun: %s\n' $(($(date +%s) - start)) "$out" "$*"
+    local fix
+    fix=$(fix_hint "$name")
+    [[ -z $fix ]] || printf '  fix: %s\n' "$fix"
     exit 1
   fi
 }
@@ -128,6 +139,15 @@ no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
+# The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
+# One crate, seconds warm, so before the workspace's clippy.
+if [[ $mode != quick ]]; then
+  if installed_target wasm32-unknown-unknown; then
+    step "sim-core (wasm32-unknown-unknown)" cargo check -p simee-core --target wasm32-unknown-unknown --quiet
+  else
+    printf 'check: %-40sskipped: rustup target add %s\n' "sim-core (wasm32-unknown-unknown)" wasm32-unknown-unknown
+  fi
+fi
 step clippy cargo clippy --all-targets --quiet -- -D warnings
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
 step "macOS test list" python3 scripts/ci-scope.py check
