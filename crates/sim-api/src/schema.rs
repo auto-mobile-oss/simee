@@ -67,6 +67,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
+        // db_* (#185); their `limit` is mem_*'s, below.
+        "sql" => Str,
+        "params" if method.starts_with("db_") => Obj,
+        "snapshot" | "stop_app" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
@@ -594,6 +598,15 @@ mod tests {
         assert!(schema("boot_many")["properties"].get("device").is_none());
         // Where a method lists `platform` itself, its own description and choices are kept.
         assert_eq!(schema("devices")["properties"]["platform"]["enum"], json!(["android", "ios"]));
+        // So one that looks a device up and lists `platform` too must give it the choices, or
+        // agents lose them (#1573's `device_finish`).
+        let unchoiced: Vec<_> = METHODS
+            .iter()
+            .map(|(method, ..)| *method)
+            .filter(|&method| method != "create" && schema(method)["properties"].get("device").is_some())
+            .filter(|&method| !schema(method)["properties"]["platform"]["enum"].is_array())
+            .collect();
+        assert!(unchoiced.is_empty(), "give `platform` its choices, `platform?(ios|android)`: {unchoiced:?}");
     }
 
     #[test]

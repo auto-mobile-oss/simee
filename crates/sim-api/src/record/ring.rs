@@ -13,6 +13,10 @@
 //! apart, and writes them without the lock while capture goes on. The saved recording's origin is
 //! the oldest segment's start: the index and the tracks are written on that clock, while the
 //! segments' own `tfdt` stay on the ring's, and `video.tfdt_base_ns` says how far apart they are.
+//!
+//! With `logs` the ring reads the device's log sources through the take's tap ([`super::logs`]):
+//! their lines go in the ring's logs track each with its source's name at the end, which a save
+//! strips as it writes each source's `logs/<source>.jsonl`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -21,6 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::clock::{ClockMap, GuestClock, Snapshot};
 use sim_core::device::DeviceState;
 use sim_core::fmp4;
 use sim_core::platform::Platform;
@@ -28,11 +33,13 @@ use sim_core::recording::events::Event;
 use sim_core::recording::ring::{self, DEFAULT_BUDGET, MAX_SECONDS, MIN_BUDGET, MIN_SECONDS, Ring, Track};
 use sim_core::recording::track::{DiskSink, TrackSink};
 use sim_core::recording::{
-    Clock as RecordingClock, Device, EventsTrack, NetworkTrack, Origin, OriginKind, PerfTrack, State, Transcode, Video, VideoState,
+    Clock as RecordingClock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, OriginKind, PerfTrack, State, Transcode, Video,
+    VideoState,
 };
 use sim_encode::hub::{RecvError, SubscriberConfig, Subscription, Want};
 use sim_encode::stream::AccessUnit;
 
+use super::logs::{self, LogSource, Tap};
 use super::segments::{Cutter, write_saved};
 use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Options, Recorders, TAKE_QUEUE, encoder_config, take};
 use crate::params::{opt_bool, str_param};
@@ -90,6 +97,13 @@ pub(super) struct DeviceRing {
     progress: Mutex<Progress>,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// The log tap's sources while `logs` is on.
+    logs: Mutex<Vec<Tap>>,
+    /// Every log source the ring has read (`source`, `clock`), so a save names the files of lines
+    /// it still holds from a source since stopped.
+    log_sources: Mutex<Vec<(String, String)>>,
+    /// What the ring says of its logs: a source that couldn't start, the warnings lines raised.
+    log_notes: Mutex<Vec<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -117,6 +131,59 @@ impl DeviceRing {
     fn resize(&self, settings: Settings) {
         *lock(&self.settings) = settings;
         lock(&self.held).ring.resize(window(settings.seconds), settings.bytes);
+    }
+
+    /// Starts reading `sources` into the ring (or says why there are none).
+    fn start_logs(&self, sources: Result<Vec<LogSource>, String>) {
+        let sources = match sources {
+            Ok(sources) => sources,
+            Err(e) => return self.log_note(format!("error: logs: {e}")),
+        };
+        for source in sources {
+            let (name, clock) = (source.name.clone(), source.clock.clone());
+            match Tap::start(source, self.mono) {
+                Ok(tap) => {
+                    lock(&self.logs).push(tap);
+                    let mut known = lock(&self.log_sources);
+                    if !known.iter().any(|(n, _)| *n == name) {
+                        known.push((name, clock));
+                    }
+                }
+                Err(e) => self.log_note(format!("error: logs: {e}")),
+            }
+        }
+    }
+
+    fn log_note(&self, note: String) {
+        let mut notes = lock(&self.log_notes);
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
+    /// Moves the lines the sources printed since the last drain into the ring.
+    fn drain_logs(&self) {
+        let taps = lock(&self.logs);
+        if taps.is_empty() {
+            return;
+        }
+        let wall = ClockMap::new(Snapshot { mono_ns: self.origin_mono_ns, unix_ns: self.origin_unix_ns });
+        let guest = GuestClock::default();
+        let mut held = lock(&self.held);
+        for tap in taps.iter() {
+            let mut sink = Tagged { ring: &mut held.ring, suffix: source_suffix(&tap.name) };
+            for w in tap.drain(&mut sink, self.origin_mono_ns, &wall, &guest).warnings {
+                self.log_note(w);
+            }
+        }
+    }
+
+    /// Stops the log sources; the lines they left stay in the ring until they age out.
+    fn stop_logs(&self) {
+        let taps: Vec<Tap> = lock(&self.logs).drain(..).collect();
+        for mut tap in taps {
+            tap.stop(logs::STOP_WAIT);
+        }
     }
 
     pub fn request_stop(&self) {
@@ -213,9 +280,9 @@ impl DeviceRing {
                 "shared_encoder": self.shared_encoder,
             },
         });
-        let mut notes = Vec::new();
-        if settings.logs {
-            notes.push("logs: the log tap doesn't feed the ring yet (#1049), so the ring holds no log lines".to_owned());
+        let mut notes = lock(&self.log_notes).clone();
+        if settings.logs && lock(&self.logs).is_empty() {
+            notes.push("logs: no log source runs for this device (the live sources are #1043), so the ring holds no log lines".to_owned());
         }
         if cfg!(target_os = "linux") {
             notes.push(LINUX_NOTE.to_owned());
@@ -233,6 +300,7 @@ impl DeviceRing {
     fn run(self: Arc<DeviceRing>, sub: Subscription, ready: SyncSender<Result<(), String>>) {
         let mut ready = Some(ready);
         let outcome = self.pump(&sub, &mut ready);
+        self.stop_logs();
         if let Err(e) = &outcome {
             lock(&self.progress).error = Some(e.clone());
         }
@@ -254,6 +322,7 @@ impl DeviceRing {
             if last_tick.elapsed() >= Duration::from_secs(1) {
                 last_tick = Instant::now();
                 lock(&self.progress).dropped = sub.dropped();
+                self.drain_logs();
                 let now = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
                 lock(&self.held).ring.advance(now);
             }
@@ -374,7 +443,13 @@ impl Recorders {
             }
             Some(Some(settings)) => match existing {
                 Some(r) if !lock(&r.progress).ended => {
+                    let was = r.settings().logs;
                     r.resize(settings);
+                    match (was, settings.logs) {
+                        (false, true) => r.start_logs(self.log_sources_for(&target.udid, target.platform)),
+                        (true, false) => r.stop_logs(),
+                        _ => {}
+                    }
                     Ok(r.status())
                 }
                 _ => self.arm(target, settings),
@@ -426,6 +501,9 @@ impl Recorders {
             progress: Mutex::default(),
             stop: AtomicBool::new(false),
             worker: Mutex::default(),
+            logs: Mutex::default(),
+            log_sources: Mutex::default(),
+            log_notes: Mutex::default(),
         });
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -455,6 +533,9 @@ impl Recorders {
             return Err(e);
         }
         self.watch_rotations(&target);
+        if settings.logs {
+            ring.start_logs(self.log_sources_for(&target.udid, target.platform));
+        }
         Ok(ring.status())
     }
 
@@ -477,6 +558,8 @@ impl Recorders {
         }
         let keep = opt_bool(p, "keep")?.unwrap_or(false);
         self.make_room()?;
+        // The lines the sources printed up to now are the clip's.
+        ring.drain_logs();
         // Under the lock: the segments' `Arc`s, the lines and a copy of the open segment. No video byte moves.
         let (snapshot, open, size, now) = {
             let held = lock(&ring.held);
@@ -491,13 +574,16 @@ impl Recorders {
             return Err(format!("the ring on {} holds no video yet: it is cut into segments as the encoder runs", target.name));
         }
         let tracks = snapshot.map(|s| s.tracks).unwrap_or_default();
-        let saved = self.write_save(&ring, &Taken { segments, tracks, size, now_ns: now }, label, keep)?;
+        let log_sources = lock(&ring.log_sources).clone();
+        let log_notes = lock(&ring.log_notes).clone();
+        let taken = Taken { segments, tracks, size, now_ns: now, log_sources, log_notes };
+        let saved = self.write_save(&ring, &taken, label, keep)?;
         lock(&ring.progress).saves += 1;
         Ok(saved)
     }
 
     fn write_save(&self, ring: &DeviceRing, taken: &Taken, label: Option<&str>, keep: bool) -> Result<Value, String> {
-        let Taken { segments, tracks, size: (width, height), now_ns } = taken;
+        let Taken { segments, tracks, size: (width, height), now_ns, log_sources, log_notes } = taken;
         let (width, height, now_ns) = (*width, *height, *now_ns);
         let t0 = segments.first().map_or(0, |s| s.t_ns);
         // The first sample's `tfdt`, read back: it maps to exactly 0 on the saved clock.
@@ -523,13 +609,16 @@ impl Recorders {
             let origin_ns = i64::try_from(base).unwrap_or(i64::MAX);
             let mut counts = [0u64; 4];
             let mut markers = 0;
+            let mut log_tracks = Vec::new();
             for (track, lines) in tracks {
                 let file = match track {
                     Track::Events => "events.jsonl",
                     Track::Network => "network/flows.jsonl",
                     Track::Perf => "perf/samples.jsonl",
-                    // The log tap doesn't feed the ring yet (#1049).
-                    Track::Logs => continue,
+                    Track::Logs => {
+                        log_tracks = write_logs(&dir, lines, log_sources, origin_ns, until)?;
+                        continue;
+                    }
                 };
                 let rebased: Vec<(i64, Vec<u8>)> = lines.iter().filter_map(|(_, line)| ring::rebase_line(line, origin_ns, until)).collect();
                 if rebased.is_empty() && *track != Track::Events {
@@ -585,6 +674,12 @@ impl Recorders {
                     }
                     if counts[Track::Perf as usize] > 0 {
                         m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: Vec::new() });
+                    }
+                    m.tracks.logs = log_tracks;
+                    for note in log_notes {
+                        if !m.warnings.contains(note) {
+                            m.warnings.push(note.clone());
+                        }
                     }
                     m.state = State::Complete;
                     m.clone()
@@ -655,6 +750,9 @@ impl Recorders {
             progress: Mutex::default(),
             stop: AtomicBool::new(false),
             worker: Mutex::default(),
+            logs: Mutex::default(),
+            log_sources: Mutex::default(),
+            log_notes: Mutex::default(),
         };
         self.rings().insert(device.into(), Arc::new(ring));
     }
@@ -690,12 +788,79 @@ impl Recorders {
 }
 
 /// What a save took from the ring: its segments (the open one sealed apart), its lines, the
-/// picture's size and the ring's clock at that moment.
+/// picture's size and the ring's clock at that moment, and its log sources and what it said of
+/// them.
 struct Taken {
     segments: Vec<ring::Segment>,
     tracks: Vec<(Track, ring::Lines)>,
     size: (u32, u32),
     now_ns: u64,
+    log_sources: Vec<(String, String)>,
+    log_notes: Vec<String>,
+}
+
+/// What ends a log line of `source` in the ring: `,"source":"<name>"}` in place of its `}`.
+fn source_suffix(source: &str) -> Vec<u8> {
+    format!(",\"source\":{}}}", Value::from(source)).into_bytes()
+}
+
+/// A tap's sink into the ring's logs track, each line tagged with its source.
+struct Tagged<'a> {
+    ring: &'a mut Ring,
+    suffix: Vec<u8>,
+}
+
+impl TrackSink for Tagged<'_> {
+    fn append(&mut self, t_ns: i64, line: &[u8]) {
+        let Some(body) = line.strip_suffix(b"}") else { return };
+        let mut tagged = Vec::with_capacity(body.len() + self.suffix.len());
+        tagged.extend_from_slice(body);
+        tagged.extend_from_slice(&self.suffix);
+        self.ring.append(Track::Logs, t_ns, &tagged);
+    }
+
+    fn flush(&mut self) {}
+
+    fn mark(&mut self, _: i64) {}
+}
+
+/// Writes the ring's log lines up to `until` as each source's `logs/<source>.jsonl`, rebased by
+/// `origin_ns` and untagged; the manifest's entries for them.
+fn write_logs(
+    dir: &std::path::Path,
+    lines: &ring::Lines,
+    sources: &[(String, String)],
+    origin_ns: i64,
+    until: i64,
+) -> Result<Vec<LogTrack>, String> {
+    let mut out = Vec::new();
+    for (name, clock) in sources {
+        let suffix = source_suffix(name);
+        let rows: Vec<(i64, Vec<u8>)> = lines
+            .iter()
+            .filter_map(|(_, line)| ring::rebase_line(line, origin_ns, until))
+            .filter_map(|(t, line)| {
+                let body = line.strip_suffix(suffix.as_slice())?;
+                let mut row = body.to_vec();
+                row.push(b'}');
+                Some((t, row))
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let file = logs::file(name);
+        let mut sink = DiskSink::open(&dir.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        for (t, row) in &rows {
+            sink.append(*t, row);
+        }
+        sink.flush();
+        if let Some(e) = sink.error() {
+            return Err(format!("{file}: {e}"));
+        }
+        out.push(LogTrack { source: name.clone(), file, count: sink.lines(), clock: clock.clone() });
+    }
+    Ok(out)
 }
 
 /// The rings of this process together.

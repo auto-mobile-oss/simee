@@ -404,6 +404,15 @@ EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; with
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
 ```
 
+A QEMU with simee's patches (the PCID soft TLB and the lazily flushed jump cache, what each does
+and how it measured: [research/tcg-jump-cache.md](research/tcg-jump-cache.md)) comes from one
+script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
+and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
+
+```bash
+export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --no-patches for the stock release
+```
+
 - **KVM when the host has it.** emu probes KVM the way QEMU will use it: `/dev/kvm` opens with
   what QEMU needs (`emu_kvm::open`, whose error says how to fix a missing or denied device), it
   creates a VM (which fails with EBUSY on kernels before 6.12 while VirtualBox or VMware holds
@@ -490,9 +499,12 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   30 Hz for that boot only and prints which display it chose (`emu: display profile
   software-lite (...): headless software mode by default (-no-window); -profile full keeps the
   AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
-  forces the profile on a boot with a window, and an AVD that sets its own `hw.lcd.vsync` keeps
+  forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
+  screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps
   its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
-  phone images are shrunk. The AVD's files are not touched, so an existing AVD boots at the
+  phone images are shrunk. Only software mode reads `-profile` at boot: a boot on the hypervisor
+  (Apple silicon, arm64 Linux) gives the guest the AVD's own display, accepts `-profile full` and
+  refuses `-profile software-lite` with what to do instead (#1681). The AVD's files are not touched, so an existing AVD boots at the
   smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
   AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
   RAM and vCPUs stay as `-memory` and `-cores` say, and an explicit `-lcd` wins over its screen. An image's
@@ -1562,9 +1574,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
   than stall the console worker; FILE rolls over at 4 MiB). Before an exit, emu waits up to
-  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself
-  whenever the writer thread isn't mid-write, so a utility-priority thread that gets no turn on a
-  loaded host doesn't lose the last lines (#1592). It never does that for stdout or a FIFO,
+  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself: it
+  stops the writer thread taking new chunks, waits for the one chunk it may be in (even one
+  preempted mid-write), then writes the rest, so a utility-priority thread that gets no turn on a
+  loaded host doesn't lose the last lines (#1592, #1674). That drain has no time bound: a FILE on
+  a filesystem that stops answering holds the exit up. It never does that for stdout or a FIFO,
   where a reader that stopped would leave the exit stuck. sim-android starts emu with
   `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
   read the device.
