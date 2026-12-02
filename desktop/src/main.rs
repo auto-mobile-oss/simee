@@ -2012,6 +2012,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::OpenRecording(id) => s.debug.recordings.select(&id),
             // The recordings are the host's: no device is needed to change them.
             Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
+            // The camera permission and the catalog are the host's too (the Camera sources page).
+            Action::Debug(debug::DebugAction::Camera(op)) if op.host() => {
+                if let Some(msg) = s.debug.camera_host(op) {
+                    s.status = Some(msg);
+                }
+            }
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
                     s.debug.aim(&udid, android);
@@ -2072,6 +2078,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.actions.push(Action::Debug(debug::DebugAction::Showing(loading)));
         tx.request_poll();
     }
+    // So does the host page in the stage's place, device or not (#1372).
+    s.debug.set_page(placement::loading_page(s));
     // The Camera pane captures its previews only while it is the pane on screen in a visible
     // window with a device running; every poll says so, device or not.
     let camera_udid = s.debug_target().map(|(udid, _)| udid);
@@ -2717,6 +2725,7 @@ static SCENES: &[Scene] = &[
     ("environment-low", scene::environment::low_scene),
     ("environment-medium", scene::environment::medium_scene),
     ("environment-moving", scene::environment::moving_scene),
+    ("environment-bench", scene::environment::bench_scene),
     // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
@@ -2799,6 +2808,9 @@ static SCENES: &[Scene] = &[
     ("tool-confirm", palette::confirm_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
     ("camera-blocked", camera_tool::blocked_scene),
+    ("placed-camera-sources", camera_tool::page_scene),
+    ("placed-camera-sources-light", camera_tool::page_light_scene),
+    ("camera-sources-blocked", camera_tool::page_blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
     ("recordings-delete", recordings::delete_scene),
@@ -2824,6 +2836,12 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
+    // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
+    if std::env::args().any(|a| a == "--list-environments") {
+        sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
+        return;
+    }
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.
@@ -2948,8 +2966,9 @@ mod tests {
         assert!(v(&[]).is_empty(), "a live window");
     }
 
-    /// 900 points tall: the demo's whole list fits above the left pane's bottom group (Resources,
-    /// Tooling, API; #1349), so a click on its last row never lands on an entry.
+    /// 900 points tall. The demo list's last rows sit under the left pane's bottom group (Resources,
+    /// Tooling, Recordings, Camera sources, API): a test that clicks them takes a taller window
+    /// ([`booting_runtime`]).
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();
         scene(&mut s);
@@ -4601,8 +4620,14 @@ mod tests {
 
     /// The demo list, polled as the app runs, with boots that wait for the test and an
     /// admission check that admits.
+    /// 970 points tall: the boots press the demo list's last rows, which must sit above the left
+    /// pane's bottom group (Resources, Tooling, Recordings, Camera sources, API; #1372).
     fn booting_runtime(boots: &FakeBoots, call: admission::Call) -> Runtime<State> {
-        let mut rt = polled_runtime(demo);
+        let mut s = init();
+        demo(&mut s);
+        let mut rt = Runtime::new(s, view::view, (1340.0, 970.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.poll = Some(poll);
         rt.state.offline_screen = false;
         rt.state.booter = Some(boots.booter());
         rt.state.admission = admission::Gate::with_call(call);
