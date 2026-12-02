@@ -565,7 +565,11 @@ impl Compositor<crate::popout::Window> for Scene {
     fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
         let panes: Vec<(u32, Job)> = crate::popout::scenes(&f.rt.state)
             .iter()
-            .filter_map(|p| Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j)))
+            // Each pane's own device's case color (#1515).
+            .filter_map(|p| {
+                let body = crate::popout::drawn(&f.rt.state, p);
+                Job::for_scene(p, super::default_detail(&p.body), body).map(|j| (p.mark, j))
+            })
             .collect();
         self.render_jobs(f, None, panes, None);
     }

@@ -1237,6 +1237,15 @@ impl Device {
         Ok(self.avd()?.profile())
     }
 
+    /// What its AVD tells its 3D body: its profile and its own hinge (an unlisted foldable folds
+    /// the way `hw.sensor.hinge.*` says). Read through [`sim_core::body::for_listed`], by the
+    /// desktop's 3D view and `device_finish` alike (#1515).
+    pub fn body_live(&self) -> Result<sim_core::body::Live, String> {
+        let avd = self.avd()?;
+        let hinge = sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned));
+        Ok(sim_core::body::Live { profile: avd.profile(), hinge })
+    }
+
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
@@ -3242,6 +3251,21 @@ mod tests {
         assert!(d.type_text(&f.android, "\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting text needs simee's emu"));
         assert!(d.type_text(&f.android, "\u{e9}", true, Duration::ZERO).expect_err("refused").contains("needs simee's emu"));
         d.type_text(&f.android, "ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
+    }
+
+    /// #1515: what a 3D body is drawn from is the AVD's, and an AVD that can't be read says so.
+    #[test]
+    fn body_live_reads_the_avd_and_says_when_it_cannot() {
+        let f = fixture("body-live");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let d = f.android.device("fold").expect("listed");
+        let live = d.body_live().expect("read");
+        assert_eq!(live.profile.kind.form_factor, FormFactor::Foldable);
+        let own = d.profile().expect("profile");
+        assert_eq!((live.profile.width, live.profile.height), (own.width, own.height));
+        let unread = Device { avd: None, ..d };
+        let Err(e) = unread.body_live() else { panic!("no config, no body") };
+        assert!(e.contains("can't be read"), "{e}");
     }
 
     #[test]
