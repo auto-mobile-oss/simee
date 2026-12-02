@@ -82,7 +82,7 @@ pub fn page(s: &State, pane: PaneId, leading: f32, t: Theme) -> El {
             .min_h(0.0)
             .px(24.0)
             .pb(16.0)
-            .child(crate::sidebar::body_area((pane.pane().body)(s, t), false).max_w(720.0)),
+            .child(crate::sidebar::body_area((pane.pane().body)(s, t), pane.scrolls_itself()).max_w(720.0)),
     )
 }
 

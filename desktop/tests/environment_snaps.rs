@@ -1,8 +1,9 @@
 //! Coarse pixel checks on the environment scenes (#1440): each renders headless through the
 //! binary's own `--snap`, and a region of the picture must have the luma and tint the scene is
 //! about. The bounds are wide (a driver's rounding, a font) and the contrasts between scenes are
-//! what is pinned. Needs a Vulkan driver (Mesa's lavapipe on Linux CI); without one the run says
-//! SKIP, unless `SIMEE_REQUIRE_GPU` is set.
+//! what is pinned. Needs a Vulkan or Metal adapter: CI's desktop-linux job installs Mesa's lavapipe
+//! (a software Vulkan) for it; a host without one says SKIP, unless `SIMEE_REQUIRE_GPU` is set
+//! (a skip is silent otherwise, so set it wherever the adapter is expected).
 
 use std::path::Path;
 use std::process::Command;
@@ -41,6 +42,15 @@ impl Shot {
         assert!(n > 0.0, "empty region");
         let rgb = sum.map(|v| (v / n) as f32);
         Mean { luma: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], rgb }
+    }
+}
+
+impl Shot {
+    /// The mean absolute difference per channel (0..1) from `other`, which is the same size.
+    fn distance(&self, other: &Shot) -> f32 {
+        assert_eq!((self.w, self.h), (other.w, other.h), "same size");
+        let sum: u64 = self.rgba.iter().zip(&other.rgba).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        sum as f32 / (255.0 * self.rgba.len() as f32)
     }
 }
 
@@ -135,6 +145,11 @@ fn each_environment_scene_draws_what_it_is_about() {
         let (g, _, stage) = m(name);
         assert!(g > 0.95 && (stage - glare_stage).abs() < 0.05, "{name}: glint {g}, stage {stage} against {glare_stage}");
     }
+    // #1480: high adds the sun's scatter halo, so the same afternoon differs between them (0.004 on
+    // a Mac), though the glint and the stage stay.
+    let d = get("environment-medium").distance(get("environment-glare"));
+    eprintln!("medium vs high distance {d}");
+    assert!(d > 0.001, "medium and high draw the same daylight (distance {d})");
     // The sway runs on the wall clock, so where the glint lies is not pinned: the glass is lit and
     // the picture is there.
     let (_, c, moving_stage) = m("environment-moving");

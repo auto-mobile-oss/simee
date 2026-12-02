@@ -32,6 +32,7 @@ pub mod entropy;
 pub mod environment;
 pub mod exe;
 pub mod ffmpeg;
+pub mod finish;
 pub mod fmp4;
 pub mod fmp4_read;
 pub mod fold;
@@ -59,6 +60,7 @@ pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod logline;
+pub mod logview;
 pub mod mark;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
@@ -95,6 +97,7 @@ pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
+pub mod stopping;
 pub mod stream;
 pub mod stylus;
 pub mod support;

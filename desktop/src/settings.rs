@@ -125,6 +125,10 @@ pub struct Settings {
     /// Devices that keep their last 60 s in a ring while booted ([`crate::record`], #1053), by
     /// UDID or AVD name. Absent: off.
     pub keep_ring: BTreeMap<String, bool>,
+    /// The main window's Logs pane: wrap, the find options and the highlight rules (#1468).
+    pub logs: crate::logs::LogPrefs,
+    /// Each pop-out's, by the device's UDID or AVD name.
+    pub popout_logs: BTreeMap<String, crate::logs::LogPrefs>,
     /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
     /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
     pub tool_layout: crate::registry::Prefs,
@@ -162,6 +166,8 @@ impl Default for Settings {
             frame_rate: false,
             popout_frame_rate: BTreeMap::new(),
             keep_ring: BTreeMap::new(),
+            logs: crate::logs::LogPrefs::default(),
+            popout_logs: BTreeMap::new(),
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
         }
@@ -184,6 +190,7 @@ impl Settings {
         self.popout_panes.retain(|u, _| exists(u));
         self.popout_frame_rate.retain(|u, _| exists(u));
         self.keep_ring.retain(|u, _| exists(u));
+        self.popout_logs.retain(|u, _| exists(u));
     }
 }
 

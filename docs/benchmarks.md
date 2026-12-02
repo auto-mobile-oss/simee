@@ -1417,6 +1417,9 @@ Claims that would belong in the README once someone runs them:
   `scripts/android-jank.sh` janky frames and p90, and emu's CPU, on one phone with
   `debug.renderengine.backend` each way, under the quiet-host protocol. Not run.
 
+- Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
+  pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
+  queries, #1479, is how to read it) under the quiet-host protocol.
 - Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
   environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
   level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the

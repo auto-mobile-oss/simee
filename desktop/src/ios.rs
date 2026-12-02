@@ -126,7 +126,7 @@ impl Live {
     /// Presses or releases a hardware button. Callers schedule the release so the UI never sleeps.
     pub fn button(&self, button: Button, direction: Direction) {
         let Some(hid) = &self.hid else { return };
-        crate::record::note_key(&self.udid, &format!("{button:?}").to_lowercase());
+        crate::record::note_button(&self.udid, &format!("{button:?}").to_lowercase(), direction);
         if let Err(e) = hid.button(button, direction) {
             eprintln!("button: {e}");
         }

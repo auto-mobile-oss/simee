@@ -610,8 +610,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?",
-        "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
+        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?, replace?",
+        "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
@@ -1144,6 +1144,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and recordings stay the device's own, and taps and overlays work through the glass",
     ),
     (
+        "device_finish",
+        "device?, finish?, body?",
+        "The case color the desktop's 3D view draws the device in, saved per device (#1471). With no parameters, reads it: `finish` is \
+         `default` (the body's own), a color's name from the body's list (`deep-blue`, `peony`: an iPhone's, a Pixel's, a watch case's \
+         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). `body` (a device type such as \
+         `iPhone-17-Pro` or `pixel_9`) adds that body's `swatches` (id, label, frame and back colors) to the answer and refuses a \
+         color it isn't sold in. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
+         device's own",
+    ),
+    (
         "camera_links",
         "device?; iOS: set?",
         "Each linked device camera (one device, or every device): facing, source (and a host camera's name), live (what the running \
@@ -1500,6 +1510,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "camera_links",
     // The 3D view's environment, kept per device (`environment.rs`, #1378).
     "environment",
+    // The 3D view's case color, kept per device (`finish.rs`, #1471).
+    "device_finish",
     // Android: an FCM message, a broadcast and the fingerprint sensor (`android_notify.rs`, #419).
     "push",
     "notify",
@@ -2753,6 +2765,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // The device's own id keys its saved finish: resolved there.
+        m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
         m if crate::environment::is_method(m) => crate::environment::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
