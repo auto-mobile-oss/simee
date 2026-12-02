@@ -31,8 +31,9 @@ pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android 
 command returns on iOS.
 
 On iOS simee is level with Simulator.app, not ahead. Its 6.6 s warm boot matches Simulator.app
-with its window open, but a headless `simctl` boot on a device set of its own takes 2.6 s, and
-simee can't boot a device in a custom device set yet, so it couldn't be timed that way. The iOS
+with its window open, but a headless `simctl` boot on a device set of its own takes 2.6 s. simee
+couldn't use a custom device set when that was measured; it can now (`--set`), and its headless
+boot hasn't been timed yet. The iOS
 idle CPU was measured under high host load (1-minute load 28-60): read it as indicative only. The
 iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
 148 ms, and the p95s are 47 ms against 585 ms.
