@@ -288,7 +288,16 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         for conn in socket.incoming().flatten() {
             let lines = lines.clone();
             std::thread::spawn(move || {
+                let mut out = conn.try_clone().expect("display writer");
                 for l in BufReader::new(conn).lines().map_while(Result::ok) {
+                    // Like emu, the newest frame at once after `hello`: here a 4x2 one, two gray
+                    // levels side by side (the size `hello` asks for is not honored).
+                    if l.starts_with("hello ") {
+                        let header = sim_core::stream::FrameHeader::new(4, 2, 4, 2, 1).expect("header");
+                        let rows: Vec<u8> =
+                            [[40u8, 40, 40, 255], [40, 40, 40, 255], [200, 200, 200, 255], [200, 200, 200, 255]].repeat(2).concat();
+                        let _ = out.write_all(&header.encode()).and_then(|()| out.write_all(&rows));
+                    }
                     lines.lock().expect("lines").push(l);
                 }
             });

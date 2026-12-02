@@ -224,6 +224,14 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          changes seen), and with screenshot the still screen as a PNG image in the result",
     ),
     (
+        "thumbnail",
+        "path",
+        "The device's last frame at low resolution as a PNG image in the result, kept on disk so a device that is shut down still \
+         shows what it last looked like: at most max_size (16-1024, default 240) pixels on its long side, with captured_ms (unix ms), \
+         age_ms and label (\"12 s ago\", or \"no frame yet\" and no image when none was kept). refresh captures it first when the \
+         device is running, and never boots or wakes one: on a device that is off it answers with the kept frame and refresh_error",
+    ),
+    (
         "contrast_check",
         "path",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
@@ -424,10 +432,10 @@ fn output(tool: &str) -> Value {
             properties.insert("image_of".into(), json!({"type": "string"}));
         }
     }
-    if tool == "wait_idle"
+    if matches!(tool, "wait_idle" | "thumbnail")
         && let Some(properties) = schema["properties"].as_object_mut()
     {
-        // The still screen is an image block, and `path` isn't offered.
+        // The still screen (the thumbnail) is an image block, and `path` isn't offered.
         properties.remove("png");
         properties.remove("path");
     }
@@ -771,8 +779,8 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
     if name == "contrast_check" {
         return contrast_result(value);
     }
-    // `wait_idle`'s still screen, when asked for, is an image block too; the rest stays structure.
-    if let (Some(png), true) = (value.get("png").and_then(Value::as_str), name == "wait_idle") {
+    // `wait_idle`'s still screen, when asked for, and a thumbnail are image blocks too; the rest stays structure.
+    if let (Some(png), true) = (value.get("png").and_then(Value::as_str), matches!(name, "wait_idle" | "thumbnail")) {
         let mut meta = value.clone();
         meta.as_object_mut().map(|o| o.remove("png"));
         return json!({"content": [{"type": "image", "data": png, "mimeType": "image/png"},

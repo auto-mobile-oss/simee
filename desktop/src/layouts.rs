@@ -5,8 +5,9 @@
 //!
 //! - `SIMEE_LAYOUT=rail` (a), the default: the same three panes, and the inspector, when it is closed,
 //!   leaves a rail of its panes' icons instead of nothing; a click opens that pane.
-//! - `SIMEE_LAYOUT=grid` (b): no list. Every device is a tile in a grid, and the inspector is
-//!   a card floating over its right edge, holding the selected device's screen and panes.
+//! - `SIMEE_LAYOUT=grid` (b): no list. Every device is a tile in a grid showing its last frame at
+//!   low resolution ([`crate::thumbs`], #1351), and the inspector is a card floating over its right
+//!   edge, holding the selected device's screen and panes. Double-click opens a device in the rail.
 //! - `SIMEE_LAYOUT=tabs` (c), a supported layout (#1352, [`crate::tabs`]): a tab per group of
 //!   devices (the user's groups, then one per runtime); the list beside the stage holds only the
 //!   open tab's devices.
@@ -19,7 +20,7 @@
 //! 5, 30 and 100 devices ([`SCENES`]).
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Cx, El, ScrollSpec, col, el, row, text};
+use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, row, text};
 use sim_core::device::DeviceState;
 
 use crate::panes::{Cause, TITLE_H};
@@ -115,8 +116,12 @@ impl Default for Ui {
 pub const RAIL_W: f32 = 48.0;
 /// A grid tile's size and the gap between tiles.
 pub const TILE_W: f32 = 168.0;
-pub const TILE_H: f32 = 76.0;
+pub const TILE_H: f32 = 288.0;
 const GAP: f32 = 8.0;
+/// A row of tiles, with the gap under it.
+pub const ROW_H: f32 = TILE_H + GAP;
+/// The box a tile's thumbnail fits in.
+const THUMB_H: f32 = 200.0;
 /// The floating inspector's width.
 pub const CARD_W: f32 = 400.0;
 
@@ -139,8 +144,29 @@ pub fn rail(s: &State, t: Theme) -> El {
 
 // ----- (b) the grid ---------------------------------------------------------------------------
 
-/// One device's tile: its mark, name, runtime and state; a click selects it (⌥ is not needed:
-/// a tile never boots, the inspector's Boot does).
+/// A tile's thumbnail: the device's last frame fitted in its box, or a placeholder that says there
+/// is none yet.
+fn thumbnail(s: &State, udid: &str, t: Theme) -> El {
+    let frame = el().w_full().h(THUMB_H).min_h(THUMB_H).center().radius(radius::SM).fill(t.bg);
+    match s.thumbs.tile(udid) {
+        Some(tile) => {
+            let (w, h) = tile.pixels.size();
+            frame.child(
+                el().key(crate::view::row_key("device-thumb", udid))
+                    .aspect_fit(w as f32 / h.max(1) as f32)
+                    .radius(radius::SM)
+                    .pixels(&tile.pixels),
+            )
+        }
+        None => frame.child(
+            text("no frame yet").key(crate::view::row_key("device-thumb-none", udid)).font(type_::MONO_CAPTION).color(t.text_secondary),
+        ),
+    }
+}
+
+/// One device's tile: its last frame, then its mark, name, runtime, state and the frame's age. A
+/// click selects it (⌥ is not needed: a tile never boots, the inspector's Boot does); a double-click
+/// opens it in the rail layout.
 fn tile(s: &State, i: usize, t: Theme, clock: Option<f32>) -> El {
     let d = &s.devices[i];
     let selected = s.selected.as_deref() == Some(d.udid.as_str());
@@ -169,7 +195,12 @@ fn tile(s: &State, i: usize, t: Theme, clock: Option<f32>) -> El {
         .gap(3.0)
         .radius(radius::MD)
         .fill(if selected { sel.fill } else { crate::panes::pane_fill(t) })
-        .on_press(move |s: &mut State| crate::list::activate(s, &udid, true))
+        .on_press({
+            let udid = udid.clone();
+            move |s: &mut State| crate::list::activate(s, &udid, true)
+        })
+        .on_double_press(move |s: &mut State| open(s, &udid))
+        .child(thumbnail(s, &d.udid, t))
         .child(
             row()
                 .w_full()
@@ -184,11 +215,24 @@ fn tile(s: &State, i: usize, t: Theme, clock: Option<f32>) -> El {
                 .font(type_::MONO_CAPTION)
                 .color(t.text_secondary)
                 .truncate(),
+        )
+        .child(
+            text(crate::thumbs::age(s, &d.udid))
+                .key(crate::view::row_key("device-age", &d.udid))
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary)
+                .truncate(),
         );
     if selected {
         b = b.border(1.5, sel.bar);
     }
     b
+}
+
+/// Opens a device from the grid: selected, in the rail layout, with its screen on the stage.
+pub fn open(s: &mut State, udid: &str) {
+    crate::list::activate(s, udid, true);
+    s.layout = Layout::Rail;
 }
 
 /// How many tiles a row of `width` points holds.
@@ -225,23 +269,38 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
     )
     .child(el().grow(1.0))
     .child(toggle);
-    let order = crate::list::order(s);
-    let mut tiles = col().key("grid-tiles").w_full().px(16.0).pt(4.0).pb(16.0).gap(GAP);
-    for chunk in order.chunks(per_row) {
-        let mut r = row().gap(GAP);
-        for &i in chunk {
-            r = r.child(tile(s, i, t, clock));
-        }
-        tiles = tiles.child(r);
-    }
-    let body = col()
-        .key("device-grid")
+    // The capture worker reads which rows are in view from here (`thumbs::poll`).
+    s.thumbs.geometry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).per_row = per_row;
+    let rows = crate::list::order(s).len().div_ceil(per_row);
+    // Only the rows in view (and a little past) are built: a few hundred devices cost what a
+    // screenful does, and a tile out of view draws no thumbnail.
+    let tiles = col().key("grid-tiles").w_full().px(16.0).pt(4.0).pb(16.0).growth(GrowthSpec::default()).virtual_rows(
+        rows,
+        ROW_H,
+        |_: &State, r| std::borrow::Cow::Owned(format!("grid-row-{r}")),
+        move |s: &State, r| {
+            let order = crate::list::order(s);
+            let mut cells = row().h(ROW_H).gap(GAP);
+            for &i in order.iter().skip(r * per_row).take(per_row) {
+                cells = cells.child(tile(s, i, t, clock));
+            }
+            cells
+        },
+    );
+    let geometry = s.thumbs.geometry.clone();
+    let viewport = col()
+        .key("grid-scroll")
         .w_full()
-        .pr(clear)
+        .child(tiles)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .on_scroll_offset(move |at: ScrollPos| {
+            let mut g = geometry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (g.offset, g.viewport) = (at.offset[1], at.viewport[1]);
+        })
+        .shrink()
         .grow(1.0)
-        .min_w(0.0)
-        .child(bar)
-        .child(col().w_full().child(tiles).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0));
+        .min_h(0.0);
+    let body = col().key("device-grid").w_full().pr(clear).grow(1.0).min_w(0.0).child(bar).child(viewport);
     let mut root = row().key("window").w_full().h_full().fill(t.bg).child(body);
     if s.layouts.card_open {
         root = root.child(card(s, t));
@@ -280,6 +339,24 @@ fn populate(s: &mut State, layout: Layout, n: usize) {
     // The rail is what the closed inspector leaves.
     s.prefs.current.inspector.visible = layout != Layout::Rail;
     s.status = None;
+    if layout == Layout::Grid {
+        fake_thumbnails(s);
+    }
+}
+
+/// Stand-in thumbnails for the grid scenes (#1351): a running device's frame is just captured,
+/// one that is off was captured minutes to days ago, and every seventh has none yet.
+fn fake_thumbnails(s: &mut State) {
+    let now = crate::thumbs::now_ms();
+    let devices: Vec<(String, bool)> = s.devices.iter().map(|d| (d.udid.clone(), d.state == DeviceState::Booted)).collect();
+    for (k, (udid, running)) in devices.into_iter().enumerate() {
+        if k % 7 == 5 {
+            continue;
+        }
+        let (w, h) = sim_core::thumbnail::size(1206, 2622, sim_core::thumbnail::LONG_EDGE);
+        let ago = if running { 0 } else { [42_000, 9 * 60_000, 5 * 3_600_000, 3 * 86_400_000][k % 4] };
+        s.thumbs.put(&udid, w, h, crate::thumbs::fake_frame(k, w, h), now - ago);
+    }
 }
 
 macro_rules! layout_scenes {
@@ -410,6 +487,63 @@ mod tests {
                 assert!(rt.find("group-tabs").is_some() && rt.find("tabs-booted").is_some(), "{name}: tabs and the Booted filter");
             }
         }
+    }
+
+    /// #1351: each tile shows its device's thumbnail or says it has none, with the frame's age, and
+    /// only the rows in view are built, however many devices there are.
+    #[test]
+    fn grid_tiles_show_thumbnails_and_only_rows_in_view_are_built() {
+        for (scene, n) in [(SCENES[6], 5), (SCENES[7], 30), (SCENES[8], 100)] {
+            let rt = window(scene);
+            let s = &rt.state;
+            let order = crate::list::order(s);
+            assert_eq!(order.len(), n, "{}", scene.0);
+            let built: Vec<&str> =
+                order.iter().map(|&i| s.devices[i].udid.as_str()).filter(|u| rt.find(&format!("device-tile:{u}")).is_some()).collect();
+            assert!(!built.is_empty(), "{}: some tiles", scene.0);
+            for udid in &built {
+                let thumb = rt.find(&format!("device-thumb:{udid}")).is_some();
+                let none = rt.find(&format!("device-thumb-none:{udid}")).is_some();
+                assert!(thumb != none, "{}: {udid} has a thumbnail or says it has none", scene.0);
+                assert_eq!(thumb, s.thumbs.tile(udid).is_some(), "{}: {udid}", scene.0);
+                assert!(rt.find(&format!("device-age:{udid}")).is_some(), "{}: {udid}'s age", scene.0);
+            }
+            if n == 100 {
+                // 870 points of window hold three or four rows of five or six: the rest aren't built.
+                assert!(built.len() < 60, "{}: {} of 100 tiles built", scene.0, built.len());
+                let last = &s.devices[*order.last().expect("a device")].udid;
+                assert!(rt.find(&format!("device-tile:{last}")).is_none(), "the last tile is out of view");
+            }
+        }
+    }
+
+    /// #1351: the grid tells the capture worker the devices in its visible rows, running or not.
+    #[test]
+    fn the_grid_tells_the_worker_what_is_in_view() {
+        let rt = window(SCENES[8]);
+        let s = &rt.state;
+        let g = *s.thumbs.geometry.lock().expect("geometry");
+        assert!(g.per_row >= 1 && g.viewport > 0.0, "the view wrote where it is: {g:?}");
+        let seen = crate::thumbs::in_view(s, g);
+        let order = crate::list::order(s);
+        assert!(!seen.is_empty() && seen.len() < order.len(), "a few rows of {}: {}", order.len(), seen.len());
+        assert_eq!(seen[0].candidate.id, s.devices[order[0]].udid, "in view order");
+        for v in &seen {
+            let d = s.devices.iter().find(|d| d.udid == v.candidate.id).expect("a device");
+            assert_eq!(v.candidate.live, d.state == DeviceState::Booted, "{}", d.udid);
+            assert_eq!(v.candidate.have, s.thumbs.tile(&d.udid).is_some());
+        }
+    }
+
+    /// #1351: a double-click opens the device in the rail layout; a click only selects it.
+    #[test]
+    fn a_double_click_opens_a_tile_in_the_rail() {
+        let mut s = crate::init();
+        populate(&mut s, Layout::Grid, 30);
+        let udid = s.devices[3].udid.clone();
+        open(&mut s, &udid);
+        assert_eq!(s.layout, Layout::Rail);
+        assert!(s.actions.contains(&crate::Action::Select(udid)), "selected");
     }
 
     /// The default layout is untouched: no rail, grid or tabs.

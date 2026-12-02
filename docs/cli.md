@@ -125,6 +125,8 @@ hinge). An image can't boot another family's form factor, and the error says whi
 simee screenshot <device> out.png            # full-resolution PNG
 simee screenshot <device> out.jpg --scale 0.5  # half size; a .jpg path is JPEG (--format that disagrees with
                                               # the extension is written as asked, with a note on stderr)
+simee thumbnail <device> thumb.png [--refresh]  # its last kept frame, at most 240 px on the long side, and
+                                              # its age; a device that is off shows what it last looked like
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
 simee button <device> home|lock              # iOS: side|siri|apple-pay|action; Android: back|recents|
