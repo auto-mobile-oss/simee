@@ -573,12 +573,12 @@ fn feed_socket(_d: &Device, _facing: &str) -> Result<PathBuf, String> {
 }
 
 /// Serves `source` (a `device:` id) to camera `facing` of `d` on its feed socket: the feed's
-/// socket, and whether a feed was started (not relinked).
-fn serve_android(env: &Env, d: &Device, facing: &str, source: &str) -> Result<(PathBuf, bool), String> {
+/// socket, and what [`Feeds::link`] did.
+fn serve_android(env: &Env, d: &Device, facing: &str, source: &str) -> Result<(PathBuf, Linked), String> {
     let socket = feed_socket(d, facing)?;
     let spec = SourceSpec::parse(source).map_err(|e| e.to_string())?;
-    let started = env.feeds.link(&feed_key(d, facing), &socket, spec)?;
-    Ok((socket, started))
+    let linked = env.feeds.link(&feed_key(d, facing), &socket, spec)?;
+    Ok((socket, linked))
 }
 
 /// Before `d` boots: serves the feeds of its saved `device:` links (the boot hands emu their
@@ -665,7 +665,8 @@ fn link(host: &dyn Host, env: &Env, d: &Device, facings: &[&str], source: &str) 
                     return Err(e);
                 }
             };
-            if new {
+            // Only a feed nobody served before stops on a failure: a restarted one served the camera.
+            if new == Linked::Started {
                 started.push(feed_key(d, facing));
             }
             values.push(format!("feed:{}", socket.display()));
@@ -987,6 +988,19 @@ fn other_serves() -> &'static str {
     if crate::forward::is_desktop() { SERVER_SERVES } else { DESKTOP_SERVES }
 }
 
+/// What [`Feeds::link`] did to a camera's feed. A rollback undoes each differently: a started
+/// feed is stopped, a switched or restarted one goes back to its previous source (a restarted
+/// feed served the camera before, so stopping it would leave the link saved with no feed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Linked {
+    /// The running feed moved to the new source.
+    Switched,
+    /// No feed ran: one was started.
+    Started,
+    /// A feed ran, but its socket was gone (the device was erased under it) or moved: a new one was started.
+    Restarted,
+}
+
 /// Starts a feed: the key it is kept under (a simulator's camera, `<udid>:<facing>` ([`ios_key`]), or
 /// an Android camera's `android:<avd>:<facing>`), its socket and its source.
 type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
@@ -1019,17 +1033,18 @@ impl Feeds {
     }
 
     /// Serves `source` to `udid`'s shim on `socket`: relinks its running feed live (every reader
-    /// moves without reconnecting), or starts one. True when a feed was started.
-    fn link(&self, udid: &str, socket: &Path, source: SourceSpec) -> Result<bool, String> {
+    /// moves without reconnecting), or starts one ([`Linked`] says which).
+    fn link(&self, udid: &str, socket: &Path, source: SourceSpec) -> Result<Linked, String> {
         let stale = {
             let mut live = self.lock();
             // A feed whose socket is gone (the device was erased under it) or moved is started anew.
             if let Some(feed) = live.get(udid).filter(|f| f.path() == socket && socket.exists()) {
                 feed.set_source(source);
-                return Ok(false);
+                return Ok(Linked::Switched);
             }
             live.remove(udid)
         };
+        let linked = if stale.is_some() { Linked::Restarted } else { Linked::Started };
         // Dropping a feed joins its readers (up to their write timeout): not under the lock every
         // other device's link and `camera_links` take.
         if let Some(stale) = stale {
@@ -1040,7 +1055,7 @@ impl Feeds {
         // its socket instead (its listener stays open until the process ends).
         crate::shutdown::remove_on_exit(&feed.path());
         self.lock().insert(udid.to_owned(), feed);
-        Ok(true)
+        Ok(linked)
     }
 
     /// Stops `udid`'s feed; whether one ran.
@@ -1465,18 +1480,23 @@ fn with_restored(e: String, restored: &[String]) -> String {
 /// Puts booted `t`'s cameras on `links` (ids [`resolve_source`] gave): serves the linked cameras
 /// in `serve` their sources, serves every other linked camera whose feed nobody serves its saved
 /// source (the shim names its socket: a server restarted under a running device), leaves another
-/// linked camera on the feed it has, stops the feeds of cameras that are off, and injects the shim
-/// naming each camera's socket (`none` for one that is off), or takes it out when no camera is
-/// linked. Whether the injection changed (running apps need a relaunch). When serving or the
-/// injection fails, the feeds started here stop and the feeds switched here go back to their
-/// previous sources, and the error says what was put back.
+/// linked camera on the feed it has, and injects the shim naming each camera's socket (`none` for
+/// one that is off), or takes it out when no camera is linked. Only then, after every step that
+/// can fail, are the feeds of cameras that are off stopped. Whether the injection changed (running
+/// apps need a relaunch). When serving or the injection fails, the feeds started here stop, the
+/// feeds switched or restarted here go back to their previous sources, the feeds of cameras being
+/// turned off keep running, and the error says what was put back (and names the other camera when
+/// it was its saved link that couldn't be served again).
 fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String, String)], serve: &[&str]) -> Result<bool, String> {
     let on = linked(links);
-    for facing in CAMERA_FACINGS.iter().filter(|f| !on.iter().any(|(o, _)| o == *f)) {
-        env.feeds.stop(&ios_key(&t.udid, facing));
-    }
+    let stop_off = || {
+        for facing in CAMERA_FACINGS.iter().filter(|f| !on.iter().any(|(o, _)| o == *f)) {
+            env.feeds.stop(&ios_key(&t.udid, facing));
+        }
+    };
     if on.is_empty() {
         uninject(ios, &t.udid)?;
+        stop_off();
         return Ok(false);
     }
     let shim = stage_shim(&t.data_dir, &(env.shim)()?)?;
@@ -1485,8 +1505,8 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String,
             .map_err(|e| e.to_string())
             .and_then(|spec| env.feeds.link(&ios_key(&t.udid, facing), &socket_path(&t.data_dir, facing)?, spec))
     };
-    // Feeds started here (stopped again on a failure) and feeds switched here with their previous
-    // sources (switched back).
+    // Feeds started here (stopped again on a failure) and feeds switched or restarted here with
+    // their previous sources (switched back).
     let mut started: Vec<&str> = Vec::new();
     let mut switched: Vec<(&str, String)> = Vec::new();
     let undo = |started: &[&str], switched: &[(&str, String)]| -> Vec<String> {
@@ -1504,13 +1524,18 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String,
     };
     for (facing, source) in &on {
         let previous = env.feeds.source(&ios_key(&t.udid, facing));
-        if !serve.contains(facing) && (previous.is_some() || served_elsewhere(&t.data_dir, facing)) {
+        let asked = serve.contains(facing);
+        if !asked && (previous.is_some() || served_elsewhere(&t.data_dir, facing)) {
             continue;
         }
         match relink(facing, source) {
-            Ok(true) => started.push(*facing),
-            Ok(false) => switched.extend(previous.filter(|p| p != source).map(|p| (*facing, p))),
-            Err(e) => return Err(with_restored(e, &undo(&started, &switched))),
+            Ok(Linked::Started) => started.push(*facing),
+            Ok(Linked::Switched | Linked::Restarted) => switched.extend(previous.filter(|p| p != source).map(|p| (*facing, p))),
+            Err(e) => {
+                // The other camera's saved link, served again for this call: say which it was.
+                let e = if asked { e } else { format!("the {facing} camera's saved link ({source}) couldn't be served again: {e}") };
+                return Err(with_restored(e, &undo(&started, &switched)));
+            }
         }
     }
     let mut sockets = Vec::new();
@@ -1526,6 +1551,7 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String,
         sockets.push((facing, socket));
     }
     let changed = inject(ios, &t.udid, &shim, &sockets).map_err(|e| with_restored(e, &undo(&started, &switched)))?;
+    stop_off();
     prune_staged(ios, &t.udid, &t.data_dir, &shim);
     Ok(changed)
 }
@@ -1650,11 +1676,7 @@ fn ios_unlink(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &str, fa
     let mut links = saved_cameras(&t.data_dir);
     links.retain(|(f, _)| !facings.contains(&f.as_str()));
     if t.booted {
-        if env.serving {
-            for facing in facings {
-                env.feeds.stop(&ios_key(&t.udid, facing));
-            }
-        }
+        // Stops the feeds of `facings` once the shim no longer names them, so a failure keeps them.
         serve_live(ios, env, &t, &links, &[])?;
     }
     update_cameras(&t.data_dir, |saved| saved.retain(|(f, _)| !facings.contains(&f.as_str())))?;
@@ -3455,6 +3477,62 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_turned_off_keeps_its_feed_when_the_injection_fails() {
+        // #1394: the back's feed stopped before the injection, and the rollback never restarted it.
+        let ios = Ios::new("off-rollback", true);
+        let mut s = ios.session(ios.env(true, false, true));
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:old"})).expect("back");
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "front", "source": "qr:f"})).expect("front");
+        ios.take_log();
+        ios.sim.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "none"})).expect_err("inject fails");
+        run(&mut s, "camera_unlink", json!({"device": UDID, "facing": "back"})).expect_err("inject fails");
+        assert!(ios.take_log().is_empty(), "no feed was stopped");
+        assert_eq!(ios.feeds.source(&super::ios_key(UDID, "back")).as_deref(), Some("qr:old"));
+        assert_eq!(ios.saved(), "back=qr:old\nfront=qr:f\n");
+        // Unlinking both: the shim can't be taken out, so both feeds keep serving.
+        run(&mut s, "camera_unlink", json!({"device": UDID})).expect_err("uninject fails");
+        assert!(ios.take_log().is_empty(), "no feed was stopped");
+        ios.sim.broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "none"})).expect("turned off");
+        assert_eq!(ios.take_log(), ["stop"], "stopped once the shim no longer names it");
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET").as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn a_feed_restarted_for_a_deleted_socket_goes_back_to_its_source_on_a_failure() {
+        // #1394: a feed restarted because its socket was deleted was stopped as if new.
+        let ios = Ios::new("restart-rollback", true);
+        let mut s = ios.session(ios.env(true, false, true));
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:old"})).expect("back");
+        std::fs::remove_file(ios.socket()).expect("delete the socket");
+        ios.take_log();
+        ios.sim.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let e = run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:new"})).expect_err("inject fails");
+        assert!(e.contains("the back camera was put back on qr:old"), "{e}");
+        assert_eq!(
+            ios.take_log(),
+            ["stop".to_owned(), format!("serve qr:new on {}", ios.socket()), "relink qr:old".to_owned()],
+            "the stale feed went, a new one started, and it went back to the saved source"
+        );
+        assert_eq!(ios.feeds.source(&super::ios_key(UDID, "back")).as_deref(), Some("qr:old"));
+        assert_eq!(ios.saved(), "back=qr:old\n");
+    }
+
+    #[test]
+    fn a_link_that_cant_serve_the_other_cameras_saved_link_names_it() {
+        // #1394: a one-camera link fails on the other camera's saved link: the error says which.
+        let ios = Ios::new("other-named", true);
+        save(&ios, "back=qr:a\nfront=qr:b\n");
+        let mut s = ios.session(ios.env(true, false, true));
+        std::fs::create_dir_all(ios.socket_of("front")).expect("block the front socket");
+        let e = run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:c"})).expect_err("front fails");
+        assert!(e.starts_with("the front camera's saved link (qr:b) couldn't be served again: "), "{e}");
+        assert_eq!(ios.take_log(), [format!("serve qr:c on {}", ios.socket()), "stop".to_owned()], "the back's new feed stopped");
+        assert_eq!(ios.saved(), "back=qr:a\nfront=qr:b\n");
+    }
+
+    #[test]
     fn a_link_serves_every_saved_camera_nobody_serves() {
         // A server restarted under a running device: both links are saved, no feed runs.
         let ios = Ios::new("orphan", true);
@@ -3469,7 +3547,7 @@ mod tests {
         ios.feeds.stop(&super::ios_key(UDID, "front"));
         ios.take_log();
         run(&mut s, "camera_unlink", json!({"device": UDID, "facing": "back"})).expect("unlink back");
-        assert_eq!(ios.take_log(), ["stop".to_owned(), format!("serve qr:b on {front}")]);
+        assert_eq!(ios.take_log(), [format!("serve qr:b on {front}"), "stop".to_owned()], "the back stops once the shim drops it");
 
         // A camera another process serves is left to it.
         let ios = Ios::new("orphan-foreign", true);
@@ -3516,7 +3594,7 @@ mod tests {
         });
         let socket = std::env::temp_dir().join(format!("simee-feed-shutdown-{}.sock", std::process::id()));
         let source = sim_camera::SourceSpec::parse("qr:x").expect("spec");
-        assert_eq!(feeds.link("u", &socket, source), Ok(true));
+        assert_eq!(feeds.link("u", &socket, source), Ok(super::Linked::Started));
         // FEEDS is a static: a signal's exit never drops the feed, so the shutdown removes its file.
         assert!(crate::shutdown::removes(&socket), "a running feed's socket is the shutdown's to remove");
         assert!(feeds.stop("u"));
@@ -3558,9 +3636,9 @@ mod tests {
         *cell.lock().expect("cell") = Some(feeds.clone());
         let socket = std::env::temp_dir().join("simee-stale-feed-test.sock");
         let source = || sim_camera::SourceSpec::parse("qr:x").expect("spec");
-        assert_eq!(feeds.link("u", &socket, source()), Ok(true));
+        assert_eq!(feeds.link("u", &socket, source()), Ok(super::Linked::Started));
         // The socket doesn't exist: the feed is stale and replaced.
-        assert_eq!(feeds.link("u", &socket, source()), Ok(true));
+        assert_eq!(feeds.link("u", &socket, source()), Ok(super::Linked::Restarted));
         assert!(free.load(Ordering::SeqCst), "the stale feed was dropped under the lock");
         *cell.lock().expect("cell") = None;
     }
