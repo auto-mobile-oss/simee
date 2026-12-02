@@ -1,0 +1,89 @@
+# Disk use and cleanup
+
+Devices, system images and simulator runtimes add up: a Mac that runs lanes for a few weeks can hold
+dozens of simulators, dozens of AVDs and a few runtimes of several GB each. `simee storage` shows
+where the space goes, and `simee reclaim` frees it by a rule, after showing what it would delete.
+Both are API methods (`storage`, `reclaim`, `storage_mark` in [api.md](api.md)), so the CLI, the
+socket API and the MCP server ([mcp.md](mcp.md)) do the same thing.
+
+## See it
+
+```bash
+simee storage                       # every item, largest first, then totals by kind and suggestions
+simee storage --platform android --kind device
+simee storage --json                # the method's result, for scripts
+```
+
+Each row is one item: a device (an AVD or a simulator), an Android system image, an Apple
+simulator runtime, a golden (`snapshot`, the base simee clones AVDs from), a recording, or a cache
+(simee's renderer revisions, the SDK's `.downloads`). It says the size, when it was last used and,
+when it can't be reclaimed, why: a running device, one in a link (a watch and its phone), an image
+or runtime a device or an Xcode SDK uses, or something marked kept. Broken AVD stubs are listed
+too (what a failed create or delete leaves):
+
+- an `.avd` directory no `.ini` points at that is empty, or holds nothing but empty directories and
+  empty lock or temp files (`*.lock`, `*.tmp`). One with a `snapshots/` or `data/` directory, any
+  other file, or any file with a byte in it is not a stub: `--broken` never removes it (`simee
+  tooling clean --device <path>` can, after its own checks);
+- a `<name>.ini` that leads nowhere, resolved exactly as the emulator boots it: `path=` when it is
+  a directory, else `path.rel=` (so an AVD home that was moved or copied, with a stale `path=` and
+  a good `path.rel=`, is a device, not a stub). A `path=` on a volume that isn't there (an
+  unmounted disk) can't be told, so it isn't listed as a stub. Whether one is in use comes from the
+  same running check as its AVD's.
+
+Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files); where there
+is none, the item's directory modification time stands in, and the JSON says which
+(`last_used_from`). Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
+simulator cloned from another) share blocks, so totals are an upper bound of what deleting frees.
+
+## Free it
+
+```bash
+simee reclaim --broken                    # the plan: what goes, what is kept and why, what it frees
+simee reclaim --broken --run              # the plan, one question, then the deletion
+simee reclaim --unused 14d --kind device  # devices not booted in two weeks
+simee reclaim --orphaned                  # images and runtimes no device uses, devices whose runtime is gone
+simee reclaim --created-by lane           # devices tagged as made by lanes or tests
+simee reclaim lane-1 0D2C...-UDID         # named items
+```
+
+Every rule given must hold, and `--kind` and `--platform` narrow further. A reclaim is a dry run
+unless `--run` (or `--plan-token` from an earlier plan) says otherwise, and a run asks first
+(`--yes` answers for a person who already agreed). A run always reads the plan again and shows it
+before the question, on stderr with `--json` (stdout stays the one JSON result); a `--plan-token`
+the fresh plan doesn't match deletes nothing and asks nothing. A rule's run carries the plan's token: when what
+the rule selects changed since the plan (a device was booted, another was created), nothing is
+deleted and the new plan is shown instead.
+
+`--orphaned` selects a device only when its image or runtime is known to be missing: an AVD says
+whether its image is installed the way it boots (an absolute `image.sysdir` outside the scanned SDK
+counts), and one that can't say (no SDK found, a config that can't be read, an image path on a
+volume that isn't there) is never orphaned.
+
+Never selected, whatever the rule: a running device or one whose state can't be told, a device in
+a link, an image or runtime something uses, and anything marked kept. Each item goes the way simee
+already removes it: devices through `delete`, stubs after a fresh check that they are still stubs,
+recordings through `recording_delete`, and images, runtimes, goldens and caches through
+`tooling_cleanup`, so its pins, lock file, Xcode pairings and tooling policy still apply.
+
+## Keep and tag
+
+```bash
+simee storage-mark pixel_9 --keep          # never reclaimed (--unkeep undoes it)
+simee storage-mark lane-1 --created-by lane
+```
+
+A kept mark keeps any item `storage` lists: devices, images, runtimes, recordings and stubs. Marking
+an id `storage` doesn't list is refused and marks nothing (clearing a mark on something already
+gone still works). Marks live in `<state dir>/storage/marks.json`. An AVD can also carry its creator in its
+`config.ini` as `simee.created_by=test`. A marks file that doesn't parse stops every reclaim
+until it is fixed, rather than forgetting what was kept.
+
+## Not yet
+
+- The desktop's Storage page (a bar of where the space goes, sortable groups, the suggestions as
+  buttons) isn't built; the desktop lists the methods as tools.
+- `create` doesn't tag the devices lanes and tests make; tag them with `storage-mark` or the AVD
+  config key.
+- Sizes don't subtract blocks APFS clones share.
+- Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.

@@ -71,6 +71,7 @@ mod schema;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
+mod storage;
 mod stream;
 mod tooling;
 mod transcode;
@@ -143,6 +144,7 @@ pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step,
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
+pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
