@@ -217,6 +217,15 @@ fn a_range_past_fifteen_minutes_scans_breaches_on_the_raw_fifteen() {
 }
 
 #[test]
+fn a_breach_scan_that_cant_be_read_says_why_and_keeps_the_charts() {
+    let answers = Answers { check: check_ok(), series: Ok(fixture(NOW, 0, 0)), scan: Some(Err("store locked".into())) };
+    let snap = build(Platform::Android, Range::H1, &answers);
+    assert!(snap.charts[0].bands.is_empty() && !snap.charts[0].points.is_empty(), "the chart, no bands");
+    let why = snap.series_error.as_deref().unwrap_or_default();
+    assert!(why.contains("breaches") && why.contains("store locked"), "says the bands are missing and why: {why:?}");
+}
+
+#[test]
 fn ranges_say_what_they_span_and_ask() {
     let all: Vec<(&str, i64, i64)> = Range::ALL.iter().map(|r| (r.label(), r.secs(), r.step_s())).collect();
     assert_eq!(all, [("1 m", 60, 1), ("15 m", 900, 1), ("1 h", 3600, 10), ("24 h", 86_400, 60)]);

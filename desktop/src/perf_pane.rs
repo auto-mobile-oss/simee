@@ -228,7 +228,8 @@ pub struct Snapshot {
     pub charts: Vec<Chart>,
     /// Every record in the range, in time order.
     pub markers: Vec<Marker>,
-    /// Why there are no charts: the series couldn't be read.
+    /// Why there are no charts (the series couldn't be read), or no breach bands on them (the
+    /// raw samples a longer range scans couldn't be).
     pub series_error: Option<String>,
 }
 
@@ -403,7 +404,7 @@ impl Snapshot {
     /// device, at `now` (Unix ms).
     pub fn build(device: &str, budget: String, rules: &[Rule], platform: Platform, range: Range, answers: &Answers, now: i64) -> Snapshot {
         let line = line(&answers.check);
-        let (series, series_error) = match &answers.series {
+        let (series, mut series_error) = match &answers.series {
             Ok(v) => (v, None),
             Err(e) => (&Value::Null, Some(e.clone())),
         };
@@ -416,7 +417,10 @@ impl Snapshot {
         let scan = match &answers.scan {
             None => Some(series),
             Some(Ok(v)) => Some(v),
-            Some(Err(_)) => None,
+            Some(Err(e)) => {
+                series_error.get_or_insert_with(|| format!("the raw last {} min, so no breaches are marked: {e}", SCAN_S / 60));
+                None
+            }
         };
         let mut head = Head::new((range.secs().min(SCAN_S) + WINDOW_S) * 1000);
         let s_unit = |metric: &str| {
