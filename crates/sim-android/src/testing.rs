@@ -40,6 +40,22 @@ pub struct FakeEmulator {
     /// When set, `memory` reports a balloon waiting for its driver (no statistics) until this
     /// file exists, as a guest that hasn't loaded `virtio_balloon`; None: the driver runs.
     pub balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
+    _stand_in: StandIn,
+}
+
+type Exiting = Arc<Mutex<Option<(std::process::Child, std::path::PathBuf)>>>;
+
+struct StandIn(Exiting);
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        if let Some((mut child, ad)) = self.0.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = std::fs::remove_file(ad);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// What the fake's `frames stats` answers: a scrolling list's last 5 s, with two long frames.
@@ -68,6 +84,13 @@ pub fn fake_old_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, true)
 }
 
+/// [`fake_emulator`] as a process that exits on the console's `kill`: advertised under a child's
+/// PID, which `kill` ends (and reaps) and whose advertisement it removes, so a `shutdown` sees the
+/// device stop as it would a real emu.
+pub fn fake_exiting_emulator(android: &Android, avd: &str) -> FakeEmulator {
+    fake_with(android, avd, false, false, true)
+}
+
 /// A process whose command line reads as a stock qemu for `avd`
 /// (`/bin/sh -c <loop> qemu-system-aarch64-headless -avd <avd>`): it lives until the test process
 /// that started it has gone, checking once a second, so it needs no stopping. Returns once the
@@ -90,6 +113,18 @@ fn stock_stand_in(avd: &str) -> u32 {
 }
 
 fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulator {
+    fake_with(android, avd, stock, no_loss, false)
+}
+
+fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bool) -> FakeEmulator {
+    let running = android.running_dir.clone().expect("running dir");
+    // The process [`fake_exiting_emulator`] advertises, and its advertisement: ended by `kill`.
+    let exiting: Exiting = Arc::new(Mutex::new(exits.then(|| {
+        let child = std::process::Command::new("sleep").arg("600").stdin(std::process::Stdio::null()).spawn().expect("stand-in emu");
+        let ad = running.join(format!("pid_{}.ini", child.id()));
+        (child, ad)
+    })));
+    let advertised = exiting.lock().expect("exiting").as_ref().map(|(c, _)| c.id());
     let console = Arc::new(Mutex::new(Vec::new()));
     let fold_status: Arc<Mutex<Option<String>>> = Arc::default();
     let status = fold_status.clone();
@@ -131,6 +166,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     drop(skipped);
     let port = listener.local_addr().expect("addr").port();
     let log = console.clone();
+    let served_exiting = exiting.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
@@ -139,7 +175,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
-            let capture = capture.clone();
+            let (capture, exiting) = (capture.clone(), served_exiting.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -271,6 +307,14 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             sleep(Duration::from_millis(150));
                             format!("{path} (2x1, frame 3)\r\nOK")
                         }
+                        ["kill"] if exiting.lock().expect("exiting").is_some() => {
+                            if let Some((mut child, ad)) = exiting.lock().expect("exiting").take() {
+                                let _ = std::fs::remove_file(ad);
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                            "OK: killing emulator, bye bye".to_owned()
+                        }
                         _ => "OK".to_owned(),
                     };
                     log.lock().expect("log").push(line);
@@ -290,20 +334,21 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             std::thread::spawn(move || {
                 let mut out = conn.try_clone().expect("display writer");
                 for l in BufReader::new(conn).lines().map_while(Result::ok) {
+                    // Recorded before any reply: a client that has its frame sees its line counted.
+                    let hello = l.starts_with("hello ");
+                    lines.lock().expect("lines").push(l);
                     // Like emu, the newest frame at once after `hello`: here a 4x2 one, two gray
                     // levels side by side (the size `hello` asks for is not honored).
-                    if l.starts_with("hello ") {
+                    if hello {
                         let header = sim_core::stream::FrameHeader::new(4, 2, 4, 2, 1).expect("header");
                         let rows: Vec<u8> =
                             [[40u8, 40, 40, 255], [40, 40, 40, 255], [200, 200, 200, 255], [200, 200, 200, 255]].repeat(2).concat();
                         let _ = out.write_all(&header.encode()).and_then(|()| out.write_all(&rows));
                     }
-                    lines.lock().expect("lines").push(l);
                 }
             });
         }
     });
-    let running = android.running_dir.clone().expect("running dir");
     std::fs::create_dir_all(&running).expect("running");
     let emulator = if stock { "" } else { "emulator=simee\n" };
     // Stock writes `avd.dir`; simee trusts a stock advertisement only for that AVD directory.
@@ -311,7 +356,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}", port + 1);
     // simee trusts a stock advertisement only once its PID is a qemu started with `-avd <avd>`
     // (#927), so the stock fake advertises a stand-in whose command line is one.
-    let pid = if stock { stock_stand_in(avd) } else { std::process::id() };
+    let pid = if stock { stock_stand_in(avd) } else { advertised.unwrap_or_else(std::process::id) };
     std::fs::write(running.join(format!("pid_{pid}.ini")), ad).expect("advertise");
     FakeEmulator {
         console,
@@ -326,6 +371,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         balloon_driver,
         clipboard_status,
         clipboard_fails_after,
+        _stand_in: StandIn(exiting),
     }
 }
 

@@ -85,20 +85,21 @@ fn capture(s: &mut Session, t: &Target, long: u32) -> Result<Frame, String> {
 
 /// Writes `frame` to `path` as a PNG: a temporary file beside it, renamed over the old one. A
 /// device's screen can hold anything (a password, a one-time code, a chat), so the file is the
-/// user's alone (0600), and a directory made for it is too (0700), as emu's frame rings are.
+/// user's alone (0600), and so is its directory (0700, a wider one of the user's own tightened):
+/// the modes `emu_avd::private` gives everything in `<avd>/simee/`, emu's logs and frame rings.
 pub(crate) fn save(path: &Path, frame: &Frame) -> Result<(), String> {
-    use sim_core::hostfs::{DirBuilderExt as _, OpenOptionsExt as _};
+    use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     let png = sim_core::frame::encode_png(frame)?;
     let dir = path.parent().ok_or_else(|| format!("{}: no directory", path.display()))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    emu_avd::private::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("thumbnail"), std::process::id()));
     // A leftover from a run that died keeps its mode: made afresh, so 0600 applies.
     let _ = std::fs::remove_file(&tmp);
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(emu_avd::private::FILE_MODE)
         .open(&tmp)
         .and_then(|mut f| f.write_all(&png))
         .and_then(|()| std::fs::rename(&tmp, path));
@@ -283,6 +284,32 @@ mod tests {
         assert!(!file.exists(), "removed with the content it showed");
         let after = crate::methods::call(&mut s, "thumbnail", &json!({"device": "wiped"})).expect("read");
         assert_eq!(after["label"], "no frame yet");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1553: `shutdown` keeps the last frame (captured as the device goes, and still there once it
+    /// is off); only `erase` and `delete` remove it.
+    #[test]
+    fn shutdown_keeps_the_frame_and_only_erase_or_delete_remove_it() {
+        use sim_android::testing::fake_exiting_emulator;
+        let (mut s, root, android) = android("order", "order");
+        let file = root.join("avd/order.avd/simee").join(thumb::FILE);
+        let fake = fake_exiting_emulator(&android, "order");
+        crate::methods::call(&mut s, "shutdown", &json!({"device": "order"})).expect("shutdown");
+        assert!(fake.console.lock().expect("console").iter().any(|l| l == "kill"), "it was stopped");
+        assert!(file.is_file(), "kept by the shutdown");
+        let off = crate::methods::call(&mut s, "thumbnail", &json!({"device": "order"})).expect("off");
+        assert_eq!((&off["refreshed"], &off["width"]), (&json!(false), &json!(4)), "the off device answers with it: {off}");
+        // Reads and a second shutdown leave it.
+        let _ = crate::methods::call(&mut s, "shutdown", &json!({"device": "order"}));
+        assert!(file.is_file(), "still there");
+
+        crate::methods::call(&mut s, "erase", &json!({"device": "order"})).expect("erase");
+        assert!(!file.exists(), "erase removes it");
+
+        save(&file, &Frame { width: 1, height: 1, rgba: vec![9, 9, 9, 255] }).expect("save");
+        crate::methods::call(&mut s, "delete", &json!({"device": "order"})).expect("delete");
+        assert!(!file.exists(), "delete removes it");
         let _ = std::fs::remove_dir_all(root);
     }
 

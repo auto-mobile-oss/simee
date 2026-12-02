@@ -134,6 +134,15 @@ numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measu
 | `docs/` | [Stock board reference](reference/stock-board.md), [desktop and display design](design/desktop-and-display.md), [roadmap](roadmap-android.md) |
 | `scripts/` | Cargo runner that signs with the hypervisor entitlement, SDK overlay (`make shim`), AutoMobile harness (`make harness-android DEVICE=emulator-5554`) |
 
+simee's state for an AVD lives in `<avd>/simee/` (disks, `console.log`, `emu.log`,
+`display.sock`, `frames-<pid>-<n>.ring`, `thumbnail.png`); the stock emulator's files beside it
+are never touched. Logs and frames can show what is on the device's screen, so the directory is
+the user's alone (0700) and the logs, rings and thumbnail are 0600 (#1553). Whatever makes the
+directory first (emu, its launcher, a clone, the `thumbnail` method) goes through
+`emu_avd::private`, which also tightens a wider directory left from before when it is the
+user's own (another user's, or a link, is left as it is). Windows has no modes: there the
+per-user directory's access list keeps it private.
+
 ## Which `emu` simee starts, and AVDs the stock emulator runs
 
 `simee boot`, `simee boot-many` and the desktop start the release `emu`, because a debug guest

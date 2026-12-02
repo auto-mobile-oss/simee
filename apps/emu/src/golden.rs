@@ -119,9 +119,9 @@ fn can_boot(_: &Avd) -> Result<(), String> {
 /// through the console, leaving its settled disks in `<avd>/simee/`.
 fn build(env: &Env, opts: &Opts, avd: &Avd, say: &mut dyn FnMut(&str)) -> emu_avd::Result<()> {
     let state = emu_avd::state_dir(&avd.dir);
-    std::fs::create_dir_all(&state).map_err(|e| Error::Io(state.clone(), e))?;
+    emu_avd::private::private_dir(&state).map_err(|e| Error::Io(state.clone(), e))?;
     let log_path = state.join("golden-build.log");
-    let log = std::fs::File::create(&log_path).map_err(|e| Error::Io(log_path.clone(), e))?;
+    let log = emu_avd::private::private_file(&log_path).map_err(|e| Error::Io(log_path.clone(), e))?;
     let exe = std::env::current_exe().map_err(|e| Error::Config(format!("finding emu's own path: {e}")))?;
     let mut cmd = Command::new(exe);
     cmd.args(["-avd", &avd.name, "-no-window", "-no-audio"]);

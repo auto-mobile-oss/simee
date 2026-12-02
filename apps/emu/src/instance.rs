@@ -208,7 +208,7 @@ impl Instance {
 
     pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
         let dir = emu_avd::state_dir(&avd.dir);
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
             None
         } else {
@@ -269,8 +269,8 @@ impl Instance {
         };
         // Opened once per process, not per boot: a guest reset (a panic's reboot) keeps what
         // the boot before it wrote, panic text included.
-        let console_log =
-            File::create(dir.join("console.log")).with_context(|| format!("creating {}", dir.join("console.log").display()))?;
+        let console_log = emu_avd::private::private_file(&dir.join("console.log"))
+            .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
         // The KVM backend builds its machine without the renderer so far: there the boot has no
