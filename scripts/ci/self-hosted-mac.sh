@@ -9,7 +9,8 @@
 #                       its cap, and points everything the job writes away from the owner's: HOME,
 #                       TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and
 #                       CARGO_TARGET_DIR in the runner's directory ($RUNNER_WORKSPACE/simee-ci.noindex,
-#                       kept between jobs, out of Spotlight's index), the owner's
+#                       kept between jobs, out of Spotlight's index; the target's doc/ is
+#                       removed, so a truncated rustdoc file can't outlive its job), the owner's
 #                       rustup read-only (RUSTUP_HOME, RUSTUP_AUTO_INSTALL=0), Xcode for this job
 #                       only (DEVELOPER_DIR, never xcode-select).
 #   toolchain [comp...] checks that rust-toolchain.toml's toolchain, its components and these are
@@ -76,8 +77,15 @@ setup() {
   # builds its own profiles. Beside the checkout, outside Spotlight's index (`.noindex`).
   local root
   root=$(runner_root)
+  [[ ${GITHUB_JOB:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "GITHUB_JOB is not a plain job id: '${GITHUB_JOB:-}'"
   enforce_cap "as this job starts"
   mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB"
+  # Rustdoc's output starts fresh each job (#1507). Rustdoc merges every run into cross-crate
+  # files under doc/ (trait.impl/, type.impl/, search indexes), and a run stopped mid-write
+  # leaves one truncated, which fails every later `cargo doc` in this directory ("invalid
+  # template"). The jobs document with --no-deps, so dropping doc/ costs only the workspace's own
+  # pages; compiled dependencies live elsewhere and stay.
+  rm -rf -- "$root/target/$GITHUB_JOB/doc"
 
   # Xcode for this job only: scripts/xcode-env.sh picks as simee does (an explicit DEVELOPER_DIR,
   # else the selection if it can build for the simulator, else the newest installed Xcode); the

@@ -358,7 +358,9 @@ checkout and at the end):
 - `CARGO_TARGET_DIR` and `CARGO_HOME` live in the runner's own directory,
   `$RUNNER_WORKSPACE/simee-ci.noindex` (`~/actions-runner-simee-<n>/_work/simee/simee-ci.noindex`:
   beside the checkout, which the checkout never cleans, and out of Spotlight's index), one target
-  directory per job, kept between jobs so dependencies stay built. They are shared by every job on that runner, which is fine while only the owner's pull
+  directory per job, kept between jobs so dependencies stay built. The target's `doc/` is removed
+  when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
+  mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
   requests run there: a job that wrote into them could change what later jobs build. A runner's
   directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is emptied when a job starts and again
   when one ends, so two runners stay near 120 GB between them. That `rm -rf` takes its path only
