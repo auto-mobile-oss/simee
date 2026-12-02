@@ -1,6 +1,6 @@
 [package]
 name = "simee-winpipe"
-description = "The Win32 calls behind simee's named-pipe API transport: who the account and the pipe's server are, a client open that can't be impersonated, a pipe's access list. The only unsafe code on Windows."
+description = "The Win32 calls behind simee's named-pipe API transport: who the account and the pipe's server are, a client open that can't be impersonated, a pipe's access list; directories made with their own access list; Ctrl+Break to a child, and Job Objects that stop a child with everything it started."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

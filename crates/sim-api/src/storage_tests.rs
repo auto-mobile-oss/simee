@@ -524,6 +524,58 @@ fn create_tags_what_it_makes_and_reclaim_selects_only_that() {
     fs::remove_dir_all(root).ok();
 }
 
+/// `clone` and `import` take `created_by` as `create` does: a bad tag makes nothing, a good one is
+/// the copy's `simee.created_by`, returned, and what `reclaim` selects. The template's own tag never
+/// carries over: a person's copy of a lane's golden is theirs.
+#[test]
+fn clone_and_import_tag_what_they_make() {
+    let (mut s, root) = session("clone-tag");
+    let home = root.join("avd");
+    let image = "system-images;android-36;google_apis;arm64-v8a";
+    let props = root.join("sdk/system-images/android-36/google_apis/arm64-v8a/source.properties");
+    fs::write(&props, fs::read_to_string(&props).expect("props") + "SystemImage.Abi=arm64-v8a\n").expect("props");
+    let call = |s: &mut crate::methods::Session, method: &str, p: Value| crate::methods::call(s, method, &p);
+    let golden = json!({"platform": "android", "name": "golden", "system_image": image, "created_by": "template"});
+    call(&mut s, "create", golden).expect("golden");
+    let state = s.android.backend().device("golden").expect("golden").state_dir().expect("state dir");
+    fs::create_dir_all(&state).expect("state dir");
+    fs::write(state.join("userdata.img"), [0u8; 16]).expect("user data");
+    let bundle = root.join("golden.tar");
+    call(&mut s, "export", json!({"device": "golden", "to": bundle})).expect("export");
+    let tag_of = |name: &str| {
+        let config = fs::read_to_string(home.join(format!("{name}.avd/config.ini"))).expect(name);
+        config.lines().find_map(|l| l.strip_prefix("simee.created_by=").map(str::to_owned))
+    };
+
+    for bad in [json!("Lane"), json!(""), json!(7)] {
+        let e = call(&mut s, "clone", json!({"device": "golden", "name": "bad", "created_by": bad})).expect_err("not a tag");
+        assert!(e.contains("isn't a tag"), "clone {bad}: {e}");
+        let e = call(&mut s, "import", json!({"from": bundle, "name": "bad", "created_by": bad})).expect_err("not a tag");
+        assert!(e.contains("isn't a tag"), "import {bad}: {e}");
+    }
+    assert!(!home.join("bad.avd").exists() && !home.join("bad.ini").exists(), "a refused tag makes nothing");
+
+    let cloned = call(&mut s, "clone", json!({"device": "golden", "name": "copy", "created_by": "lane"})).expect("clone");
+    assert_eq!(cloned["created_by"], "lane", "{cloned:#}");
+    assert_eq!(tag_of("copy").as_deref(), Some("lane"));
+    assert_eq!(tag_of("golden").as_deref(), Some("template"), "the template keeps its own tag");
+    let imported = call(&mut s, "import", json!({"from": bundle, "name": "moved", "created_by": "test"})).expect("import");
+    assert_eq!(imported["device"]["created_by"], "test", "{imported:#}");
+    assert_eq!(tag_of("moved").as_deref(), Some("test"));
+    // Without a tag, the copy has none: not the template's either.
+    let plain = call(&mut s, "clone", json!({"device": "golden", "name": "plain"})).expect("clone");
+    assert!(plain.get("created_by").is_none() && tag_of("plain").is_none(), "{plain:#}");
+    let unpacked = call(&mut s, "import", json!({"from": bundle, "name": "unpacked"})).expect("import");
+    assert!(unpacked["device"].get("created_by").is_none() && tag_of("unpacked").is_none(), "{unpacked:#}");
+
+    let paths = ["golden", "copy", "moved", "plain", "unpacked"].map(|n| home.join(format!("{n}.avd")));
+    let plan =
+        crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "created_by": "lane", "items": paths})).expect("plan");
+    let picked: Vec<&str> = plan["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
+    assert_eq!(picked, vec!["copy"], "{plan:#}");
+    fs::remove_dir_all(root).ok();
+}
+
 /// An iOS `create {created_by}` writes a `storage_mark` tag; marks written one after another, as
 /// lanes creating devices at once do, keep each other's.
 #[test]

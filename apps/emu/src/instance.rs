@@ -651,11 +651,13 @@ pub const LOGCAT_ROTATE_BYTES: u64 = 4 << 20;
 const LOGCAT_SPOOL_DEPTH: usize = 1024;
 
 /// How long an exit waits for logcat's writer to finish its queue ([`flush_output`]): a writer
-/// stuck on a pipe nobody reads doesn't hold the exit up longer.
+/// stuck on a pipe nobody reads doesn't hold the exit up longer. A regular file's drain isn't
+/// bounded by it: the exit writes the queue itself, after at most the one chunk the writer thread
+/// is in (`Spool::drained_inline`), and loses none of it.
 pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Before an `_exit`: logcat's queued output written ([`LOGCAT_DRAIN_LIMIT`] at most; a tail it
-/// didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
+/// Before an `_exit`: logcat's queued output written ([`LOGCAT_DRAIN_LIMIT`] at most to stdout or
+/// a FIFO; a tail it didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
 /// may be stuck inside a write to stdout (`-logcat` into a pipe nobody reads), holding its lock,
 /// so stdout is left as it is then: its own lines end in newlines, which already flushed them.
 /// A `forced` exit (the guest may still be logging) never flushes stdout: the writer can be
@@ -699,21 +701,29 @@ pub fn logcat_sink(
     watch: Option<std::sync::Arc<emu_vmm::display::FrameStore>>,
 ) -> std::io::Result<Option<emu_vmm::virtio::console::Spool>> {
     use emu_vmm::virtio::console::Spool;
-    let out: Option<Box<dyn std::io::Write + Send>> = match (&opts.logcat_output, &opts.logcat) {
-        (Some(path), _) => Some(Box::new(RotatingFile::create(Path::new(path), LOGCAT_ROTATE_BYTES)?)),
-        (None, Some(_)) => Some(Box::new(std::io::stdout())),
-        (None, None) => None,
+    // A regular file's writes don't block for long, so an exit's drain may write its queue itself
+    // rather than wait on the writer thread's turn (#1592); stdout or a FIFO may be a pipe nobody
+    // reads, where the exit would be stuck in the write.
+    let (out, file): (Option<Box<dyn std::io::Write + Send>>, bool) = match (&opts.logcat_output, &opts.logcat) {
+        (Some(path), _) => {
+            let out = RotatingFile::create(Path::new(path), LOGCAT_ROTATE_BYTES)?;
+            let file = out.file.metadata()?.is_file();
+            (Some(Box::new(out)), file)
+        }
+        (None, Some(_)) => (Some(Box::new(std::io::stdout())), false),
+        (None, None) => (None, false),
     };
+    let spool = |out| Spool::new("logcat-out", out, LOGCAT_SPOOL_DEPTH).map(|s| if file { s.drained_inline() } else { s });
     Ok(match (out, watch) {
         (None, None) => None,
         (None, Some(display)) => Some(Spool::tap_only(rotation_watch(display))),
         // Nothing but the user's: as they asked, untouched.
-        (Some(out), None) => Some(Spool::new("logcat-out", out, LOGCAT_SPOOL_DEPTH)?),
+        (Some(out), None) => Some(spool(out)?),
         // The guest also logs the tags emu reads for itself; the user's output drops them.
         (Some(out), Some(display)) => {
             let filter = sim_core::logcat::Filter::parse(user_logcat_filter(opts));
             let out = Box::new(UserLines { out, filter, lines: Lines::default() });
-            Some(Spool::new("logcat-out", out, LOGCAT_SPOOL_DEPTH)?.with_tap(rotation_watch(display)))
+            Some(spool(out)?.with_tap(rotation_watch(display)))
         }
     })
 }
@@ -2256,11 +2266,39 @@ mod tests {
             spool.send(line.as_bytes());
             want.push_str(&line);
         }
-        // The writer runs at utility priority: on a loaded host it can take longer than the real
-        // bound to get a turn, so wait for it as long as it needs, not the exit's 500 ms.
-        flush_output_with(Some(&spool), false, std::time::Duration::from_secs(120), || {});
+        // No time at all: the drain writes a file's queue itself, after at most the chunk the
+        // writer thread is in, so a writer thread at utility priority that gets no turn on a
+        // loaded host, or is preempted mid-burst, doesn't lose the tail (#1592, #1674).
+        flush_output_with(Some(&spool), false, std::time::Duration::ZERO, || {});
         assert_eq!(spool.dropped(), 0);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An exit's drain writes logcat's queue itself only to a regular file (#1592): to stdout or a
+    /// FIFO, which may be a pipe nobody reads, it would be stuck in the write.
+    #[test]
+    fn only_a_regular_file_drains_logcat_inline() {
+        let dir = std::env::temp_dir().join(format!("emu-logcat-inline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("logcat.txt");
+        let to = |logcat_output: Option<&Path>| {
+            let opts =
+                Opts { logcat_output: logcat_output.map(|p| p.display().to_string()), logcat: Some("*:V".into()), ..Opts::default() };
+            logcat_sink(&opts, None).expect("sink").expect("a writer").drains_inline()
+        };
+        assert!(to(Some(&file)), "a regular file");
+        assert!(!to(None), "stdout");
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("logcat.fifo");
+            assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+            use std::os::unix::fs::OpenOptionsExt as _;
+            // Opening a FIFO to write waits for a reader.
+            let reader = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).expect("reader");
+            assert!(!to(Some(&fifo)), "a FIFO");
+            drop(reader);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

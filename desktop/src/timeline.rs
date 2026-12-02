@@ -577,8 +577,9 @@ fn window_at(s: &mut State) -> Option<(&mut Timeline, &mut Cursor)> {
     Some((p.timeline.as_mut()?, &mut p.cursor))
 }
 
-/// `perf_record_open` on a thread; its outcome comes back as the status line.
-fn window_open(s: &mut State, record: &str) {
+/// `perf_record_open` on a thread; its outcome comes back as the status line. The Performance
+/// pane's record markers open through it too.
+pub fn open_record(s: &mut State, record: &str) {
     s.status = Some(format!("Opening perf record {record}…"));
     let (call, outbox, id) = (s.api, s.outbox.clone(), record.to_owned());
     let spawned = std::thread::Builder::new().name("simee-perf-open".into()).spawn(move || {
@@ -594,7 +595,7 @@ fn window_open(s: &mut State, record: &str) {
 }
 
 /// The main window's hooks: the shown [`crate::player::PlaybackSession`]'s timeline and cursor.
-pub const WINDOW: Hooks<State> = Hooks { at: window_at, hide: crate::registry::hide_lane, open: window_open };
+pub const WINDOW: Hooks<State> = Hooks { at: window_at, hide: crate::registry::hide_lane, open: open_record };
 
 /// Takes the shown recording's finished reads.
 pub fn poll(s: &mut State) -> bool {

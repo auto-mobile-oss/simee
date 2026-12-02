@@ -4479,68 +4479,8 @@ mod tests {
         opened
     }
 
-    /// Methods that never connect to the simulator service, so no device set reaches them: host
-    /// and catalog methods, and streams and captures named by their id.
-    const NO_SERVICE: &[&str] = &[
-        "help",
-        "identity",
-        "host",
-        "form_factors",
-        // The host's tools (#865): files and simctl in subprocesses, never the service.
-        "tooling_inventory",
-        "tooling_check",
-        "tooling_cleanup",
-        // Disk use and its cleanup (#1495): every device set the inventory lists at once, so no
-        // set param; links are read per set through `links`, a run removes through `delete` and
-        // `tooling_cleanup` with each item's own set.
-        "storage",
-        "reclaim",
-        "storage_mark",
-        // Guided Apple setup (#1357): Homebrew, xcodes and xcodebuild in subprocesses.
-        "tooling_setup_plan",
-        "tooling_setup",
-        "admission_check",
-        // The 3D view's scene: state of this process (#156).
-        "scene_get",
-        "scene_set",
-        // The farm's ceiling: a file on the host (#207).
-        "farm_ceiling",
-        // The performance store: files on the host, keyed by device id (#664).
-        "perf_series",
-        "perf_metrics",
-        "perf_records",
-        "perf_record",
-        "perf_record_open",
-        "perf_record_delete",
-        "mem_artifacts",
-        "mem_artifact",
-        "mem_artifact_delete",
-        "perf_retention",
-        "perf_check",
-        "perf_baseline",
-        "perf_baselines",
-        "stream_status",
-        "stream_stop",
-        // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`
-        // with `device` looks the device up to name its takes, #1049, so it connects.)
-        "recordings",
-        "recording",
-        "recording_events",
-        "recording_frame",
-        "recording_attach",
-        "recording_export",
-        "recording_delete",
-        // The host's inspection CA: simee's state directory (#1372).
-        "inspect_ca",
-        "audio_capture_stop",
-        "camera_sources",
-        // The 3D view's environment: a file on the host, keyed by device id (#1378).
-        "environment",
-    ];
-
-    /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
-    /// ones): either way is right, as long as a connection is on the call's set.
-    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status"];
+    // Which methods connect to the service: lists every host checks (`ios_service.rs`, #1612).
+    use crate::ios_service::{NO_SERVICE, WHEN_SIMULATORS_RUN};
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
@@ -4661,7 +4601,10 @@ mod tests {
         }
         let names: Vec<&str> = quiet.iter().map(|(m, _)| *m).collect();
         std::fs::remove_dir_all(&root).ok();
-        assert_eq!(names, NO_SERVICE, "these methods connected to no service; is one missing its device set? {quiet:#?}");
+        assert_eq!(
+            names, NO_SERVICE,
+            "these methods connected to no service; is one missing its device set? (Else add it to `ios_service.rs`' NO_SERVICE, in METHODS' order.) {quiet:#?}"
+        );
     }
 
     /// #409: with no `set`, a method connects on the environment's set, and with neither on the
@@ -4682,33 +4625,6 @@ mod tests {
         for (method, seen, _) in opened_by_every_method(&every_param(Some("")), Some(ENV)) {
             assert!(seen.iter().all(Option::is_none), "`{method}` connected on {seen:?}, not the default set");
         }
-    }
-
-    /// #409: every iOS method that connects to the service says it takes `set`, so its MCP tool
-    /// schema and `help` offer it (a `delete` without it, after a `create` in a farm's set, would
-    /// delete a default-set device of that name). The ones that never connect don't.
-    #[test]
-    fn every_method_that_connects_declares_its_set() {
-        let mut missing = Vec::new();
-        for (method, params, _) in crate::METHODS {
-            if !crate::platforms(method).contains(&sim_core::platform::Platform::Ios) {
-                continue;
-            }
-            let schema = crate::input_schema(method).expect("schema");
-            let set = &schema["properties"]["set"];
-            if NO_SERVICE.contains(method) {
-                assert!(set.is_null(), "`{method}` never connects, so it takes no set: {params}");
-                continue;
-            }
-            if set.is_null() {
-                missing.push(*method);
-                continue;
-            }
-            assert_eq!(set["type"], "string", "{method}");
-            let ios_only = crate::platforms(method) == [sim_core::platform::Platform::Ios];
-            assert_eq!(set.get("description").is_some(), !ios_only, "`{method}`: `set` is iOS only where Android runs it too: {set}");
-        }
-        assert!(missing.is_empty(), "these iOS methods don't declare `set?`: {missing:?}");
     }
 
     /// A set the call can't use (a relative path) fails the methods that connect, with the reason,

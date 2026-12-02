@@ -2295,6 +2295,7 @@ dependencies = [
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
+ "simee-emu-hvf",
  "simee-host",
  "simee-winpipe",
 ]
@@ -2442,6 +2443,7 @@ dependencies = [
  "simee-core",
  "simee-emu-ext4",
  "simee-emu-hvf",
+ "simee-winpipe",
  "thiserror 2.0.21",
 ]
 

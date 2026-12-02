@@ -466,6 +466,11 @@ impl Avd {
         self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| (1..=240).contains(hz)).unwrap_or(60)
     }
 
+    /// Whether the AVD is a phone (a screen simee may shrink; [`check_profile`]).
+    pub fn is_phone(&self) -> bool {
+        self.profile().kind.form_factor == FormFactor::Phone
+    }
+
     pub fn has_sdcard(&self) -> bool {
         self.flag("hw.sdCard")
     }
@@ -856,6 +861,8 @@ impl Env {
                 .map(|l| match l.split_once('=').map(|(k, _)| k.trim()) {
                     Some("AvdId") => format!("AvdId={name}\n"),
                     Some("avd.ini.displayname") => format!("avd.ini.displayname={name}\n"),
+                    // Who made the template isn't who made this copy (#1495): the caller tags it.
+                    Some(sim_core::storage::CREATED_BY_KEY) => String::new(),
                     _ => format!("{l}\n"),
                 })
                 .collect();
@@ -898,17 +905,29 @@ impl Env {
         if display.is_empty() || display.chars().any(sim_core::device::invisible) {
             return Err(Error::Config("a display name is non-empty and has no control, format or invisible characters".into()));
         }
+        let previous = self.set_config(name, "avd.ini.displayname", display)?;
+        Ok(previous.unwrap_or_else(|| name.to_owned()))
+    }
+
+    /// Sets `key` to `value` in AVD `name`'s `config.ini`, replacing its first line and dropping
+    /// any others, or adding it when the config has none; every other line stays as it is.
+    /// Returns the value it had. The caller checks `value` (no line break; a key the stock tools
+    /// don't own).
+    pub fn set_config(&self, name: &str, key: &str, value: &str) -> Result<Option<String>> {
+        if value.contains(['\n', '\r']) {
+            return Err(Error::Config(format!("{key}'s value is one line")));
+        }
         let path = self.content_dir(name)?.join("config.ini");
         let text = read(&path)?;
         // A CRLF config (written on Windows) stays CRLF.
         let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let mut previous = None;
-        let mut out = String::with_capacity(text.len() + display.len() + 32);
+        let mut out = String::with_capacity(text.len() + key.len() + value.len() + 4);
         for line in text.lines() {
-            if line.split_once('=').map(|(k, _)| k.trim()) == Some("avd.ini.displayname") {
+            if line.split_once('=').map(|(k, _)| k.trim()) == Some(key) {
                 if previous.is_none() {
                     previous = line.split_once('=').map(|(_, v)| v.trim().to_owned());
-                    out.push_str(&format!("avd.ini.displayname={display}{eol}"));
+                    out.push_str(&format!("{key}={value}{eol}"));
                 }
             } else {
                 out.push_str(line);
@@ -916,9 +935,9 @@ impl Env {
             }
         }
         if previous.is_none() {
-            out.push_str(&format!("avd.ini.displayname={display}{eol}"));
+            out.push_str(&format!("{key}={value}{eol}"));
         }
-        // A new file of this call's own (pid and a counter: concurrent renames, here or in another
+        // A new file of this call's own (pid and a counter: concurrent writers, here or in another
         // process, never share one) renamed over the config: a reader sees the old or the new,
         // never half. A failure leaves no temporary file behind.
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -935,7 +954,7 @@ impl Env {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        Ok(previous.unwrap_or_else(|| name.to_owned()))
+        Ok(previous)
     }
 
     /// Deletes AVD `name`: its directory (where its `<name>.ini` points, as [`Env::load`] finds
