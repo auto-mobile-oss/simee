@@ -1101,7 +1101,8 @@ mod tests {
         crate::demo(&mut s);
         s.api = fake;
         s.device_menu.reveal = fake_reveal;
-        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        // Tall enough for the demo's whole list above the left pane's bottom group (#1349).
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 900.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.on_key = Some(crate::on_key);
         rt.frame(0.0);

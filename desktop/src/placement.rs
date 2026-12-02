@@ -1,10 +1,11 @@
-//! Where each pane lives by what it is about (#1348), a prototype behind `SIMEE_LAYOUT=placed`.
+//! Where each pane lives by what it is about (#1348).
 //!
 //! Every pane is about one device or about the whole host ([`Scope`]). The inspector beside the
-//! stage is for the first: the selected device's panes. The others are not about that device, so the prototype takes them
-//! out of its tab bar and gives them a place of their own: a page in the left pane's bottom
-//! group, next to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place
-//! ([`page`]). Today only Tooling is such a pane. docs/design/desktop-layouts.md has the whole
+//! stage is for the first: the selected device's panes. The others are not about that device, so
+//! they leave its tab bar for a place of their own: a page in the left pane's bottom group, next
+//! to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place ([`page`]).
+//! Tooling is such a page in every layout with a left pane (#1349); the `SIMEE_LAYOUT=placed`
+//! prototype also moves Recordings ([`pages_in`]). docs/design/desktop-layouts.md has the whole
 //! inventory and the reasoning; the headless `placed-*` scenes ([`SCENES`]) render it at 5, 30 and
 //! 100 devices.
 
@@ -49,23 +50,39 @@ pub fn scope(pane: PaneId) -> Scope {
     }
 }
 
-/// The panes the inspector offers: the device's own.
-pub fn inspector_panes() -> Vec<PaneId> {
-    PaneId::ALL.into_iter().filter(|p| scope(*p) == Scope::Device).collect()
-}
-
 /// The panes that have a page in the left pane's bottom group.
 pub fn pages() -> Vec<PaneId> {
     PaneId::ALL.into_iter().filter(|p| scope(*p) != Scope::Device).collect()
 }
 
-/// The panes the inspector offers in this window: all of them, unless the layout puts the host's
-/// panes in the left pane (`placed`, and the tabs layout: [`Layout::places_host_panes`]), less
-/// those that aren't for the selected device's kind (#1350: no Camera for a watch).
+/// The panes that are pages of the left pane's bottom group in this window, not inspector tabs.
+/// Tooling is one in every layout with a left pane (#1349): it is about the host's SDKs, never
+/// the selected device. `placed` also moves Recordings; the others keep it a tab until it gets a
+/// host page of its own (#1372). The grid has no left pane, so its card keeps every pane.
+pub fn pages_in(s: &State) -> Vec<PaneId> {
+    match s.layout {
+        Layout::Placed => pages(),
+        Layout::Grid => Vec::new(),
+        Layout::Panes | Layout::Rail | Layout::Tabs => vec![PaneId::Tooling],
+    }
+}
+
+/// Whether `pane` is a page in this window ([`pages_in`]).
+pub fn is_page(s: &State, pane: PaneId) -> bool {
+    pages_in(s).contains(&pane)
+}
+
+/// The panes the inspector offers in this window: every pane that isn't a page ([`pages_in`]),
+/// less those that aren't for the selected device's kind (#1350: no Camera for a watch).
 pub fn offered(s: &State) -> Vec<PaneId> {
-    let panes = if s.layout.places_host_panes() { inspector_panes() } else { PaneId::ALL.to_vec() };
+    let pages = pages_in(s);
     let ctx = crate::registry::Context::of_state(s);
-    panes.into_iter().filter(|p| ctx.as_ref().and_then(|c| c.pane_not_for(*p)).is_none()).collect()
+    PaneId::ALL.into_iter().filter(|p| !pages.contains(p)).filter(|p| ctx.as_ref().and_then(|c| c.pane_not_for(*p)).is_none()).collect()
+}
+
+/// The page shown in the stage's place, if one is open and is a page in this layout.
+pub fn open_page(s: &State) -> Option<PaneId> {
+    s.layouts.page.filter(|p| is_page(s, *p))
 }
 
 /// Opens or closes a pane's page in the stage's place.
@@ -152,19 +169,67 @@ mod tests {
 
     #[test]
     fn the_inspector_keeps_every_device_pane_and_no_other() {
-        let panes = inspector_panes();
+        let mut s = crate::init();
+        s.layout = Layout::Placed;
+        let panes = offered(&s);
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
-        assert!(!panes.contains(&PaneId::Recordings));
+        assert!(panes.iter().all(|p| scope(*p) == Scope::Device));
         assert_eq!(pages().len(), 2);
         assert!(pages().contains(&PaneId::Tooling) && pages().contains(&PaneId::Recordings));
         assert_eq!(scope(PaneId::Tooling), Scope::Host);
         assert_eq!(scope(PaneId::Recordings), Scope::Host);
     }
 
+    /// #1349: Tooling is a page in every layout with a left pane, the default included; the grid
+    /// has none, so its card keeps it. Recordings stays a tab outside `placed` (#1372).
     #[test]
-    fn the_default_layout_offers_every_pane() {
-        assert_eq!(offered(&crate::init()), PaneId::ALL.to_vec());
+    fn tooling_is_a_page_in_every_layout_with_a_left_pane() {
+        let mut s = crate::init();
+        assert_eq!(s.layout, Layout::default());
+        for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
+            s.layout = layout;
+            assert!(is_page(&s, PaneId::Tooling), "{layout:?}");
+            assert!(!offered(&s).contains(&PaneId::Tooling), "{layout:?}: no Tooling tab");
+            assert_eq!(offered(&s).len() + pages_in(&s).len(), PaneId::ALL.len(), "{layout:?}");
+        }
+        s.layout = Layout::Rail;
+        assert!(offered(&s).contains(&PaneId::Recordings));
+        s.layout = Layout::Grid;
+        assert_eq!(offered(&s), PaneId::ALL.to_vec());
+        s.layouts.page = Some(PaneId::Tooling);
+        assert_eq!(open_page(&s), None, "the grid shows no page");
+    }
+
+    /// #1349 with #1350: the inspector drops the pages and then the panes the device's kind lacks,
+    /// so a watch or a TV gets neither a Tooling tab nor a Camera tab back, in any layout.
+    #[test]
+    fn a_watch_or_tv_offers_neither_pages_nor_its_missing_panes() {
+        for scene in [crate::apple_watch_scene as fn(&mut State), crate::watch_scene, crate::apple_tv_scene, crate::tv_scene] {
+            let mut s = crate::init();
+            scene(&mut s);
+            for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
+                s.layout = layout;
+                let panes = offered(&s);
+                assert!(!panes.contains(&PaneId::Tooling), "{layout:?}: no Tooling tab: {panes:?}");
+                assert!(!panes.contains(&PaneId::Camera), "{layout:?}: no Camera tab: {panes:?}");
+                assert!(panes.contains(&PaneId::Tools), "{layout:?}: {panes:?}");
+            }
+        }
+    }
+
+    /// #1350's guard runs before #1349's page fallback: asking a watch for Camera says why and
+    /// opens no page, while Tooling still opens its page.
+    #[test]
+    fn a_pane_the_device_lacks_opens_no_page() {
+        let mut s = crate::init();
+        crate::apple_watch_scene(&mut s);
+        s.layouts.page = None;
+        crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
+        assert_eq!(s.layouts.page, None, "no Camera page");
+        assert!(s.status.as_deref().is_some_and(|m| m.starts_with("Camera: not for this device")), "{:?}", s.status);
+        crate::sidebar::select(&mut s, PaneId::Tooling, crate::panes::Cause::Key);
+        assert_eq!(s.layouts.page, Some(PaneId::Tooling));
     }
 
     fn window(scene: Scene) -> Runtime<State> {
@@ -193,8 +258,8 @@ mod tests {
         }
     }
 
-    /// #1412: a saved Tooling pane, the palette and ⌘⌥ digits open the page under `placed`, never
-    /// a Tooling body in the inspector; elsewhere they select the tab as before.
+    /// #1412, #1349: a saved Tooling pane, the palette and ⌘⌥ digits open the page, never a
+    /// Tooling body in the inspector; only the grid, with no left pane, selects the tab.
     #[test]
     fn tooling_routes_to_the_page_not_the_inspector() {
         use crate::panes::Cause;
@@ -206,9 +271,53 @@ mod tests {
         select(&mut s, PaneId::Tooling, Cause::Key);
         assert_eq!(s.layouts.page, Some(PaneId::Tooling));
         assert_eq!(selected(&s), PaneId::Tools, "the inspector still shows a device pane");
+        // #1349: the default layout too.
         let mut s = crate::init();
         select(&mut s, PaneId::Tooling, Cause::Key);
-        assert_eq!((selected(&s), s.layouts.page), (PaneId::Tooling, None), "other layouts keep the tab");
+        assert_eq!((selected(&s), s.layouts.page), (PaneId::Tools, Some(PaneId::Tooling)), "the default layout opens the page");
+        // The grid has no left pane: its card keeps the tab.
+        let mut s = crate::init();
+        s.layout = Layout::Grid;
+        select(&mut s, PaneId::Tooling, Cause::Key);
+        assert_eq!((selected(&s), s.layouts.page), (PaneId::Tooling, None), "the grid keeps the tab");
+    }
+
+    /// #1349, in the default window and the tabbed one: an iOS device's inspector has no Tooling
+    /// tab, and the left pane's entry opens the pane in the stage's place and closes it again.
+    #[test]
+    fn the_sidebar_entry_opens_tooling_beside_an_ios_device() {
+        for layout in [Layout::default(), Layout::Panes, Layout::Tabs] {
+            let mut rt = window(("default", |s| {
+                crate::demo(s);
+                crate::tooling_pane::demo(&mut s.tooling);
+                s.selected = Some("A1".into());
+                s.prefs.current.inspector.visible = true;
+            }));
+            rt.update(|s, _| s.layout = layout);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.find("sidebar-tab-tools").is_some(), "{layout:?}: the device's own tabs");
+            assert!(rt.find("sidebar-tab-tooling").is_none(), "{layout:?}: no Tooling tab beside the iPhone");
+            assert!(rt.find("panel-tooling").is_none(), "{layout:?}: closed");
+            let (x, y) = rt.find("tooling-toggle").unwrap_or_else(|| panic!("{layout:?}: the entry"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.layouts.page, Some(PaneId::Tooling), "{layout:?}");
+            assert!(rt.find("fleet-page-title").is_some(), "{layout:?}: the page");
+            assert!(rt.find("panel-tooling").is_some(), "{layout:?}: the pane body");
+            assert!(rt.find("sidebar-tab-tooling").is_none(), "{layout:?}: still no tab");
+            let (x, y) = rt.find("tooling-toggle").expect("the entry");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.layouts.page, None, "{layout:?}: a second press closes it");
+        }
     }
 
     #[test]

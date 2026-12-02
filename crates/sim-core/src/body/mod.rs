@@ -36,6 +36,7 @@ mod colors;
 mod headset;
 mod interior;
 mod mesh;
+mod sculpt;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,7 @@ pub use car::PAIR_UNIT;
 pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
+pub use sculpt::{Form, Knurl, Sculpt};
 
 use crate::device::{DeviceInfo, DeviceTypeInfo};
 use crate::fold::Hinge;
@@ -440,6 +442,12 @@ pub struct Ring {
     pub tilt: f32,
     /// [`Detail::Low`] leaves it out.
     pub minor: bool,
+    /// Where the circle is cut flat across its bottom, as a share of `radius` below its center (a
+    /// flat-bottomed steering wheel's rim); 0 keeps it round.
+    pub flat: f32,
+    /// The stretch of the circle the tube runs along, radians from local +x toward +y: `[0, TAU]`
+    /// is the whole ring, a shorter span an open arc (a sweeping trim line).
+    pub arc: [f32; 2],
 }
 
 /// A device type's body.
@@ -468,6 +476,8 @@ pub struct Body {
     pub extras: Vec<Block>,
     /// Tori: a car interior's wheel and rings.
     pub rings: Vec<Ring>,
+    /// Sculpted parts ([`Sculpt`]): a car interior's dash, wheel, vents and seams.
+    pub sculpts: Vec<Sculpt>,
     /// What it is made of.
     pub finish: Finish,
 }
@@ -482,12 +492,20 @@ impl Body {
         Some([car::BEZEL / w, car::BEZEL / h])
     }
 
+    /// A car cabin's pad, where it overhangs the fascia: its underside's height and its nose's
+    /// reach (body y and z, mm), and its floor's height, for the scene's shadow under the pad and
+    /// in the footwell. `None` for any other body.
+    pub fn cabin_overhang(&self) -> Option<[f32; 3]> {
+        let [w, h, t] = self.size;
+        (self.form_factor == FormFactor::Auto && !self.sculpts.is_empty()).then(|| interior::overhang(w, h, t))
+    }
+
     /// Whether [`Detail::Low`] leaves anything out of this body: it has tori or [`Role::Detail`]
-    /// blocks (a car interior). A phone's Low differs only in corner points, which a software
+    /// blocks or sculpts (a car interior). A phone's Low differs only in corner points, which a software
     /// renderer doesn't need dropped.
     pub fn has_small_parts(&self) -> bool {
         // The Vision Pro's crown, button, vents and Fit Dial, and its band's knit ribs.
-        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail) || vision::draws(self)
+        !self.rings.is_empty() || !self.sculpts.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail) || vision::draws(self)
     }
 
     /// The rigid parts: a foldable's two panels, else the whole body.

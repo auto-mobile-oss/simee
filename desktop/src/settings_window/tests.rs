@@ -224,11 +224,15 @@ fn the_layout_changes_at_once_unless_simee_layout_chose_it() {
     press(&mut rt, "settings-layout-tabs");
     assert_eq!(rt.state.layout, Layout::Tabs, "applied now");
     assert_eq!(rt.state.prefs.current.layout, "tabs");
-    // Through the layouts' own `choose` (#1533): a page only the tabs layout has goes with it.
+    // Through the layouts' own `choose` (#1533): the open page stays when the new layout has it,
+    // and Tooling is a page in both layouts offered here (#1349).
     rt.update(|s, _| s.layouts.page = Some(crate::sidebar::PaneId::Tooling));
     press(&mut rt, "settings-layout-rail");
     assert_eq!((rt.state.layout, rt.state.prefs.current.layout.as_str()), (Layout::Rail, "rail"));
-    assert_eq!(rt.state.layouts.page, None, "the rail has no pages");
+    assert_eq!(rt.state.layouts.page, Some(crate::sidebar::PaneId::Tooling), "the rail has the Tooling page too");
+    press(&mut rt, "settings-layout-tabs");
+    assert_eq!((rt.state.layout, rt.state.layouts.page), (Layout::Tabs, Some(crate::sidebar::PaneId::Tooling)), "and back to tabs");
+    press(&mut rt, "settings-layout-rail");
     // With SIMEE_LAYOUT set, the choice is kept for later and the window keeps its layout.
     rt.update(|s, _| s.settings_ui.layout_env = Some("panes".into()));
     rt.update(|s, _| s.layout = Layout::Panes);

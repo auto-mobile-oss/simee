@@ -84,13 +84,6 @@ impl Layout {
     pub fn saved(name: &str) -> Layout {
         if name == "tabs" { Layout::Tabs } else { Layout::Rail }
     }
-
-    /// Whether the panes about the host (Tooling) are pages in the left pane's bottom group rather
-    /// than inspector tabs (#1348): the `placed` prototype, and the tabs layout (#1352), whose
-    /// tabs are about devices.
-    pub fn places_host_panes(self) -> bool {
-        matches!(self, Layout::Placed | Layout::Tabs)
-    }
 }
 
 /// Switches the window to `layout` and, for a supported one (Rail, Tabs), keeps it in the
@@ -103,7 +96,7 @@ pub fn choose(s: &mut State, layout: Layout) {
         _ => {}
     }
     // A page belongs to the layouts that have them.
-    if !layout.places_host_panes() {
+    if layout == Layout::Grid {
         s.layouts.page = None;
     }
 }
@@ -339,11 +332,13 @@ mod tests {
         assert_eq!((s.layout, s.prefs.current.layout.as_str()), (Layout::Tabs, "tabs"));
         s.layouts.page = Some(PaneId::Tooling);
         toggle_tabs(&mut s);
-        assert_eq!((s.layout, s.prefs.current.layout.as_str(), s.layouts.page), (Layout::Rail, "rail", None));
+        // Tooling's page is in every layout with a left pane (#1349), so it stays.
+        assert_eq!((s.layout, s.prefs.current.layout.as_str(), s.layouts.page), (Layout::Rail, "rail", Some(PaneId::Tooling)));
         // A prototype isn't saved: the next run opens the last supported one.
         choose(&mut s, Layout::Grid);
         assert_eq!(s.prefs.current.layout, "rail");
-        assert!(Layout::Tabs.places_host_panes() && Layout::Placed.places_host_panes() && !Layout::Rail.places_host_panes());
+        // The grid has no left pane: no page.
+        assert_eq!(s.layouts.page, None);
     }
 
     #[test]

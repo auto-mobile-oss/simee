@@ -1154,43 +1154,51 @@ fn view_3d(s: &mut State, preset: scene::Preset) {
     s.view3d.view = scene::View::new(preset);
 }
 
+/// The 3D view on a head unit's cabin (#1450), from a little above: `high` a three-quarter view
+/// from over the passenger's shoulder looking down into the cockpit, else square to the screen and
+/// raised enough that the console, the seats and the floor show in depth.
+fn cabin_view(s: &mut State, high: bool) {
+    let (yaw, pitch) = if high { (24f32, 24f32) } else { (0.0, 12.0) };
+    view_3d(s, scene::Preset::Front);
+    s.view3d.view = scene::View::from(scene::Camera { yaw: yaw.to_radians(), pitch: pitch.to_radians(), ..scene::Camera::default() });
+}
+
 /// The iPhone's CarPlay display, 800x480, as a head unit in its cabin in the 3D view (#1376).
 fn carplay_3d_scene(s: &mut State) {
     carplay_scene(s);
-    view_3d(s, scene::Preset::ThreeQuarter);
+    cabin_view(s, true);
 }
 
-/// [`carplay_3d_scene`] straight at the screen: the bezel round the picture, and the cabin as the
-/// default framing shows it.
+/// [`carplay_3d_scene`] square to the screen: the bezel round the picture, and the cabin in depth.
 fn carplay_3d_face_scene(s: &mut State) {
     carplay_scene(s);
-    view_3d(s, scene::Preset::Front);
+    cabin_view(s, false);
 }
 
 /// An iOS 27 runtime's CarPlay display, 720x480: its own head unit, the picture never stretched.
 fn carplay_27_3d_scene(s: &mut State) {
     carplay_scene(s);
     gradient(s, sim_core::carplay::IOS27_WIDTH, sim_core::carplay::HEIGHT);
-    view_3d(s, scene::Preset::Front);
+    cabin_view(s, false);
 }
 
 /// A wide CarPlay display, 1920x720, in the 3D view.
 fn carplay_wide_3d_scene(s: &mut State) {
     carplay_scene(s);
     gradient(s, 1920, 720);
-    view_3d(s, scene::Preset::Front);
+    cabin_view(s, false);
 }
 
 /// The Android Automotive head unit, 1024x768, in the 3D view.
 fn auto_3d_scene(s: &mut State) {
     auto_scene(s);
-    view_3d(s, scene::Preset::Front);
+    cabin_view(s, false);
 }
 
-/// [`auto_3d_scene`] from the default three-quarter view.
+/// [`auto_3d_scene`] from the high three-quarter view.
 fn auto_3d_angle_scene(s: &mut State) {
     auto_scene(s);
-    view_3d(s, scene::Preset::ThreeQuarter);
+    cabin_view(s, true);
 }
 
 /// [`carplay_3d_face_scene`] at the low level of detail: what many devices or software rendering get.
@@ -2795,10 +2803,12 @@ mod tests {
         assert!(v(&[]).is_empty(), "a live window");
     }
 
+    /// 900 points tall: the demo's whole list fits above the left pane's bottom group (Resources,
+    /// Tooling, API; #1349), so a click on its last row never lands on an entry.
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();
         scene(&mut s);
-        let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(s, view::view, (1340.0, 900.0), Env::new(true, 2.0));
         rt.frame(0.0);
         rt
     }

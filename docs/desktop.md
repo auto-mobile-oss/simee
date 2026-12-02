@@ -144,13 +144,71 @@ plus one to land it. This view moves one device; arranging several in one scene 
 ### The head unit and its cabin (#1376)
 
 A car head unit (Android Automotive's profiles, an iPhone's CarPlay display) is drawn as a landscape
-display set in a thin, even bezel of glass, in a generic cabin: a dash with a soft-touch crown, a wood
-and a leather fascia, slim and round vents, a hooded instrument cluster, a steering wheel, a center
-stack with the physical keys and a knob, a console with cup holders, ambient light strips and a
-windshield onto a soft sky. It is original and generic (inspired by what recent interiors show off:
-integrated displays flush with the dash, layered surfaces, ambient light), with no marks or
-replicas. The data is `sim_core::body` (`car.rs` the housing, `interior.rs` the cabin); the scene
-only shades it (`scene/layout.rs`, `scene.wgsl`).
+display set in a thin, even bezel of glass, in a retro-futurist cockpit of simee's own (#1450), a
+real cockpit with depth rather than a wall of parts: a deep dash that wraps round at its ends into
+door cards running back on both sides, a console running back from under the display between two
+bucket seats at the front of the scene, a yoke on its column, the footwells and the windshield's
+base above the dash. Its form language is chunky and faceted, 1980s-concept-car blocks with
+chamfered edges and visible panel breaks, with modules bolted on brackets. Its palette is three
+materials: matte black leather (a suede pad, ribbed padding on the seats' bolsters, the door cards'
+inserts, the glovebox and the knee pads), gunmetal (frames, brackets, the binnacle's visor, the
+vents' slats) and burnt-orange paint worn through to the steel (the floor, the sills, the doors'
+outer skins, a fire bottle). The light comes from the instruments: amber segmented readouts and
+rows of small lit square keys, a few red ones, knobs ringed in amber, one thin yellow line along
+the pad's edge, and a little teal only in the binnacle's hologram.
+
+A suede wedge of a pad crosses the dash, its nose jutting furthest over the driver as the brow of a
+boxy binnacle: a faceted matte module standing proud of the dash, a gunmetal visor over the cluster
+glass, a row of square lamps along its lip and a gunmetal cheek carrying a knurled knob ringed in
+amber. The driver holds an open-topped yoke of a chunky faceted section: perforated grips, a carbon
+bottom bar, gunmetal spokes with gloss button pads and knurled rollers, a boxy gunmetal hub with a
+gloss face of dark keys (no mark on it), carbon paddles, a gunmetal column. Beside the driver a
+computer unit on a gunmetal arm, bolted to the dash's end, turns an amber readout, a grid of lit
+keys and a knob to the driver; a switch panel of lit keys sits inboard of the column, and a cable
+run (one sleeved in orange) drops down the fascia to the floor and back along the tunnel in steel
+clips. The display sits in a gunmetal frame trimmed in steel and braced at its corners; under it,
+guarded toggle switches with amber and red tell-tales, the keys, an amber readout and the knob in
+its lit ring. The passenger side is a gunmetal panel with a long slatted vent over a ribbed
+glovebox with a steel pull and a small readout; the dash's ends are leather pods turned in toward
+the cabin, each with a slatted vent. The console is a leather tunnel with a gunmetal rail along
+each flank, a carbon deck carrying a boxy shift lever in a steel gate, a guarded red start key, lit
+keys and a knurled controller, a ribbed armrest box at its back, and a fire bottle in orange paint
+clipped to its side on bolted brackets. The door cards have a map pocket with a speaker grille, an
+armrest shelf with a steel pull, a ribbed insert on an upper panel that leans out, a leather roll
+and a gunmetal belt line; under them run painted sills with steel scuff plates. The seats'
+cushions are padded leather rolls between ribbed bolsters that rise toward the knees, on gunmetal
+pans and steel rails; the footwells have dark mats, stiffening beads and steel pedals. Gunmetal
+A-pillars, a header, a suede headliner and an angular mirror frame the windshield onto a city at
+night. It is a genre, not a copy: original shapes, with no marks, lettering or replicas of any
+maker's or game's design, and no wood. The data is `sim_core::body` (`car.rs` the housing,
+`interior.rs` the cabin, `sculpt.rs` the shapes beyond rounded boxes: rounded boxes in any
+orientation, surfaces of revolution with knurling, and lofts through sections, crisp-edged where a
+point repeats, each closed and facing out); the scene only shades it (`scene/layout.rs`,
+`scene.wgsl`). The headless cabin scenes (`carplay-3d`, `android-auto-3d-angle` and the square ones)
+look from a little above so the depth shows: a three-quarter view 24° round and 24° up, or square to
+the screen 12° up; the app's own presets are unchanged.
+
+- **Materials and light are drawn in the shader**, from the body's own frame in millimeters:
+  leather's pebbled grain bends the normal and wears a little paler and smoother in patches, ribbed
+  padding puffs 11 mm channels between sunken seams, worn paint is chalky and uneven, chipped through
+  to bare steel in patches and along fine scratches and grimier in its creases, perforations punch
+  the grips, a 2x2 twill of 1.4 mm tows with a shimmer along each tow's fibers sits under carbon's
+  clear coat, grilles are punched metal, and brushed metal stretches its reflection across its
+  streaks. Each vertex carries an ambient occlusion term the sculpt authors (`Mesh::ao`). The cabin
+  is lit at night by a soft key over the camera's shoulder, so its shapes read, with the night's
+  cool light through the windshield (shaded under the pad's nose), an amber fill off the
+  instruments, and gloss mirroring the yellow line and the amber dash; a filmic curve. The lights
+  roll their hue off toward white instead of clipping. The cluster is drawn from its UVs (no
+  lettering): three amber bar strips, a dot-matrix bar graph in yellow-green, square lamps (two
+  red) and a long strip across its foot, with a VFD's dot mesh and faintly lit unlit cells, round a
+  teal hologram of a segmented ring. At medium and high quality the lamps' faces burn a little
+  whiter, the yellow line and the instruments spill their light onto the surfaces near them (the
+  fake bloom), edges catch a cool rim, the hologram gets scanlines and the readouts a glow, the city
+  lit windows, the paint its chips and scratches, and carbon a sharp clear-coat reflection; at high
+  quality the hologram's colors split a hair apart (chromatic aberration). Those, the grain and rib
+  bumps and the brushed metal's stretched reflection (3 samples at medium, 5 at high) are off at
+  low quality, which the low mesh always gets (the paint is its flat color there); patterns finer
+  than a pixel fade to their average.
 
 - **The opening is the display.** The housing's glass opening is the screen's rect exactly (a test
   holds the screen part of the mesh to it for each CarPlay size, each Android unit and the
@@ -160,14 +218,19 @@ only shades it (`scene/layout.rs`, `scene.wgsl`).
   built for any other size, such as a wide or a portrait one, at CarPlay's nominal 124.4 ppi).
 - **A vignette, not a car at 1:1.** The stage makes room for the whole body, so a cabin at real
   size would shrink the screen to a thumbnail. The cabin reaches 0.85 units to each side of the
-  housing (a unit is the mean of its width and height), 0.3 above it and 0.45 below, and the
-  cluster and wheel are drawn smaller than a real cabin's. A test holds the reach.
-- **Detail levels.** `body::Detail::High` is every part with smooth corners (between 100k and 600k
-  triangles for a head unit and its cabin, held by a test); `Detail::Low` has coarser corners and edges, torus parts of
-  fewer segments and none of the `Role::Detail` blocks or minor rings, under a quarter of the
-  triangles. The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
-  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. The cabin is about 110 parts, one draw
-  each. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
+  housing (a unit is the mean of its width and height; the door cards and sills a little further),
+  0.22 above it for the pad (the windshield's frame and headliner rise further behind it), 0.45
+  below it to the floor and 1.1 toward the driver to the seats' backs, and the binnacle, the yoke
+  and the seats are drawn smaller than a real cabin's. Tests hold the reach.
+- **Detail levels.** `body::Detail::High` is every part with smooth corners (about 140k triangles
+  for the CarPlay row and its cabin of some 1,100 sculpts, 181k for the ultrawide unit, between
+  100k and 500k triangles held by a test; built once and cached); `Detail::Low` has coarser corners
+  and edges, torus parts of fewer segments, knurled rings without their ridges, lofts with every
+  other section and point, and none of the `Role::Detail` blocks, minor rings or minor sculpts
+  (stitches, dark keys and readout cells, bolts, switches), under a quarter of the triangles (about
+  33k). The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
+  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. Every sculpt of a role is one
+  part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
   build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
 - **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
