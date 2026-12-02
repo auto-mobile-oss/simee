@@ -57,6 +57,17 @@ thread_local! {
     static SET_HERE: std::cell::Cell<Option<Qos>> = const { std::cell::Cell::new(None) };
 }
 
+/// Readies the calling thread for work a frame waits on: `USER_INTERACTIVE` ([`set_qos`]) and
+/// timer latency tier 0 ([`set_timer_latency_tier0`]), so its wakeups come on time and ahead of
+/// the default-class threads of a busy host. For `display-frames`, `post-ticker` and the desktop's
+/// frame reader (docs/research/frame-path-qos.md). A no-op off macOS. Unmeasured as a pair: the
+/// class alone cut the guest's missed frames under load on a Mac, the tier fixed vsync wakeups
+/// (#1619).
+pub fn set_frame_thread() {
+    set_qos(Qos::UserInteractive);
+    set_timer_latency_tier0();
+}
+
 /// [`set_qos`] for a callback that runs on a thread this process didn't create (a native
 /// library's worker calling back into us): the first call on a thread sets its class, later ones
 /// cost a thread-local read, and a thread [`set_qos`] already classed keeps its class. Returns
@@ -364,6 +375,20 @@ mod tests {
         .expect("thread");
         assert!(!own.0, "a thread set_qos classed is left alone");
         assert_eq!(own.1, cfg!(target_os = "macos").then_some(Qos::UserInitiated));
+    }
+
+    /// The frame-thread pair sets the class (and counts as `set_qos` for `set_qos_once`); the timer
+    /// tier has no read-back, so a Mac run of the plan's step 0 is what shows it.
+    #[test]
+    fn set_frame_thread_classes_the_thread() {
+        let (class, once) = std::thread::spawn(|| {
+            set_frame_thread();
+            (qos(), set_qos_once(Qos::Utility))
+        })
+        .join()
+        .expect("thread");
+        assert_eq!(class, cfg!(target_os = "macos").then_some(Qos::UserInteractive));
+        assert!(!once, "set_qos_once leaves a classed thread alone");
     }
 
     #[test]

@@ -72,11 +72,11 @@ thread "as virtio-gpu's worker does", which fits the first.
 
 | Thread | Spawned at | Class today | Waits on |
 |---|---|---|---|
-| `simee-android-frames` | `desktop/src/android.rs:112` | default | the frame ring or socket (`newest_frame_into`), then `Pixels::replace` |
+| `simee-android-frames` | `desktop/src/android.rs:112` | default; now `USER_INTERACTIVE` plus tier 0 | the frame ring or socket (`newest_frame_into`), then `Pixels::replace` |
 | Rune's render thread and the main thread | Rune (a git dependency, not available to read here) | **unverified** | not read |
 
-`desktop/` has no dependency on `emu-hvf`, so its thread can't call `host::set_qos` today. Adding
-one is a follow-up (4.3).
+`desktop/` has no dependency on `emu-hvf` and may not hold `unsafe`; its thread now calls a safe
+wrapper in `sim-android` (4.2). Its class before this change: default.
 
 ### Order of one frame
 
@@ -214,10 +214,10 @@ real-time thread (audio, window server), which is why the budget is small and fe
 | `display-frames` | `USER_INTERACTIVE`; real-time behind `EMU_FRAME_RT` (experiment) | The last hop in emu: wakes once per frame, readback and copy a few ms (not measured), blocks until the next. The one thread that must finish inside the frame |
 | `post-ticker` | `USER_INTERACTIVE` | Tiny work, but its wakeups decide when a post is noticed, and tier 0 timers keep its poll on time (#1619). Not real-time: it wakes every few ms, and polling at that rate as a real-time thread would reserve a core for a probe |
 | fence callback's thread (gfxstream `SyncThread`) | `USER_INTERACTIVE`, set on its first callback | A late fence is a late guest frame. Reached only through the callback |
-| `vcpuN` | `USER_INITIATED` now; **`USER_INTERACTIVE` is what section 6 measured helping** (not yet in the code) | Guest timers and so the guest's vsync fire on this thread's wakeups (#1619). Never real-time: a vCPU runs guest code for as long as the guest wants, which trips the fail-safe and would reserve a core per vCPU |
+| `vcpuN` | `USER_INTERACTIVE` plus tier 0 (done; section 6 measured it helping, on a noisy host) | Guest timers and so the guest's vsync fire on this thread's wakeups (#1619). Never real-time: a vCPU runs guest code for as long as the guest wants, which trips the fail-safe and would reserve a core per vCPU |
 | `gpu`, `gl-pipe-*`, `display-client` | `USER_INITIATED` | Wait on the guest or a client; short work |
 | gfxstream Post Worker, `RenderThread`, `VsyncThread` | stays default | Can't be classed from outside (2.4). Candidate: real-time by port if the plan shows it is the late hop |
-| `simee-android-frames` | `USER_INTERACTIVE` | Waits for a frame and copies it; needs `desktop/` to depend on `emu-hvf` (follow-up) |
+| `simee-android-frames` | `USER_INTERACTIVE` plus tier 0 (done, through `sim_android::display::prioritize_frame_thread`) | Waits for a frame and copies it. Effect on the desktop **unverified** |
 
 Real-time bounds for `display-frames` (and the Post Worker if it comes to that), for a 60 Hz
 stream: **period 16.667 ms, computation 3 ms, constraint 6 ms**. Reasons:
@@ -258,18 +258,29 @@ with a `// SAFETY:` comment) and their call sites.
 
 ### 4.2 Call sites
 
-- `display-frames`: `USER_INTERACTIVE` (`display_server.rs`); real-time only with `EMU_FRAME_RT=1`.
+Plan A, decided by the owner: `USER_INTERACTIVE` and latency tier 0 on the frame threads and the vCPUs.
+
+- `host::set_frame_thread()` (`USER_INTERACTIVE` plus `set_timer_latency_tier0`) on `display-frames`
+  (`display_server.rs`); real-time on top only with `EMU_FRAME_RT=1`.
+- `post-ticker`: `USER_INTERACTIVE` in the spawn closure; `run` calls tier 0 (#1621).
+- vCPUs: `USER_INTERACTIVE` (was `USER_INITIATED`) with tier 0 (#1619), `hv/hvf.rs`.
+- The desktop's `simee-android-frames` (`desktop/src/android.rs`): `desktop/` has no `emu-hvf`
+  dependency and may not hold `unsafe`, so it calls the safe wrapper
+  `sim_android::display::prioritize_frame_thread()`, which calls `set_frame_thread`. `sim-android`
+  gained a direct `emu-hvf` dependency (it already reached it through `emu-avd`); `Cargo.lock` and
+  `desktop/Cargo.lock` each gain that one edge. No new `unsafe`.
 - `display-client`: `USER_INITIATED`.
-- `post-ticker`: `USER_INTERACTIVE`, set in the spawn closure (`run` calls `set_timer_latency_tier0` since #1621).
 - `fence_handler()` (`gpu.rs:177`): `set_qos_once(USER_INTERACTIVE)`.
+- Not done, on purpose: the all-threads precedence boost (section 6, point 3: no clear gain, and it
+  can exceed `USER_INTERACTIVE`).
 
 ### 4.3 Not done
 
-- `desktop/`'s frame thread: needs `desktop/Cargo.toml` and `desktop/Cargo.lock` changes in the
-  separate workspace, and Rune's render thread wasn't readable here.
-- Timer tier 0: `set_timer_latency_tier0` (#1621, merged) is already called by `post-ticker` and the
-  vCPUs. Whether it does anything on a `USER_INITIATED` vCPU is step 0's question (2.2).
+- Rune's render thread (Rune's source wasn't readable here).
 - Real-time for gfxstream's Post Worker, and `pthread_create` interposition.
+- Everything in these call sites is **unverified on a Mac** beyond section 6's vCPU numbers: the
+  class held (`ps -M`), the tier did anything on a `USER_INTERACTIVE` thread, the desktop thread
+  improved, and the vCPU change has not been re-measured with the code as merged.
 
 ### 4.4 Linux tests
 

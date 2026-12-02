@@ -238,7 +238,7 @@ fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<e
                         // The last hop on emu's side of every frame: read back, copied and
                         // sent in the frame's own interval, so it mustn't queue behind other
                         // default-class work (docs/research/frame-path-qos.md).
-                        emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInteractive);
+                        emu_hvf::host::set_frame_thread();
                         frame_thread_realtime();
                         frames(writer, &display, &wants, &stop, &dir)
                     });
