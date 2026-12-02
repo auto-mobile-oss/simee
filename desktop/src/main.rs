@@ -197,6 +197,8 @@ pub struct State {
     pub screen: Option<android::Screen>,
     /// Android screens switched away from, oldest first: streams paused, last frames kept.
     paused: Vec<Paused>,
+    /// Paused screens of devices being stopped from here: handed back if the stop is refused.
+    stopped_paused: Vec<Paused>,
     /// The selected device's screen outline (round Wear OS watches).
     pub shape: Shape,
     /// A pressed hardware button and when to release it.
@@ -438,7 +440,7 @@ impl State {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
         // A scan taken before a shutdown started here landed still says Booted (#1462).
-        self.stopping.overlay(&mut self.devices, Instant::now());
+        self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
         // A scan that listed devices is the truth about which exist: what the settings keep for
@@ -492,6 +494,9 @@ impl State {
         // A paused device that stopped (here or elsewhere) has nothing to come back to.
         let devices = &self.devices;
         self.paused.retain(|p| p.screen.alive() && devices.iter().any(|d| d.udid == p.screen.udid && d.state == DeviceState::Booted));
+        // A stop that never reported back (its job couldn't be sent) leaves nothing to restore to.
+        let stopping = &self.stopping;
+        self.stopped_paused.retain(|p| stopping.contains(&p.screen.udid));
         if changed || self.connect_pending {
             self.connect();
         }
@@ -647,14 +652,23 @@ impl State {
             // Off the UI thread, as a restart's is.
             let _ = std::thread::Builder::new().name("simee-release-screen".into()).spawn(move || drop(screen));
         }
-        // A paused screen of it has nothing to come back to.
-        self.paused.retain(|p| p.screen.udid != udid);
+        // A paused screen of it has nothing to come back to once it's down; kept until then.
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.paused).into_iter().partition(|p| p.screen.udid == udid);
+        self.paused = kept;
+        self.stopped_paused.retain(|p| p.screen.udid != udid);
+        self.stopped_paused.extend(gone);
     }
 
     /// `udid`'s shutdown from here ended: stopped at once when it worked (before the rescan
     /// says so); a failed one shows the device as it was (it still runs) until the next scan.
     pub fn stop_finished(&mut self, udid: &str, worked: bool) {
         let now = Instant::now();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stopped_paused).into_iter().partition(|p| p.screen.udid == udid);
+        self.stopped_paused = rest;
+        if !worked {
+            // Refused: the device still runs, so its paused screen comes back.
+            self.paused.extend(mine);
+        }
         if let Some(was) = self.stopping.finished(udid, worked, now) {
             self.devices.iter_mut().filter(|d| d.udid == udid && d.state == DeviceState::ShuttingDown).for_each(|d| d.state = was);
         }
@@ -688,6 +702,7 @@ fn init() -> State {
         live: None,
         screen: None,
         paused: Vec::new(),
+        stopped_paused: Vec::new(),
         shape: Shape::Rounded,
         held: None,
         jobs: jobs::Jobs::default(),
@@ -1731,11 +1746,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
             Action::RestartWithSimee(udid) => {
                 if let Some(backend) = s.android_backend.clone() {
-                    s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                    let id = udid.clone();
+                    if s.run_job(&udid.clone(), jobs::BOOTING, move || {
                         let device = backend.device(&udid)?;
                         backend.shutdown(&device)?;
                         backend.device(&udid)?.boot(&backend, Duration::from_secs(300), true)
-                    });
+                    }) {
+                        // Booting again: the scan's state is the one shown, not a stop's.
+                        s.stopping.forget(&id);
+                    }
                 }
             }
             Action::Button(b) => press_button(s, b, t, tx),
@@ -5119,6 +5138,29 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A stop keeps the device's paused screen until it finishes: a refused one gives it back, one
+    /// that worked drops it.
+    #[test]
+    fn a_refused_stop_keeps_the_paused_screen() {
+        let (dir, _lines) = recording_display("refused-stop");
+        let mut rt = polled_runtime(android_scene);
+        rt.update(|s, _| {
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            s.pause_screen();
+            assert_eq!(s.paused.len(), 1);
+            s.stop_started("pixel_9");
+            assert!(s.paused.is_empty(), "off the list while the stop runs");
+            s.stop_finished("pixel_9", false);
+            assert_eq!(s.paused.len(), 1, "refused: the device still runs, its screen comes back");
+            s.stop_started("pixel_9");
+            s.stop_finished("pixel_9", true);
+            assert!(s.paused.is_empty() && s.stopped_paused.is_empty(), "stopped: nothing to come back to");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

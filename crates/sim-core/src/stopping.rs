@@ -79,6 +79,14 @@ impl Stopping {
     /// the entries that are done: a device the list says is down or no longer lists, and an entry
     /// past its limit. Returns whether any device's state changed.
     pub fn overlay(&mut self, devices: &mut [DeviceInfo], now: Instant) -> bool {
+        self.overlay_scan(devices, now, None)
+    }
+
+    /// [`Stopping::overlay`] for a scan that began at `began` (`None` for a list that isn't a
+    /// scan). A finished stop's entry is dropped once a scan that began after the stop finished
+    /// says the device is Booting or Booted: the device was booted elsewhere (the CLI, the farm,
+    /// simctl) and the scan is the truth. A scan that began earlier is stale and never does.
+    pub fn overlay_scan(&mut self, devices: &mut [DeviceInfo], now: Instant, began: Option<Instant>) -> bool {
         let mut changed = false;
         self.devices.retain(|udid, e| {
             let limit = if e.shown == DeviceState::Shutdown { STOPPED_LIMIT } else { STOPPING_LIMIT };
@@ -89,6 +97,11 @@ impl Stopping {
             match d.state {
                 // Down by the list's own account: nothing left to show.
                 DeviceState::Shutdown | DeviceState::Creating | DeviceState::Unknown => false,
+                // Booting or booted again after the stop finished, by a scan that began after it:
+                // booted elsewhere, so the scan is the truth. A scan that began earlier is stale.
+                DeviceState::Booted | DeviceState::Booting if e.shown == DeviceState::Shutdown && began.is_some_and(|b| b > e.since) => {
+                    false
+                }
                 // The service's own "Shutting Down" while the stop runs: keep it until it's done.
                 DeviceState::Booted | DeviceState::Booting | DeviceState::ShuttingDown => {
                     changed |= d.state != e.shown;
@@ -207,5 +220,36 @@ mod tests {
         let mut scan = vec![device("a", DeviceState::Booting)];
         s.overlay(&mut scan, t0);
         assert_eq!(scan[0].state, DeviceState::Booting);
+    }
+
+    #[test]
+    fn a_device_booted_elsewhere_after_the_stop_reads_as_it_is() {
+        let t0 = Instant::now();
+        let mut s = Stopping::default();
+        s.finished("a", true, t0);
+        // A scan that began before the stop finished still says Booted: it stays Shutdown.
+        let mut stale = vec![device("a", DeviceState::Booted)];
+        s.overlay_scan(&mut stale, t0 + Duration::from_secs(1), Some(t0 - Duration::from_secs(1)));
+        assert_eq!(stale[0].state, DeviceState::Shutdown);
+        // A stale scan that says Booting (stopped mid-boot) doesn't bring it back either.
+        let mut stale_booting = vec![device("a", DeviceState::Booting)];
+        s.overlay_scan(&mut stale_booting, t0 + Duration::from_secs(1), Some(t0 - Duration::from_secs(1)));
+        assert_eq!(stale_booting[0].state, DeviceState::Shutdown);
+        // One that began after says Booting: the entry goes at once.
+        let mut booting = vec![device("a", DeviceState::Booting)];
+        assert!(!s.overlay_scan(&mut booting, t0 + Duration::from_secs(2), Some(t0 + Duration::from_secs(1))));
+        assert_eq!(booting[0].state, DeviceState::Booting);
+        assert!(s.is_empty());
+        // And Booted from a scan that began after the stop finished.
+        s.finished("a", true, t0);
+        let mut up = vec![device("a", DeviceState::Booted)];
+        s.overlay_scan(&mut up, t0 + Duration::from_secs(3), Some(t0 + Duration::from_secs(2)));
+        assert_eq!(up[0].state, DeviceState::Booted);
+        assert!(s.is_empty());
+        // A stop still under way is not a finished one: Booting keeps showing it.
+        s.start("a", DeviceState::Booted, t0);
+        let mut mid = vec![device("a", DeviceState::Booting)];
+        s.overlay_scan(&mut mid, t0, Some(t0 + Duration::from_secs(1)));
+        assert_eq!(mid[0].state, DeviceState::ShuttingDown);
     }
 }
