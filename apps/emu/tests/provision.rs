@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use emu_sdk::testing::stored_zip;
+use emu_sdk::testing::{have_tools, stored_zip};
+
+/// What provisioning runs on the host: curl fetches the mirror's `file://` URLs, unzip unpacks them.
+const PROVISION_TOOLS: &[&str] = &["curl", "unzip"];
 
 struct Mirror {
     root: PathBuf,
@@ -121,6 +124,9 @@ impl Mirror {
 #[cfg(unix)]
 #[test]
 fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
+    if !have_tools("provisions_an_image_into_an_empty_sdk_and_plans_its_avd", PROVISION_TOOLS) {
+        return;
+    }
     let m = mirror("tv");
     let listed = m.ok(&["-list-images", "-tag", "android-tv", "-abi", "arm64-v8a"]);
     assert!(listed.lines().any(|l| l.starts_with("34 ") && l.contains("android-tv")), "{listed}");
@@ -158,6 +164,9 @@ fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
 
 #[test]
 fn a_dry_run_names_what_a_boot_would_miss() {
+    if !have_tools("a_dry_run_names_what_a_boot_would_miss", PROVISION_TOOLS) {
+        return;
+    }
     let m = mirror("missing");
     m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV"]);
     std::fs::remove_file(m.sdk("system-images/android-34/android-tv/arm64-v8a/vendor.img")).expect("rm");

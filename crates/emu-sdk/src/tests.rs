@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::stored_zip;
+use crate::testing::{have_tools, stored_zip};
 
 const SYS_IMG: &str = include_str!("../testdata/sys-img2-3.xml");
 const REPO: &str = include_str!("../testdata/repository2-3.xml");
@@ -166,6 +166,9 @@ fn sha1_known_values() {
 /// unpacked and moved into place.
 #[test]
 fn installs_from_a_local_archive() {
+    if !have_tools("installs_from_a_local_archive", &["curl", "unzip"]) {
+        return;
+    }
     let work = scratch("install");
     let zip = work.join("platform-tools_r37.0.3-darwin.zip");
     let archive = stored_zip(&[
@@ -330,26 +333,6 @@ fn renderer_lookup_preference() {
     assert_eq!(renderer::sdk_emulator_lib64(&sdk), Some(emu_lib64.clone()));
     assert_eq!(renderer::find_lib64(&sdk), Some(emu_lib64));
     let _ = std::fs::remove_dir_all(sdk);
-}
-
-/// Whether every host tool a test shells out to is present (an absolute path, or a name looked up
-/// on `PATH`). A missing tool in CI panics, since CI images have them and a broken image must not
-/// read as a pass; elsewhere it prints a `SKIP` line to stderr and returns false.
-#[cfg(unix)]
-fn have_tools(test: &str, tools: &[&str]) -> bool {
-    let found = |tool: &str| {
-        let path = Path::new(tool);
-        if path.is_absolute() {
-            return path.is_file();
-        }
-        std::env::var_os("PATH").is_some_and(|dirs| std::env::split_paths(&dirs).any(|dir| dir.join(tool).is_file()))
-    };
-    let Some(missing) = tools.iter().find(|tool| !found(tool)) else { return true };
-    let name = Path::new(missing).file_name().and_then(|n| n.to_str()).unwrap_or(missing);
-    let shown = if Path::new(missing).is_absolute() { missing.to_string() } else { name.to_string() };
-    assert!(std::env::var_os("CI").is_none(), "{test}: {shown} missing on a CI host (install {name} in the CI image)");
-    eprintln!("SKIP {test}: {shown} missing (apt-get install {name})");
-    false
 }
 
 /// Zips `<work>/<src>/emulator` with `/usr/bin/zip -y` (symlinks stored as links) and returns its
@@ -736,6 +719,9 @@ mod dhu_tests {
     }
 
     /// A DHU download of `zip` bytes served from a file; `rev` names its file.
+    /// What an install through [`served`] runs: curl fetches the `file://` URL, unzip unpacks it.
+    const INSTALL_TOOLS: &[&str] = &["curl", "unzip"];
+
     fn served(work: &Path, zip: &[u8]) -> Download {
         let file = work.join("desktop-head-unit-linux_r2.0.zip");
         std::fs::write(&file, zip).expect("write zip");
@@ -773,6 +759,9 @@ mod dhu_tests {
 
     #[test]
     fn installs_atomically_with_an_executable_program_and_is_idempotent() {
+        if !have_tools("installs_atomically_with_an_executable_program_and_is_idempotent", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-install");
         let bytes = dhu_zip();
         let p = plan(served(&work, &bytes));
@@ -806,6 +795,9 @@ mod dhu_tests {
 
     #[test]
     fn an_archive_with_its_files_at_the_top_installs_too() {
+        if !have_tools("an_archive_with_its_files_at_the_top_installs_too", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-flat");
         let zip = stored_zip(&[("package.xml", b"<package/>"), ("desktop-head-unit", b"#!/bin/sh\n")]);
         let sdk = sdk_in(&work);
@@ -829,6 +821,9 @@ mod dhu_tests {
 
     #[test]
     fn a_package_the_manifest_lists_no_license_for_still_needs_the_sdk_license_accepted() {
+        if !have_tools("a_package_the_manifest_lists_no_license_for_still_needs_the_sdk_license_accepted", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-nolicense");
         let mut p = plan(served(&work, &dhu_zip()));
         p.license = None;
@@ -842,6 +837,9 @@ mod dhu_tests {
 
     #[test]
     fn a_checksum_mismatch_installs_nothing_and_keeps_the_old_install() {
+        if !have_tools("a_checksum_mismatch_installs_nothing_and_keeps_the_old_install", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-sha1");
         let bytes = dhu_zip();
         let good = plan(served(&work, &bytes));
@@ -863,6 +861,9 @@ mod dhu_tests {
 
     #[test]
     fn a_failed_prepare_leaves_the_existing_install_alone() {
+        if !have_tools("a_failed_prepare_leaves_the_existing_install_alone", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-prepare");
         let sdk = sdk_in(&work);
         let old = dhu::dir(sdk.root());
@@ -878,6 +879,9 @@ mod dhu_tests {
 
     #[test]
     fn a_partial_download_resumes_and_an_oversized_one_restarts() {
+        if !have_tools("a_partial_download_resumes_and_an_oversized_one_restarts", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-resume");
         let bytes = dhu_zip();
         let p = plan(served(&work, &bytes));
@@ -914,6 +918,9 @@ mod dhu_tests {
 
     #[test]
     fn an_install_without_package_xml_is_still_detected_and_current() {
+        if !have_tools("an_install_without_package_xml_is_still_detected_and_current", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-detect");
         // No package.xml or source.properties: only the program and simee's own record say what is there.
         let zip = stored_zip(&[(
@@ -933,6 +940,9 @@ mod dhu_tests {
 
     #[test]
     fn a_newer_revision_or_the_beta_channel_installs_over_what_is_there() {
+        if !have_tools("a_newer_revision_or_the_beta_channel_installs_over_what_is_there", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-upgrade");
         let sdk = sdk_in(&work);
         let p = plan(served(&work, &dhu_zip()));
@@ -968,6 +978,9 @@ mod dhu_tests {
 
     #[test]
     fn a_member_that_leaves_the_install_directory_is_refused() {
+        if !have_tools("a_member_that_leaves_the_install_directory_is_refused", INSTALL_TOOLS) {
+            return;
+        }
         for name in ["../evil", "auto/../../evil", "/etc/evil", "\\evil", "C:evil"] {
             assert!(crate::unsafe_member(name), "{name}");
         }
@@ -986,6 +999,9 @@ mod dhu_tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_is_a_symlink_is_refused() {
+        if !have_tools("a_program_that_is_a_symlink_is_refused", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-symlink");
         // The program is a symlink (mode 0120777) to a file in the archive: a relative target,
         // which every unzip creates, so the refusal is ours and not the extractor's.
@@ -1000,6 +1016,9 @@ mod dhu_tests {
 
     #[test]
     fn replacing_an_install_leaves_no_set_aside_copy_in_the_package_tree() {
+        if !have_tools("replacing_an_install_leaves_no_set_aside_copy_in_the_package_tree", INSTALL_TOOLS) {
+            return;
+        }
         let work = scratch("dhu-aside");
         let sdk = sdk_in(&work);
         let p = plan(served(&work, &dhu_zip()));
