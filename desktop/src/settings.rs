@@ -517,6 +517,7 @@ mod tests {
                 collapsed: vec!["files".into()],
                 hidden: vec!["location".into()],
                 favorites: vec!["screenshot".into(), "location:tokyo".into()],
+                timeline_hidden: vec!["perf".into()],
             },
             ..Settings::default()
         }

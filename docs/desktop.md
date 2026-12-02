@@ -1510,6 +1510,38 @@ Not yet: shift-click to record with audio (`record_start` has no audio option), 
 on quit whether to save a ring that holds data.
 
 
+## Recording timeline (#1066)
+
+Opening a recording on the Recordings page (its Open button, a double-click on its row, or the
+palette) shows its timeline under its row while the row is selected: one lane per track, in the
+design's order (docs/design/record-playback.md section 7): the video (a band where the player's
+filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
+purple, a failed call in red), network flows (bars coloured by status as the Network pane colours
+them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
+red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
+the values on screen), attachments (bars) and markers.
+
+- **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL
+  and status, the lines and errors under the pointer, a sample's value, an attachment's span.
+- **Click** a lane to move the cursor there; **drag** across lanes to select a range; press or drag
+  on the **ruler** to scrub. Both clear the cursor's anchor (`Cursor::seek`).
+- **The wheel** zooms about the pointer (down to 1 ms across the lanes) and pans sideways; **Fit**
+  shows the whole recording again.
+- **Double-click** an attachment with a perf record to open it with `perf_record_open`.
+- **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
+  back. They are kept in the settings (`tool_layout.timeline_hidden`).
+
+The tracks are read once, on a thread of their own, through `recording` and `recording_events`
+pages (redacted, as the API pages them). Drawing then costs the width, not the row count
+(`sim_core::timeline::lanes`): a lane is at most a few primitives per pixel column for the span on
+screen, logs are counted with two binary searches per column edge, and the lanes are one memoized
+canvas that a hover or a cursor move doesn't rebuild. The recording's cursor lives with the open
+recording (`timeline::Open`) until the player (#1054) holds it in its session. Scenes: `timeline`,
+`timeline-light`.
+
+Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
+following the cursor (#1056).
+
 ## Admission before a boot
 
 Before the window boots a device it asks the API's `admission_check` (the device's platform,

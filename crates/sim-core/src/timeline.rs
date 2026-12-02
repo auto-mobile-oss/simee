@@ -5,6 +5,10 @@
 //! A track's rows are passed as a slice of timestamps in nanoseconds, sorted ascending; a row's
 //! `line` is its index in that slice. Rows may share a timestamp (a burst of log lines in one
 //! millisecond, a tap's down and up), which is why the cursor also carries an [`Anchor`].
+//!
+//! [`lanes`] is the timeline's render model: what each lane draws for the span on screen.
+
+pub mod lanes;
 
 /// The lanes of a recording's timeline, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

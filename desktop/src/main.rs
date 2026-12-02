@@ -98,6 +98,7 @@ mod stylus;
 mod surface;
 mod tabs;
 mod thumbs;
+mod timeline;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -369,6 +370,8 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
+    /// The recording open in the window and its timeline ([`timeline`], #1066).
+    pub recording: Option<timeline::Open>,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
@@ -879,6 +882,7 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         perf: perf_pane::Perf::default(),
+        recording: None,
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
         admission: admission::Gate::default(),
@@ -1841,6 +1845,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
     changed |= thumbs::poll(s);
+    changed |= timeline::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -2807,6 +2812,11 @@ static SCENES: &[Scene] = &[
     ("panel-empty", panes::panel_empty_scene),
     ("resources", resources::scene),
     ("perf-breach", perf_pane::breach_scene),
+    ("timeline", timeline::scene),
+    ("timeline-light", |s| {
+        timeline::scene(s);
+        s.dark = false;
+    }),
     ("perf-pass", perf_pane::pass_scene),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),

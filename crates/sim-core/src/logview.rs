@@ -36,6 +36,17 @@ impl Level {
         }
     }
 
+    /// A recorded log line's `lvl`: logcat's letter (`E`) or the unified log's word (`Error`).
+    pub fn of(lvl: &str) -> Option<Level> {
+        let mut chars = lvl.chars();
+        match (chars.next(), chars.next()) {
+            // Logcat's `A` (assert) is as bad as fatal.
+            (Some('A'), None) => Some(Level::Fatal),
+            (Some(c), None) => Level::from_letter(c),
+            _ => Level::from_word(lvl),
+        }
+    }
+
     fn from_letter(c: char) -> Option<Level> {
         Level::ALL.into_iter().find(|l| l.letter() == c)
     }
@@ -316,6 +327,18 @@ mod tests {
     const LOGCAT: &str = "11-29 10:00:00.123  1234  5678 W ActivityManager: slow operation: 150ms";
     const UNIFIED: &str = "2026-11-28 10:41:02.123456+0000 0x1f3 Error 0x0 812 0 Shop: (Net) request failed";
     const PLAIN: &str = "2026-11-28 10:41:02.037 Shop[812:4000] <Notice> request 1 finished";
+
+    #[test]
+    fn a_recorded_lvl_reads_as_a_level() {
+        assert_eq!(Level::of("E"), Some(Level::Error));
+        assert_eq!(Level::of("A"), Some(Level::Fatal));
+        assert_eq!(Level::of("W"), Some(Level::Warn));
+        assert_eq!(Level::of("Fault"), Some(Level::Fatal));
+        assert_eq!(Level::of("error"), Some(Level::Error));
+        assert_eq!(Level::of("Default"), Some(Level::Info));
+        assert_eq!(Level::of(""), None);
+        assert_eq!(Level::of("x"), None);
+    }
 
     fn parts(line: &str) -> (String, String, Option<Level>) {
         let l = parse(line);

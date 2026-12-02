@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sim_core::device::DeviceInfo;
 use sim_core::inspector::{self, Kind};
 use sim_core::platform::Platform;
+use sim_core::timeline::Track;
 
 use crate::State;
 use crate::debug::Debug as Data;
@@ -241,6 +242,8 @@ pub struct Prefs {
     pub hidden: Vec<String>,
     /// Pinned tool ids, in the order they were pinned: the strip at the top of the pane.
     pub favorites: Vec<String>,
+    /// The recording timeline's hidden lanes, by track name ([`Track::name`]).
+    pub timeline_hidden: Vec<String>,
 }
 
 impl Prefs {
@@ -278,6 +281,16 @@ impl Prefs {
         on
     }
 
+    /// The timeline's hidden lanes, in lane order; names no track has are left out.
+    pub fn hidden_lanes(&self) -> Vec<Track> {
+        Track::ALL.into_iter().filter(|t| self.timeline_hidden.iter().any(|h| h == t.name())).collect()
+    }
+
+    /// Hides a timeline lane (true) or shows it again (false).
+    pub fn set_lane_hidden(&mut self, track: Track, on: bool) {
+        Prefs::flip(&mut self.timeline_hidden, track.name(), on);
+    }
+
     /// `ids` in the user's order: those the order names, then the rest as given.
     pub fn ordered(&self, ids: &[SectionId]) -> Vec<SectionId> {
         let at = |id: &str| self.order.iter().position(|o| o == id).unwrap_or(usize::MAX);
@@ -302,7 +315,7 @@ impl Prefs {
 
     /// Drops repeats a hand-edited file may hold: the first of each stays.
     pub fn tidy(&mut self) {
-        for list in [&mut self.order, &mut self.collapsed, &mut self.hidden, &mut self.favorites] {
+        for list in [&mut self.order, &mut self.collapsed, &mut self.hidden, &mut self.favorites, &mut self.timeline_hidden] {
             let mut seen = Vec::new();
             list.retain(|id| {
                 let fresh = !seen.contains(id);
@@ -378,6 +391,11 @@ pub fn arrange(mut slots: Vec<Slot>, drag: Option<Dragging>) -> Vec<Slot> {
         slots.sort_by_key(|sl| order.iter().position(|&o| o == sl.spec.id));
     }
     slots
+}
+
+/// Hides a lane of the recording timeline (true) or shows it again (false).
+pub fn hide_lane(s: &mut State, track: Track, on: bool) {
+    s.prefs.current.tool_layout.set_lane_hidden(track, on);
 }
 
 /// Collapses or expands a section.
@@ -495,6 +513,24 @@ mod tests {
         // The other platform's sections keep their places when this one reorders.
         p.set_order(&["b", "c"]);
         assert_eq!(p.order, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn timeline_lanes_hide_by_name_and_come_back_in_lane_order() {
+        let mut p = Prefs::default();
+        p.set_lane_hidden(Track::Perf, true);
+        p.set_lane_hidden(Track::Video, true);
+        p.set_lane_hidden(Track::Video, true);
+        assert_eq!(p.timeline_hidden, ["perf", "video"]);
+        assert_eq!(p.hidden_lanes(), [Track::Video, Track::Perf]);
+        p.set_lane_hidden(Track::Perf, false);
+        assert_eq!(p.hidden_lanes(), [Track::Video]);
+        // A name from a later build is kept but draws nothing.
+        p.timeline_hidden.push("thumbnails".into());
+        assert_eq!(p.hidden_lanes(), [Track::Video]);
+        let back: Prefs = serde_json::from_value(serde_json::json!({"timeline_hidden": ["logs"]})).unwrap();
+        assert_eq!(back.hidden_lanes(), [Track::Logs]);
+        assert_eq!(serde_json::from_value::<Prefs>(serde_json::json!({})).unwrap().timeline_hidden, Vec::<String>::new());
     }
 
     #[test]
