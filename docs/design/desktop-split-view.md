@@ -83,7 +83,8 @@ Persistence: each pop-out's tree is saved under its key in `stage_splits` as it 
 `popout_windows` lists the pop-outs open (with their frames, noted at quit). At launch, once the
 devices are listed, they reopen; a device the main window shows stays there, and each window asks
 for its devices' connections. A pop-out its user closes is forgotten. Headless scenes of a pop-out
-on its own: `--scene popout-split`, `popout-split-3` (a 3D pane), `popout-split-drop`.
+on its own: `--scene popout-split`, `popout-split-3` (a 3D pane), `popout-split-drop`,
+`popout-vision` (a Vision Pro alone, its toolbar with Look around, #1536).
 
 ## 3D panes (#1460)
 

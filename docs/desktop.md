@@ -420,8 +420,10 @@ head instead (#1135): a drag turns it, the world following the pointer at 90° p
 and sink, and the arrows turn 5° (a held key repeats); Esc or the button again stops, and other
 keys still type. Look left and right turn 15°, Recenter puts the head back where it booted. Each
 step is the API's `vision look` or `vision move`, on the same line as the pinches; steps made while
-the device is busy fold into one (`sim_core::headnav`). A pop-out window pinches and gazes but has
-no Look around yet.
+the device is busy fold into one (`sim_core::headnav`). A pop-out window does all of this for the
+device it shows (#1536): its toolbar has Look around, the turns and Recenter, a click pinches and
+the pointer gazes, and its calls go out on a line of its own, so nothing one window sends reaches
+another window's device.
 
 On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
 the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
@@ -429,9 +431,11 @@ at 90° per screen width. Letting go of ⌘ stops it, and pressing it again star
 pointer is, so the view never jumps. The status line says so when the pointer first comes over a
 headset's screen. A Vision Pro gets `vision look`, Android XR the console's `xr rotate` (radians,
 relative), one call in flight at a time with the moves made meanwhile folded into the next. In
-split view the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
+split view, in the main window or a pop-out, the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
 focused focuses it, as a touch does, and turns that device's head; plain hover and the gaze never
-move focus, and only the focused pane's Vision Pro gazes. A
+move focus, and only the focused pane's Vision Pro gazes. Head steps, a gaze or a Look around drag
+still waiting when a window's focus moves to another device are dropped, never sent to the next
+device (another headset included). A
 headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
 shows its body, and ⌘3 again goes back to flat.
 
@@ -1364,7 +1368,8 @@ and HID session (the zero-copy surface keeps its latest frame and wakes the wind
 it), an Android device's display stream and console worker. The pop-out's first frame is the one
 the main window last showed, and it keeps drawing while the main window is hidden. Each window
 owns the device it shows, so its touches and keys can only reach that device. A pop-out has the
-device's toolbar (the form factor's controls, without the tablet stylus) and ⌘S; its console
+device's toolbar (the form factor's controls, without the tablet stylus; a Vision Pro's Look
+around, turns and Recenter included) and ⌘S; its console
 results and errors show on its own status line. It has a [right sidebar](#the-right-sidebar) of
 its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
 440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for
