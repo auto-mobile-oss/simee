@@ -114,7 +114,7 @@ fn split(path: &str) -> Option<(&str, &str)> {
     if path.len() <= 100 {
         return Some(("", path));
     }
-    path.match_indices('/').map(|(i, _)| i).filter(|&i| i <= 155 && path.len() - i - 1 <= 100).map(|i| (&path[..i], &path[i + 1..])).last()
+    path.rmatch_indices('/').map(|(i, _)| i).find(|&i| i <= 155 && path.len() - i - 1 <= 100).map(|i| (&path[..i], &path[i + 1..]))
 }
 
 /// The files of a ustar archive in order, `(path, bytes)`; an error for a header whose checksum
