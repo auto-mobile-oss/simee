@@ -616,6 +616,7 @@ fn a_ring_with_logs_and_no_source_says_so() {
     assert!(armed["note"].as_str().unwrap().contains("logs: no log source runs for this device"), "{armed}");
 }
 
+#[cfg(unix)]
 impl Rig {
     /// Waits until the ring holds `n` lines of `track`.
     fn wait_for_lines(&self, track: &str, n: u64) {
