@@ -2346,7 +2346,6 @@ fn lines(out: &mut dyn Write, v: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The elements of a JSON array (none for anything else).
 /// `simee finish`'s parameters: a device's finish, a body's colors (no device) or every body.
 fn finish_params(
     device: Option<String>,
@@ -2368,6 +2367,7 @@ fn finish_params(
     params
 }
 
+/// The elements of a JSON array (none for anything else).
 fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
