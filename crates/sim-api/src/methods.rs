@@ -415,7 +415,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          as data/, its directories, symlinks and modes in the manifest's tree, without the contents of Library/Caches \
          and tmp (listed in `left_out`) or the symlinks an import refuses and the names holding an ignorable character (a zero-width joiner, a variation selector), which are dropped, a directory with its subtree, each listed in `dropped`, and its device type and runtime \
          (identifier and build); only reads the device, refusing one that is booted or a `to` inside it. Captures disks, \
-         not RAM (resume is a cold boot). Returns sizes, the identity and the secrets inventory",
+         not RAM (resume is a cold boot). Records the device's links as hints (`links`: kind, its role, each peer's platform, \
+         name, form factor and system image or runtime); the link itself doesn't travel. Returns sizes, the identity and the secrets inventory",
     ),
     (
         "import",
@@ -435,7 +436,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          absolute target, compared folded with // and . collapsed and /System/Volumes/Data read as /, under or holding \
          /Users, /Volumes, /tmp, /var/tmp, /var/folders (or their /private forms), /Library/Caches, /opt/homebrew, \
          /Applications or /.vol, or with a `..`. It writes nothing through a symlink. An iOS bundle carries app executables and data its apps \
-         trust: import one as you would run its code",
+         trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again",
     ),
     ("shutdown", "device; iOS: set?", "Shut down"),
     (
@@ -3024,6 +3025,14 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     if method == "shutdown" {
         crate::thumbnail::keep_last(s, p);
     }
+    // An export records the device's links as hints (#427), read here where both platforms' are.
+    let hinted;
+    let p = if method == "export" {
+        hinted = crate::links::with_hints(s, p);
+        &hinted
+    } else {
+        p
+    };
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
@@ -3491,6 +3500,41 @@ pub(crate) mod tests {
 
     /// #427: `create {companion}` links the new device, a failed link deletes it again, and
     /// `delete` unlinks a member everywhere first.
+    #[test]
+    fn export_records_the_links_as_hints_and_import_returns_them_linking_nothing() {
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        let xr = "system-images;android-34;google-xr;arm64-v8a";
+        let (mut s, root) = android_session("export-hints");
+        // What an export reads of the image: its ABI and revision too.
+        for image in ["android-34/google-xr", "android-36/google_apis"] {
+            let props = root.join(format!("sdk/system-images/{image}/arm64-v8a/source.properties"));
+            let mut text = std::fs::read_to_string(&props).expect("props");
+            text.push_str("SystemImage.Abi=arm64-v8a\nPkg.Revision=3\n");
+            std::fs::write(&props, text).expect("props");
+        }
+        call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
+        call(&mut s, "create", &json!({"platform": "android", "name": "visor", "system_image": xr, "companion": "phone"})).expect("linked");
+        let state = s.android.backend().device("visor").expect("visor").state_dir().expect("state dir");
+        std::fs::write(state.join("userdata.img"), vec![0u8; 4096]).expect("user data");
+        let hint = json!({"kind": "headset-phone", "role": "headset", "mechanism": "net-forward",
+            "peers": [{"platform": "android", "name": "phone", "role": "phone", "form_factor": "phone", "runtime": mobile}]});
+
+        let bundle = root.join("visor.tar");
+        // A caller's own hints are never what is recorded.
+        let out = call(&mut s, "export", &json!({"device": "visor", "to": bundle, "link_hints": [{"kind": "forged"}]})).expect("export");
+        assert_eq!(out["links"], json!([hint]), "{out}");
+        let imported = call(&mut s, "import", &json!({"from": bundle, "name": "visor2"})).expect("import");
+        assert_eq!(imported["relink_hints"], json!([hint]), "{imported}");
+        assert_eq!(call(&mut s, "links", &json!({"device": "visor2"})).expect("links"), json!([]), "an import links nothing");
+        // Pin: a device in no link exports and imports with none.
+        std::fs::write(s.android.backend().device("phone").expect("phone").state_dir().expect("dir").join("userdata.img"), [0u8; 16])
+            .expect("user data");
+        call(&mut s, "unlink", &json!({"device": "phone"})).expect("unlink");
+        let plain = root.join("phone.tar");
+        assert_eq!(call(&mut s, "export", &json!({"device": "phone", "to": plain})).expect("export")["links"], json!([]));
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn create_links_a_companion_and_delete_unlinks_it() {
         let mobile = "system-images;android-36;google_apis;arm64-v8a";

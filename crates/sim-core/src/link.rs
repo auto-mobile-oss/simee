@@ -548,6 +548,8 @@ pub fn pair_state(connected: bool, watch: Member<'_>, phone: Member<'_>) -> (Lin
 pub struct LinkView {
     pub id: String,
     pub kind: String,
+    /// What carries it (`coresim-pair`, `net-forward`, ...).
+    pub mechanism: String,
     pub state: LinkState,
     pub members: Vec<RecordMember>,
 }
@@ -557,6 +559,9 @@ pub struct LinkView {
 pub struct DeviceLink {
     pub id: String,
     pub kind: String,
+    /// What carries it: for an export's hints, not listed with the device.
+    #[serde(skip)]
+    pub mechanism: String,
     /// This device's role in it.
     pub role: String,
     pub state: &'static str,
@@ -583,6 +588,7 @@ pub fn by_device(views: &[LinkView]) -> DeviceLinks {
             out.entry(device_key(platform, &m.device)).or_default().push(DeviceLink {
                 id: v.id.clone(),
                 kind: v.kind.clone(),
+                mechanism: v.mechanism.clone(),
                 role: m.role.clone(),
                 state: v.state.as_str(),
                 peers,
@@ -919,6 +925,7 @@ mod tests {
         let view = |id: &str, kind: &str, members: Vec<RecordMember>| LinkView {
             id: id.into(),
             kind: kind.into(),
+            mechanism: String::new(),
             state: LinkState::Pending,
             members,
         };
@@ -957,18 +964,21 @@ mod tests {
             LinkView {
                 id: "lnk-00000001".into(),
                 kind: "headset-phone".into(),
+                mechanism: NET_FORWARD.into(),
                 state: LinkState::Active,
                 members: vec![rm("android", "Pixel", "phone"), rm("android", "xr", "headset")],
             },
             LinkView {
                 id: "lnk-00000002".into(),
                 kind: "watch-phone".into(),
+                mechanism: ADB_FORWARD.into(),
                 state: LinkState::Pending,
                 members: vec![rm("android", "pixel", "phone"), rm("android", "wear", "watch")],
             },
             LinkView {
                 id: "lnk-00000003".into(),
                 kind: "network".into(),
+                mechanism: NET_FORWARD.into(),
                 state: LinkState::Broken,
                 members: vec![rm("ios", "UDID-1", "peer"), rm("android", "xr", "peer"), rm("tvos", "x", "peer")],
             },
@@ -981,6 +991,7 @@ mod tests {
             DeviceLink {
                 id: "lnk-00000001".into(),
                 kind: "headset-phone".into(),
+                mechanism: NET_FORWARD.into(),
                 role: "phone".into(),
                 state: "active",
                 peers: vec![rm("android", "xr", "headset")],

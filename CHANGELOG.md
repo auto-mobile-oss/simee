@@ -8,6 +8,9 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ### Added
 
+- `export` records the device's links in the bundle's manifest as hints (kind, role, each peer's
+  platform, name, form factor and system image or runtime), and `import` returns them as
+  `relink_hints` without linking anything; `simee import` prints how to link again (#427).
 - Linked devices are admitted as one unit (#427): `boot {companions}` with `admission` refuse or
   wait judges the whole group once and starts all of it or none, and `boot_many` keeps linked
   devices it lists together, phone first, and paces them as one unit.

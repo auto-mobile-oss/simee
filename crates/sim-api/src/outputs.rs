@@ -104,6 +104,11 @@ const DEFS: &[(&str, &str)] = &[
             forwards?: [{device: string, port: number, host_port: number|null}]}"#,
     ),
     (
+        "link_hint",
+        r#"{kind: string, role: string, mechanism?: string,
+            peers: [{platform: string, name: string, role: string, form_factor?: string, runtime?: string}]}"#,
+    ),
+    (
         "perf_record",
         r#"{id: string, kind: string, device: string, platform: "ios"|"android", app?: string|null, t0: number, t1: number,
             tool: string, tool_version?: string|null, format: string, bytes: number, path: string, open_with?: string|null,
@@ -346,13 +351,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "export",
         "{device: string, to: string, summary: object, identity: object, captures: {disks: boolean, ram: boolean}, resume: string,
-            secrets: [object], guest_identity: object, dropped: [string], left_out?: [string]}",
+            secrets: [object], guest_identity: object, dropped: [string], left_out?: [string], links: [@link_hint]}",
     ),
     (
         "import",
         "{device: @device, system_image?: string, mismatch?: string|null, runtime?: {identifier: string, name: string,
             version: string, build: string}, dropped: [string], extracted: object, exported_as: string, guest_identity?: object,
-            note?: string, resume?: string}",
+            note?: string, resume?: string, relink_hints: [@link_hint]}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null"),

@@ -572,10 +572,18 @@ phone's error as its reason.
 - `export` (Android only today, `ANDROID_ONLY` in `methods.rs`) packs only `config.ini`,
   `boot.prop` and the cloned disks (`allowed_path` in `crates/emu-avd/src/bundle.rs`), so
   `links.json` doesn't travel, and it shouldn't by itself: its peer may not exist on the receiver.
-  The manifest gains `links: [{kind, role, peer: {platform, form factor, system image or runtime
-  identity}, params}]`, informational, so an import can say "this was paired with a Pixel 9 on
-  API 36" and the receiver can link it again.
-- `import` makes no links. It returns the bundle's `links` as `relink_hints`.
+  Built (#427): the manifest has `links: [{kind, role, mechanism, peers: [{platform, name, role,
+  form_factor, runtime}]}]` (`sim_bundle::LinkHint`), informational, so an import can say "this
+  was paired with a Pixel 9 on API 36" and the receiver can link it again. `runtime` is the
+  peer's system image package or simulator runtime identifier. The hints are the device's links
+  as `devices` lists them, each peer read when the export runs; `export` returns them as `links`,
+  and a caller can't supply its own. No `params`: forwarded host ports and bridge ports are this
+  host's, and a re-link on the receiver picks its own. A bundle with no links has no `links`
+  key, so format 1 stays (an old reader ignores the key). A reader checks the hints (at most 64,
+  each with a peer, every string under 256 bytes with no control or ignorable characters), since
+  an import hands them back as they are.
+- `import` makes no links. It returns the bundle's `links` as `relink_hints`, and `simee import`
+  prints each with the `simee link` call that links it again.
 - Exporting a whole group (every member in one bundle, the link recreated on import between the
   new devices, the saved Bluetooth addresses kept so bonds hold) is a follow-up for #169
   (open question 10).
