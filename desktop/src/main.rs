@@ -1882,8 +1882,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             continue;
         }
         if s.offline {
-            // Headless scenes and tests: a selection, and boots when they gave a booter.
+            // Headless scenes and tests: a selection, boots when they gave a booter, and the
+            // Recordings pane's changes, which reach an API worker when a test started one
+            // (a scene has none, so nothing is called).
             match action {
+                Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
                 Action::Select(udid) => {
                     split_view::before_select(s, &udid);
                     s.selected = Some(udid);

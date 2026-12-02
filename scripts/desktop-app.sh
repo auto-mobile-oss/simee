@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Builds the desktop window as a macOS app bundle with simee's icon (assets/brand/macos/simee.icns),
-# so the Dock and Finder show the mark: desktop/target/release/simee.app. The bundle carries the
+# so the Dock and Finder show the mark: desktop/target/app/release/simee.app. The bundle carries the
 # iOS camera shim (shims/ios-camera/build.sh, which needs Xcode's iOS simulator SDK) in
 # Contents/MacOS/ios-camera/, beside the executable, where the Camera pane looks for it the way
 # the CLI does; the bundle is ad-hoc signed with it inside.
+#
+# The bundle's executable is built in its own target directory (desktop/target/app), so building
+# the app never replaces desktop/target/release/simee-desktop: a `--features tooling` build there
+# (Rune's headless flags, `--snap`) survives. The first bundle builds the desktop's dependencies
+# once more, into that directory.
 #
 #   scripts/desktop-app.sh          # build the bundle and print its path
 #   scripts/desktop-app.sh --open   # and open it
@@ -19,9 +24,10 @@ if ! "$root/shims/ios-camera/build.sh" "$shim_out" >/dev/null; then
     "set DEVELOPER_DIR to one); simee.app needs it for the Camera pane to feed iOS apps" >&2
   exit 1
 fi
-cargo build --release --manifest-path "$root/desktop/Cargo.toml"
+target=$root/desktop/target/app
+cargo build --release --manifest-path "$root/desktop/Cargo.toml" --target-dir "$target"
 
-release=$root/desktop/target/release
+release=$target/release
 app=$release/simee.app
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/desktop/Cargo.toml" | head -n 1)
 rm -rf "$app"
