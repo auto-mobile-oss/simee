@@ -102,6 +102,21 @@ pub mod features {
     /// stock shows 1.3.0 (`cmd gpu vkjson`, #1211). gfxstream takes only a version as the value
     /// ("enabled" fails its init); a later entry in the list replaces this one.
     pub const GUEST_VULKAN_MAX_API_VERSION: &str = "GuestVulkanMaxApiVersion:1.3.0";
+
+    /// Guest-side features an image's `advancedFeatures.ini` turns on (left) and the renderer
+    /// feature stock turns on for them (right): stock 37.2.13 sets gfxstream's `YuvCache` only
+    /// when the image lists `YUVCache`, and `Yuv420888ToNv21` only for `YUV420888toNV21` (its
+    /// `-verbose` log: "gfxstreamFeature:YuvCache = 1" on `ai-glasses` 36, which lists the first
+    /// and not the second, "Yuv420888ToNv21 = 0"). The image's gralloc asks the host for what it
+    /// was built with: the ranchu mapper reads a YUV buffer back only through the YUV cache, and
+    /// aborts when the host doesn't offer it ("Assertion failed: !rcEnc->hasYUVCache()", the
+    /// glasses' video decoder, #1519).
+    pub const FROM_IMAGE: [(&str, &str); 2] = [("YUVCache", "YuvCache"), ("YUV420888toNV21", "Yuv420888ToNv21")];
+
+    /// The renderer features of [`FROM_IMAGE`] whose image feature `image_has` says is on.
+    pub fn from_image(image_has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+        FROM_IMAGE.iter().filter(|(image, _)| image_has(image)).map(|&(_, renderer)| renderer).collect()
+    }
 }
 
 /// Runs `attempt` with `features`; if it fails and the list sets the guest's Vulkan cap

@@ -42,6 +42,9 @@ pub struct GpuSpec {
     /// pipe gets a render channel of its own, and the renderer offers none of the
     /// virtio-gpu-only extensions.
     pub pipe_gles: bool,
+    /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
+    /// `emu_gfxstream::features::from_image`), each turned on as stock does.
+    pub image_features: Vec<&'static str>,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back.
     pub metal_present: bool,
@@ -135,6 +138,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         virtual_queue,
         // Warming is for the virtio-gpu guests (API 33 and newer), not the GLES-pipe ones.
         pipe_gles: false,
+        image_features: Vec::new(),
         metal_present: false,
     };
     renderer(&spec)?;
@@ -165,9 +169,10 @@ fn settle_renderer() {}
 /// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
 /// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
 /// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
-/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), then `extra` overrides.
+/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), each of `image`'s features
+/// ([`GpuSpec::image_features`]), then `extra` overrides.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn renderer_features(virtual_queue: bool, pipe_gles: bool, extra: Option<&str>) -> String {
+fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra: Option<&str>) -> String {
     let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
     features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
     if virtual_queue {
@@ -184,6 +189,11 @@ fn renderer_features(virtual_queue: bool, pipe_gles: bool, extra: Option<&str>) 
         // drawing into buffers that never post until the watchdog kills it. Stock doesn't
         // offer shared slots to these images either; their CPU reads go through the pipe.
         features.push_str(",HasSharedSlotsHostMemoryAllocator:enabled");
+    }
+    for name in image {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":enabled");
     }
     if let Some(extra) = extra {
         features.push(',');
@@ -241,9 +251,12 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     //   through the DMA translator `run` installs.
     // - for images that advertise it, a graphics queue family with more than one queue
     //   (VulkanVirtualQueue): HWUI on Vulkan (`skiavk`, what those guests draw their UI with on
-    //   ANGLE) asserts it and aborts without.
+    //   ANGLE) asserts it and aborts without;
+    // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
+    //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
-    let features = renderer_features(spec.virtual_queue, spec.pipe_gles, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features =
+        renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
     // three targets, so each post changes it: on API 36, 888 of 889 frames SurfaceFlinger
@@ -1096,6 +1109,7 @@ mod tests {
             vulkan_only: false,
             virtual_queue: false,
             pipe_gles: false,
+            image_features: Vec::new(),
             metal_present: false,
         }
     }
@@ -1136,27 +1150,27 @@ mod tests {
     #[test]
     fn the_renderer_offers_the_queues_hwui_on_vulkan_needs_only_to_images_that_take_them() {
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
-        let f = renderer_features(true, false, None);
+        let f = renderer_features(true, false, &[], None);
         for want in
             ["RefCountPipe:enabled", "GlDirectMem:enabled", "HasSharedSlotsHostMemoryAllocator:enabled", "VulkanVirtualQueue:enabled"]
         {
             assert!(has(&f, want), "{want} missing from {f}");
         }
         // An image that doesn't advertise it, or a guest on the GLES encoder: one queue.
-        let one = renderer_features(false, false, None);
+        let one = renderer_features(false, false, &[], None);
         assert!(has(&one, "RefCountPipe:enabled") && !one.contains("VulkanVirtualQueue"), "{one}");
         // Overrides come last, so they win.
-        assert!(renderer_features(true, false, Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
+        assert!(renderer_features(true, false, &[], Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
     }
 
     #[test]
     fn every_guest_sees_vulkan_1_3_as_on_stock() {
         // Stock 37.2.13 caps every image's Vulkan at 1.3.0 (#1211); an override still wins.
         for (queue, pipe) in [(true, false), (false, false), (false, true)] {
-            let f = renderer_features(queue, pipe, None);
+            let f = renderer_features(queue, pipe, &[], None);
             assert!(f.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{f}");
         }
-        let lifted = renderer_features(true, false, Some("GuestVulkanMaxApiVersion:1.4.0"));
+        let lifted = renderer_features(true, false, &[], Some("GuestVulkanMaxApiVersion:1.4.0"));
         let caps: Vec<&str> = lifted.split(',').filter(|x| x.starts_with("GuestVulkanMaxApiVersion:")).collect();
         assert_eq!(caps.last(), Some(&"GuestVulkanMaxApiVersion:1.4.0"), "{lifted}");
     }
@@ -1164,11 +1178,25 @@ mod tests {
     #[test]
     fn pipe_guests_get_no_virtio_gpu_extensions() {
         let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
-        let pipe = renderer_features(false, true, None);
+        let pipe = renderer_features(false, true, &[], None);
         assert!(has(&pipe, "VirtioGpuNext:disabled") && has(&pipe, "VirtioGpuNativeSync:disabled"), "{pipe}");
         assert!(has(&pipe, "RefCountPipe:enabled") && has(&pipe, "GlDirectMem:enabled"), "{pipe}");
         assert!(!pipe.contains("HasSharedSlots"), "no shared slots for API 29-30 gralloc: {pipe}");
-        assert!(!renderer_features(false, false, None).contains("VirtioGpu"), "virtio-gpu guests keep the defaults");
+        assert!(!renderer_features(false, false, &[], None).contains("VirtioGpu"), "virtio-gpu guests keep the defaults");
+    }
+
+    #[test]
+    fn the_yuv_cache_is_offered_to_images_that_ask_for_it() {
+        // The ranchu mapper aborts reading a YUV buffer back without it (#1519).
+        let has = |f: &str, want: &str| f.split(',').any(|x| x == want);
+        for (queue, pipe) in [(true, false), (false, false), (false, true)] {
+            let f = renderer_features(queue, pipe, &["YuvCache"], None);
+            assert!(has(&f, "YuvCache:enabled"), "{f}");
+            assert!(!renderer_features(queue, pipe, &[], None).contains("YuvCache"), "not asked for: the renderer's default");
+        }
+        // Overrides still win.
+        let off = renderer_features(true, false, &["YuvCache"], Some("YuvCache:disabled"));
+        assert!(off.ends_with(",YuvCache:disabled"), "{off}");
     }
 
     #[test]

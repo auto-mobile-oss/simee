@@ -736,8 +736,23 @@ doesn't use it.
   ("Failed to create a valid texture ... [24,24] ... format:5") and system_server restarted,
   about every 15 s (the bond and the associations survived). Worked around (#1476): RenderEngine
   now stays on Skia GL, and one run streamed 2.5 minutes without an abort; the root cause isn't
-  confirmed and the glasses' display was still black (the glasses were asleep; not yet followed
-  up). See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
+  confirmed. See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance
+  notes.
+- The glasses' display stayed black because their video decoder (`media.swcodec`) aborted on
+  every frame: the ranchu mapper reads a decoded YUV buffer back only through the host's YUV
+  cache ("Assertion failed: !rcEnc->hasYUVCache()"), and emu's renderer didn't offer it. Stock
+  37.2.13 turns gfxstream's `YuvCache` on for images that list `YUVCache` (its `-verbose`:
+  "gfxstreamFeature:YuvCache = 1" on `ai-glasses` 36), and emu now does the same
+  (`emu_gfxstream::features::FROM_IMAGE`); `EMU_RENDERER_FEATURES=YuvCache:disabled` brings the
+  abort back. With the decoder alive, the glasses' projection client still drew nothing on ANGLE
+  (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap), so the
+  glasses now default to the GLES encoder, as stock runs them. 2026-12-01, the canary phone
+  (`android-canary-20261104` `google_apis_ps16k`) and `ai-glasses` 36 on one link: the glasses
+  show the phone's projected clock each time they wake, `media.swcodec` kept one PID through
+  2 minutes of streaming, with no tombstones (#1519).
+- Pairing notes: the phone's Location must be on; the glasses stop advertising 5 minutes after
+  boot (reboot them to pair again); `adb shell input keyevent 266` wakes them, and they sleep
+  again about 15 s later.
 
 ## Automotive
 
@@ -1234,7 +1249,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" below); API 35
   phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains. API
   34 images without `GuestAngle` now take the GLES encoder, as stock does, since their own ANGLE
-  draws a black screen on this host (#1290, docs/research/api34-moltenvk.md); before that, on an
+  draws a black screen on this host (#1290, docs/research/api34-moltenvk.md), and so do
+  `ai-glasses` images, whose ANGLE can't draw the phone's decoded stream (#1519); before that, on an
   API 34 phone, Gboard's keyboard and the Settings search page behind it came out blank (one boot). In the recorded A/B on an API
   36 phone (consecutive boots at host load 5), the build before stayed blank on 2 of 2 boots and
   this one drew Gboard on 2 of 2 (`Pipeline=Skia (Vulkan)`), guest `screencap` and host

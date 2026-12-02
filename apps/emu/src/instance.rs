@@ -412,6 +412,7 @@ impl Instance {
             virtual_queue: virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
             // Their GLES encoder's transport (see `pipe_gles`).
             pipe_gles: pipe_gles(&self.avd),
+            image_features: image_renderer_features(&self.avd),
             metal_present: opts.metal_present,
         })
     }
@@ -1386,8 +1387,16 @@ fn guest_egl(avd: &Avd) -> String {
 ///   `uvec2` shader input, so on MoltenVK every such pipeline fails to compile, and on
 ///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
 ///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
-///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
+///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR);
+/// - display glasses (`ai-glasses`): they show the paired phone's stream, which their projection
+///   client decodes into YUV buffers and draws with GL. On ANGLE binding a decoded frame fails
+///   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap) and the
+///   display stays black; on the encoder, as stock runs them (the image doesn't ask for
+///   `GuestAngle`), the phone's projected clock shows (#1519).
 fn default_egl(api: Option<u32>, image: AngleImage) -> &'static str {
+    if image.glasses {
+        return "emulation";
+    }
     match api {
         Some(..34) => "emulation",
         Some(34) if !image.guest_angle => "emulation",
@@ -1404,6 +1413,9 @@ struct AngleImage {
     virtual_queue: bool,
     /// `GuestAngle` (google-xr 34): the image asks for ANGLE itself.
     guest_angle: bool,
+    /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
+    /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
+    glasses: bool,
 }
 
 impl AngleImage {
@@ -1411,6 +1423,7 @@ impl AngleImage {
         AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
+            glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
         }
     }
 }
@@ -1474,6 +1487,14 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
 #[cfg_attr(not(hv), allow(dead_code))]
 fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
+}
+
+/// The renderer features `avd`'s image asks for in its `advancedFeatures.ini`, turned on as
+/// stock turns them on (`emu_gfxstream::features::FROM_IMAGE`): the YUV cache for images that
+/// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519).
+#[cfg_attr(not(hv), allow(dead_code))]
+fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
+    emu_gfxstream::features::from_image(|name| avd.image_feature(name) == Some(true))
 }
 
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
@@ -1567,6 +1588,19 @@ mod tests {
     }
 
     #[test]
+    fn the_renderer_offers_the_yuv_features_an_image_lists() {
+        let s = sdk("yuv");
+        // ai-glasses 36 and the canary phones list YUVCache but not YUV420888toNV21 (#1519).
+        add_image(&s, "yuv-cache", 36, "HostComposition = on\nYUVCache = on\nVulkanVirtualQueue = on\n");
+        add_image(&s, "both", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
+        add_image(&s, "neither", 34, "YUVCache = off\nGLDirectMem = on\n");
+        let of = |name: &str| image_renderer_features(&s.env.load(name).expect("load"));
+        assert_eq!(of("yuv-cache"), ["YuvCache"]);
+        assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
+        assert!(of("neither").is_empty());
+    }
+
+    #[test]
     fn images_without_bootconfig_get_stocks_legacy_command_line() {
         let s = sdk("legacy");
         add_image(&s, "q", 29, "GLAsyncSwap = on\n");
@@ -1621,7 +1655,7 @@ mod tests {
             .set("androidboot.hardwareegl", "angle")
             .set("androidboot.qemu.adb.pubkey", "QAAAAB== user@host")
             .set("androidboot.vbmeta.size", "4352");
-        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true }) {
+        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, glasses: false }) {
             bc.set(k, v);
         }
         let line = legacy_cmdline(&bc, true);
@@ -1632,8 +1666,8 @@ mod tests {
 
     #[test]
     fn guest_angle_draws_the_ui_with_vulkan_where_the_image_maps_it_as_stock_does() {
-        let vvq = AngleImage { virtual_queue: true, guest_angle: false };
-        let xr = AngleImage { virtual_queue: false, guest_angle: true };
+        let vvq = AngleImage { virtual_queue: true, ..AngleImage::default() };
+        let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
         let get = |egl: &str, image: AngleImage, k: &str| guest_graphics(egl, image).into_iter().find(|(key, _)| *key == k).map(|(_, v)| v);
         // An API 36 image (VulkanVirtualQueue): stock's GuestAngle bootconfig on the same image.
         assert_eq!(get("angle", vvq, "androidboot.hardwareegl").as_deref(), Some("angle"));
@@ -1781,6 +1815,20 @@ mod tests {
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
         let u = s.env.load("u").expect("load");
         assert_eq!(default_egl(u.api_level(), AngleImage::of(&u)), "emulation", "the API 34 phone");
+    }
+
+    #[test]
+    fn display_glasses_get_the_gles_encoder_as_on_stock() {
+        // Their projection client can't draw the phone's decoded stream on ANGLE (#1519).
+        let s = sdk("eglglasses");
+        let glasses = s.env.load("glasses").expect("load");
+        let image = AngleImage::of(&glasses);
+        assert!(image.glasses && image.virtual_queue, "{image:?}");
+        assert_eq!(default_egl(glasses.api_level(), image), "emulation");
+        assert!(!virtual_queue(default_egl(glasses.api_level(), image), image), "one queue on the encoder");
+        let phone = s.env.load("phone").expect("load");
+        assert!(!AngleImage::of(&phone).glasses);
+        assert_eq!(default_egl(phone.api_level(), AngleImage::of(&phone)), "angle");
     }
 
     #[test]
