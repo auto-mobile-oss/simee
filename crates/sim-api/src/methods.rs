@@ -305,16 +305,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "",
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
          `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), \
-         `devices` (the turn of each device that isn't upright: `flip`, `spin` in quarter turns clockwise), `duration_ms` (how \
+         `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
          long the last change should take, null for the view's own) and `views` (the names `scene_set` takes)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, duration_ms?, reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
-         the device `device` names (resolved like any method's, and it must exist). `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
+         the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
+         body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
+         hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
+         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long); `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
          desktop follows the scene, and its own drags and keys write back to it",
     ),
@@ -329,7 +332,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm \
          to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) \
          and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the \
-         body's range) draws a foldable's hinge at that angle. A running device's screen size picks the screen (a folded \
+         body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded \
          foldable's cover) and the roll (landscape)",
     ),
     (
@@ -3044,7 +3047,14 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
-            crate::scene::call(m, p, device)
+            // A hinge is checked against the device's body first, and the device then folds to
+            // it: the path the window's hinge drag takes.
+            let hinge = if m == "scene_set" { crate::scene_view::hinge_to_set(s, p)? } else { None };
+            let mut out = crate::scene::call(m, p, device)?;
+            if let Some(angle) = hinge {
+                crate::scene_view::fold_to(s, p, angle, &mut out);
+            }
+            Ok(out)
         }
         "help" => Ok(METHODS
             .iter()
@@ -3711,6 +3721,43 @@ pub(crate) mod tests {
         let outside = json!({"device": "fold", "width": 640, "height": 400, "x": 700, "y": 1});
         assert!(call(&mut s, "scene_locate", &outside).expect_err("outside").contains("outside the 640x400 slot"));
         assert_eq!(fake.display.lock().expect("lines").len(), 2, "nothing but the one tap reached the device");
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #156: `scene_set {hinge}` is the hinge drag's path: the scene keeps the drawn angle, the
+    /// device folds to it, and the scene's own methods draw it there; an angle past the body's
+    /// range, or a hinge on a phone, is refused and stores nothing.
+    #[test]
+    fn scene_set_hinge_folds_the_device_and_draws_it_there() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, fake, root) = running_foldable("scenehinge", false);
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        let set = call(&mut s, "scene_set", &json!({"device": "fold", "hinge": 120})).expect("hinge");
+        assert_eq!(set["devices"]["fold"]["hinge"], 120.0, "{set}");
+        assert_eq!(set["fold"]["angle"], 120.0, "the device folded to it: {set}");
+        assert!(set.get("fold_error").is_none(), "{set}");
+        assert!(fake.console.lock().expect("console").iter().any(|c| c.contains("120")), "{:?}", fake.console.lock());
+        let ask = json!({"device": "fold", "width": 320, "height": 200});
+        assert_eq!(call(&mut s, "scene_describe", &ask).expect("describe")["placement"]["hinge"], 120.0, "drawn where the scene says");
+        let mut given = ask.clone();
+        given["hinge"] = json!(150);
+        assert_eq!(call(&mut s, "scene_describe", &given).expect("describe")["placement"]["hinge"], 150.0, "a call's own angle wins");
+        // Past the body's range, or on a body with no hinge: refused, and the scene keeps 120.
+        let before = crate::scene::snapshot();
+        let e = call(&mut s, "scene_set", &json!({"device": "fold", "hinge": 300})).expect_err("past the range");
+        assert!(e.contains("`hinge` for"), "{e}");
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("create");
+        let e = call(&mut s, "scene_set", &json!({"device": "phone", "hinge": 90})).expect_err("a phone");
+        assert!(e.contains("doesn't fold"), "{e}");
+        assert_eq!(crate::scene::snapshot(), before, "nothing stored");
+        // A device that isn't running keeps the drawn angle, and says why it didn't fold.
+        call(&mut s, "create", &json!({"platform": "android", "name": "off", "system_image": mobile, "device": "pixel_fold"}))
+            .expect("create");
+        let set = call(&mut s, "scene_set", &json!({"device": "off", "hinge": 90})).expect("stored");
+        assert_eq!(set["devices"]["off"]["hinge"], 90.0);
+        assert!(set["fold_error"].as_str().is_some_and(|e| !e.is_empty()) && set.get("fold").is_none(), "{set}");
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }
