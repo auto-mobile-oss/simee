@@ -218,6 +218,23 @@ fn reap_private_state_dirs(temp: &Path, alive: impl Fn(i32) -> bool) {
     }
 }
 
+/// Gives this test process a private state directory and, in it, a private performance store,
+/// once, and returns the state directory: a test that drives methods writing either (tooling
+/// plans, perf records, finishes) then never touches the user's, and runs on a host with no
+/// `HOME` (#1580). A static is never dropped: the next process that makes a private directory
+/// removes this one once this process is gone.
+#[cfg(test)]
+pub(crate) fn isolate_for_tests() -> PathBuf {
+    static ISOLATED: std::sync::OnceLock<PrivateStateDir> = std::sync::OnceLock::new();
+    let dir = ISOLATED.get_or_init(|| {
+        let dir = private_state_dir("sim-api-tests").expect("a private state dir for the tests");
+        use_state_dir(dir.path().to_owned()).expect("the tests' state dir is the first");
+        perf::use_perf_dir(dir.path().join("perf")).expect("the tests' perf store is the first");
+        dir
+    });
+    dir.path().to_owned()
+}
+
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
 /// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
 pub fn default_device_set() -> Result<Option<String>, String> {
@@ -877,6 +894,20 @@ mod tests {
         drop(a);
         assert!(!path.exists(), "dropped: removed with what was in it");
         assert!(b.path().exists(), "the other stays");
+    }
+
+    /// Whatever `HOME`, `SIMEE_STATE_DIR` and `SIMEE_PERF_DIR` say (or that they are unset), an
+    /// isolated test process resolves its own state directory and performance store (#1580).
+    #[test]
+    fn an_isolated_test_process_never_resolves_the_users_state_or_perf_store() {
+        let dir = isolate_for_tests();
+        assert_eq!(isolate_for_tests(), dir, "once per process");
+        assert_eq!(state_dir(), Some(dir.clone()));
+        assert_ne!(state_dir(), user_state_dir(), "the user's");
+        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+        assert_eq!(perf::host_store().expect("a perf store").root(), dir.join("perf"));
+        assert_eq!(perf::use_perf_dir(dir.join("perf")), Ok(()), "the same again");
+        assert_eq!(perf::use_perf_dir(dir.join("other")), Err(dir.join("perf")), "another names the one in use");
     }
 
     /// A private state directory a process left behind goes once that process is gone; a live

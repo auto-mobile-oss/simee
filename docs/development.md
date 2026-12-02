@@ -169,6 +169,12 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon) |
 
+Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
+shells and process runners start without one, #1580): a sim-api test that drives methods keeping
+state (tooling plans, perf records, recordings, finishes, environments) calls
+`crate::isolate_for_tests()` first, which gives the test process a private state directory and,
+in it, a private performance store; the desktop's tests do the same through `state_dir.rs` (#1565).
+
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;
 `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android`;

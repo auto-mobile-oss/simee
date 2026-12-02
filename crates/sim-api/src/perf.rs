@@ -60,11 +60,33 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The host's store: `$SIMEE_PERF_DIR`, else `~/.simee/perf`.
+/// The host's store: the folder [`use_perf_dir`] gave this process, else `$SIMEE_PERF_DIR`, else
+/// `~/.simee/perf`.
 pub(crate) fn host_store() -> Result<Store, String> {
-    Store::default_root(|k| std::env::var(k).ok())
+    PERF_DIR
+        .get()
+        .cloned()
+        .or_else(|| Store::default_root(|k| std::env::var(k).ok()))
         .map(Store::new)
         .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
+}
+
+static PERF_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `dir` this process's performance store, ahead of `$SIMEE_PERF_DIR` and the home
+/// directory, as [`crate::use_state_dir`] does for the state directory: for tests, which must
+/// neither read nor write the user's store, nor need a `HOME` to run (#1580). The first call
+/// wins; a later one naming another directory is an error naming the one in use.
+#[cfg(test)]
+pub(crate) fn use_perf_dir(dir: std::path::PathBuf) -> Result<(), std::path::PathBuf> {
+    match PERF_DIR.set(dir) {
+        Ok(()) => Ok(()),
+        Err(dir) => match PERF_DIR.get() {
+            Some(set) if *set == dir => Ok(()),
+            Some(set) => Err(set.clone()),
+            None => Err(dir),
+        },
+    }
 }
 
 /// The perf store as the frame passes' sink (`crate::frames::install_series_sink`): the samples of
