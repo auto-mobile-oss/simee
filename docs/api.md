@@ -236,11 +236,11 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors) and whep_url (as stream_start returns it, absent for a WHIP URL without a `/whip` segment); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
-| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
+| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?, logs?(true); iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
 | `record_stop` | Android, iOS | id \| device; iOS: set? | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to disarm its ring |
 | `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns |
-| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen and events kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
+| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, the default) log lines kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
 | `record_save` | Android, iOS | device, seconds?, label?, keep?; iOS: set? | Write what the device's ring holds (its last `seconds`, or all of it) as a new recording (origin ring_save, keep false unless asked; label is the origin's reason) whose clock starts at the oldest segment kept; capture goes on. Refused over the recordings quota or the transcode backlog, as record_start is |
 | `recordings` | Android, iOS | device?, limit?, cursor? | The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, label, span, video and markers each. device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page |
 | `recording` | Android, iOS | id, keep?, label? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) |
@@ -325,6 +325,10 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `prefs_delete` | Android, iOS | device, bundle_id, store, key; iOS: set? | Remove one key; visible and app as prefs_write's |
 | `prefs_batch` | Android, iOS | device, bundle_id, store, ops([{key, type, value} \| {key, delete: true}]); iOS: set? | Set and remove several keys of one store, all or nothing: every op is checked first (each key once), then the store is written once or not at all |
 | `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms?, stop?; iOS: set? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: true with a cursor ends its feed now) |
+| `db_list` | Android, iOS | device, bundle_id; iOS: set? | An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through run-as (a debuggable build) |
+| `db_tables` | Android, iOS | device, bundle_id, path, snapshot?; iOS: set? | A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, read as db_query reads |
+| `db_query` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?; iOS: set? | Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most limit rows (500 unless asked), {columns, rows, row_count, truncated}. params binds ?1 or :name ({"1": v}, {"name": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a consistent copy of the database and its WAL instead |
+| `db_exec` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000); iOS: set?; Android: stop_app? | Write with `sqlite3`: {changes, columns, rows (what RETURNING gave), app, running, through, note}. It goes through SQLite's own locking beside the running app, which reads the rows on its next query but whose caches (Room observers, Core Data objects) don't see it; Android stop_app: true runs am force-stop first |
 | `crash_reports` | iOS | device, set? | Host crash reports for this device |
 | `info` | Android, iOS | device; iOS: set? | Paths and identity, with the device's links |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
@@ -533,7 +537,7 @@ says what an agent needs to choose and call it. The rest is here.
 - `rename`, the fuller account the table row used to carry: Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, at most 100 characters, with no control, format or invisible character (a zero-width space, a bidi override), not `booted` or a UDID's shape or any device's id (either platform), and unique among the platform's devices ignoring case. Returns `{device, name, previous}` (`note` when an Android device was running)
 - `frames`, the fuller account the table row used to carry: The always-on frame monitor (#665), host-side: nothing runs in the device. fps (frames presented in the last second), and over the last window_s (at most 10): frames, interval_p50_ms, interval_p95_ms and interval_p99_ms (frame intervals within animations), long (frames over 1.5 vsync intervals while the screen kept changing: an interval of at most 1 s between two of at most 50 ms; a still screen's lone frames, a blinking caret, are idle), idle_s, idle (no animation in the last second: nothing presented, or only slow ticks) and jank (none; some: 1 or more long frames; bad: 5 or more, the framerate HUD's colors), with vsync_hz, total, since_s and source. Android: every frame the guest posts, stamped on the host by emu and read over its console (`frames stats [window_s]`; simee's emu only). iOS: the framebuffer's frame callback, monitored in this process from the first call for the device (which waits 1 s for frames to count) while it stays booted; on iOS 26.5 the callback ticks 10 times a second on a still screen, so a still screen there reads about 10 fps but idle, with no long frames. Android's console clamps a window over 10 s to 10 s (`window_s` in the answer says what it covered). iOS vsync is taken as 60 Hz
 - `frame_stats`, the fuller account the table row used to carry: An app's own frame report (#665 Tier B), read only when asked and at most every 5 s per app (calls within that share the last read; age_ms says how old it is). Android: `dumpsys gfxinfo` for the foreground app or bundle_id: total_frames, janky_frames, janky_pct, p50/p90/p95/p99_ms, missed_vsync, high_input_latency, slow_ui_thread, slow_bitmap_uploads, slow_draw_commands, deadline_missed, since the app's stats were last reset. iOS: unavailable (#676)
-- `record_start`, the fuller account the table row used to carry: Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only)
+- `record_start`, the fuller account the table row used to carry: Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only)
 - `recording_frame`, the fuller account the table row used to carry: The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`; MCP offers no `path` and returns an image block), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process
 - `perf_series`, the fuller account the table row used to carry: A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store"
 - `perf_metrics`, the fuller account the table row used to carry: Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention
@@ -1436,6 +1440,69 @@ with that cursor returns the changes since, oldest first, and the next cursor:
   cursor from an older one stops nothing), and anyone else reading it gets `ended` and starts anew.
   The desktop's Preferences pane does this when it hides, its app changes or its device does.
 
+## App databases (`db_*`)
+
+An app's SQLite databases (Room, Core Data stores, GRDB, raw SQLite) through the platform's own
+`sqlite3 -json`, with no SDK in the app (`crates/sim-api/src/db.rs`, #185). On iOS the host's
+`sqlite3` reads the app's containers in the device's data directory; on Android the guest's runs
+as the app's own uid through `run-as`, so the app must be a debuggable build. `sqlite3` needs
+`-json` (SQLite 3.33) and `-safe` (3.37): macOS's has both, and Android system images have them
+from API 34; an older one is named in the error.
+
+**Listing.** `db_list {device, bundle_id}` answers `[{path, name, container, bytes, wal_bytes}]`:
+every regular file whose header is SQLite's (symlinks aren't followed; `-wal`, `-shm` and
+`-journal` files go with their database). `path` is what the file methods (`ls`, `read`) take:
+relative to the device's data directory on iOS, in the app's data container or an app group's
+container the app is entitled to (`container` is `data` or the group's id); relative to the
+device's `/` on Android, in `data/user/0/<package>`. `wal_bytes` is the database's `-wal` size
+when it has one. The other methods take one of these paths; a path outside the app's containers,
+with `..`, or that a symlink takes out of the container is refused.
+
+**Tables.** `db_tables {device, bundle_id, path}` answers each table and view (not SQLite's own)
+as `{name, type, sql, columns: [{name, type, not_null, default, pk}]}`.
+
+**Reads.** `db_query {device, bundle_id, path, sql, params?, limit?}` answers
+`{columns, rows, row_count, truncated}`: `columns` in the result's order (a duplicate name kept),
+each row an array in that order, at most `limit` rows (500 unless asked, at most 10000;
+`truncated` says there were more). `sqlite3`'s output goes through `head`, so a query over a large
+table stops once the limit is passed. A query that returns no rows has no `columns` (sqlite3
+prints nothing for it). With several statements, the first one's result is answered, with
+`other_sets` counting the rest. Values are JSON as `sqlite3` prints them: integers, reals (an
+infinite one as the string `"Infinity"`), text and null; a blob comes back as `sqlite3`'s text of
+its bytes, so select `hex(column)` for its exact bytes.
+
+- **Read-only.** The database is opened with `-readonly` and `PRAGMA query_only`; a write is
+  `sqlite3`'s "attempt to write a readonly database".
+- **Live and consistent.** A read opens the live database, so SQLite's own locking, which the
+  app's process shares (the host's file locks on iOS, the guest's kernel on Android), makes it
+  consistent with what the running app has committed, rows still in the WAL included.
+  `snapshot: true` reads a copy instead and holds no lock on the app's files while the query runs:
+  the database, then its `-wal`, are copied (into a temporary directory on the host on iOS, the
+  app's `cache/` on Android) until the main file's size and modification time and the WAL's header
+  are the same after the copy as before (a checkpoint or a WAL restart in between starts it over,
+  up to 5 times); the `-shm` is never copied, SQLite rebuilds it from the WAL. The copy is removed
+  when the read ends.
+- **Safety.** `sqlite3` runs with `-safe` (no `ATTACH`, no `.shell`, no file functions) and
+  `-bail`; SQL that starts with `.` (a dot-command) is refused. A statement waits up to 5 s for
+  another connection's lock.
+- **Parameters.** `params` binds `?1`, `:name`, `@name` or `$name` with `.parameter set`, never by
+  pasting into the SQL: `{"1": 5}` is `?1`, `{"name": "x"}` is `:name`, and a key may carry its
+  own prefix. A value is null, a boolean (1 or 0), a number, a string, or `{"base64": …}` for a
+  blob.
+
+**Writes.** `db_exec {device, bundle_id, path, sql, params?}` runs the SQL against the live
+database and answers `{changes, columns, rows, truncated, app, running, through, note}`:
+`changes` is how many rows its statements changed (SQLite's `total_changes()`, triggers
+included), `rows` what a `RETURNING` clause gave (at most `limit`). `last_insert_rowid` isn't
+answered, since binding a parameter inserts a row of its own; use `RETURNING`. The write goes
+through SQLite's own locking (`through: "sqlite_locking"`) beside the running app, which reads
+the new rows on its next query, but whose caches don't see a write from another process: Room's
+observers (Flow, LiveData) don't fire, and Core Data keeps the objects it already fetched until it
+refreshes them. On Android, `stop_app: true` runs `am force-stop` first (`app: "stopped"`);
+otherwise `app` is `untouched` and `running` says whether the app ran. On iOS, `terminate` the
+app first to have it start from the new rows; `stop_app` is refused there. The MCP server marks
+`db_exec` destructive.
+
 ## Streams (`stream_*`)
 
 `stream_start` publishes a device's screen as H.264 over WebRTC to a WHIP endpoint (a media
@@ -1556,6 +1623,20 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   cut to `t` 0 and has `clipped: true`; one that ended before it isn't written. The manifest's
   `tracks.network` has the `count`, `bodies: false` and `kind`: `inspect` once a decrypted
   request is in it, else `proxy` (connections and tunnels by host).
+- **Logs track.** With `logs` (the default) a take reads each of the device's log sources
+  (`logcat`, `unified-log`) on a thread of its own into a 4 MiB staging queue, and writes it once
+  a second to `logs/<source>.jsonl`: `{t, src_t, lvl, tag, pid, msg}`, `t` the line's own stamp
+  mapped onto the recording clock (logcat's guest monotonic time through the guest's clock pair,
+  a wall time through the recording's clock snapshots, the unified log's `machTimestamp` through
+  the host's timebase) and `src_t` that stamp as it came. A stamp more than 2 s from when the line
+  was read is written at its arrival with `clock_skew:<source>` in `warnings`, and one with no
+  mapping yet with `clock_unmapped:<source>`. Logcat's multi-line messages, and a compact-style
+  unified-log message's continuation lines, are one row. The reader never waits for the disk: a
+  writer that falls behind drops the oldest staged lines and the take says `gap:logs`. A line
+  stamped before the recording began isn't written. The manifest's `tracks.logs` names each
+  source while the take runs (`source`, `file`, `clock`) and its `count` when it ends; stopping
+  the take stops its sources. A source that can't start is `error: logs: <why>` in `warnings`,
+  and the take records without it. No live source starts yet (#1043).
 - **Quota and the transcode queue.** `recordings/` is capped per host at `SIMEE_RECORDINGS_QUOTA`
   (bytes, or a number with K, M, G or T; default 10 GiB). When a take starts, and when one ends,
   the owner deletes recordings that aren't pinned (`keep: false`: a `ring_save` or trigger's clip,
@@ -1723,7 +1804,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   one-shot CLI call with no owner running is refused ("a ring needs a long-lived process: run
   `simee serve`"), and the ring is gone when its owner exits (nothing is saved on the way out).
   `record_status {device}` answers its state as `ring` (`"off"` when none). On Linux the answer's
-  `note` quotes docs/streaming.md's per-device OpenH264 cost.
+  `note` quotes docs/streaming.md's per-device OpenH264 cost. With `logs` (default true) the ring
+  reads the device's log sources through the take's log tap (the Logs track above) into its logs
+  track, trimmed to its window like the other tracks; `logs: false` starts no source, and turning
+  it off in a resize stops them. With no source to start (none does yet: #1043) the `note` says
+  so, and a source that can't start is in the `note` too.
 - **Saving the ring.** `record_save {device, seconds?, label?, keep?}` writes what the ring holds
   (its last `seconds`, else all of it) as a new recording, `origin.kind: "ring_save"` with `label`
   as `origin.reason`, `keep` false unless asked. Under the ring's lock it takes the sealed
@@ -1731,9 +1816,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   capture goes on. The new recording's clock starts at the oldest segment kept: `video/index.jsonl`,
   the events and the flows are on that clock (a flow open at the start begins at 0, `clipped`),
   while the segments' own `tfdt` stay on the ring's clock: `video.tfdt_base_ns` is how far, and
-  `recording_frame` and the other H.264 readers take it off (`video.offset_ns` is 0). It answers
+  `recording_frame` and the other H.264 readers take it off (`video.offset_ns` is 0). The log lines
+  up to the save go to each source's `logs/<source>.jsonl` on that clock, named in `tracks.logs`,
+  and what the ring said of its logs (a skew, a dropped burst) goes in `warnings`. It answers
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
-  transcode as a stopped take does. A save is refused over the quota or the transcode backlog, as
+  transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
   and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` is
   an error that names the device's takes.
@@ -1750,9 +1837,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`transcode_interrupted:<reason>`, failed on the fifth); an ffmpeg a signal ended on its own fails
   it with `transcode_failed:ffmpeg_signal_<n>`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
-- **Not yet.** Audio (so the transcode is video only), logs, perf and input tracks (the readers are there; nothing writes them yet), the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written), and
-  the ring's log tap (`record_ring {logs}` is kept and reported, but no tap feeds the ring log
-  lines yet) are the epic's later issues; today a recording is its video, its markers, its flows
+- **Not yet.** Audio (so the transcode is video only), the live log sources (the log tap writes `logs/<source>.jsonl` from a source, but no device source starts yet: #1043), and the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written) are the epic's later issues; today a recording is its video, its markers, its flows
   and its manifest.
 - **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with
   no H.264 encoder (a Linux `simee` without `--features openh264`), another `fps` or `max_size`
