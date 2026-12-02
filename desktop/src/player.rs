@@ -1227,8 +1227,8 @@ mod tests {
         const PPS: [u8; 4] = [0x68, 0xce, 0x3c, 0x80];
         let annexb = |nals: &[&[u8]]| -> Vec<u8> { nals.iter().flat_map(|n| [&[0, 0, 0, 1][..], n].concat()).collect() };
         let au = |n: u64| {
-            let slice = [if n % 10 == 0 { 0x65 } else { 0x41 }, 0x88, n as u8, (n >> 8) as u8, 0x80];
-            if n % 10 == 0 { annexb(&[&SPS, &PPS, &slice]) } else { annexb(&[&slice]) }
+            let slice = [if n.is_multiple_of(10) { 0x65 } else { 0x41 }, 0x88, n as u8, (n >> 8) as u8, 0x80];
+            if n.is_multiple_of(10) { annexb(&[&SPS, &PPS, &slice]) } else { annexb(&[&slice]) }
         };
         let video = dir.join("video");
         std::fs::create_dir_all(&video).unwrap();
