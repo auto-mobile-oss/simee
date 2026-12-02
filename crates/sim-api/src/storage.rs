@@ -711,6 +711,46 @@ fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
     state.map(|d| d.join("storage").join("marks.json")).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
 }
 
+/// Holds `<marks>.lock` while a mark is read, changed and written, so two writers (two lanes'
+/// `create {created_by}` at once) can't lose each other's marks. Released on drop.
+fn lock_marks(path: &Path) -> Result<std::fs::File, String> {
+    let dir = path.parent().ok_or("the marks file has no directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = path.with_extension("lock");
+    let file =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    file.lock().map_err(|e| format!("{}: {e}", lock.display()))?;
+    Ok(file)
+}
+
+/// Replaces the marks file in one rename: a reader sees the old marks or the new.
+fn write_marks(path: &Path, marks: &Marks) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, marks.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `create`'s `created_by`: a tag, checked before anything is made.
+pub(crate) fn created_by_param(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("created_by") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) if model::valid_tag(t) => Ok(Some(t)),
+        Some(v) => Err(format!("`created_by` {v} isn't a tag (lowercase letters, digits, - and _, at most 32)")),
+    }
+}
+
+/// Tags device `id`, just created, with who made it: the `storage_mark` tag `reclaim
+/// {created_by}` reads. No listing first: the device is this call's own.
+pub(crate) fn tag_created(s: &crate::methods::Session, id: &str, tag: &str) -> Result<(), String> {
+    let path = marks_path(s)?;
+    let _lock = lock_marks(&path)?;
+    let mut marks = read_marks(s)?;
+    if marks.set(&[id.to_owned()], None, Some(tag)) {
+        write_marks(&path, &marks)?;
+    }
+    Ok(())
+}
+
 /// The marks; none when there is no state directory (nothing could have been marked).
 fn read_marks(s: &crate::methods::Session) -> Result<Marks, String> {
     let Ok(path) = marks_path(s) else { return Ok(Marks::default()) };
@@ -736,6 +776,7 @@ fn mark(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
         return Err(format!("`created_by` '{c}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
     }
     let path = marks_path(s)?;
+    let _lock = lock_marks(&path)?;
     let mut marks = read_marks(s)?;
     // Only what `storage` lists can be marked; a mark already there can still be cleared (the
     // item may be gone).
@@ -754,11 +795,7 @@ fn mark(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
     }
     let changed = marks.set(&ids, keep, created_by);
     if changed {
-        let dir = path.parent().ok_or("the marks file has no directory")?;
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, marks.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        write_marks(&path, &marks)?;
     }
     let now: BTreeMap<&String, Value> =
         ids.iter().map(|id| (id, marks.items.get(id).map_or_else(|| json!({}), |m| serde_json::to_value(m).unwrap_or_default()))).collect();

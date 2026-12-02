@@ -230,13 +230,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), companion?, kind?; iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
          `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` \
          on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with \
          the profile applies it for certain). \
+         created_by tags the new device with who made it (`test`, `lane`: lowercase letters, digits, - and _), what \
+         `reclaim {created_by}` selects (#1495): an AVD's `config.ini` `simee.created_by`, a simulator's `storage_mark` tag; \
+         returned as `created_by`, and a tag that can't be written deletes the new device again. \
          companion links the new device to that one as `link {devices, kind}` does (kind as there, inferred when left out), \
          returned as `link`; the companion must exist first, and a link that fails deletes the new device again. \
          Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails \
@@ -2972,8 +2975,24 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
             }
+            let created_by = crate::storage::created_by_param(p)?;
             match platform {
-                Platform::Ios => crate::ios::call(&mut s.ios, method, p),
+                Platform::Ios => {
+                    let mut made = crate::ios::call(&mut s.ios, method, p)?;
+                    if let (Some(tag), Some(udid)) = (created_by, made["udid"].as_str().map(str::to_owned)) {
+                        // A device a lane can't tell apart from the user's own is the one cleanup
+                        // must never guess about: a tag that can't be written undoes the create.
+                        if let Err(e) = crate::storage::tag_created(s, &udid, tag) {
+                            let undone = match dispatch(s, "delete", &json!({"device": udid, "platform": "ios"})) {
+                                Ok(_) => "it was deleted again".to_owned(),
+                                Err(d) => format!("deleting it again failed too ({d})"),
+                            };
+                            return Err(format!("created {udid} but tagging it `created_by: {tag}` failed: {e}; {undone}"));
+                        }
+                        made["created_by"] = json!(tag);
+                    }
+                    Ok(made)
+                }
                 Platform::Android => {
                     // Asked for, not silently dropped: a new AVD has no launchd to preset.
                     if !matches!(p.get("profile"), None | Some(Value::Null)) {
@@ -2982,9 +3001,18 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         );
                     }
                     let device = crate::params::str_param(p, "device");
-                    let info =
-                        s.android.backend().create_device(need_str(p, "name")?, need_str(p, "system_image")?, form_factor, device)?;
-                    serde_json::to_value(info).map_err(|e| e.to_string())
+                    let info = s.android.backend().create_device(
+                        need_str(p, "name")?,
+                        need_str(p, "system_image")?,
+                        form_factor,
+                        device,
+                        created_by,
+                    )?;
+                    let mut made = serde_json::to_value(info).map_err(|e| e.to_string())?;
+                    if let Some(tag) = created_by {
+                        made["created_by"] = json!(tag);
+                    }
+                    Ok(made)
                 }
             }
         }
@@ -3603,7 +3631,7 @@ pub(crate) mod tests {
         let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
-        android.create_device("fold", "system-images;android-36;google_apis;arm64-v8a", None, Some("pixel_fold")).expect("create");
+        android.create_device("fold", "system-images;android-36;google_apis;arm64-v8a", None, Some("pixel_fold"), None).expect("create");
         let fake = match stock {
             true => sim_android::testing::fake_stock_emulator(&android, "fold"),
             false => sim_android::testing::fake_emulator(&android, "fold"),
