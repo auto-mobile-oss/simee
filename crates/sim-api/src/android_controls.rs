@@ -2,12 +2,16 @@
 //! `sim_android::controls`: `battery` (`power`), `cellular` (`gsm signal|voice|data|status`),
 //! `phone_call` (`gsm call|accept|busy|hold|cancel|list`), `sms` (`sms send`), `sensor`
 //! (`sensor set|get|status`) and `shake` (the accelerometer swung and put back); and `memory`
-//! (#776, emu's `memory`: host RSS, guest free memory, the balloon's size and target). Each reads its
+//! (#776, emu's `memory`: host RSS, guest free memory, the balloon's size and target); and
+//! `motion_trace` (#191: the motion sensors recorded over time, or a trace replayed through them and
+//! the sensors put back, as a shake does). Each reads its
 //! parameters before the console is used and answers with what the console reads back, so a
 //! caller sees the state it left, not the one it asked for.
 //!
 //! `biometric` (the fingerprint sensor, `android_notify.rs`) and `network_shape` (the console's
 //! `network speed|delay|loss`, airplane mode, `android_net.rs`) are the issue's other two.
+
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::controls::{
@@ -18,7 +22,7 @@ use sim_android::{Android, Device};
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module answers.
-pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms", "sensor", "shake", "memory"];
+pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms", "sensor", "shake", "motion_trace", "memory"];
 
 /// Answers one of [`METHODS`] for the device `d` (`android` is adb's, which `memory` may use to
 /// load the balloon's driver).
@@ -43,7 +47,299 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             (Some(name), v) => d.sensor(name, v.as_deref()).map(|values| json!({"name": name, "values": values})),
         },
         "memory" => d.memory(android, target_mib(p)?).map(|r| memory_json(&r)),
+        "motion_trace" => motion_trace(d, p),
         _ => d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| Value::Null),
+    }
+}
+
+/// The sensors `motion_trace` records without `sensors`, as emu's and stock's consoles name them;
+/// the ones the device lists are recorded.
+const MOTION_SENSORS: &[&str] = &["acceleration", "gyroscope", "magnetic", "magnetic-field"];
+/// The longest trace recorded or replayed, as a shake's.
+const TRACE_MAX: Duration = Duration::from_secs(60);
+/// `motion_trace record`'s duration and interval without them, and the interval's bounds.
+const TRACE_DURATION: Duration = Duration::from_secs(5);
+const TRACE_INTERVAL_MS: (u64, u64, u64) = (10, 20, 1000);
+/// The most rows a trace may hold (60 s of three sensors changing every millisecond, and more).
+const TRACE_ROWS: usize = 200_000;
+/// A replay sleeps at most this long before asking whether it was canceled.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// One row of a motion trace: `sensor` reads `values` from `t_ms` on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TraceRow {
+    pub t_ms: u64,
+    pub sensor: String,
+    pub values: Vec<f64>,
+}
+
+fn row_json(r: &TraceRow) -> Value {
+    json!({"t_ms": r.t_ms, "sensor": r.sensor, "values": r.values})
+}
+
+/// `motion_trace`: `record` or `replay` (the parameters are read before the console is reached).
+fn motion_trace(d: &Device, p: &Value) -> Result<Value, String> {
+    let port = |d: &Device| -> Result<u16, String> {
+        d.running.as_ref().map(|r| r.console_port).ok_or_else(|| format!("{} isn't running; boot it first", d.info.name))
+    };
+    match need_str(p, "action")? {
+        "record" => {
+            let (sensors, duration, interval) = record_options(p)?;
+            let mut session = sim_android::console::Session::open(port(d)?)?;
+            let sensors = match sensors {
+                Some(s) => s,
+                None => {
+                    let listed = sim_android::controls::parse_sensor_status(&session.command("sensor status")?);
+                    let motion: Vec<String> = listed.into_iter().filter(|s| MOTION_SENSORS.contains(&s.as_str())).collect();
+                    if motion.is_empty() {
+                        return Err("the device lists no motion sensors (acceleration, gyroscope, magnetic) to record".into());
+                    }
+                    motion
+                }
+            };
+            let rows = record(&mut session, &sensors, duration, interval)?;
+            Ok(json!({
+                "sensors": sensors,
+                "interval_ms": interval.as_millis() as u64,
+                "duration_ms": duration.as_millis() as u64,
+                "samples": rows.iter().map(row_json).collect::<Vec<_>>(),
+            }))
+        }
+        "replay" => {
+            let rows = replay_rows(p)?;
+            let hold_last = opt_bool(p, "hold_last")?.unwrap_or(false);
+            let session = sim_android::console::Session::open(port(d)?)?;
+            replay(session, port(d)?, &rows, hold_last)
+        }
+        other => Err(format!("unknown motion_trace action `{other}` (record, replay)")),
+    }
+}
+
+/// `record`'s sensors (`None`: the motion sensors the device lists), duration and interval.
+pub(crate) fn record_options(p: &Value) -> Result<(Option<Vec<String>>, Duration, Duration), String> {
+    for k in ["trace", "csv", "hold_last"] {
+        if p.get(k).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`record` takes no `{k}`; it goes with `replay`"));
+        }
+    }
+    let sensors = match p.get("sensors") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let list = v.as_array().ok_or("`sensors` must be an array of sensor names")?;
+            let names = list
+                .iter()
+                .map(|s| {
+                    let name = s.as_str().ok_or_else(|| format!("sensor name {s} isn't a string"))?;
+                    sim_android::controls::sensor_values(name)
+                        .map(|_| name.to_owned())
+                        .ok_or_else(|| format!("unknown sensor `{name}` ({})", sim_core::goldfish::SENSORS.join(", ")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if names.is_empty() {
+                return Err("`sensors` is empty: name at least one, or leave it out for the motion sensors".into());
+            }
+            Some(names)
+        }
+    };
+    let duration = match p.get("duration_ms") {
+        None | Some(Value::Null) => TRACE_DURATION,
+        Some(v) => Duration::from_millis(v.as_u64().filter(|ms| *ms > 0).ok_or("duration_ms must be a whole number above 0")?),
+    };
+    if duration > TRACE_MAX {
+        return Err(format!("a motion trace lasts at most {} s ({} ms)", TRACE_MAX.as_secs(), TRACE_MAX.as_millis()));
+    }
+    let (lo, default, hi) = TRACE_INTERVAL_MS;
+    let interval = match p.get("interval_ms") {
+        None | Some(Value::Null) => default,
+        Some(v) => {
+            v.as_u64().filter(|ms| (lo..=hi).contains(ms)).ok_or_else(|| format!("interval_ms must be a whole number from {lo} to {hi}"))?
+        }
+    };
+    Ok((sensors, duration, Duration::from_millis(interval)))
+}
+
+/// Reads `sensors` every `interval` for `duration` over `session`: a row for each sensor's first
+/// reading and each change, stamped with when it was read.
+fn record(
+    session: &mut sim_android::console::Session,
+    sensors: &[String],
+    duration: Duration,
+    interval: Duration,
+) -> Result<Vec<TraceRow>, String> {
+    let started = Instant::now();
+    let mut last: Vec<Option<Vec<f64>>> = vec![None; sensors.len()];
+    let mut rows = Vec::new();
+    for tick in 0u32.. {
+        let at = interval * tick;
+        if at > duration {
+            break;
+        }
+        while let Some(left) = at.checked_sub(started.elapsed()).filter(|l| !l.is_zero()) {
+            if crate::call_canceled() {
+                return Err("canceled: motion_trace was canceled".into());
+            }
+            std::thread::sleep(left.min(CANCEL_POLL));
+        }
+        if crate::call_canceled() {
+            return Err("canceled: motion_trace was canceled".into());
+        }
+        for (i, name) in sensors.iter().enumerate() {
+            let t_ms = started.elapsed().as_millis() as u64;
+            let values = sim_android::controls::parse_sensor(name, &session.command(&format!("sensor get {name}"))?)?;
+            if last[i].as_ref() != Some(&values) {
+                rows.push(TraceRow { t_ms, sensor: name.clone(), values: values.clone() });
+                last[i] = Some(values);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// `replay`'s rows from `trace` or `csv`, each checked as the console would set it, in time order.
+pub(crate) fn replay_rows(p: &Value) -> Result<Vec<TraceRow>, String> {
+    for k in ["sensors", "duration_ms", "interval_ms"] {
+        if p.get(k).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`replay` takes no `{k}`: the trace says which sensors and when"));
+        }
+    }
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let mut rows = match (given("trace"), given("csv")) {
+        (true, true) => return Err("give `trace` or `csv`, not both".into()),
+        (false, false) => return Err("`replay` needs a `trace` (record's result) or a `csv`".into()),
+        (true, false) => trace_json_rows(&match &p["trace"] {
+            Value::String(s) if s.trim_start().starts_with(['{', '[']) => {
+                serde_json::from_str(s).map_err(|e| format!("`trace` isn't JSON: {e}"))?
+            }
+            Value::String(path) => {
+                let text = crate::route::read_file(path, "trace")?;
+                serde_json::from_str(&text).map_err(|e| format!("{path} isn't JSON: {e}"))?
+            }
+            v => v.clone(),
+        })?,
+        (false, true) => {
+            let csv = p["csv"].as_str().ok_or("`csv` must be the rows' text or a path to them")?;
+            let text = if csv.contains(['\n', ',']) { csv.to_owned() } else { crate::route::read_file(csv, "csv")? };
+            csv_rows(&text)?
+        }
+    };
+    if rows.is_empty() {
+        return Err("the trace has no samples".into());
+    }
+    if rows.len() > TRACE_ROWS {
+        return Err(format!("the trace has {} samples, over the {TRACE_ROWS} a replay takes", rows.len()));
+    }
+    for r in &rows {
+        sim_android::controls::sensor_set_command(&r.sensor, &r.values).map_err(|e| format!("the sample at {} ms: {e}", r.t_ms))?;
+        if r.t_ms > TRACE_MAX.as_millis() as u64 {
+            return Err(format!("a sample at {} ms is past the {} s a replay lasts at most", r.t_ms, TRACE_MAX.as_secs()));
+        }
+    }
+    rows.sort_by_key(|r| r.t_ms);
+    Ok(rows)
+}
+
+/// A trace as JSON: record's result (`{samples}`) or its samples alone.
+fn trace_json_rows(v: &Value) -> Result<Vec<TraceRow>, String> {
+    let samples = match v {
+        Value::Object(o) => o.get("samples").ok_or("`trace` has no `samples`")?,
+        other => other,
+    };
+    let list = samples.as_array().ok_or("a trace's `samples` must be an array of {t_ms, sensor, values}")?;
+    list.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let t_ms = s["t_ms"].as_u64().ok_or_else(|| format!("sample {i}'s t_ms must be a whole number of ms"))?;
+            let sensor = s["sensor"].as_str().ok_or_else(|| format!("sample {i} has no `sensor` name"))?.to_owned();
+            let values = s["values"]
+                .as_array()
+                .ok_or_else(|| format!("sample {i}'s `values` must be an array of numbers"))?
+                .iter()
+                .map(|v| v.as_f64().ok_or_else(|| format!("sample {i}'s value {v} isn't a number")))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(TraceRow { t_ms, sensor, values })
+        })
+        .collect()
+}
+
+/// Rows of `t_ms,sensor,v1[,v2,...]`; blank lines, `#` comments and a `t_ms,...` header skipped.
+pub(crate) fn csv_rows(text: &str) -> Result<Vec<TraceRow>, String> {
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.trim()))
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#') && !l.starts_with("t_ms"))
+        .map(|(n, l)| {
+            let fields: Vec<&str> = l.split(',').map(str::trim).collect();
+            let [t, sensor, values @ ..] = fields.as_slice() else {
+                return Err(format!("csv line {n} isn't t_ms,sensor,values: `{l}`"));
+            };
+            if values.is_empty() {
+                return Err(format!("csv line {n} has no values: `{l}`"));
+            }
+            let t_ms = t.parse::<u64>().map_err(|_| format!("csv line {n}: t_ms `{t}` isn't a whole number of ms"))?;
+            let values = values
+                .iter()
+                .map(|v| v.parse::<f64>().map_err(|_| format!("csv line {n}: value `{v}` isn't a number")))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(TraceRow { t_ms, sensor: (*sensor).to_owned(), values })
+        })
+        .collect()
+}
+
+/// Sets `rows` at their times over `session`, then puts every sensor they name back to what it
+/// read first (unless `hold_last`), over a fresh connection to `port` when the session failed: as
+/// a shake does, whatever happened.
+fn replay(mut session: sim_android::console::Session, port: u16, rows: &[TraceRow], hold_last: bool) -> Result<Value, String> {
+    use sim_android::controls::{parse_sensor, sensor_set_command};
+    let mut sensors: Vec<String> = Vec::new();
+    for r in rows {
+        if !sensors.contains(&r.sensor) {
+            sensors.push(r.sensor.clone());
+        }
+    }
+    let mut restore = Vec::new();
+    for name in &sensors {
+        let before = parse_sensor(name, &session.command(&format!("sensor get {name}"))?)?;
+        restore.push(sensor_set_command(name, &before)?);
+    }
+    let started = Instant::now();
+    let mut result = Ok(());
+    'rows: for r in rows {
+        let at = Duration::from_millis(r.t_ms);
+        loop {
+            if crate::call_canceled() {
+                result = Err("canceled: motion_trace was canceled".to_owned());
+                break 'rows;
+            }
+            match at.checked_sub(started.elapsed()).filter(|l| !l.is_zero()) {
+                Some(left) => std::thread::sleep(left.min(CANCEL_POLL)),
+                None => break,
+            }
+        }
+        if let Err(e) = sensor_set_command(&r.sensor, &r.values).and_then(|c| session.command(&c)) {
+            result = Err(format!("setting {} at {} ms failed: {e}", r.sensor, r.t_ms));
+            break;
+        }
+    }
+    let restored = if hold_last {
+        Ok(())
+    } else {
+        let mut back = restore.iter().try_for_each(|c| session.command(c).map(drop));
+        if back.is_err() {
+            drop(session);
+            back = sim_android::console::send(port, &restore).map(drop);
+        }
+        back
+    };
+    match (result, restored) {
+        (Ok(()), Ok(())) => Ok(json!({
+            "samples": rows.len(),
+            "sensors": sensors,
+            "duration_ms": rows.last().map_or(0, |r| r.t_ms),
+            "restored": !hold_last,
+        })),
+        (Ok(()), Err(e)) => Err(format!("the trace played, but putting the sensors back failed: {e}")),
+        (Err(e), Ok(())) => Err(e),
+        (Err(e), Err(r)) => Err(format!("{e}; and putting the sensors back failed: {r}")),
     }
 }
 
@@ -438,6 +734,112 @@ mod tests {
     }
 
     #[test]
+    fn motion_trace_records_the_motion_sensors_the_device_lists() {
+        let mut f = fixture("tracerecord");
+        let out = run(&mut f, "motion_trace", json!({"action": "record", "duration_ms": 100, "interval_ms": 20})).expect("record");
+        assert_eq!(
+            (out["sensors"].clone(), out["interval_ms"].clone(), out["duration_ms"].clone()),
+            (json!(["acceleration"]), json!(20), json!(100))
+        );
+        // The accelerometer held still: one row, its first reading.
+        let samples = out["samples"].as_array().expect("samples");
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert_eq!((samples[0]["sensor"].clone(), samples[0]["values"].clone()), (json!("acceleration"), json!([0.0, 9.80665, 0.0])));
+        let lines = console(&f);
+        assert_eq!(lines[0], "sensor status");
+        assert!(lines.len() >= 6 && lines[1..].iter().all(|l| l == "sensor get acceleration"), "{lines:?}");
+        let named = run(&mut f, "motion_trace", json!({"action": "record", "sensors": ["light"], "duration_ms": 1})).expect("light");
+        assert_eq!(named["samples"][0], json!({"t_ms": named["samples"][0]["t_ms"], "sensor": "light", "values": [400.0]}));
+        assert!(!console(&f).contains(&"sensor status".to_owned()), "named sensors aren't listed first");
+    }
+
+    #[test]
+    fn a_recorded_trace_replays_at_its_times_and_puts_the_sensors_back() {
+        let mut f = fixture("tracereplay");
+        let trace = json!({"samples": [
+            {"t_ms": 60, "sensor": "acceleration", "values": [-20, 9.8, 0]},
+            {"t_ms": 0, "sensor": "acceleration", "values": [20, 9.8, 0]},
+            {"t_ms": 30, "sensor": "acceleration", "values": [0, 9.8, 5]},
+        ]});
+        let started = std::time::Instant::now();
+        let out = run(&mut f, "motion_trace", json!({"action": "replay", "trace": trace})).expect("replay");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(60), "paced to the last sample");
+        assert_eq!(out, json!({"samples": 3, "sensors": ["acceleration"], "duration_ms": 60, "restored": true}));
+        assert_eq!(
+            console(&f),
+            [
+                "sensor get acceleration",
+                "sensor set acceleration 20:9.8:0",
+                "sensor set acceleration 0:9.8:5",
+                "sensor set acceleration -20:9.8:0",
+                "sensor set acceleration 0:9.80665:0",
+            ]
+        );
+        let csv = "t_ms,sensor,x,y,z\n# a tilt\n0, acceleration, 1, 2, 3\n10,acceleration,4,5,6\n";
+        let out = run(&mut f, "motion_trace", json!({"action": "replay", "csv": csv, "hold_last": true})).expect("csv");
+        assert_eq!(out["restored"], false);
+        assert_eq!(console(&f), ["sensor get acceleration", "sensor set acceleration 1:2:3", "sensor set acceleration 4:5:6"]);
+        // record's own samples, alone, replay too.
+        let samples = json!([{"t_ms": 0, "sensor": "acceleration", "values": [0, 9.80665, 0]}]);
+        assert_eq!(run(&mut f, "motion_trace", json!({"action": "replay", "trace": samples})).expect("samples")["samples"], 1);
+    }
+
+    #[test]
+    fn motion_trace_refuses_bad_parameters_before_the_console() {
+        let mut f = fixture("traceparams");
+        let one = json!([{"t_ms": 0, "sensor": "acceleration", "values": [0, 0, 0]}]);
+        for (p, says) in [
+            (json!({}), "missing string parameter `action`"),
+            (json!({"action": "play"}), "unknown motion_trace action `play`"),
+            (json!({"action": "record", "duration_ms": 60001}), "at most 60 s"),
+            (json!({"action": "record", "duration_ms": 0}), "above 0"),
+            (json!({"action": "record", "interval_ms": 5}), "interval_ms must be a whole number from 10 to 1000"),
+            (json!({"action": "record", "sensors": ["smell"]}), "unknown sensor `smell`"),
+            (json!({"action": "record", "sensors": []}), "`sensors` is empty"),
+            (json!({"action": "record", "sensors": "acceleration"}), "must be an array"),
+            (json!({"action": "record", "trace": one}), "`record` takes no `trace`"),
+            (json!({"action": "replay"}), "needs a `trace`"),
+            (json!({"action": "replay", "trace": one, "csv": "0,light,1"}), "not both"),
+            (json!({"action": "replay", "trace": one, "duration_ms": 5}), "`replay` takes no `duration_ms`"),
+            (json!({"action": "replay", "trace": []}), "no samples"),
+            (json!({"action": "replay", "trace": {"rows": []}}), "has no `samples`"),
+            (json!({"action": "replay", "trace": [{"t_ms": -1, "sensor": "light", "values": [1]}]}), "t_ms must be a whole number"),
+            (json!({"action": "replay", "trace": [{"t_ms": 0, "sensor": "light", "values": [1, 2]}]}), "takes 1 value, not 2"),
+            (json!({"action": "replay", "trace": [{"t_ms": 60001, "sensor": "light", "values": [1]}]}), "past the 60 s"),
+            (json!({"action": "replay", "trace": "{nope"}), "`trace` isn't JSON"),
+            (json!({"action": "replay", "trace": "/nonexistent/trace.json"}), "/nonexistent/trace.json"),
+            (json!({"action": "replay", "csv": "0,light"}), "csv line 1 has no values"),
+            (json!({"action": "replay", "csv": "soon,light,1\n"}), "t_ms `soon` isn't a whole number"),
+            (json!({"action": "replay", "csv": "0,light,bright\n"}), "value `bright` isn't a number"),
+            (json!({"action": "replay", "csv": "0,smell,1\n"}), "unknown sensor `smell`"),
+        ] {
+            let err = run(&mut f, "motion_trace", p.clone()).expect_err(&p.to_string());
+            assert!(err.contains(says), "{p}: {err}");
+        }
+        assert!(console(&f).is_empty());
+    }
+
+    #[test]
+    fn a_canceled_replay_puts_the_sensors_back() {
+        let mut f = fixture("tracecancel");
+        let trace = json!([{"t_ms": 0, "sensor": "acceleration", "values": [1, 2, 3]}, {"t_ms": 59000, "sensor": "acceleration", "values": [4, 5, 6]}]);
+        let asked = std::cell::Cell::new(0);
+        let hooks = crate::CallHooks {
+            canceled: Box::new(move || {
+                asked.set(asked.get() + 1);
+                asked.get() > 2
+            }),
+            progress: Box::new(|_| {}),
+        };
+        let started = std::time::Instant::now();
+        let err = crate::with_call_hooks(hooks, || run(&mut f, "motion_trace", json!({"action": "replay", "trace": trace})))
+            .expect_err("canceled");
+        assert!(err.starts_with("canceled"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(console(&f), ["sensor get acceleration", "sensor set acceleration 1:2:3", "sensor set acceleration 0:9.80665:0"]);
+    }
+
+    #[test]
     fn sms_refuses_a_text_that_would_cross_the_consoles_line() {
         let mut f = fixture("smscap");
         let text = format!("{}kill", "a".repeat(4084));
@@ -454,6 +856,7 @@ mod tests {
         for method in METHODS {
             let p = match *method {
                 "sms" => json!({"from": "1", "text": "hi"}),
+                "motion_trace" => json!({"action": "record"}),
                 _ => json!({}),
             };
             let err = run(&mut f, method, p).expect_err(method);

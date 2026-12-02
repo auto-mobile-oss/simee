@@ -162,6 +162,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
         "phone_call" | "sms" | "shake" => Act,
+        // A route moves the location over time; a motion trace reads the sensors or plays them and puts them back (#191).
+        "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
         | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
         | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
@@ -334,11 +336,13 @@ pub fn group(method: &str) -> Option<Group> {
             Observe
         }
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
-        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "repair_input" => Input,
+        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace" | "repair_input" => {
+            Input
+        }
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
-        | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" => Settings,
+        | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" | "location_route" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
