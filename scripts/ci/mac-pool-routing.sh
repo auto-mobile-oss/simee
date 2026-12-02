@@ -78,12 +78,12 @@ if ! response="$(GH_TOKEN="$SIMEE_MAC_RUNNER_READ_TOKEN" timeout --foreground --
   all_hosted 'listing the runners failed or timed out.'
 fi
 # --paginate prints one object per page: check every page and runner.
-if ! free="$(jq -e -s --arg label "$label" '
+if ! free="$(jq -e -s --arg want "$label" '
   if length > 0 and all(.[]; type == "object" and (.runners | type == "array")) then
     [.[].runners[] | if type == "object" and (.status | type == "string") and
       (.busy | type == "boolean") and (.labels | type == "array") and
       all(.labels[]; (.name | type == "string"))
-      then select(([.labels[].name] | index($label)) != null and .status == "online" and (.busy | not))
+      then select(([.labels[].name] | index($want)) != null and .status == "online" and (.busy | not))
       else error("invalid runner") end] | length
   else error("invalid runners response") end' <<<"$response" 2>/dev/null)"; then
   printf '::warning title=Mac pool routing::%s\n' 'The runners API answered something unreadable; every macOS job runs hosted.'
