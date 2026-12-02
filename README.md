@@ -179,6 +179,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   arm64 KVM hardware yet, and KVM boots have no host graphics yet
   ([#54](https://github.com/kaeawc/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
+- Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/kaeawc/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.
 - Automotive and Android XR images have their devices implemented but have not been booted.
