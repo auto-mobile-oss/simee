@@ -383,7 +383,7 @@ fn worst(a: CloneKind, b: CloneKind) -> CloneKind {
 fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
     let dst = state_dir(&avd.dir);
-    std::fs::create_dir_all(&dst).map_err(|e| io(&dst, e))?;
+    crate::private::private_dir(&dst).map_err(|e| io(&dst, e))?;
     let lock_path = dst.join("instance.lock");
     let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
     if lock.try_lock().is_err() {
