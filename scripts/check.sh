@@ -13,7 +13,8 @@
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
-# the desktop workspace when desktop/ changed (or with --all). A change that touches only docs
+# the desktop workspace when desktop/ changed (or with --all), and from Linux its macOS code
+# type-checked too when clang is installed. A change that touches only docs
 # runs the linters and nothing else.
 # Changed files are those since the merge base with origin/main, plus uncommitted ones.
 set -uo pipefail
@@ -120,6 +121,9 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 
 installed_target() { rustup target list --installed 2>/dev/null | command grep -qx "$1"; }
+# The macOS cross-lint from Linux, which has no Apple SDK (#1523; docs/development.md "Linting
+# macOS code from Linux").
+no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
@@ -132,12 +136,23 @@ if [[ $mode != quick ]]; then
     Darwin) other=x86_64-unknown-linux-gnu ;;
     *) other= ;;
   esac
+  # macOS from Linux has no Apple SDK: `--cfg simee_no_apple_sdk` swaps out the two dependencies
+  # whose build scripts need one (blake3's NEON C for its Rust code, str0m's CryptoKit shim for no
+  # DTLS backend; #1523). The desktop's step below takes it too.
+  no_sdk=()
+  if [[ $other == aarch64-apple-darwin ]]; then
+    no_sdk=(--config "$no_apple_sdk")
+  fi
   if [[ -n $other ]] && installed_target "$other"; then
     # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
     # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
     # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
     printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
-    step "clippy ($other)" cargo clippy --target "$other" --no-default-features --all-targets --quiet -- -D warnings
+    if [[ ${#no_sdk[@]} -gt 0 ]]; then
+      printf 'check: %-34snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
+    fi
+    # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
+    step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
     printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
   fi
@@ -168,8 +183,25 @@ fi
 # it on every pull request, which catches a shared crate's change breaking it.
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
+  # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
+  # from Linux (#1557): its tests still run only on a Mac (CI's emu-desktop). clang assembles
+  # psm's `.s` (Rune's stacker) for the target; nothing here needs an Apple SDK.
+  if [[ $(uname -s) == Linux ]]; then
+    mac=aarch64-apple-darwin
+    if ! installed_target "$mac"; then
+      printf 'check: %-34sskipped: rustup target add %s\n' "desktop clippy ($mac)" "$mac"
+    elif ! command -v clang >/dev/null 2>&1; then
+      printf 'check: %-34sskipped: install clang (it assembles psm for the target)\n' "desktop clippy ($mac)"
+    else
+      step "desktop clippy ($mac)" bash -c 'cd desktop && cargo clippy --target "$1" --config "$2" --config "$3" --all-targets --quiet -- -D warnings' _ \
+        "$mac" "$no_apple_sdk" 'env.CC_aarch64_apple_darwin="clang"'
+    fi
+  fi
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
+  if [[ $(uname -s) != Darwin ]]; then
+    printf 'check: %-34snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
+  fi
 fi
 echo "check: all passed in $(($(date +%s) - total))s"
 missing_linters

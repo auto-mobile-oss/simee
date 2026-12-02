@@ -457,7 +457,7 @@ fn straps(body: &Body, band: f32) -> Vec<Block> {
 }
 
 // What holds on every platform: screens, shapes, strap clearances. The fingerprint pins are in
-// `tests`, macOS only.
+// `tests`.
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -689,28 +689,25 @@ mod checks {
     }
 }
 
-// Raw f32 fingerprints differ between platform libms: its pins are macOS only (update them on a
-// Mac; anything that should hold everywhere goes in `checks`).
-#[cfg(all(test, target_os = "macos"))]
+// The pins hash a body's fields on the shared fingerprint's grid (#1532), so every host takes the
+// same values and they run everywhere (#1557).
+#[cfg(test)]
 mod tests {
     use super::checks::watch_bodies;
     use super::*;
+    use crate::body::tests::{FINE, floats_on_grid};
 
-    /// FNV-1a over a body's every field (its `Debug`, which prints f32s exactly). Not the mesh,
-    /// as `super::super::tests::fingerprint` also takes (on a grid, #1532): its floats come out of
-    /// libm's sin and cos, where these fields come from IEEE arithmetic and `sqrt` and are the
-    /// same everywhere. The shared mesh tests cover the triangles.
+    /// FNV-1a over a body's every field (its `Debug`), each float on the grid first. Not the mesh,
+    /// as `super::super::tests::fingerprint` also takes: the shared mesh tests cover the triangles.
     fn fingerprint(b: &Body) -> u64 {
-        format!("{b:?}")
-            .replace(", rings: []", "")
-            .replace(", sculpts: []", "")
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
+        let fields = format!("{b:?}").replace(", rings: []", "").replace(", sculpts: []", "");
+        floats_on_grid(&fields, FINE).bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
     }
 
     /// Every watch body's fields. #500 pinned these (with their meshes) as the code moved out of
     /// `table.rs`; straps, the round side button and the new rows (#501) changed them on purpose,
-    /// so a change here is a change to a watch's look: update the values with the change.
+    /// and #1557 retook them on the grid. A change here is a change to a watch's look: update the
+    /// values with the change.
     #[test]
     fn watch_body_fingerprints() {
         let got: Vec<(String, u64)> = watch_bodies().iter().map(|b| (b.id.clone(), fingerprint(b))).collect();
@@ -719,25 +716,25 @@ mod tests {
     }
 
     const PINS: [(&str, u64); 20] = [
-        ("Apple-Watch-Series-10-46mm", 0xce738a555181e7f9),
-        ("Apple-Watch-Series-10-42mm", 0x81f129f765f780ec),
-        ("Apple-Watch-Series-11-46mm", 0xe1ddd9a936ae1261),
-        ("Apple-Watch-Series-11-42mm", 0x2d7fbe7a16815284),
-        ("Apple-Watch-Ultra-2-49mm", 0xcf7a5871b6d19e01),
-        ("Apple-Watch-Ultra-3-49mm", 0xbb2ad6a3ab8227b8),
-        ("Apple-Watch-SE-3-44mm", 0x407caf70da107537),
-        ("Apple-Watch-SE-3-40mm", 0x19f4dabc665c4f56),
-        ("Apple-Watch-SE-44mm-2nd-generation", 0x51747d5ddd08eb35),
-        ("Apple-Watch-SE-40mm-2nd-generation", 0x12d81248b42dce44),
-        ("wearos_small_round", 0x1b3d28ff4fb75c10),
-        ("wearos_large_round", 0x77e74448ffa5913f),
-        ("wearos_xl_round", 0x850ce417c10ff303),
-        ("wearos_square", 0xdf5e7f1156191a07),
-        ("wearos_rect", 0x3799cef3b399b199),
-        ("android-watch-454x454-320dpi-round", 0x9685e1b71ebcf58c),
-        ("android-watch-454x454-320dpi-rectangle", 0xd2e82d2855dc0480),
-        ("android-watch-454x454-320dpi-rounded", 0x56b3a7bd8678a32a),
-        ("android-watch-384x384-320dpi-round", 0x6a8b767dd7dff1a4),
-        ("ios-watch-416x496-2x-rounded", 0x51a3a2457efa1cfc),
+        ("Apple-Watch-Series-10-46mm", 0x6e55ca2aeb70a987),
+        ("Apple-Watch-Series-10-42mm", 0x8daf3a3b9a4963ff),
+        ("Apple-Watch-Series-11-46mm", 0x8b89f3c952ce33c3),
+        ("Apple-Watch-Series-11-42mm", 0x8b61caea5f6aa58f),
+        ("Apple-Watch-Ultra-2-49mm", 0x56999b32b8dbaaec),
+        ("Apple-Watch-Ultra-3-49mm", 0xba93cc4036d22239),
+        ("Apple-Watch-SE-3-44mm", 0xb26d9eee81c8b9e7),
+        ("Apple-Watch-SE-3-40mm", 0x892cda4125708188),
+        ("Apple-Watch-SE-44mm-2nd-generation", 0x4b1725b7662ea595),
+        ("Apple-Watch-SE-40mm-2nd-generation", 0xfee24c601e50efb2),
+        ("wearos_small_round", 0x568c0ef7d12dded6),
+        ("wearos_large_round", 0xf62bf60d11155869),
+        ("wearos_xl_round", 0x6b4060aa60922243),
+        ("wearos_square", 0xf2d8f6128ac382dd),
+        ("wearos_rect", 0x2d1e1f25dde9d175),
+        ("android-watch-454x454-320dpi-round", 0x3fb994af01792a90),
+        ("android-watch-454x454-320dpi-rectangle", 0x9c28c9edfa2dcb91),
+        ("android-watch-454x454-320dpi-rounded", 0x404b23c4ee681b9e),
+        ("android-watch-384x384-320dpi-round", 0xd947398f9e82a17d),
+        ("ios-watch-416x496-2x-rounded", 0x3b5ed3b914672ce8),
     ];
 }

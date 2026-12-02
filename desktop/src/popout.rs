@@ -49,6 +49,7 @@ use sim_core::rotation::Rotation;
 
 use crate::device::Live;
 use crate::keys::KeyAction;
+use crate::panes::MenuEntry;
 use crate::settings::WindowFrame;
 use crate::split::{Edge, Pane, PaneId, Tree, Zone};
 use crate::split_view::{Host, Source, SplitView};
@@ -1481,33 +1482,39 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
     // View items (⌘⌥S, ⌘⌥I, ⌘⌥R) leave with it and can't change the main window's panes from here
     // (#560). An App without items would leave the bar to the main window's.
     #[cfg(target_os = "macos")]
-    let app = menu(w.frame_rate).into_iter().fold(app, rune::App::menu_item);
+    let app = menu(w.frame_rate).iter().map(MenuEntry::item).fold(app, rune::App::menu_item);
     #[cfg(target_os = "macos")]
     let w = Window { app: Some(app.handle()), ..w };
     rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
 }
 
 /// A pop-out's View menu: Pop Back In, and its own Frame Rate (checked while its HUD is on).
-#[cfg(target_os = "macos")]
-fn menu(frame_rate: bool) -> Vec<rune::MenuItem<Window>> {
+/// Data on every host, so its test runs everywhere (#1557); macOS installs it.
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
+fn menu(frame_rate: bool) -> Vec<MenuEntry<Window>> {
     vec![
-        rune::MenuItem::new("Pop Back In", |w: &mut Window, tx: &mut Tx| {
-            w.actions.push(Action::PopIn(w.udid().unwrap_or_default().to_owned()));
-            tx.request_poll();
-        })
-        .id("popout-pop-in")
-        .menu("View")
-        .key_equivalent("cmd+shift+o".parse().expect("a valid shortcut"))
-        .keys_first(),
-        rune::MenuItem::new("Frame Rate", |w: &mut Window, tx: &mut Tx| {
-            w.frame_rate = !w.frame_rate;
-            tx.request_poll();
-        })
-        .id("popout-frame-rate")
-        .menu("View")
-        .key_equivalent("cmd+alt+f".parse().expect("a valid shortcut"))
-        .keys_first()
-        .checked(frame_rate),
+        MenuEntry {
+            id: "popout-pop-in",
+            title: "Pop Back In".to_owned(),
+            menu: Some("View"),
+            shortcut: "cmd+shift+o".to_owned(),
+            checked: false,
+            action: |w: &mut Window, tx: &mut Tx| {
+                w.actions.push(Action::PopIn(w.udid().unwrap_or_default().to_owned()));
+                tx.request_poll();
+            },
+        },
+        MenuEntry {
+            id: "popout-frame-rate",
+            title: "Frame Rate".to_owned(),
+            menu: Some("View"),
+            shortcut: "cmd+alt+f".to_owned(),
+            checked: frame_rate,
+            action: |w: &mut Window, tx: &mut Tx| {
+                w.frame_rate = !w.frame_rate;
+                tx.request_poll();
+            },
+        },
     ]
 }
 
@@ -1545,7 +1552,7 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         w.frame_rate_synced = Some(w.frame_rate);
         #[cfg(target_os = "macos")]
         if let Some(app) = &w.app
-            && let Err(e) = app.set_menu(menu(w.frame_rate))
+            && let Err(e) = app.set_menu(menu(w.frame_rate).iter().map(MenuEntry::item))
         {
             eprintln!("simee-desktop: pop-out View menu: {e}");
         }
@@ -3840,6 +3847,34 @@ mod tests {
         act(&mut main, Action::PopOut("A1".into()));
         let again = take_window(&mut main, "A1");
         assert!(again.state.frame_rate);
+    }
+
+    /// A pop-out's own View menu (macOS's menu bar), checked on every host (#1557): Pop Back In
+    /// on ⌘⇧O, Frame Rate on ⌘⌥F and checked while its HUD is on, each doing what its button and
+    /// key do; every shortcut parses, so none panics as the menu is installed.
+    #[test]
+    fn a_pop_outs_view_menu_pops_back_in_and_toggles_its_framerate() {
+        let rows = |on| menu(on).into_iter().map(|e| (e.id, e.title, e.menu, e.shortcut, e.checked)).collect::<Vec<_>>();
+        let row = |id, title: &str, key: &str, checked| (id, title.to_owned(), Some("View"), key.to_owned(), checked);
+        assert_eq!(
+            rows(false),
+            [row("popout-pop-in", "Pop Back In", "cmd+shift+o", false), row("popout-frame-rate", "Frame Rate", "cmd+alt+f", false)]
+        );
+        assert!(rows(true)[1].4, "Frame Rate is checked while the HUD is on");
+        menu(true).iter().for_each(|e| drop(e.item()));
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        let pick = |win: &mut Runtime<Window>, id: &str| {
+            let entry = menu(win.state.frame_rate).into_iter().find(|e| e.id == id).expect("the item");
+            win.update(move |w, tx| (entry.action)(w, tx));
+        };
+        pick(&mut win, "popout-frame-rate");
+        assert!(win.state.frame_rate, "Frame Rate turns its HUD on");
+        pick(&mut win, "popout-frame-rate");
+        assert!(!win.state.frame_rate, "and off");
+        pick(&mut win, "popout-pop-in");
+        assert!(matches!(win.state.actions.as_slice(), [Action::PopIn(u)] if u == "A1"), "{:?}", win.state.actions);
     }
 
     /// #560: popping a device out and back in leaves the main window's panes as they were (the
