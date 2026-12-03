@@ -1410,9 +1410,13 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?. Toolsets: core, observe.",
+      "description": "Log lines (default last 1m): iOS's unified log; Android's console, then logcat (info+), up to lines (1000), filtered by bundle_id, tag, min_level (V..F). stream: later calls read one kept stream. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
+          "bundle_id": {
+            "description": "Android only; Android: or `package`",
+            "type": "string"
+          },
           "cursor": {
             "description": "A previous page's `next_cursor`: the page after it, of the same list (kept 10 minutes)",
             "type": "string"
@@ -1434,6 +1438,13 @@
             "description": "Android only",
             "type": "integer"
           },
+          "min_level": {
+            "description": "Android only",
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
           "platform": {
             "enum": [
               "ios",
@@ -1452,6 +1463,10 @@
           "stream": {
             "default": false,
             "type": "boolean"
+          },
+          "tag": {
+            "description": "Android only",
+            "type": "string"
           }
         },
         "required": [

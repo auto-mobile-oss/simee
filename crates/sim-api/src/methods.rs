@@ -876,7 +876,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?",
-        "Log lines (default last 1m). iOS: `log show --style compact`; stream: the first call starts an in-device `log stream` that later calls read; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d uses log show. Android: the console's critical lines, then logcat (info+), up to lines (1000); stream: one `adb logcat`, stopped after 30 s unread; else emu's log. bundle_id, tag, min_level (V..F, default I): one `logcat -d` filtered in the guest (the app by --uid from API 30, else its pids); a stopped device: emu's log by tag and level",
+        "Log lines (default last 1m): iOS's unified log; Android's console, then logcat (info+), up to lines (1000), filtered by bundle_id, tag, min_level (V..F). stream: later calls read one kept stream",
     ),
     (
         "processes",
@@ -1065,10 +1065,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "crash_reports",
         "device; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first. iOS: the host's report files (paths). Android: the reports the device's \
-         DropBox kept (`dumpsys dropbox --print`: data_app_crash, data_app_anr, data_app_native_crash, the system_app_ ones and \
-         SYSTEM_TOMBSTONE), each a string whose first line is `<time> <tag> <process> pid <pid>: <summary>` (the exception, the \
-         ANR's subject or the fatal signal) and the rest the report; bundle_id keeps that app's",
+        "Crash reports for this device, newest first. iOS: the host's report files (paths). Android: the crashes, ANRs and \
+         tombstones the device's DropBox kept, each a string headed `<time> <tag> <process> pid <pid>: <summary>`; bundle_id \
+         keeps that app's",
     ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
