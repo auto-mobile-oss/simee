@@ -71,7 +71,7 @@ fn set(d: &Device, text: &str, wait: Duration) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use serde_json::{Value, json};
     use sim_android::testing::{FakeEmulator, fake_emulator, fake_old_emulator, fake_stock_emulator};
