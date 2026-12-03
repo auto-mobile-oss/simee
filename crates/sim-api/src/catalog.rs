@@ -161,7 +161,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "ca_debug" | "network_clear" | "audio_volume" | "audio_route"
         | "audio_mute" | "fold" | "environment" | "device_finish" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
-        "battery" | "cellular" | "sensor" => Set,
+        "battery" | "cellular" | "sensor" | "port_reverse" => Set,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -362,6 +362,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "network_release"
         | "network_inspect"
         | "network_clear"
+        | "port_reverse"
         | "network_env"
         | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,

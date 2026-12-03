@@ -1171,6 +1171,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
     ),
+    (
+        "port_reverse",
+        "device, action?(add|list|remove), device_port?, host_port?",
+        "Map a port on the device to a port on the host (`adb reverse tcp:<device_port> tcp:<host_port>`), so an app reaches \
+         a dev server on the host at localhost:<device_port>. add (host_port defaults to device_port; one mapping per device \
+         port, a new one replaces it) records the mapping for the device, so a boot through simee makes it again (adbd forgets \
+         it when the device stops) and deleting the device clears it; on a stopped device it is made at the next boot. remove \
+         takes device_port. Every action returns running and reverses: device_port, host_port, recorded (false: made by \
+         another tool's `adb reverse`) and active (whether the device holds it now; null while stopped). Not on iOS: a \
+         simulator shares the Mac's network, so a server on the Mac is already at localhost in it",
+    ),
     // The host's half of inspection (#1372): its CA and every device given it, no device named.
     (
         "inspect_ca",
@@ -1724,6 +1735,7 @@ const ANDROID_ONLY: &[&str] = &[
     "console",
     "battery",
     "cellular",
+    "port_reverse",
     "phone_call",
     "sms",
     "sensor",
