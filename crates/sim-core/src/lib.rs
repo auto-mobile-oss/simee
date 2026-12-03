@@ -27,6 +27,7 @@ pub mod debug;
 pub mod device;
 pub mod device_groups;
 pub mod device_icons;
+pub mod dropbox;
 pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
