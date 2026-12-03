@@ -162,6 +162,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
         | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
         | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
+        // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`.
+        "layout" => Str,
         // location_route (#191): the route, its pace and the updates' interval.
         "gpx" | "kml" => Str,
         "points" => Doc,

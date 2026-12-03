@@ -551,6 +551,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("backlight", "null"),
     ("keyboard_language", "null"),
     ("hardware_keyboard", "null"),
+    (
+        "keyboard_layout",
+        "{layout: string|null, input_source: string|null, keyboards: [string], previous: [string], commands: [string], \
+         known: [string]}",
+    ),
     ("ca_debug", "null"),
     ("ca_debug_state", "[{id: number, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),

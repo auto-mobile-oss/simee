@@ -69,6 +69,7 @@ pub mod inspector;
 pub mod ios_display;
 pub mod ios_memory;
 pub mod ivf;
+pub mod keyboard_layout;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;

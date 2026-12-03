@@ -158,8 +158,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "link" => Set,
         "unlink" => Destroy,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
-        | "backlight" | "keyboard_language" | "hardware_keyboard" | "ca_debug" | "network_clear" | "audio_volume" | "audio_route"
-        | "audio_mute" | "fold" | "environment" | "device_finish" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
+        | "backlight" | "keyboard_language" | "hardware_keyboard" | "keyboard_layout" | "ca_debug" | "network_clear" | "audio_volume"
+        | "audio_route" | "audio_mute" | "fold" | "environment" | "device_finish" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" | "port_reverse" => Set,
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
@@ -359,8 +359,10 @@ pub fn group(method: &str) -> Option<Group> {
         }
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
-        | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
-        | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" | "location_route" => Settings,
+        | "backlight" | "keyboard_language" | "hardware_keyboard" | "keyboard_layout" | "memory_warning" | "notify" | "carplay"
+        | "vehicle" | "car_start" | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" | "location_route" => {
+            Settings
+        }
         // Simulated conditions (#165).
         "fault" | "fault_state" => Settings,
         "display_density" => Settings,
