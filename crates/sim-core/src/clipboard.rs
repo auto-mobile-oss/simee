@@ -99,9 +99,10 @@ pub fn stock_refusal(device: &str, udid: &str) -> String {
 }
 
 /// Checks that the clipboard reads `sent` back after a set (iOS's `pbcopy` decodes in the
-/// locale's encoding, so a wrong locale changes the text). The error says the lengths and where
-/// the texts first differ, never either text: clipboard text is often a secret, and errors are
-/// logged.
+/// locale's encoding, so a wrong locale changes the text). The one read-back check for both
+/// `clipboard_set` and `type`'s pastes (#1757). The error says both lengths and the character
+/// where the texts first differ, never either text: clipboard text is often a secret (a password
+/// typed into a field), and errors land in logs such as the MCP audit row (#1755).
 pub fn check_readback(sent: &str, now: &str) -> Result<(), String> {
     if now == sent {
         return Ok(());
@@ -184,7 +185,9 @@ mod tests {
         );
         let err = check_readback("hunter2", "hunter").expect_err("cut");
         assert!(err.contains("differ at character 6") && !err.contains("hunter"), "{err}");
+        let err = check_readback("s3cr\u{e9}t", "s3crXt").expect_err("changed");
+        assert!(err.contains("6 characters (7 bytes)") && err.contains("character 4") && !err.contains("s3cr"), "{err}");
         let long = check_readback(&"x".repeat(1000), "").expect_err("long");
-        assert!(long.contains("1000 characters") && !long.contains("xx"), "{long}");
+        assert!(long.contains("0 characters") && long.contains("1000 characters") && !long.contains('x'), "{long}");
     }
 }
