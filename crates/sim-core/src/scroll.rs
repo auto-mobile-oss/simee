@@ -150,22 +150,22 @@ mod tests {
 
     #[test]
     fn a_short_scroll_is_one_stroke_against_the_delta() {
-        let strokes = plan(PHONE, Point::new(589.0, 1278.0), 0.0, 300.0).unwrap();
+        let strokes = plan(PHONE, Point::new(589.0, 1278.0), 0.0, 300.0).expect("planned");
         assert_eq!(strokes, [Stroke { from: Point::new(589.0, 1278.0), to: Point::new(589.0, 978.0) }]);
-        let up = plan(PHONE, Point::new(589.0, 1278.0), -40.0, -300.0).unwrap();
+        let up = plan(PHONE, Point::new(589.0, 1278.0), -40.0, -300.0).expect("planned");
         assert_eq!(up, [Stroke { from: Point::new(589.0, 1278.0), to: Point::new(629.0, 1578.0) }]);
     }
 
     #[test]
     fn zero_delta_plans_nothing() {
-        assert_eq!(plan(PHONE, Point::new(10.0, 10.0), 0.0, 0.0).unwrap(), []);
+        assert_eq!(plan(PHONE, Point::new(10.0, 10.0), 0.0, 0.0).expect("planned"), []);
         assert!(samples(&[]).is_empty());
     }
 
     #[test]
     fn a_long_scroll_re_anchors_at_the_far_edge_and_adds_up() {
         let at = Point::new(589.0, 1278.0);
-        let strokes = plan(PHONE, at, 0.0, 6000.0).unwrap();
+        let strokes = plan(PHONE, at, 0.0, 6000.0).expect("planned");
         assert!(strokes.len() > 2, "{strokes:?}");
         let (tx, ty) = travel(&strokes);
         assert!(tx.abs() < 1e-9 && (ty + 6000.0).abs() < 1e-6, "({tx}, {ty})");
@@ -185,12 +185,12 @@ mod tests {
 
     #[test]
     fn a_point_in_the_margin_starts_inside_the_box() {
-        let strokes = plan(PHONE, Point::new(0.0, 2555.0), 100.0, 100.0).unwrap();
+        let strokes = plan(PHONE, Point::new(0.0, 2555.0), 100.0, 100.0).expect("planned");
         assert_eq!(strokes.len(), 1);
         assert!(inside(&PHONE, strokes[0].from) && inside(&PHONE, strokes[0].to));
         assert_eq!(travel(&strokes), (-100.0, -100.0));
         // At the top edge scrolling up: the finger is re-anchored inside, then moves down.
-        let down = plan(PHONE, Point::new(589.0, 0.0), 0.0, -50.0).unwrap();
+        let down = plan(PHONE, Point::new(589.0, 0.0), 0.0, -50.0).expect("planned");
         assert!((down[0].from.y - EDGE_MARGIN * 2555.0).abs() < 1e-9);
         assert_eq!(travel(&down), (0.0, 50.0));
     }
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn a_diagonal_re_anchors_only_the_axis_that_ran_out() {
         let s = Size::new(1000.0, 1000.0);
-        let strokes = plan(s, Point::new(500.0, 500.0), 100.0, 1000.0).unwrap();
+        let strokes = plan(s, Point::new(500.0, 500.0), 100.0, 1000.0).expect("planned");
         assert!(strokes.len() >= 2);
         let (tx, ty) = travel(&strokes);
         assert!((tx + 100.0).abs() < 1e-6 && (ty + 1000.0).abs() < 1e-6, "({tx}, {ty})");
@@ -211,12 +211,12 @@ mod tests {
     fn odd_sizes() {
         // One pixel high: horizontal scroll works, vertical is refused with the reason.
         let strip = Size::new(301.0, 1.0);
-        assert_eq!(travel(&plan(strip, Point::new(150.0, 0.0), 30.0, 0.0).unwrap()), (-30.0, 0.0));
-        assert!(plan(strip, Point::new(150.0, 0.0), 0.0, 1.0).unwrap_err().contains("too small to drag along y"));
-        assert!(plan(Size::new(0.0, 0.0), Point::new(0.0, 0.0), 0.0, 1.0).unwrap_err().contains("no screen"));
+        assert_eq!(travel(&plan(strip, Point::new(150.0, 0.0), 30.0, 0.0).expect("planned")), (-30.0, 0.0));
+        assert!(plan(strip, Point::new(150.0, 0.0), 0.0, 1.0).expect_err("refused").contains("too small to drag along y"));
+        assert!(plan(Size::new(0.0, 0.0), Point::new(0.0, 0.0), 0.0, 1.0).expect_err("refused").contains("no screen"));
         // An odd, small screen still adds up and stays inside.
         let small = Size::new(37.0, 51.0);
-        let strokes = plan(small, Point::new(18.0, 25.0), -77.0, 333.0).unwrap();
+        let strokes = plan(small, Point::new(18.0, 25.0), -77.0, 333.0).expect("planned");
         let (tx, ty) = travel(&strokes);
         assert!((tx - 77.0).abs() < 1e-6 && (ty + 333.0).abs() < 1e-6, "({tx}, {ty})");
         assert!(strokes.iter().all(|s| inside(&small, s.from) && inside(&small, s.to)));
@@ -224,15 +224,15 @@ mod tests {
 
     #[test]
     fn refusals() {
-        assert!(plan(PHONE, Point::new(-1.0, 10.0), 0.0, 1.0).unwrap_err().contains("off the"));
-        assert!(plan(PHONE, Point::new(10.0, 2556.0), 0.0, 1.0).unwrap_err().contains("off the"));
-        assert!(plan(PHONE, Point::new(10.0, 10.0), f64::NAN, 1.0).unwrap_err().contains("numbers"));
-        assert!(plan(PHONE, Point::new(10.0, 10.0), 0.0, 1e9).unwrap_err().contains("more than 32 strokes"));
+        assert!(plan(PHONE, Point::new(-1.0, 10.0), 0.0, 1.0).expect_err("refused").contains("off the"));
+        assert!(plan(PHONE, Point::new(10.0, 2556.0), 0.0, 1.0).expect_err("refused").contains("off the"));
+        assert!(plan(PHONE, Point::new(10.0, 10.0), f64::NAN, 1.0).expect_err("refused").contains("numbers"));
+        assert!(plan(PHONE, Point::new(10.0, 10.0), 0.0, 1e9).expect_err("refused").contains("more than 32 strokes"));
     }
 
     #[test]
     fn samples_hold_before_each_lift_and_pause_between_strokes() {
-        let strokes = plan(PHONE, Point::new(589.0, 1278.0), 0.0, 4000.0).unwrap();
+        let strokes = plan(PHONE, Point::new(589.0, 1278.0), 0.0, 4000.0).expect("planned");
         let samples = samples(&strokes);
         let downs: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.phase == Phase::Down).map(|(i, _)| i).collect();
         assert_eq!(downs.len(), strokes.len());
