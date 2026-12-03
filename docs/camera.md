@@ -482,6 +482,22 @@ access, Open Camera settings, or Reset and ask again (which runs the `tccutil re
 prompt). Only simee.app's bundle carries the usage description (`assets/macos/Info.plist.in`), so
 it is the one simee process that can show the prompt.
 
+### simee.app is its own responsible app
+
+When another process starts `simee.app/Contents/MacOS/simee-desktop` directly (an agent such as
+Claude Code, an IDE, a script), macOS would hold that parent responsible, and a hardened parent
+without the camera entitlement is never asked. So the desktop's first act is to relaunch itself
+disclaimed, the way terminals spawn shells (libsystem's private
+`responsibility_spawnattrs_setdisclaim`, looked up at runtime; `tcc::respawn_disclaimed`), and exit
+with status 0: the child is its own responsible app and gets simee.app's own prompt and grant.
+`tcc::disclaim_decision` relaunches only when the executable is in a bundle with
+`NSCameraUsageDescription` (never `cargo run`), the responsible process is another one, and
+neither `SIMEE_DISCLAIMED` (set on the child, so it can't loop) nor `SIMEE_NO_DISCLAIM=1` (the opt
+out) is set. It relaunches for any parent, not only one macOS can't ask, so the grant is always
+simee.app's rather than a terminal's or an IDE's. Headless runs (`--snap`, `--tree`, …) never
+relaunch, and a failed spawn carries on in the original process. The parent's PID is gone after
+the relaunch: stop the desktop by the PID it prints on stderr, or by its window.
+
 ### Live check (2026-11-27)
 
 M3 Max, macOS 26.6.2, built-in FaceTime HD Camera, run from Terminal after allowing its prompt.

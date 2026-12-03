@@ -36,8 +36,9 @@
 //!
 //! The permission is this process's: the desktop is the app that started the in-process API, so
 //! the status `camera_sources` reports is the one the previews need. macOS holds it for the
-//! desktop's *responsible app* (simee.app when opened as an app; the terminal, IDE or agent that
-//! ran it otherwise), which the banner names (#1346). Its one button is what `camera_sources`'
+//! desktop's *responsible app* (simee.app when opened as an app, or when the bundled binary
+//! relaunched itself disclaimed at startup; the terminal, IDE or agent that ran it otherwise,
+//! e.g. `cargo run` or `SIMEE_NO_DISCLAIM=1`), which the banner names (#1346). Its one button is what `camera_sources`'
 //! `action` says can help ([`Permission::button`]): ask (the one explicit prompt), open System
 //! Settings, or reset a rebuilt simee.app's stale grant and ask again. A hardened app without the
 //! camera entitlement (an agent's shell) is never asked by macOS, so it gets no button, only

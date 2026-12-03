@@ -2943,7 +2943,35 @@ static SCENES: &[Scene] = &[
     ("confirm-delete-light", device_menu::confirm_light_scene),
 ];
 
+/// simee.app started by another process (an agent, an IDE, a script) relaunches itself as its own
+/// responsible app, so macOS asks simee.app for the camera instead of the parent, which may be an
+/// app macOS never asks (`sim_camera::tcc::disclaim_decision`). The relaunched child carries
+/// `SIMEE_DISCLAIMED=1` and never relaunches again; `SIMEE_NO_DISCLAIM=1` opts out. Headless runs
+/// never relaunch, nor does `--list-environments` (it prints and exits: its caller needs this
+/// process's output and status), and a failed spawn carries on in this process.
+#[cfg(target_os = "macos")]
+fn relaunch_disclaimed() {
+    use sim_camera::tcc;
+    if headless() || std::env::args().any(|a| a == "--list-environments") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    if tcc::host_disclaim(&exe) != tcc::Disclaim::Relaunch {
+        return;
+    }
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match tcc::respawn_disclaimed(&exe, &args) {
+        Ok(pid) => {
+            eprintln!("simee-desktop: relaunched as its own app for the camera permission (pid {pid})");
+            std::process::exit(0);
+        }
+        Err(e) => eprintln!("simee-desktop: couldn't relaunch as its own app ({e}); camera access stays with the app that started it"),
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    relaunch_disclaimed();
     // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
     sim_core::frame_trace::enable_from_env("desktop", sim_hostclock::mono_ns);
     // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
