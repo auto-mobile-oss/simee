@@ -510,7 +510,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "boot" => {
             reject_ios_boot_params(method, p)?;
             let (timeout, audio) = boot_options(p)?;
-            null(d.boot_asking(&android, timeout, audio, &crate::progress::launching))
+            d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
+            // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
+            // `port_reverse list` shows any that didn't take as inactive.
+            for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
+                eprintln!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name);
+            }
+            Ok(Value::Null)
         }
         "clone" => {
             if d.running.is_some() {
