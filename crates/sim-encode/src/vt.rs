@@ -144,9 +144,11 @@ pub fn vp9_support() -> vt::Vp9Support {
     vt::vp9_support()
 }
 
-/// The `vpcC` record for a VP9 stream whose first frame is `frame`: its profile from the frame's
-/// uncompressed header (`frame_marker`, then the profile's low and high bits), 8-bit for
-/// profiles 0 and 1 and 10-bit for 2 and 3, 4:2:0, level 3.1, limited range BT.709.
+/// The `vpcC` record for a VP9 stream whose first frame is `frame`, from its uncompressed header:
+/// the profile, and for a keyframe the bit depth (profiles 2 and 3 say 10 or 12) and the chroma
+/// subsampling (profiles 1 and 3 say 4:2:2, 4:4:0 or 4:4:4; 0 and 2 are 4:2:0). Level 3.1,
+/// limited range BT.709. A header that is cut short or isn't a keyframe's gives the profile's
+/// usual format: 8-bit for profiles 0 and 1, 10-bit for 2 and 3, 4:2:0.
 pub(crate) fn vpcc(frame: &[u8]) -> [u8; 12] {
     let mut record = vt::VPCC_DEFAULT;
     if let Some(&b) = frame.first()
@@ -154,9 +156,65 @@ pub(crate) fn vpcc(frame: &[u8]) -> [u8; 12] {
     {
         let profile = (b >> 5 & 1) | (b >> 4 & 1) << 1;
         record[4] = profile;
-        record[6] = if profile >= 2 { 0xa0 } else { 0x80 };
+        let (depth, chroma) = keyframe_format(frame, profile).unwrap_or((if profile >= 2 { 10 } else { 8 }, 0));
+        record[6] = depth << 4 | chroma << 1;
     }
     record
+}
+
+/// A keyframe's bit depth and `vpcC` chroma subsampling code (0: 4:2:0, 2: 4:2:2, 3: 4:4:4), from
+/// `color_config`; `None` when the frame isn't a keyframe, ends inside the header, or is 4:4:0
+/// (which has no code in the record, so the profile's usual format is used).
+fn keyframe_format(frame: &[u8], profile: u8) -> Option<(u8, u8)> {
+    let mut bits = Bits { data: frame, pos: 4 };
+    if profile == 3 {
+        bits.take(1)?; // reserved_zero
+    }
+    if bits.take(1)? == 1 {
+        return None; // show_existing_frame
+    }
+    if bits.take(1)? != 0 {
+        return None; // not a keyframe
+    }
+    bits.take(2)?; // show_frame, error_resilient_mode
+    if bits.take(24)? != 0x49_83_42 {
+        return None; // frame_sync_code
+    }
+    let depth = if profile >= 2 { if bits.take(1)? == 1 { 12u8 } else { 10 } } else { 8 };
+    let color_space = bits.take(3)?;
+    let (sub_x, sub_y) = if color_space != 7 {
+        bits.take(1)?; // color_range
+        if profile & 1 == 1 { (bits.take(1)?, bits.take(1)?) } else { (1, 1) }
+    } else if profile & 1 == 1 {
+        (0, 0) // RGB: 4:4:4
+    } else {
+        return None; // RGB isn't allowed in profiles 0 and 2
+    };
+    let chroma = match (sub_x, sub_y) {
+        (1, 1) => 0,
+        (1, 0) => 2,
+        (0, 0) => 3,
+        _ => return None, // 4:4:0
+    };
+    Some((depth, chroma))
+}
+
+/// MSB-first reads over a byte slice.
+struct Bits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Bits<'_> {
+    fn take(&mut self, n: usize) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = *self.data.get(self.pos / 8)?;
+            v = v << 1 | (byte >> (7 - self.pos % 8) & 1) as u32;
+            self.pos += 1;
+        }
+        Some(v)
+    }
 }
 
 /// What a [`Decoder`] decodes.
@@ -252,5 +310,66 @@ mod tests {
         assert_eq!((p2[4], p2[6]), (2, 0xa0));
         assert_eq!(vpcc(&[]), vt::VPCC_DEFAULT, "nothing to read");
         assert_eq!(vpcc(&[0x40]), vt::VPCC_DEFAULT, "no frame marker");
+    }
+
+    /// A keyframe header's bits, packed: profile, then (for 2 and 3) twelve-bit, color space,
+    /// subsampling (for 1 and 3).
+    fn keyframe(profile: u8, twelve: bool, color_space: u8, sub: (u8, u8)) -> Vec<u8> {
+        let mut bits: Vec<u8> = vec![1, 0, profile & 1, profile >> 1];
+        if profile == 3 {
+            bits.push(0);
+        }
+        bits.extend([0, 0, 1, 0]); // show_existing_frame 0, key, show_frame 1, error_resilient 0
+        for i in (0..24).rev() {
+            bits.push((0x49_83_42u32 >> i & 1) as u8);
+        }
+        if profile >= 2 {
+            bits.push(twelve as u8);
+        }
+        bits.extend((0..3).rev().map(|i| color_space >> i & 1));
+        if color_space != 7 {
+            bits.push(0); // limited range
+        }
+        if profile & 1 == 1 {
+            if color_space != 7 {
+                bits.extend([sub.0, sub.1]);
+            }
+            bits.push(0); // reserved_zero
+        }
+        bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | x << (7 - i))).collect()
+    }
+
+    #[test]
+    fn the_vpcc_record_reads_depth_and_chroma_from_the_keyframe_header() {
+        // (profile, twelve-bit, color space, subsampling) -> (profile, depth, chroma code)
+        let cases = [
+            ((0, false, 2, (1, 1)), (0, 8, 0)),
+            ((1, false, 2, (1, 0)), (1, 8, 2)),
+            ((1, false, 2, (0, 0)), (1, 8, 3)),
+            ((1, false, 7, (0, 0)), (1, 8, 3)),
+            ((2, false, 2, (1, 1)), (2, 10, 0)),
+            ((2, true, 2, (1, 1)), (2, 12, 0)),
+            ((3, false, 2, (0, 0)), (3, 10, 3)),
+            ((3, true, 2, (1, 0)), (3, 12, 2)),
+            ((3, true, 7, (0, 0)), (3, 12, 3)),
+        ];
+        for ((profile, twelve, cs, sub), (want_profile, depth, chroma)) in cases {
+            let r = vpcc(&keyframe(profile, twelve, cs, sub));
+            assert_eq!((r[4], r[6]), (want_profile, depth << 4 | chroma << 1), "profile {profile} {twelve} {cs} {sub:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_keyframe_or_cut_header_falls_back_to_the_profiles_usual_format() {
+        let mut inter = keyframe(3, true, 2, (1, 0));
+        inter[0] |= 0b10; // frame_type = 1: bit 6 (marker, two profile bits, reserved, show_existing)
+        let r = vpcc(&inter);
+        assert_eq!((r[4], r[6]), (3, 0xa0));
+        let cut = &keyframe(1, false, 2, (1, 0))[..2];
+        let r = vpcc(cut);
+        assert_eq!((r[4], r[6]), (1, 0x80));
+        // 4:4:0 has no vpcC code: the profile's usual format, not 4:4:4.
+        let r = vpcc(&keyframe(1, false, 2, (0, 1)));
+        assert_eq!((r[4], r[6]), (1, 0x80));
     }
 }

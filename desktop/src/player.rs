@@ -145,7 +145,7 @@ pub fn recording_codec() -> Box<dyn sim_api::Codec> {
 /// One codec tried first, another for the streams it refuses: a stream whose start fails on the
 /// first goes to the second, and so does one that fails on it mid-stream (the failed decode is
 /// reported, and the player's next request starts over on the second). Another stream tries the
-/// first again.
+/// first again, and so does the stream whose fallback can't start (once per start).
 #[cfg(any(target_os = "macos", test))]
 pub struct Preferred {
     first: Box<dyn sim_api::Codec>,
@@ -204,9 +204,26 @@ impl sim_api::Codec for Preferred {
                 }
             }
         }
-        self.fallback.start(stream)?;
-        self.stream = Some((stream, true));
-        Ok(())
+        match self.fallback.start(stream) {
+            Ok(()) => {
+                self.stream = Some((stream, true));
+                Ok(())
+            }
+            Err(fallback_err) => {
+                // The fallback can't start (a host without ffmpeg): one more try on the first
+                // codec, a fresh decoder, instead of failing the stream for the rest of the
+                // session. One try per failed fallback start, so a first codec that keeps
+                // failing is asked once a request, never in a loop.
+                self.fallback.stop();
+                if self.first.start(stream).is_err() {
+                    self.first.stop();
+                    return Err(fallback_err);
+                }
+                self.refused = None;
+                self.stream = Some((stream, false));
+                Ok(())
+            }
+        }
     }
 
     fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
@@ -1489,6 +1506,40 @@ mod tests {
         fn stop(&mut self) {}
     }
 
+    /// A codec for the retry tests: `never_starts` refuses every start; `fail_sends_in_run` makes
+    /// the first run (the first start's) fail its send number `n` (0-based), later runs succeed.
+    struct Flaky {
+        starts: Arc<AtomicUsize>,
+        fail_sends_in_run: Option<usize>,
+        run: usize,
+        sent: usize,
+        never_starts: bool,
+    }
+
+    impl sim_api::Codec for Flaky {
+        fn start(&mut self, _: sim_api::VideoStream) -> Result<(), String> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.never_starts {
+                return Err("injected: can't start".into());
+            }
+            self.run += 1;
+            self.sent = 0;
+            Ok(())
+        }
+
+        fn send(&mut self, _: &[u8], _: bool) -> Result<(), String> {
+            let n = self.sent;
+            self.sent += 1;
+            if self.run == 1 && self.fail_sends_in_run == Some(n) { Err("injected decode failure".into()) } else { Ok(()) }
+        }
+
+        fn receive(&mut self) -> Result<Frame, String> {
+            Err("injected: no picture".into())
+        }
+
+        fn stop(&mut self) {}
+    }
+
     fn ring_session(name: &str, codec: Box<dyn sim_api::Codec>) -> (PlaybackSession, Arc<AtomicUsize>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("simee-player-{name}-{}", std::process::id()));
         let video = ring_saved(&dir);
@@ -1546,6 +1597,50 @@ mod tests {
         }
         assert_eq!((p.shown, counter_of(&p.pixels.rgba())), (Some(6), 6));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fallback_that_cannot_start_gives_the_stream_back_to_the_first_codec() {
+        use sim_api::Codec as _;
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        let first_starts = Arc::new(AtomicUsize::new(0));
+        let fallback_starts = Arc::new(AtomicUsize::new(0));
+        // The first codec takes the stream and fails one send (a transient error); the fallback never starts.
+        let first = Box::new(Flaky { starts: first_starts.clone(), fail_sends_in_run: Some(0), run: 0, sent: 0, never_starts: false });
+        let fallback = Box::new(Flaky { starts: fallback_starts.clone(), fail_sends_in_run: None, run: 0, sent: 0, never_starts: true });
+        let mut codec = Preferred::new(first, fallback);
+        codec.start(stream).unwrap();
+        assert!(codec.send(b"a", true).is_err(), "the transient error is reported");
+        // The next request: the fallback can't start, the first codec gets a fresh decoder.
+        codec.stop();
+        codec.start(stream).expect("retried on the first codec");
+        assert!(!codec.on_fallback());
+        assert!(codec.send(b"b", true).is_ok(), "the next frame decodes on the first codec");
+        assert_eq!((first_starts.load(Ordering::SeqCst), fallback_starts.load(Ordering::SeqCst)), (2, 1), "one retry");
+        // A first codec that keeps failing is tried once per start, not in a loop.
+        let first = Box::new(Flaky { starts: first_starts.clone(), fail_sends_in_run: None, run: 0, sent: 0, never_starts: true });
+        let fallback = Box::new(Flaky { starts: fallback_starts.clone(), fail_sends_in_run: None, run: 0, sent: 0, never_starts: true });
+        let mut codec = Preferred::new(first, fallback);
+        let before = first_starts.load(Ordering::SeqCst);
+        assert!(codec.start(stream).is_err());
+        assert_eq!(first_starts.load(Ordering::SeqCst) - before, 2, "the initial try and one retry");
+    }
+
+    #[test]
+    fn a_working_fallback_is_still_used_after_a_first_codec_error() {
+        use sim_api::Codec as _;
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        let first_starts = Arc::new(AtomicUsize::new(0));
+        let fallback_starts = Arc::new(AtomicUsize::new(0));
+        let first = Box::new(Flaky { starts: first_starts.clone(), fail_sends_in_run: Some(0), run: 0, sent: 0, never_starts: false });
+        let fallback = Box::new(Flaky { starts: fallback_starts.clone(), fail_sends_in_run: None, run: 0, sent: 0, never_starts: false });
+        let mut codec = Preferred::new(first, fallback);
+        codec.start(stream).unwrap();
+        assert!(codec.send(b"a", true).is_err());
+        codec.stop();
+        codec.start(stream).unwrap();
+        assert!(codec.on_fallback(), "the fallback takes the stream");
+        assert_eq!((first_starts.load(Ordering::SeqCst), fallback_starts.load(Ordering::SeqCst)), (1, 1), "no retry of the first");
     }
 
     #[test]
