@@ -28,7 +28,8 @@ pub struct FakeEmulator {
     /// The NAT's conditions, as `network status` reports them: a test can seed them (a loss the
     /// API's integer percent can't ask for).
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
-    /// The NAT's connection starts, as simee's `network flows` reports them: a test seeds them.
+    /// The NAT's connection starts and DNS lookups, as simee's `network flows` and `network dns`
+    /// report them: a test seeds them.
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// What `clipboard status` answers (`delivered`, `pending`, `no-guest`); starts `delivered`.
     pub clipboard_status: Arc<Mutex<String>>,
@@ -279,8 +280,12 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
                         // simee's own: stock's console has no such sub-command.
-                        ["network", "loss" | "flows", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "loss" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
                         ["network", "flows"] => match flows.lock().expect("flows").report() {
+                            r if r.is_empty() => "OK".to_owned(),
+                            r => format!("{}\r\nOK", r.replace('\n', "\r\n")),
+                        },
+                        ["network", "dns"] => match flows.lock().expect("flows").dns.report() {
                             r if r.is_empty() => "OK".to_owned(),
                             r => format!("{}\r\nOK", r.replace('\n', "\r\n")),
                         },

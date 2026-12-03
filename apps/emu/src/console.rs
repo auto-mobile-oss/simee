@@ -74,7 +74,8 @@ fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String
 /// simee adds `network loss <percent>|<up>:<down>|none` (stock has no loss command), which the
 /// NAT applies to each direction's IP packets and `network status` reports while set, and
 /// `network flows`: when each TCP connection the guest opened through the NAT started
-/// ([`sim_core::network::NatFlows`]), for `connections`' opened.
+/// ([`sim_core::network::NatFlows`]), for `connections`' opened, and `network dns`: the DNS
+/// lookups the guest sent through it ([`sim_core::dns::DnsLog`]), for `connections`' host names.
 fn network(info: &ConsoleInfo, words: &[&str]) -> String {
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "dump network status"),
@@ -82,6 +83,7 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         ("delay", "change network latency"),
         ("loss", "change network packet loss (simee)"),
         ("flows", "list when each TCP connection through the NAT started (simee)"),
+        ("dns", "list the DNS lookups the guest sent through the NAT (simee)"),
     ];
     const ABOUT: &str = "allows you to manage the settings related to the network data connection of the\r\nemulated device.";
     let mut conditions = info.network.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,6 +92,13 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         ["status", ..] => format!("{}\r\nOK", conditions.status()),
         ["flows", ..] => {
             let report = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).report();
+            if report.is_empty() { "OK".into() } else { format!("{}\r\nOK", report.replace('\n', "\r\n")) }
+        }
+        ["dns", ..] => {
+            // The log has its own lock, held only for the copy (the NAT skips a message meanwhile
+            // rather than wait), so neither it nor the TCP path's lock waits on a parse.
+            let dns = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).dns.clone();
+            let report = dns.snapshot().report();
             if report.is_empty() { "OK".into() } else { format!("{}\r\nOK", report.replace('\n', "\r\n")) }
         }
         ["speed"] => "KO: missing <speed> argument, see 'help network speed'".into(),
@@ -1958,6 +1967,26 @@ mod tests {
         let reply = run(&info, "network flows");
         assert_eq!(reply, "tcp 10.0.2.15:40000 93.184.215.14:443 1796000000000\r\nOK");
         assert_eq!(sim_core::network::NatFlows::parse(&reply)[0].opened_ms, 1_796_000_000_000);
+    }
+
+    /// simee's `network dns`: the NAT's DNS lookups, a line each, then OK; none is OK.
+    #[test]
+    fn network_dns_lists_the_nats_lookups() {
+        let info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "network dns"), "OK");
+        let guest = "10.0.2.15:40000".parse().expect("guest");
+        let query = b"\x00\x07\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01a\x04test\x00\x00\x01\x00\x01";
+        let mut answer = query.to_vec();
+        answer[2] = 0x81;
+        answer[7] = 1;
+        answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 10, 1, 2, 3]);
+        let flows = info.nat_flows.lock().expect("flows");
+        flows.dns.record(1_000, guest, false, query);
+        flows.dns.record(1_005, guest, true, &answer);
+        drop(flows);
+        let reply = run(&info, "network dns");
+        assert_eq!(reply, "dns 7 1000 1005 A NOERROR a.test A=10.1.2.3/30\r\nOK");
+        assert_eq!(sim_core::dns::Lookup::parse_report(&reply).len(), 1);
     }
 
     /// simee's `network loss <percent>|<up>:<down>|none`: shown in `network status` while set,

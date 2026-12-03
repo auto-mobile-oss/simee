@@ -135,6 +135,16 @@ impl Device {
         }
     }
 
+    /// The DNS lookups the guest sent through emu's NAT (#651): simee's console `network dns`.
+    /// None under the stock emulator, whose console has no such command, or an emu from before it.
+    pub fn nat_dns(&self) -> Result<Vec<sim_core::dns::Lookup>, String> {
+        if self.running()?.simee {
+            Ok(sim_core::dns::Lookup::parse_report(&self.console(&["network dns".to_owned()]).unwrap_or_default().join("\n")))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     /// Whether the running device can lose packets: only under simee's emu, whose NAT drops them
     /// (`network loss`). The stock emulator's console has no loss command, so a device it runs
     /// gets the reason and what to boot instead.
@@ -1095,6 +1105,24 @@ mod device_tests {
 
         let (android, root, _adb, emulator) = device_as("natflowsstock", true);
         assert_eq!(android.device("phone").expect("device").nat_flows(), Ok(vec![]));
+        assert!(emulator.console.lock().expect("console").is_empty(), "the stock console isn't asked");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// simee's `network dns`: the NAT's lookups, from simee's console only.
+    #[test]
+    fn nat_dns_comes_from_simees_console_only() {
+        let (android, root, _adb, emulator) = device("natdns");
+        let d = android.device("phone").expect("device");
+        assert_eq!(d.nat_dns(), Ok(vec![]));
+        let query = b"\x00\x07\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01a\x04test\x00\x00\x01\x00\x01";
+        emulator.nat_flows.lock().expect("flows").dns.record(1_000, "10.0.2.15:40000".parse().expect("guest"), false, query);
+        let lookups = d.nat_dns().expect("dns");
+        assert_eq!(lookups.iter().map(|l| (l.name.as_str(), l.asked_ms)).collect::<Vec<_>>(), [("a.test", Some(1_000))]);
+        std::fs::remove_dir_all(root).ok();
+
+        let (android, root, _adb, emulator) = device_as("natdnsstock", true);
+        assert_eq!(android.device("phone").expect("device").nat_dns(), Ok(vec![]));
         assert!(emulator.console.lock().expect("console").is_empty(), "the stock console isn't asked");
         std::fs::remove_dir_all(root).ok();
     }

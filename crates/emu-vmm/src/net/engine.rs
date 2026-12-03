@@ -243,6 +243,9 @@ pub struct Engine {
     ping: HashMap<(Ipv4Addr, u16), PingFlow>,
     out: Emitter,
     resolver: Resolver,
+    /// The DNS log (#651), behind its own lock: taken once from `cfg.flows`, so logging never
+    /// touches the lock the TCP path takes.
+    dns: sim_core::dns::SharedDnsLog,
     /// Room for a datagram's headers ahead of the largest payload.
     scratch: Vec<u8>,
     inbox: VecDeque<Vec<u8>>,
@@ -291,9 +294,11 @@ impl Engine {
         });
         // Accept segments to any destination: each flow's smoltcp socket stands in for it.
         iface.set_any_ip(true);
+        let dns = lock(&cfg.flows).dns.clone();
         Engine {
             loss: Loss::new(cfg.loss_seed.unwrap_or_else(shape::clock_seed)),
             resolver: Resolver::new(cfg.dns.clone()),
+            dns,
             out: Emitter { gateway_mac: cfg.gateway_mac, guest_mac: None, ip_id: 0, frames: Vec::new() },
             cfg,
             shared,
@@ -840,6 +845,7 @@ impl Engine {
             f.deadline = now + f.idle;
             if let Some(q) = &mut f.queries {
                 *q += 1;
+                log_dns(&self.dns, src, false, payload);
             }
             let _ = f.sock.send(payload);
         }
@@ -900,6 +906,9 @@ impl Engine {
                 packet::udp_header(d, dst, src);
                 self.out.emit(&mut self.wire, *dst.ip(), *src.ip(), packet::PROTO_UDP, d);
                 f.deadline = now + f.idle;
+                if f.queries.is_some() {
+                    log_dns(&self.dns, src, true, &self.scratch[packet::UDP_HDR..packet::UDP_HDR + n]);
+                }
                 if let Some(q) = &mut f.queries {
                     *q = q.saturating_sub(1);
                     if *q == 0 {
@@ -954,6 +963,14 @@ impl Engine {
         self.udp.retain(|_, f| f.deadline > now);
         self.ping.retain(|_, f| f.deadline > now);
     }
+}
+
+/// Logs a DNS message to or from the guest at `guest` for `network dns` (#651): a copy into the
+/// log's reused buffers, parsed only when the console asks. Never waits: while the console copies
+/// the log, the message goes unlogged rather than hold up the guest's traffic.
+fn log_dns(dns: &sim_core::dns::SharedDnsLog, guest: SocketAddrV4, response: bool, msg: &[u8]) {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    dns.try_record(ms, guest, response, msg);
 }
 
 /// Writes what's left of a drained connection to the host, from `at`, until it's all gone or

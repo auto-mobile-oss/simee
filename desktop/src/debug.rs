@@ -658,7 +658,9 @@ impl Debug {
         // desktop sees their own app's headers as sent (an MCP agent's listing has credentials
         // redacted unless confirmed).
         self.submit(udid, Tag::Flows, "network_flows", json!({"reveal": true}));
-        self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
+        // Android's lookups through emu's NAT come with the sockets (#651); iOS has none to ask for.
+        let params = if self.android { json!({"bytes": true, "dns": true}) } else { json!({"bytes": true}) };
+        self.submit(udid, Tag::Connections, "connections", params);
     }
 
     /// Lists the chosen app's preference stores (`prefs_stores`), if one is chosen.
@@ -1165,9 +1167,11 @@ impl Debug {
                 }
                 Tag::Processes => self.processes = parse(value),
                 Tag::Connections => {
+                    let lookups = crate::requests::dns_rows(&value);
                     self.connections = crate::requests::lenient_rows(value);
                     self.requests.error = None;
                     self.requests.merge_sockets(&self.connections, crate::requests::now_ms());
+                    self.requests.merge_dns(&lookups);
                 }
                 Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),

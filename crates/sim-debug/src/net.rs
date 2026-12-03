@@ -25,6 +25,10 @@ pub struct Connection {
     /// Unix milliseconds when the socket was opened, where the platform reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<u64>,
+    /// The name a lookup returned for the remote address (#651), where the platform saw one;
+    /// never a reverse lookup. Absent otherwise: `remote` is always the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Bytes a process has sent and received.
@@ -71,6 +75,7 @@ impl Connection {
             bytes_in: socket.bytes_in,
             bytes_out: socket.bytes_out,
             opened: socket.opened,
+            host: None,
         }
     }
 }
@@ -179,6 +184,7 @@ pub(crate) fn parse_lsof(text: &str) -> Vec<Connection> {
                     bytes_in: None,
                     bytes_out: None,
                     opened: None,
+                    host: None,
                 });
             }
             "n" => {
@@ -469,6 +475,7 @@ mod tests {
                 bytes_in: None,
                 bytes_out: None,
                 opened: None,
+                host: None,
             }
         );
         assert_eq!((c[1].protocol.as_str(), c[1].local.as_str(), c[1].remote.as_str()), ("UDP", "*:5353", ""));
