@@ -232,3 +232,18 @@ fn with_no_recording_playing_the_events_pane_says_how_to_get_one() {
     assert!(info(&rt, "rec-events-empty").is_some());
     assert!(info(&rt, &scroll_key(Which::Events)).is_none());
 }
+
+#[test]
+fn events_written_out_of_order_are_listed_by_time() {
+    // A long call's row is written when it ends, stamped with its start: after a shorter one.
+    let mut call = |m: &str, _: &Value| -> Result<Value, String> {
+        assert_eq!(m, "recording_events");
+        Ok(json!({"rows": [
+            {"t": 100, "track": "marker", "type": "marker", "src": "api", "args": {"label": "m"}},
+            {"t": 20, "d": 300, "track": "input", "type": "swipe", "src": "api"},
+        ]}))
+    };
+    let r = read(&mut call, "rec", Which::Events, "").expect("read");
+    let times: Vec<u64> = r.rows.iter().map(|r| r.t).collect();
+    assert_eq!(times, vec![20, 100]);
+}
