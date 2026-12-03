@@ -477,6 +477,94 @@ enum Cmd {
         #[arg(long)]
         edge: Option<String>,
     },
+    /// Scroll what is at a point by --dx/--dy pixels (dy > 0 scrolls down, dx > 0 right), with
+    /// touch drags that rest before each lift (no fling). Prints how many strokes it took.
+    #[command(allow_negative_numbers = true)]
+    Scroll {
+        device: String,
+        x: f64,
+        y: f64,
+        /// Pixels to scroll down (negative: up).
+        #[arg(long)]
+        dy: Option<f64>,
+        /// Pixels to scroll right (negative: left).
+        #[arg(long)]
+        dx: Option<f64>,
+        /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use).
+        #[arg(long, default_value = "main")]
+        display: String,
+    },
+    /// Pinch with two fingers about a point (default: the screen's center): --scale 2 zooms in,
+    /// 0.5 out (or --direction in|out, --distance-start/--distance-end in pixels); --rotation
+    /// turns the fingers too.
+    #[command(allow_negative_numbers = true)]
+    Pinch {
+        device: String,
+        /// The end distance as a multiple of the start's.
+        #[arg(long)]
+        scale: Option<f64>,
+        /// in (fingers together) or out (apart).
+        #[arg(long)]
+        direction: Option<String>,
+        /// Degrees to turn along the way, -360 to 360.
+        #[arg(long)]
+        rotation: Option<f64>,
+        /// The center, in pixels.
+        #[arg(long, num_args = 2, value_names = ["X", "Y"])]
+        at: Option<Vec<f64>>,
+        /// The fingers' distance apart at the start, in pixels.
+        #[arg(long)]
+        distance_start: Option<f64>,
+        /// The fingers' distance apart at the end, in pixels.
+        #[arg(long)]
+        distance_end: Option<f64>,
+        /// The pinch's duration (1-10000; default 300).
+        #[arg(long)]
+        duration_ms: Option<u64>,
+    },
+    /// Several fingers in a row about a point (default: the screen's center) tap, long-press or
+    /// swipe toward --direction (Android 2-5 fingers, iOS 2).
+    #[command(allow_negative_numbers = true)]
+    MultiTouch {
+        device: String,
+        /// tap, long-press or swipe.
+        action: String,
+        /// How many fingers (default 2).
+        #[arg(long)]
+        fingers: Option<u32>,
+        /// The center of the row, in pixels.
+        #[arg(long, num_args = 2, value_names = ["X", "Y"])]
+        at: Option<Vec<f64>>,
+        /// swipe: up, down, left or right.
+        #[arg(long)]
+        direction: Option<String>,
+        /// swipe: how far the fingers travel, in pixels.
+        #[arg(long)]
+        distance: Option<f64>,
+        /// Pixels between neighboring fingers.
+        #[arg(long)]
+        spacing: Option<f64>,
+        /// long-press: the hold (500-3000, default 1000); swipe: the travel time.
+        #[arg(long)]
+        duration_ms: Option<u64>,
+    },
+    /// Drag one finger along points: X1 Y1 X2 Y2 [X3 Y3 ...] (2-100 points, in pixels).
+    #[command(allow_negative_numbers = true)]
+    DragPath {
+        device: String,
+        /// The points' coordinates, X Y pairs.
+        #[arg(required = true, num_args = 4.., value_names = ["X", "Y"])]
+        points: Vec<f64>,
+        /// Each segment's duration (default 200).
+        #[arg(long)]
+        segment_ms: Option<u64>,
+        /// Hold at the first point before moving (up to 3000).
+        #[arg(long)]
+        hold_ms: Option<u64>,
+        /// Hold at the last point before lifting (up to 3000).
+        #[arg(long)]
+        release_hold_ms: Option<u64>,
+    },
     /// Press a hardware button: home, lock (power), side, siri, apple-pay, action (iOS); back,
     /// volume-up, volume-down, recents, menu (Android); up, down, left, right, select, play-pause
     /// (TV remotes: the Siri Remote on Apple TV, where menu and back are its Menu button).
@@ -1824,6 +1912,29 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("swipe", params)?;
             input = true;
         }
+        Cmd::Scroll { device, x, y, dy, dx, display } => {
+            let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
+            writeln!(out, "{} strokes", r["strokes"])?;
+            input = true;
+        }
+        Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms } => {
+            let gesture = PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms };
+            writeln!(out, "{}", pinch_line(&call("pinch", pinch_params(&device, gesture))?))?;
+            input = true;
+        }
+        Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms } => {
+            let gesture = MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms };
+            let r = call("multi_touch", multi_touch_params(&device, gesture))?;
+            writeln!(out, "{} fingers, {} px apart", r["fingers"], number(&r["finger_spacing"]))?;
+            if let Some(w) = r["warning"].as_str() {
+                writeln!(err, "simee: {w}")?;
+            }
+            input = true;
+        }
+        Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms } => {
+            call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms)?)?;
+            input = true;
+        }
         Cmd::Button { device, button, hold } => {
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
@@ -2705,6 +2816,129 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
     Ok(params)
 }
 
+/// `simee scroll`'s parameters: only the axes given, so the API's defaults and its refusal of a
+/// scroll that moves neither apply (#1794).
+fn scroll_params(device: &str, x: f64, y: f64, dx: Option<f64>, dy: Option<f64>, display: &str) -> Value {
+    let mut params = json!({"device": device, "x": x, "y": y, "display": display});
+    for (key, value) in [("dx", dx), ("dy", dy)] {
+        if let Some(v) = value {
+            params[key] = json!(v);
+        }
+    }
+    params
+}
+
+/// `simee pinch`'s options (#1802).
+struct PinchArgs {
+    scale: Option<f64>,
+    direction: Option<String>,
+    rotation: Option<f64>,
+    at: Option<Vec<f64>>,
+    distance_start: Option<f64>,
+    distance_end: Option<f64>,
+    duration_ms: Option<u64>,
+}
+
+/// `simee multi-touch`'s action and options (#1802).
+struct MultiTouchArgs {
+    action: String,
+    fingers: Option<u32>,
+    at: Option<Vec<f64>>,
+    direction: Option<String>,
+    distance: Option<f64>,
+    spacing: Option<f64>,
+    duration_ms: Option<u64>,
+}
+
+/// Sets each of `fields` that has a value; the API's defaults stand for the rest.
+fn put(params: &mut Value, fields: impl IntoIterator<Item = (&'static str, Value)>) {
+    for (key, value) in fields {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+}
+
+/// `--at X Y` as the API's `x` and `y`.
+fn put_at(params: &mut Value, at: Option<&[f64]>) {
+    if let Some([x, y]) = at {
+        (params["x"], params["y"]) = (json!(x), json!(y));
+    }
+}
+
+/// `simee pinch`'s parameters for the `pinch` method.
+fn pinch_params(device: &str, a: PinchArgs) -> Value {
+    let mut params = json!({"device": device});
+    put_at(&mut params, a.at.as_deref());
+    put(
+        &mut params,
+        [
+            ("scale", json!(a.scale)),
+            ("direction", json!(a.direction)),
+            ("rotation_degrees", json!(a.rotation)),
+            ("distance_start", json!(a.distance_start)),
+            ("distance_end", json!(a.distance_end)),
+            ("duration_ms", json!(a.duration_ms)),
+        ],
+    );
+    params
+}
+
+/// `pinch`'s answer on one line: the distances played, the scale and the turn.
+fn pinch_line(r: &Value) -> String {
+    let turn = number(&r["rotation_degrees"]);
+    let mut line = format!("{} -> {} px apart, scale {}", number(&r["distance_start"]), number(&r["distance_end"]), number(&r["scale"]));
+    if turn != 0.0 {
+        line += &format!(", turned {turn}°");
+    }
+    line
+}
+
+/// `simee multi-touch`'s parameters for the `multi_touch` method (`long-press` is the API's
+/// `long_press`).
+fn multi_touch_params(device: &str, a: MultiTouchArgs) -> Value {
+    let mut params = json!({"device": device, "action": a.action.replace('-', "_")});
+    put_at(&mut params, a.at.as_deref());
+    put(
+        &mut params,
+        [
+            ("fingers", json!(a.fingers)),
+            ("direction", json!(a.direction)),
+            ("distance", json!(a.distance)),
+            ("finger_spacing", json!(a.spacing)),
+            ("duration_ms", json!(a.duration_ms)),
+        ],
+    );
+    params
+}
+
+/// `simee drag-path`'s parameters for the `drag_path` method: X Y pairs as points, each segment
+/// `segment_ms` long when given.
+fn drag_path_params(
+    device: &str,
+    coords: &[f64],
+    segment_ms: Option<u64>,
+    hold_ms: Option<u64>,
+    release_hold_ms: Option<u64>,
+) -> Result<Value> {
+    let (pairs, rest) = coords.as_chunks::<2>();
+    if !rest.is_empty() {
+        anyhow::bail!("drag-path takes X Y pairs: {} numbers leave a point without its Y", coords.len());
+    }
+    let points: Vec<Value> = pairs
+        .iter()
+        .enumerate()
+        .map(|(i, [x, y])| match segment_ms {
+            // The first point is where the finger lands: no segment leads to it.
+            Some(ms) if i > 0 => json!({"x": x, "y": y, "duration_ms": ms}),
+            _ => json!({"x": x, "y": y}),
+        })
+        .collect();
+    let mut params = json!({"device": device, "points": points});
+    put(&mut params, [("hold_ms", json!(hold_ms)), ("release_hold_ms", json!(release_hold_ms))]);
+    Ok(params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2896,6 +3130,86 @@ mod tests {
         assert!(matches!(parse(&["link", "Wear", "Pixel"]), Ok(Cmd::Link(ref a)) if a.devices == ["Wear", "Pixel"]));
         assert!(matches!(parse(&["link", "--link", "lnk-0123abcd"]), Ok(Cmd::Link(ref a)) if a.link.is_some()), "an id needs no devices");
         assert!(parse(&["link"]).is_err(), "devices or an id");
+    }
+
+    /// #1794: `simee scroll` takes the point and either axis (a negative one too) and sends only
+    /// the axes given.
+    #[test]
+    fn scroll_parses_and_sends_only_the_axes_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let up = parse(&["scroll", "Pixel", "540", "1200", "--dy", "-300"]);
+        assert!(matches!(up, Ok(Cmd::Scroll { x: 540.0, y: 1200.0, dy: Some(-300.0), dx: None, .. })), "scroll --dy -300");
+        let both = parse(&["scroll", "Pixel", "540", "1200", "--dx", "80", "--dy", "20", "--display", "inner"]);
+        assert!(matches!(both, Ok(Cmd::Scroll { dx: Some(80.0), dy: Some(20.0), ref display, .. }) if display == "inner"), "both axes");
+        assert!(parse(&["scroll", "Pixel", "540"]).is_err(), "a point needs its y");
+        assert_eq!(
+            scroll_params("Pixel", 540.0, 1200.0, None, Some(300.0), "main"),
+            json!({"device": "Pixel", "x": 540.0, "y": 1200.0, "dy": 300.0, "display": "main"})
+        );
+        assert_eq!(scroll_params("Pixel", 1.0, 2.0, Some(-5.0), None, "main")["dx"], json!(-5.0));
+    }
+
+    /// #1802: `simee pinch` and `simee multi-touch` parse their options and send only those given.
+    #[test]
+    fn pinch_and_multi_touch_parse_and_send_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms }) =
+            parse(&["pinch", "Pixel", "--scale", "2", "--rotation", "-45", "--at", "500", "900"])
+        else {
+            panic!("pinch didn't parse");
+        };
+        let params = pinch_params(&device, PinchArgs { scale, direction, rotation, at, distance_start, distance_end, duration_ms });
+        assert_eq!(params, json!({"device": "Pixel", "x": 500.0, "y": 900.0, "scale": 2.0, "rotation_degrees": -45.0}));
+        assert!(parse(&["pinch", "Pixel", "--at", "500"]).is_err(), "--at takes X and Y");
+        assert_eq!(
+            pinch_line(&json!({"distance_start": 180, "distance_end": 360, "scale": 2, "rotation_degrees": 0})),
+            "180 -> 360 px apart, scale 2"
+        );
+        assert_eq!(
+            pinch_line(&json!({"distance_start": 300, "distance_end": 150, "scale": 0.5, "rotation_degrees": -45})),
+            "300 -> 150 px apart, scale 0.5, turned -45°"
+        );
+
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms }) =
+            parse(&["multi-touch", "Pixel", "long-press", "--fingers", "3", "--spacing", "120", "--duration-ms", "1500"])
+        else {
+            panic!("multi-touch didn't parse");
+        };
+        let params = multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms });
+        assert_eq!(params, json!({"device": "Pixel", "action": "long_press", "fingers": 3, "finger_spacing": 120.0, "duration_ms": 1500}));
+        assert!(matches!(
+            parse(&["multi-touch", "Pixel", "swipe", "--direction", "up", "--distance", "400"]),
+            Ok(Cmd::MultiTouch { ref direction, distance: Some(400.0), .. }) if direction.as_deref() == Some("up")
+        ));
+        assert!(parse(&["multi-touch", "Pixel"]).is_err(), "an action is required");
+    }
+
+    /// #1802: `simee drag-path` takes X Y pairs, at least two points, and gives every segment
+    /// after the first point `--segment-ms`.
+    #[test]
+    fn drag_path_parses_pairs_into_points() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms }) =
+            parse(&["drag-path", "Pixel", "100", "200", "300", "400", "500", "-1", "--segment-ms", "150", "--hold-ms", "600"])
+        else {
+            panic!("drag-path didn't parse");
+        };
+        assert_eq!(points, [100.0, 200.0, 300.0, 400.0, 500.0, -1.0]);
+        assert_eq!(
+            drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms).expect("pairs"),
+            json!({"device": "Pixel", "hold_ms": 600, "points": [
+                {"x": 100.0, "y": 200.0},
+                {"x": 300.0, "y": 400.0, "duration_ms": 150},
+                {"x": 500.0, "y": -1.0, "duration_ms": 150},
+            ]})
+        );
+        assert_eq!(
+            drag_path_params("Pixel", &[1.0, 2.0, 3.0, 4.0], None, None, None).expect("pairs")["points"][1],
+            json!({"x": 3.0, "y": 4.0})
+        );
+        let odd = drag_path_params("Pixel", &[1.0, 2.0, 3.0, 4.0, 5.0], None, None, None).expect_err("odd");
+        assert!(odd.to_string().contains("X Y pairs"), "{odd}");
+        assert!(parse(&["drag-path", "Pixel", "1", "2"]).is_err(), "one point isn't a path");
     }
 
     #[test]
