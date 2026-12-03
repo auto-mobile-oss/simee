@@ -1,17 +1,17 @@
 //! `SIMEE_AUTOSTART` (#116): starting `simee serve` when a command finds no server, and the file
-//! I/O around it. The decisions are `sim_core::autostart`'s: [`ensure`] holds the lock in
+//! I/O around it. The decisions are `sim_core::autostart`'s: `imp::ensure` holds the lock in
 //! `<state dir>/serve/`, asks the socket again, starts a server unless the record names one still
 //! starting, records its PID, and waits for its answer, all within one deadline. The lock is held
 //! only around the start and the wait. Nothing is ever stopped by name.
 
 use std::path::Path;
-use std::time::Duration;
 
 /// Why no server answers after an auto-start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     /// A server answers that can't be used (another build or environment, a wedged one): the
-    /// command runs as it would have without auto-start.
+    /// command runs as it would have without auto-start. Only the unix starter refuses.
+    #[cfg_attr(windows, allow(dead_code))]
     Refused(String),
     /// The start failed or the deadline passed: the reason, naming the files to look at.
     Failed(String),
@@ -27,9 +27,11 @@ pub(crate) trait Start {
 
 /// The real thing: this executable's `simee serve`, recorded in the state directory.
 pub(crate) struct Autostart {
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) verbose: bool,
 }
 
+#[cfg(not(windows))]
 fn dir() -> Option<std::path::PathBuf> {
     sim_api::state_dir().map(|d| d.join("serve"))
 }
@@ -78,7 +80,8 @@ impl Start for Autostart {
 }
 
 /// How long one handshake may take while starting.
-const HANDSHAKE: Duration = sim_api::HANDSHAKE_TIMEOUT;
+#[cfg(not(windows))]
+const HANDSHAKE: std::time::Duration = sim_api::HANDSHAKE_TIMEOUT;
 
 #[cfg(not(windows))]
 mod imp {
