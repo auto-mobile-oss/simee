@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use sim_core::hid::{Direction, KEY_LEFT_GUI, KeyEvent, key_events};
-use sim_core::paste::{Run, split_runs_by_word};
+use sim_core::paste::{Run, readback_mismatch, split_runs_by_word};
 pub(super) use sim_core::pasteboard::Restore;
 
 /// The wait after a Cmd+V before the next key or pasteboard change (the next paste, or putting
@@ -158,7 +158,7 @@ fn paste_runs(
                 board.set(s)?;
                 let now = board.get()?;
                 if now != *s {
-                    return Err(format!("the pasteboard holds {now:?} after setting it to {s:?}; {s:?} wasn't pasted"));
+                    return Err(format!("{}; the text wasn't pasted", readback_mismatch(s, &now)));
                 }
                 // Count the paste as sent before the keys go: a failed report may still have landed.
                 pending = true;
@@ -364,11 +364,14 @@ mod tests {
             }
         }
         let mut sent = 0;
-        let r = type_text("\u{e9}", false, &mut || {}, &Stuck, &mut |_| {
+        let r = type_text("p\u{e4}ss", false, &mut || {}, &Stuck, &mut |_| {
             sent += 1;
             Ok(())
         });
-        assert!(r.unwrap_err().contains("wasn't pasted"));
+        let err = r.unwrap_err();
+        assert!(err.contains("wasn't pasted") && err.contains("4 characters (5 bytes)") && err.contains("character 0"), "{err}");
+        // Neither side's text: a typed password would otherwise reach the audit log (#1755).
+        assert!(!err.contains("p\u{e4}ss") && !err.contains("other"), "{err}");
         assert_eq!(sent, 0);
     }
 

@@ -141,6 +141,20 @@ pub fn hex_decode(hex: &str) -> Option<Vec<u8>> {
     b.chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
 }
 
+/// Why a clipboard that was set to `sent` but reads back `now` failed, by both lengths and the
+/// character where the texts first differ, never either text: pasted text is often a secret (a
+/// password typed into a field), and errors land in logs such as the MCP audit row (#1755).
+pub fn readback_mismatch(sent: &str, now: &str) -> String {
+    let at = sent.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
+    format!(
+        "the pasteboard holds {} characters ({} bytes) after setting it to {} characters ({} bytes); they first differ at character {at}",
+        now.chars().count(),
+        now.len(),
+        sent.chars().count(),
+        sent.len(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -153,6 +167,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_readback_mismatch_says_lengths_and_where_never_the_text() {
+        assert_eq!(
+            readback_mismatch("\u{e9}", "\u{c3}\u{a9}"),
+            "the pasteboard holds 2 characters (4 bytes) after setting it to 1 characters (2 bytes); they first differ at character 0"
+        );
+        let err = readback_mismatch("hunter2", "hunter");
+        assert!(err.contains("differ at character 6") && !err.contains("hunter"), "{err}");
+        let err = readback_mismatch("s3cr\u{e9}t", "s3crXt");
+        assert!(err.contains("6 characters (7 bytes)") && err.contains("character 4") && !err.contains("s3cr"), "{err}");
+        let long = readback_mismatch(&"x".repeat(1000), "");
+        assert!(long.contains("0 characters") && long.contains("1000 characters") && !long.contains('x'), "{long}");
+    }
 
     fn t(s: &str) -> Run {
         Run::Typed(s.into())
