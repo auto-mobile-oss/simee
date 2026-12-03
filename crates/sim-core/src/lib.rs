@@ -8,11 +8,13 @@ pub mod androidmem;
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
+pub mod avcc_stream;
 pub mod backoff;
 pub mod body;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
+pub mod ca_image;
 pub mod ca_trust;
 pub mod carplay;
 pub mod cert;
@@ -40,6 +42,7 @@ pub mod fmp4_read;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
+pub mod frame_trace;
 pub mod framebuffer;
 pub mod frames;
 pub mod fuzzy;
@@ -47,6 +50,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod grpc;
+pub mod guest_time;
 pub mod headnav;
 pub mod hid;
 pub mod hinge;
@@ -87,6 +91,7 @@ pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
+pub mod profile;
 // Not on wasm: it reads a recording's files.
 #[cfg(not(target_family = "wasm"))]
 pub mod playback;
@@ -101,6 +106,7 @@ pub mod redact;
 pub mod relaunch;
 pub mod reuse;
 pub mod rotation;
+pub mod route;
 pub mod runtime_label;
 pub mod scene;
 pub mod screen_hold;

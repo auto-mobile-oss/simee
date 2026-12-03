@@ -715,6 +715,24 @@ stop (the CLI has no safe signal hook; the server's lease reaper deletes the res
 `stream_cli.rs` has the tests: argument parsing, the no-server refusal, and the watch loop's
 renew and stop against a fake client.
 
+**Desktop: the Share control.** `desktop/src/share.rs` calls the same methods from the desktop,
+in the desktop's own process, on a thread of its own. The toolbar's Share button (and Share and
+Copy share URL in the Tools pane's "Screen, streaming and logs" section and the palette) is there
+for every iOS and Android device on the main window's stage, at every form factor. It starts a
+`stream_start` of that device to `SIMEE_SHARE_WHIP` (`{device}` stands for the device's name as
+one lowercase path segment) or, when that variable is unset, to
+`http://127.0.0.1:8889/{device}/whip` (a MediaMTX on this host, as `scripts/mediamtx.sh` runs it). A
+plate over the stage, above the record button, shows the state (Starting…, Live, Stopping…, or
+Can't share with the API's reason). While the stream is live it also shows the WHEP URL a viewer
+plays, with Copy and Stop. A second press stops it (`stream_stop`). While a stream runs, the desktop
+renews its lease with `stream_status` every 10 s, and a stream that ended by itself (a peer gone,
+a lapsed lease) shows as failed with the reason. Streams keep running while the stage shows
+another device, and they end with the app. Where the host can't encode (an iOS device on Linux,
+or a Linux build without `openh264`), the start fails and the plate says why. A popped-out device
+doesn't share from its own window yet. The control's states (idle, starting, live, stopping,
+failed) are `share::Machine`, tested on its own and through the worker against a fake API. The
+`share-*` `--snap` scenes draw it.
+
 **Tests.** `cargo test -p simee-api stream::` runs every method on fakes, with no network and no
 device: `simee-encode`'s own loop over a fake source and encoder, a fake WHIP publisher that logs
 each POST and DELETE (and can refuse with a status), a fake device input, and a fake clock for
@@ -729,6 +747,87 @@ runs the real media path on a fake emulator display socket: an Android target's 
 OpenH264, a requested IDR with its SPS/PPS in front, heartbeats on the static screen, every access
 unit decoded; an iOS target and a missing display are refused with a reason. A real stream end to
 end, played by Chromium over WHEP, is [the next section](#chromium-playback-tests-268).
+
+## In a browser without a media server (#1175)
+
+`simee mcp --http` serves a device's video to the MCP App device view (`device_view`) itself, with
+no MediaMTX or WebRTC between: H.264 from the device's shared encoder, in length-prefixed envelopes
+on one HTTP response, decoded by the page with WebCodecs onto a canvas.
+
+```text
+device -> sim_encode::hub (shared encoder) -> sim_api::video::Feed -> sim_core::avcc_stream::Framer
+       -> GET /stream.avcc?t=<ticket> (simee-mcp) -> fetch() body -> VideoDecoder -> <canvas>
+```
+
+**The wire format** (`sim_core::avcc_stream`). Each envelope is a 4-byte big-endian payload length,
+a 1-byte tag, then the payload. The response's type is `application/vnd.simee.avcc-stream`.
+
+| Tag | Payload |
+| --- | --- |
+| 1, config | An `avcC` record (`AVCDecoderConfigurationRecord`, 4-byte NAL lengths), the decoder's `description`. Sent before the first IDR, and again before an IDR whose SPS or PPS changed (a rotation, a new size) |
+| 2, key | An 8-byte big-endian presentation time in µs, then one IDR access unit as a length-prefixed sample (no SPS, PPS or delimiters) |
+| 3, delta | The same, for any other access unit |
+| 4, end | Why the stream ended, as UTF-8 text (the device shut down, the server is stopping); nothing follows |
+
+The encoder's Annex B units become "avc"-format chunks with the parameter sets out of band, the
+format WebCodecs' H.264 registration defines with a `description`, and the one every engine's
+decoder takes (an "annexb" chunk needs no description but must carry its SPS and PPS in-band, and
+its support is newer). The page builds the `codec` string `avc1.PPCCLL` from the record's profile,
+compatibility and level bytes (RFC 6381), and configures with `optimizeForLatency: true` (a hint
+to keep few chunks inside the decoder). A decoder takes a key chunk first after `configure`, so
+nothing is sent to a viewer before an IDR, and after the viewer lost units nothing until the next
+one (`Framer`). The JPEG "seed" some viewers send first is not here: a new viewer's first unit is
+an IDR the server asked for when it joined.
+
+**The server** (`crates/sim-mcp/src/viewer.rs`, routed in `http.rs`):
+
+- **Tickets, not tokens.** The view runs in the host's sandboxed frame, from the host's origin, and
+  never sees the bearer token. A `device_view` call over HTTP returns `stream.url`, with a ticket
+  of 256 random bits naming that one device; the ticket holds the calling client's policy-guarded
+  backend, so opening the stream is checked against the same policy as a `screenshot` of the
+  device. A ticket lasts 10 minutes unused (using it keeps it), and at most 64 are kept. It shows
+  video only: input still goes through the tools. The stream answers any `Origin`
+  (`Access-Control-Allow-Origin: *`; a ticket is no ambient credential, so another page gains
+  nothing without one) and checks `Host` as the MCP endpoint does (DNS rebinding). A browser's
+  private-network preflight (`OPTIONS`) is answered. The App resource's CSP names the server's
+  origin in `connectDomains` and nothing else.
+- **An IDR first.** Each viewer subscribes to the device's shared encoder (the one a stream or
+  recording runs, at its fps and size, or a new one at the defaults), and joining asks for an IDR.
+- **Backpressure.** A viewer's queue in the encoder hub holds 8 units: a viewer that falls behind
+  loses units there, the hub asks for an IDR and holds the rest back until it, so the viewer skips
+  ahead instead of watching a picture that falls further behind. A write that blocks for 2 s (a
+  viewer that stopped reading) ends that stream and frees its subscription. At most 8 streams run
+  at once (503 past that).
+- Over stdio there is no stream: the view polls `screenshot` once a second, as before.
+
+**The page** (`crates/sim-mcp/src/app.html`) shows a screenshot at once, then starts the stream;
+its first decoded frame replaces the picture. It keeps at most 8 chunks waiting in the decoder: past
+that it reconnects, and the new connection starts at an IDR (the server's rule), so a slow decoder
+catches up at once. With no frame within 3 s, a refused stream, a decoder error or no WebCodecs (it
+needs a secure context), it goes back to polling screenshots; a stream that had shown frames and
+then ended is tried again up to 3 times in a row. Taps map from the canvas to the device's pixels
+as they did from the screenshot.
+
+**Tests.** `sim_core::avcc_stream`'s unit tests (the config before the first IDR, again only on new
+parameter sets, waiting for an IDR after a loss, refusals, a reader fed a byte at a time);
+`simee-mcp`'s `viewer` and `http::tests::stream` over loopback sockets with a fake encoder (a
+ticket from `device_view`, the CSP, config and IDR first and in order to a foreign origin, refusals,
+503 without video, a viewer that stops reading dropped and its feed released); `sim_api::video`
+(an IDR first for a viewer joining a running encoder); and `simee-whep-tests`' `mcp_view` in
+headless Chromium (below).
+
+Sources: [WebCodecs](https://www.w3.org/TR/webcodecs/) (`VideoDecoder`, a key chunk first after
+`configure`, `decodeQueueSize`, `optimizeForLatency`, secure contexts only), the
+[AVC (H.264) WebCodecs registration](https://www.w3.org/TR/webcodecs-avc-codec-registration/)
+("avc" with a `description` against "annexb"), RFC 6381 §3.3 (the `avc1` codec string) and the
+MCP Apps specification's `_meta.ui.csp` (`connectDomains`).
+
+**What the first runs showed** (Linux VM, 4 vCPUs, Chrome 158 headless, OpenH264 on the dev
+profile, the 360x640 synthetic device, 2026-12-02; a host not held quiet, so observations and not
+[benchmarks](benchmarks.md) rows): the page drew its first frame 118 ms after its fetch on a still
+screen (178 ms after the tab was opened), and a color change on the device reached the canvas in
+73 ms. The done-when numbers of #1175 are for an iOS 27.2 device on a Mac and go in
+docs/benchmarks.md under the quiet-host protocol once measured there.
 
 ## Chromium playback tests (#268)
 
@@ -774,9 +873,11 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | `a_late_joiner_on_a_still_screen_decodes_a_keyframe` | After 3 s of heartbeats only, a second viewer decodes its first frame inside the budget, on an IDR encoded after it asked to join, at the stream's size and showing the screen's color |
 | `the_stages_from_start_to_first_decoded_frame_are_in_order_and_inside_the_budget` | Five runs (`SIMEE_WHEP_RUNS`) of requested, first encoded frame, WHIP connected, WHEP connected, first decoded frame (the first three are `stream_status`'s own stage names): in order, p95 of the total inside the budget; p50, p95 and max per stage |
 | `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
+| `mcp_view::the_view_decodes_the_device_with_webcodecs_and_shows_a_change` | No MediaMTX: `device_view` over `simee-mcp`'s HTTP transport gives a ticket, the view's own page (`app.html`, in a fake MCP Apps host) decodes `/stream.avcc` with WebCodecs, the canvas is the device's size and color, a color change reaches it within 5 s, and 30 more frames arrive while it animates with no screenshot polled; `latency.json` has the page's first-frame and change times |
+| `mcp_view::a_refused_stream_falls_back_to_polling_screenshots` | A forged ticket is refused (403) and the view goes back to polling `screenshot` |
 
 Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
-Chromium), unless `SIMEE_REQUIRE_CHROME` or `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both): then a
+Chromium; the `mcp_view` tests need only the encoder and Chromium), unless `SIMEE_REQUIRE_CHROME` or `SIMEE_REQUIRE_MEDIAMTX` is set (CI sets both): then a
 missing piece fails. A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
 time (a process-wide lock for `cargo test`, a test group of one in `.config/nextest.toml`).
 
@@ -801,7 +902,8 @@ frame counters, with the bitrate between samples), `pixel-change.json`, the late
 pull request, so both jobs run the tests only when `scripts/ci-scope.py changes` prints
 `streaming=true` (and on main, manual runs and when it can't scope): a change to a workspace crate
 the tests build or run (`simee-whep-tests`, `simee-rtc`, `simee-encode`, `simee-core`,
-`simee-emu-avd`, `simee-android`, `simee-coresim`, derived from the manifests), to `tests/mediamtx/`,
+`simee-emu-avd`, `simee-android`, `simee-coresim`, and since the device view's test `simee-mcp`
+and `simee-api`, derived from the manifests), to `tests/mediamtx/`,
 to the MediaMTX and Chrome fetch scripts, to `Cargo.lock`, to `.config/`, or to what every job reads
 (`ci.yml`, the actions, `Cargo.toml`). Docs, the desktop and other crates leave it false. On macOS
 the tests are a step of their own after the crate list (the list still names the crate: `ci-scope.py
@@ -852,8 +954,8 @@ observations and not [benchmarks](benchmarks.md) rows):
   the client's `stream_start`.
 - **Stream input gaps.** Multi-touch, key chords (a modifier held while another key is pressed:
   `key` presses one key), and a target orientation on Android aren't wired to devices yet.
-- **The CLI's `simee stream` and the desktop's Share control** (the rest of #266) call these
-  methods; they aren't built yet.
+- **Sharing from a pop-out.** The desktop's Share control is in the main window only; a device
+  in a window of its own is shared after it moves back.
 - **Linux hardware encoders** (VA-API, NVENC, V4L2) and a faster software path: OpenH264 runs one
   thread (one slice) per encoder, a full-size stream tops out near 30 fps on the VM measured, and
   the color conversion is single-threaded. The Linux encoder is behind the `openh264` feature
@@ -870,6 +972,13 @@ observations and not [benchmarks](benchmarks.md) rows):
   whose callback never fires gets only heartbeats (the desktop's capture falls back to polling the
   surface seed; the encoder doesn't yet).
 
+- **The device view's stream** (#1175): measured only on Linux with the synthetic device. Not yet:
+  the iOS 27.2 first-frame and change-to-page numbers on a Mac under the quiet-host protocol,
+  VideoToolbox's low-latency rate control and a bitrate scaled to the frame size (measured with
+  `scripts/bench/encode.sh`), a view on another host than the server (a wildcard bind names its
+  loopback address in the URL, so such a view polls), and hosts whose browser blocks a page from
+  reaching a loopback address (Chrome's local network access permission, Safari's mixed content
+  rules for `http://127.0.0.1` from an `https` page): their view polls.
 - **Playback tests beyond the synthetic device.** The Chromium tests run a synthetic screen on
   loopback; a real device's frames are #269's. They run in Chromium only (no Firefox or WebKit),
   with no network impairment (loss, delay, a bitrate limit), and on Unix hosts: the crate is empty

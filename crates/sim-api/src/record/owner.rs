@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -244,7 +244,8 @@ pub(super) fn serve(_: &Path, _: Arc<Handler>) -> io::Result<Server> {
 /// Who owns a device, asked often (every event a call makes) and so remembered for a moment.
 pub(super) struct OwnerCache {
     ttl: Duration,
-    entries: Mutex<std::collections::HashMap<String, (Instant, Option<Info>)>>,
+    /// Each answer with when it was read, on the clock the caller passes (host-monotonic ns).
+    entries: Mutex<std::collections::HashMap<String, (u64, Option<Info>)>>,
 }
 
 impl OwnerCache {
@@ -252,16 +253,16 @@ impl OwnerCache {
         OwnerCache { ttl, entries: Mutex::default() }
     }
 
-    /// `device`'s owner as of the last `ttl`: no file read in between.
-    pub fn route(&self, store: &RecordingStore, device: &str, now: Instant) -> Option<Info> {
+    /// `device`'s owner as of the last `ttl` before `now_ns`: no file read in between.
+    pub fn route(&self, store: &RecordingStore, device: &str, now_ns: u64) -> Option<Info> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((at, info)) = entries.get(device)
-            && now.saturating_duration_since(*at) < self.ttl
+            && u128::from(now_ns.saturating_sub(*at)) < self.ttl.as_nanos()
         {
             return info.clone();
         }
         let info = find(store, device);
-        entries.insert(device.to_owned(), (now, info.clone()));
+        entries.insert(device.to_owned(), (now_ns, info.clone()));
         info
     }
 

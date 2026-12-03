@@ -77,6 +77,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "recording_export",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
+    // A recording or replay of the motion sensors runs up to 60 s (#191).
+    "motion_trace",
+    // With `wait: true` the call lasts the whole route (#191).
+    "location_route",
 ];
 
 /// The environment variable that picks the toolsets: names separated by commas (`core,debug`), or
@@ -420,6 +424,8 @@ fn output(tool: &str) -> Value {
     let size = json!({"type": "object", "properties": {"width": number, "height": number}, "required": ["width", "height"]});
     let mut schema = match tool {
         VIEW_TOOL => {
+            // Over HTTP the result also has `stream.url` (`crate::viewer`), for the view only: left out
+            // of the schema, which every agent reads on every turn.
             json!({"type": "object", "properties": {"device": {"type": "string"}, "screen": size}, "required": ["device", "screen"]})
         }
         // The image is a block; the structure is the screen's size, and a shaped image's format

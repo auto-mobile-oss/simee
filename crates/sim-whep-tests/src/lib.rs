@@ -11,6 +11,9 @@
 //! - [`chrome`], [`cdp`]: Chromium on a temporary profile and a blocking DevTools client.
 //! - [`viewer`]: a WHEP player page (`player.js`) and what it reports.
 //! - [`timeline`]: stage percentiles, freeze detection and color comparison.
+//! - [`mcp_view`]: the MCP App device view's own stream (#1175): the same display and encoder
+//!   served by `simee-mcp`'s `/stream.avcc` and decoded by the view's page with WebCodecs, under a
+//!   fake MCP Apps host. No MediaMTX.
 //!
 //! `docs/streaming.md` "Chromium playback tests" says how to run them and what they check. They
 //! print `SKIP` where a piece is missing, unless `SIMEE_REQUIRE_CHROME` or
@@ -24,6 +27,7 @@ use std::time::Duration;
 pub mod cdp;
 pub mod chrome;
 pub mod display;
+pub mod mcp_view;
 pub mod publish;
 pub mod timeline;
 pub mod viewer;
@@ -115,6 +119,14 @@ impl Artifacts {
         std::fs::create_dir_all(&self.dir).unwrap_or_else(|e| panic!("{}: {e}", self.dir.display()));
         let path = self.dir.join(name);
         std::fs::write(&path, contents).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        eprintln!("artifact: {}", path.display());
+    }
+
+    /// Writes `bytes` to `<dir>/<name>`.
+    pub fn save_bytes(&self, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(&self.dir).unwrap_or_else(|e| panic!("{}: {e}", self.dir.display()));
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         eprintln!("artifact: {}", path.display());
     }
 

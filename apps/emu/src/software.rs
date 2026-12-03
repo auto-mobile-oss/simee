@@ -176,6 +176,8 @@ pub fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: true,
             rotation_unknown: instance::rotation_unknown(&avd),
+            // QEMU keeps the guest's clock in software mode: nothing here drives it.
+            clock: Default::default(),
         },
     )?;
     // The stop watcher holds `held` for the life of the process: an early return removes the

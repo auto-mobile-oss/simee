@@ -1,6 +1,7 @@
 //! The Hypervisor.framework backend (Apple silicon): the in-kernel GICv3 without guest-wait
 //! wakeups (hence [`crate::wake`]'s kicks and host-side WFI), PSCI in the VMM, and MMIO decoded
 //! from the data abort's syndrome.
+use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -10,6 +11,7 @@ use anyhow::Context;
 use emu_hvf::{Exit, Reg, SysReg, Vcpu, VcpuHandle, Vm};
 
 use super::GicInfo;
+use crate::clock::{ClockBackend, Gate, GuestClock, Seen, TimerWait};
 use crate::irq::IrqLine;
 use crate::vcpu::{Cpus, DataAbort, ForceExit};
 use crate::wake::{self, VcpuControl};
@@ -86,6 +88,35 @@ pub struct Hypervisor {
     vm: Vm,
     wakers: Arc<Wakers>,
     slots: Vec<CpuSlot>,
+    /// The guest's clock and the gate its vCPUs pass ([`Hypervisor::use_clock`]).
+    clock: OnceLock<(Arc<GuestClock>, Arc<Gate>)>,
+}
+
+/// What the guest clock drives the vCPUs through ([`crate::clock`]): `mach_absolute_time`'s
+/// counter, which the vtimer offset is subtracted from, and the wakers' kick. Each vCPU programs
+/// the gate's offset on its own thread (`hv_vcpu_set_vtimer_offset` works on no other), so the
+/// VM-wide step has nothing to do.
+struct HvfClock {
+    wakers: Arc<Wakers>,
+}
+
+impl ClockBackend for HvfClock {
+    fn host_ticks(&self) -> u64 {
+        emu_hvf::host_ticks()
+    }
+
+    fn freq_hz(&self) -> u64 {
+        const TICKS: u64 = 1_000_000_000;
+        (u128::from(TICKS) * 1_000_000_000 / u128::from(emu_hvf::ticks_to_nanos(TICKS).max(1))) as u64
+    }
+
+    fn kick_all(&self) {
+        self.wakers.wake_all();
+    }
+
+    fn apply_offset(&self, _offset: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Hypervisor {
@@ -98,7 +129,19 @@ impl Hypervisor {
             vm,
             wakers: Arc::new(Wakers::new(n, control, wake::Mode::from_env())),
             slots: (0..n).map(|_| CpuSlot { power: Mutex::new(Power::Off), cv: Condvar::new() }).collect(),
+            clock: OnceLock::new(),
         })
+    }
+
+    /// Lets `clock` drive this VM's guest time: binds it (the counter starts at zero now) and
+    /// starts its rate driver. Call before [`Hypervisor::start_vcpus`].
+    pub fn use_clock(&self, clock: &Arc<GuestClock>) -> anyhow::Result<()> {
+        let gate = clock.bind(Arc::new(HvfClock { wakers: self.wakers.clone() }), self.slots.len());
+        if self.clock.set((clock.clone(), gate)).is_err() {
+            anyhow::bail!("the guest clock is already bound to this VM");
+        }
+        clock.spawn_driver().context("starting the guest clock's driver")?;
+        Ok(())
     }
 
     /// The guest's stage-2 translation granule in KiB: 4, or 16 before macOS 26.
@@ -144,13 +187,13 @@ impl Hypervisor {
     /// Starts one thread per vCPU: the boot CPU at `entry` with x0 = `dtb`, the rest waiting for
     /// PSCI CPU_ON. The guest counter starts near zero, identical on every vCPU.
     pub fn start_vcpus(self: &Arc<Self>, cpus: &Arc<Cpus>, entry: u64, dtb: u64) -> anyhow::Result<Vec<JoinHandle<()>>> {
-        let vtimer_offset = emu_hvf::host_ticks();
+        let vtimer_offset = self.clock.get().map_or_else(emu_hvf::host_ticks, |(_, gate)| gate.offset());
         (0..cpus.count())
             .map(|idx| {
                 let (hv, cpus) = (self.clone(), cpus.clone());
                 let boot = (idx == 0).then_some((entry, dtb));
                 std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || {
-                    let t = VcpuThread { hv: &hv, cpus: &cpus, idx, vtimer_offset };
+                    let t = VcpuThread { hv: &hv, cpus: &cpus, idx, vtimer_offset: Cell::new(vtimer_offset) };
                     cpus.finish(idx, t.main(boot));
                 })
             })
@@ -161,6 +204,9 @@ impl Hypervisor {
 
 impl ForceExit for Hypervisor {
     fn force_exit_all(&self) {
+        if let Some((_, gate)) = self.clock.get() {
+            gate.stop();
+        }
         self.wakers.wake_all();
         for slot in &self.slots {
             let _g = slot.power.lock().unwrap_or_else(|e| e.into_inner());
@@ -205,7 +251,8 @@ struct VcpuThread<'a> {
     hv: &'a Hypervisor,
     cpus: &'a Cpus,
     idx: usize,
-    vtimer_offset: u64,
+    /// The counter offset this vCPU runs with: the guest's counter is the host's less this.
+    vtimer_offset: Cell<u64>,
 }
 
 impl VcpuThread<'_> {
@@ -221,7 +268,7 @@ impl VcpuThread<'_> {
         emu_hvf::host::set_frame_thread();
         let vcpu = Vcpu::new()?;
         vcpu.set_sys_reg(SysReg::MPIDR_EL1, idx as u64)?;
-        vcpu.set_vtimer_offset(self.vtimer_offset)?;
+        vcpu.set_vtimer_offset(self.vtimer_offset.get())?;
         let sctlr_reset = vcpu.sys_reg(SysReg::SCTLR_EL1)?;
         let slot = &self.hv.slots[idx];
         let _ = self.hv.wakers.control().handles[idx].set(vcpu.handle());
@@ -265,9 +312,22 @@ impl VcpuThread<'_> {
         let (idx, cpus) = (self.idx, self.cpus);
         let stats = &cpus.stats[idx];
         let mut vtimer_masked = false;
+        let gate = self.hv.clock.get().map(|(_, gate)| gate.as_ref());
+        let _leave = gate.map(|g| g.leave_on_drop(idx));
+        let mut seen = Seen::default();
         loop {
             if cpus.is_stopping() {
                 return Ok(Flow::Stop);
+            }
+            // The guest clock may hold this vCPU here, and hands it a new counter offset.
+            if let Some(gate) = gate {
+                if let Some(offset) = gate.pass(idx, &mut seen, || Self::armed(vcpu)) {
+                    vcpu.set_vtimer_offset(offset)?;
+                    self.vtimer_offset.set(offset);
+                }
+                if cpus.is_stopping() {
+                    return Ok(Flow::Stop);
+                }
             }
             if vtimer_masked {
                 // Unmask once the guest has handled the tick (timer no longer asserting).
@@ -303,6 +363,12 @@ impl VcpuThread<'_> {
                 }
             }
         }
+    }
+
+    /// The vtimer's armed deadline in guest ticks, read on this vCPU's thread.
+    fn armed(vcpu: &Vcpu) -> Option<u64> {
+        let ctl = vcpu.sys_reg(SysReg::CNTV_CTL_EL0).ok()?;
+        sim_core::guest_time::vtimer_deadline(ctl, vcpu.sys_reg(SysReg::CNTV_CVAL_EL0).ok()?)
     }
 
     fn advance_pc(vcpu: &Vcpu) -> Result<(), Error> {
@@ -380,16 +446,35 @@ impl VcpuThread<'_> {
 
     /// Host-side WFI: waits for the timer deadline, an interrupt for this vCPU, or (while
     /// another vCPU could send an SGI, which never reaches the VMM) at most [`wake::SGI_POLL`].
+    /// Under the guest clock ([`GuestClock::timer_wait`]), a frozen guest's timer waits for the
+    /// resume, and a rate other than 1 scales the wait; the vCPU says its deadline for a step.
     fn wfi(&self, vcpu: &Vcpu) -> Result<(), Error> {
         let ctl = vcpu.sys_reg(SysReg::CNTV_CTL_EL0)?;
         let mut timer = None;
-        if ctl & 1 == 1 && ctl & 2 == 0 {
-            let cval = vcpu.sys_reg(SysReg::CNTV_CVAL_EL0)?;
-            let now = emu_hvf::host_ticks().wrapping_sub(self.vtimer_offset);
-            if cval <= now {
-                return Ok(());
+        let deadline = match ctl & 0b11 {
+            0b01 => Some(vcpu.sys_reg(SysReg::CNTV_CVAL_EL0)?),
+            _ => None,
+        };
+        let clock = self.hv.clock.get();
+        if let Some((_, gate)) = clock {
+            gate.publish(self.idx, deadline);
+        }
+        if let Some(cval) = deadline {
+            let (host, offset) = (emu_hvf::host_ticks(), self.vtimer_offset.get());
+            match clock {
+                Some((clock, _)) => match clock.timer_wait(cval, host, offset) {
+                    TimerWait::Due => return Ok(()),
+                    TimerWait::After(d) => timer = Some(d),
+                    TimerWait::Deferred => {}
+                },
+                None => {
+                    let now = host.wrapping_sub(offset);
+                    if cval <= now {
+                        return Ok(());
+                    }
+                    timer = Some(Duration::from_nanos(emu_hvf::ticks_to_nanos(cval - now)));
+                }
             }
-            timer = Some(Duration::from_nanos(emu_hvf::ticks_to_nanos(cval - now)));
         }
         self.cpus.parked(self.idx, || self.hv.wakers.park(self.idx, timer));
         Ok(())

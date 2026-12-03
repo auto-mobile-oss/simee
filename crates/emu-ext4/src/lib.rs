@@ -18,6 +18,7 @@
 //! which would otherwise write hundreds of megabytes of zeroes into the image. No
 //! `resize_inode` (the image is never grown online) and no `64bit` (up to 16 TiB).
 
+pub mod edit;
 pub mod read;
 
 use hostfs::FileExt;

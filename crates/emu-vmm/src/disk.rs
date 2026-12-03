@@ -34,7 +34,13 @@ pub struct DiskSpec {
     pub path: PathBuf,
     pub mode: DiskMode,
     pub serial: String,
+    /// Bytes laid over an ephemeral disk before the guest boots, as (offset, data): emu's system
+    /// CA (#713). The image file is never written.
+    pub patch: Option<std::sync::Arc<DiskPatch>>,
 }
+
+/// Writes at byte offsets, laid over an ephemeral disk's base ([`Disk::preload`]).
+pub type DiskPatch = Vec<(u64, Vec<u8>)>;
 
 pub struct Disk {
     /// fsync on guest FLUSH (see `set_fsync`).
@@ -139,6 +145,26 @@ impl Disk {
 
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// Puts `data` at `offset` into an ephemeral disk's changes, as if the guest had written it
+    /// there: how a patch over a read-only image is laid before a boot. A persistent disk refuses,
+    /// as its file would change.
+    pub fn preload(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.check(offset, data.len() as u64)?;
+        let Some(overlay) = self.overlay.as_mut() else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "only an ephemeral disk takes a patch"));
+        };
+        let mut pos = 0;
+        while pos < data.len() {
+            let at = offset + pos as u64;
+            let chunk = at / CHUNK * CHUNK;
+            let in_chunk = (at - chunk) as usize;
+            let n = (CHUNK as usize - in_chunk).min(data.len() - pos);
+            overlay.chunk_mut(&self.file, chunk, n == CHUNK as usize)?[in_chunk..in_chunk + n].copy_from_slice(&data[pos..pos + n]);
+            pos += n;
+        }
+        Ok(())
     }
 
     fn check(&self, offset: u64, len: u64) -> io::Result<()> {
@@ -434,6 +460,29 @@ mod tests {
         assert!(got[2 * CHUNK as usize..].iter().all(|&b| b == 0xaa));
         assert_eq!(std::fs::read(&path).expect("read")[CHUNK as usize - 2], 0xaa, "base untouched");
         assert!(d.read_to_guest(&mem, 3 * CHUNK - 1, RAM, 2).is_err(), "past the end");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A patch laid over an ephemeral disk reads back over its base, the guest's own writes go
+    /// on top of it, and the file never changes; a persistent disk refuses one.
+    #[test]
+    fn a_preloaded_patch_reads_over_the_base_and_never_reaches_the_file() {
+        let path = tmp("preload");
+        std::fs::write(&path, vec![0xaa; 3 * CHUNK as usize]).expect("write");
+        let mem = GuestRam::new(RAM, 0x10_0000).expect("ram");
+        let mut d = Disk::ephemeral(&path).expect("open");
+        d.preload(CHUNK - 2, &[1, 2, 3, 4]).expect("straddling");
+        d.preload(2 * CHUNK, &vec![5; CHUNK as usize]).expect("a whole chunk");
+        assert!(d.preload(3 * CHUNK - 1, &[0, 0]).is_err(), "past the end");
+        let got = read_all(&d, &mem, 3 * CHUNK);
+        assert_eq!(&got[CHUNK as usize - 3..CHUNK as usize + 3], &[0xaa, 1, 2, 3, 4, 0xaa]);
+        assert!(got[2 * CHUNK as usize..].iter().all(|&b| b == 5));
+        mem.write(RAM, &[9]).expect("w");
+        d.write_from_guest(&mem, CHUNK, RAM, 1).expect("guest write");
+        assert_eq!(read_all(&d, &mem, 3 * CHUNK)[CHUNK as usize - 1..CHUNK as usize + 2], [2, 9, 4]);
+        assert!(std::fs::read(&path).expect("read").iter().all(|&b| b == 0xaa), "base untouched");
+        let mut p = Disk::persistent(&path).expect("open");
+        assert_eq!(p.preload(0, &[1]).expect_err("persistent").kind(), io::ErrorKind::Unsupported);
         let _ = std::fs::remove_file(path);
     }
 

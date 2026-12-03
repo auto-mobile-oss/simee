@@ -2,7 +2,6 @@
 use sim_core::hostfs::CommandExt;
 use sim_core::platform::Platform;
 use sim_core::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
@@ -27,8 +26,8 @@ impl Drop for Temp {
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
 /// `$0.out` to the output. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
 /// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for that many tenths of a second.
-const FAKE: &str = r#"#!/bin/sh
-me="$0"
+/// [`sim_android::testing::write_script`] adds the `#!/bin/sh` line.
+const FAKE: &str = r#"me="$0"
 for last; do :; done
 echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
 echo "out_time_us=500000"
@@ -61,8 +60,10 @@ impl Rig {
     fn new() -> Rig {
         let tmp = Temp::new();
         let script = tmp.0.join("ffmpeg");
-        fs::write(&script, FAKE).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // Not `fs::write`: another test thread's fork while it held the file open for writing would
+        // keep it open in that child until its exec, and the job's exec of the fake would fail
+        // with ETXTBSY (#1694). `write_script` returns once the fake has run.
+        sim_android::testing::write_script(&script, FAKE);
         fs::write(tmp.0.join("ffmpeg.out"), b"webm bytes").unwrap();
         let env = Env {
             ffmpeg: Report {
@@ -285,6 +286,24 @@ fn a_truncated_output_fails_the_check_and_is_not_committed() {
     let m = rig.manifest("dev", &id);
     assert_eq!(m.video.unwrap().state, VideoState::Failed);
     assert!(m.warnings[0].starts_with("transcode_failed:webm_"), "{:?}", m.warnings);
+}
+
+/// #1694: while any process holds the fake open for writing, as a child another test thread forked
+/// does until its own exec, the job's exec of it fails with ETXTBSY and the job ends failed: how
+/// a rig test failed under load (`success_leaves_only_the_webm_and_a_webm_manifest`, `Failed
+/// ("ffmpeg_spawn: Text file busy")`). The rig's `write_script` returns only once the fake runs,
+/// so no write descriptor of the rig's own can be left in such a child. Linux refuses the exec;
+/// macOS runs it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fake_held_open_for_writing_fails_its_exec_as_busy() {
+    let rig = Rig::new();
+    let held = fs::OpenOptions::new().append(true).open(&rig.script).unwrap();
+    let busy = rig.recording("dev", VideoState::Segments);
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &busy).unwrap() else { panic!("the exec ran") };
+    assert!(why.starts_with("ffmpeg_spawn") && why.contains("Text file busy"), "{why}");
+    // Not run again after `held` closes: another thread's fork may have copied it meanwhile.
+    drop(held);
 }
 
 #[test]

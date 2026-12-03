@@ -710,7 +710,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?, replace?",
+        "id, format(har|perfetto|automobile_plan|webm|bundle), path, range?, redact?, reveal?, replace?",
         "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
@@ -719,10 +719,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
          `automobile_plan` is the input events (tap, swipe, type, key, button) as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
-         so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
+         `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
+         every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, \
+         else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied; bundle: files, rows per track, omitted)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
@@ -786,6 +789,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
     ("appearance", "device, mode(light|dark), set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
+    (
+        "location_route",
+        "device, action?(start|pause|resume|stop|status), gpx? | kml? | points?, speed? | timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set?",
+        "Play a route as timed location updates (#191): gpx or kml (the document, or a path to it) or points ([[latitude, longitude, \
+         altitude?]] or {latitude, longitude, altitude?, time_s?} objects), paced at speed m/s or by the route's own timestamps (the \
+         default; rate scales them), an update every interval_ms (100-60000, 1000 by default) on deadlines, looped if loop. iOS: each \
+         update is `location`; Android: the console's `geo fix` with altitude and speed. Starting returns once the first update \
+         reached the device and replaces a route already playing there; the route then plays in this process (wait: true plays it in \
+         the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: \
+         playing|paused|finished|stopped|failed|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix}",
+    ),
     ("privacy", "device, action(grant|revoke), service, bundle_id, set?", "Privacy permission"),
     (
         "push",
@@ -1168,6 +1182,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
     ),
+    (
+        "port_reverse",
+        "device, action?(add|list|remove), device_port?, host_port?",
+        "Map a port on the device to a port on the host (`adb reverse tcp:<device_port> tcp:<host_port>`), so an app reaches \
+         a dev server on the host at localhost:<device_port>. add (host_port defaults to device_port; one mapping per device \
+         port, a new one replaces it) records the mapping for the device, so a boot through simee makes it again (adbd forgets \
+         it when the device stops) and deleting the device clears it; on a stopped device it is made at the next boot. remove \
+         takes device_port. Every action returns running and reverses: device_port, host_port, recorded (false: made by \
+         another tool's `adb reverse`) and active (whether the device holds it now; null while stopped). Not on iOS: a \
+         simulator shares the Mac's network, so a server on the Mac is already at localhost in it",
+    ),
     // The host's half of inspection (#1372): its CA and every device given it, no device named.
     (
         "inspect_ca",
@@ -1393,6 +1418,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, duration_ms?(1000), intensity?(30)",
         "Shake the device: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for \
          duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails",
+    ),
+    (
+        "motion_trace",
+        "device, action(record|replay), sensors?, duration_ms?, interval_ms?, trace? | csv?, hold_last?",
+        "Record or replay the emulator's motion sensors over time (#191, the console's `sensor get` and `sensor set`). record: \
+         reads sensors (by default the acceleration, gyroscope and magnetic ones the device lists) every interval_ms (10-1000, 20 \
+         by default) for duration_ms (at most 60000, 5000 by default) and returns {sensors, interval_ms, duration_ms, samples: \
+         [{t_ms, sensor, values}]}, a row when a sensor's values change. replay: sets a trace's samples (record's result, its \
+         samples, or a path to that JSON) or csv's rows (`t_ms,sensor,v1[,v2,v3]`, the text or a path) at their times over one \
+         console session (at most 60 s), then puts each sensor back to what it read before unless hold_last; returns {samples, \
+         sensors, duration_ms, restored}",
     ),
     (
         "rotate",
@@ -1664,6 +1700,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "profile",
     "device_types",
     "location",
+    "location_route",
     "info",
     "rotate",
     "fold",
@@ -1721,10 +1758,12 @@ const ANDROID_ONLY: &[&str] = &[
     "console",
     "battery",
     "cellular",
+    "port_reverse",
     "phone_call",
     "sms",
     "sensor",
     "shake",
+    "motion_trace",
     "memory",
     "xr",
     "vehicle",
@@ -1831,7 +1870,7 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
-fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
+pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
     match select(infos, query) {
         Selection::One(i) => Ok(infos[i].udid.clone()),
         Selection::None => Err(format!("no device matches `{query}`")),
@@ -3297,6 +3336,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "audio_capture_stop" => crate::ios::call(&mut s.ios, method, p),
         // Streams outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::stream::is_method(m) => crate::stream::call(s, m, p),
+        // Routes outlive the call: the process's own players, which resolve `device` themselves.
+        m if crate::route::is_method(m) => crate::route::call(s, m, p),
         // Makes a device from a bundle; the bundle's manifest says whose.
         "import" => {
             let asked = opt_platform(p)?;

@@ -18,15 +18,15 @@ use crate::timeline::epoch_ms;
 
 /// The host's encoder: VideoToolbox on macOS, OpenH264 on Linux with the `openh264` feature.
 #[cfg(target_os = "macos")]
-type Host = sim_encode::VtEncoder;
+pub(crate) type Host = sim_encode::VtEncoder;
 #[cfg(all(target_os = "linux", feature = "openh264"))]
-type Host = sim_encode::OpenH264Encoder;
+pub(crate) type Host = sim_encode::OpenH264Encoder;
 #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-type Host = NoEncoder;
+pub(crate) type Host = NoEncoder;
 
 /// The encoder of a build that has none: it can't be made, so it never runs.
 #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-enum NoEncoder {}
+pub(crate) enum NoEncoder {}
 
 #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
 impl<P> sim_encode::Encoder<P> for NoEncoder {
@@ -40,17 +40,17 @@ impl<P> sim_encode::Encoder<P> for NoEncoder {
 }
 
 #[cfg(target_os = "macos")]
-fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
+pub(crate) fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
     sim_encode::VtEncoder::new(config)
 }
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
-fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
+pub(crate) fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
     sim_encode::OpenH264Encoder::new(config)
 }
 
 #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-fn host_encoder(_: EncoderConfig) -> sim_encode::Result<Host> {
+pub(crate) fn host_encoder(_: EncoderConfig) -> sim_encode::Result<Host> {
     Err(sim_encode::Error::Unsupported("this build has no H.264 encoder; build with --features openh264".into()))
 }
 
