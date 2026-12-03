@@ -1,7 +1,7 @@
 //! Frames in, frames out: a guest (raw frames, or a smoltcp stack at 10.0.2.15) talks through
 //! the NAT to servers on the host's loopback.
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -362,19 +362,37 @@ fn a_refused_connect_resets_the_guest_at_once() {
 
 #[test]
 fn an_idle_connection_costs_no_wakeups_and_reattaching_drops_it() {
+    const HELLO: &[u8] = b"guest";
+    // Accepted here, not by a thread that takes the first connection: any process on the host can
+    // reach this port, and a stranger accepted first and gone would close the listener under the
+    // guest's connection (#1707). The guest's is the one that says hello.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("addr").port();
-    let server = std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().expect("accept");
-        let mut b = [0u8; 16];
-        // Held open until the NAT drops it (EOF or reset).
-        let _ = s.read(&mut b);
-    });
     let mut g = Guest::new(Config::default());
     let h = g.connect(port, 49154);
     g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    assert_eq!(g.sock(h).send_slice(HELLO).expect("send"), HELLO.len());
+    let mut accepted: Vec<(TcpStream, Vec<u8>)> = Vec::new();
+    let mut host = None;
+    g.until("the guest's hello on the host", |_| {
+        while let Ok((s, _)) = listener.accept() {
+            s.set_nonblocking(true).expect("nonblocking");
+            accepted.push((s, Vec::new()));
+        }
+        for (s, got) in &mut accepted {
+            let mut b = [0u8; 16];
+            while let Ok(n @ 1..) = s.read(&mut b) {
+                got.extend_from_slice(&b[..n]);
+            }
+        }
+        host = accepted.iter().position(|(_, got)| got == HELLO).map(|i| accepted.swap_remove(i).0);
+        host.is_some()
+    });
+    let mut host = host.expect("the guest's connection");
     // A UDP flow too, which has an idle expiry.
     g.nat.transmit(&udp_frame(SocketAddrV4::new(GUEST, 40001), SocketAddrV4::new(GW, 9), b"x"));
+    g.until("both flows", |g| g.nat.flows() == 2);
     for _ in 0..50 {
         g.pump();
         std::thread::sleep(Duration::from_millis(2));
@@ -390,7 +408,9 @@ fn an_idle_connection_costs_no_wakeups_and_reattaching_drops_it() {
     while g.nat.flows() != 0 {
         deadline("flows dropped on reattach", start);
     }
-    server.join().expect("the host side was closed");
+    host.set_nonblocking(false).expect("blocking");
+    let mut b = [0u8; 16];
+    assert!(matches!(host.read(&mut b), Ok(0) | Err(_)), "the host side was closed");
 }
 
 #[test]
