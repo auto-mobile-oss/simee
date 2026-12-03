@@ -230,6 +230,15 @@ fn view_of<'a>(update_type: &str, description: &'a str, view_name: &'a str) -> O
     }
 }
 
+/// The evaluations a pass from `start_ns` to `end_ns` holds. `spans` is sorted by start, so they
+/// are the run from the first one at or after its start: each pass costs its own evaluations, not
+/// every one (#746's review). `visited` counts the evaluations looked at past the binary search,
+/// the one that ends the run included, so a test holds the work to linear without a clock (#1698).
+fn evaluations_of<'a>(spans: &'a [(u64, u64)], start_ns: u64, end_ns: u64, visited: &mut u64) -> Vec<&'a (u64, u64)> {
+    let first = spans.partition_point(|(s, _)| *s < start_ns);
+    spans[first..].iter().inspect(|_| *visited += 1).take_while(|(s, _)| *s <= end_ns).collect()
+}
+
 /// How many causes a view keeps.
 const MAX_CAUSES: usize = 5;
 
@@ -237,6 +246,12 @@ const MAX_CAUSES: usize = 5;
 /// `swiftui-update-groups` table) for the process `pid` (`None`: every process in the trace).
 /// Times in the result are on the recording's clock: seconds from its start.
 pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>) -> Result<Summary, String> {
+    summarize(updates, groups, pid, &mut 0)
+}
+
+/// [`swiftui_summary`], counting in `visited` the evaluations its passes look at (see
+/// [`evaluations_of`]).
+fn summarize(updates: &Table, groups: Option<&Table>, pid: Option<i64>, visited: &mut u64) -> Result<Summary, String> {
     let need = |name: &str| {
         updates.column(name).ok_or_else(|| format!("the `{}` table has no `{name}` column: a schema this Xcode changed", updates.schema))
     };
@@ -314,12 +329,8 @@ pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>
         }
         passes.sort_unstable();
     }
-    // `spans` is sorted by start: a pass's evaluations are the run from the first one at or after
-    // its start, so each pass costs its own evaluations, not every one (#746's review).
     for (start_ns, ns) in passes {
-        let end_ns = start_ns.saturating_add(ns);
-        let first = spans.partition_point(|(s, _)| *s < start_ns);
-        let inside: Vec<_> = spans[first..].iter().take_while(|(s, _)| *s <= end_ns).collect();
+        let inside = evaluations_of(&spans, start_ns, start_ns.saturating_add(ns), visited);
         if inside.is_empty() {
             continue;
         }
@@ -492,13 +503,15 @@ mod tests {
         assert!(tables(&dangling).expect_err("ref").contains("refers to id 99"));
     }
 
-    /// A long recording's passes are found in time linear in its rows: 300 s at 60 groups and
-    /// 1,200 bodies a second would be ~1e10 comparisons scanning every body for every group.
+    /// A long recording's passes are found in work linear in its rows: scanning every body for
+    /// every group is quadratic (300 s at 60 groups and 1,200 bodies a second: ~1e10 comparisons).
+    /// The work is counted, not timed, so a busy host can't fail it (#1698): 30 s here, where a
+    /// quadratic scan would look at 6.5e7 bodies instead of under 4e4.
     #[test]
-    fn a_long_recording_builds_its_passes_in_bounded_time() {
+    fn a_long_recording_builds_its_passes_in_linear_work() {
         let cell = |kind: &str, text: String| Cell { kind: kind.into(), fmt: text.clone(), text, pid: None };
         let process = Cell { kind: "process".into(), pid: Some(7), ..Cell::default() };
-        let (groups_n, per_group) = (18_000u64, 20u64);
+        let (groups_n, per_group) = (1_800u64, 20u64);
         let mut updates = Table {
             schema: SWIFTUI_UPDATES.into(),
             columns: ["start", "duration", "update-type", "description", "view-name", "process"].map(str::to_owned).to_vec(),
@@ -525,13 +538,32 @@ mod tests {
                 ]);
             }
         }
-        let began = std::time::Instant::now();
-        let s = swiftui_summary(&updates, Some(&groups), Some(7)).expect("summary");
-        let took = began.elapsed();
+        let mut visited = 0;
+        let s = summarize(&updates, Some(&groups), Some(7), &mut visited).expect("summary");
         assert_eq!((s.passes, s.updates), (groups_n as u32, groups_n * per_group));
         assert!(s.timeline.iter().all(|p| p.updates == per_group as u32));
         assert!((s.timeline[1].t_s - 0.0166).abs() < 1e-9, "{}", s.timeline[1].t_s);
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        // Each pass looks at its own bodies and the one after them that ends its run; the last
+        // pass has none after it.
+        assert_eq!(visited, groups_n * (per_group + 1) - 1);
+        assert_eq!(swiftui_summary(&updates, Some(&groups), Some(7)).expect("summary"), s, "the public call is the same summary");
+    }
+
+    #[test]
+    fn a_pass_looks_only_at_its_own_run_of_evaluations() {
+        let spans = [(10, 1), (20, 1), (30, 1), (40, 1), (50, 1)];
+        let mut visited = 0;
+        assert_eq!(evaluations_of(&spans, 20, 30, &mut visited), [&(20, 1), &(30, 1)]);
+        assert_eq!(visited, 3, "two inside and the one that ends the run");
+        let mut visited = 0;
+        assert!(evaluations_of(&spans, 31, 39, &mut visited).is_empty());
+        assert_eq!(visited, 1);
+        let mut visited = 0;
+        assert!(evaluations_of(&spans, 60, 70, &mut visited).is_empty());
+        assert_eq!(visited, 0, "past the last one there is nothing to look at");
+        let mut visited = 0;
+        assert_eq!(evaluations_of(&spans, 45, u64::MAX, &mut visited), [&(50, 1)]);
+        assert_eq!(visited, 1);
     }
 
     #[test]
