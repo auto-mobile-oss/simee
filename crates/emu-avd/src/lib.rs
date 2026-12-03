@@ -17,6 +17,9 @@ pub mod gpu;
 mod ini;
 pub mod private;
 pub mod sdk_device;
+pub mod system_ca;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

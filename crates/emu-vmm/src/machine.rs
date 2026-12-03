@@ -654,7 +654,12 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
                 disk.set_fsync(cfg.disk_fsync);
                 disk
             }),
-            DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path),
+            DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
+                for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
+                    disk.preload(*offset, data)?;
+                }
+                Ok(disk)
+            }),
         }
         .with_context(|| format!("opening {}", d.path.display()))?;
         let slot = slots.get_mut(d.slot as usize).with_context(|| format!("virtio slot {} out of range", d.slot))?;

@@ -37,7 +37,7 @@ pub mod virtio;
 pub mod wake;
 pub mod x86;
 
-pub use disk::{DiskMode, DiskSpec};
+pub use disk::{DiskMode, DiskPatch, DiskSpec};
 #[cfg(hv)]
 pub use machine::*;
 pub use virtio::input::Inputs;

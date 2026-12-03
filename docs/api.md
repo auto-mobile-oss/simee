@@ -670,6 +670,18 @@ its Network page (docs/desktop.md "Settings window").
   stores once simee added nothing else to them, deletes inspection's user-store file and stops the
   proxy. A guest reboot drops the system and APEX stores (its proxy setting and the user-store file
   stay): call `network_inspect {on: true}` again after one.
+- **Android on emu, through the image** (#713, `docs/research/ca-system-image.md`): emu owns the
+  guest's disks, so it can give a Play Store image the CA without root, on every boot. simee
+  declares the CA in `<avd>/simee/system-ca/<sha256>.pem`. At each boot, a guest reboot included,
+  emu adds it to the system store of its in-memory copy of the system partition. On API 34 and
+  later it also adds an init script that sets `-Dsystem.certs.enabled=true`, so Conscrypt reads
+  that store instead of the APEX store. It turns dm-verity off in that copy's vbmeta and reports
+  the boot as unlocked (`verifiedbootstate orange`). Nothing on disk changes, neither the SDK's
+  image nor the stock emulator's files. Taking the declaration back makes the next boot the
+  image's own. The CA is trusted from the guest's next boot. Chrome, which reads only the user
+  store, isn't covered. `sim_android::inspect::trust_through_image` and `distrust_through_image`
+  are the calls the inspect path makes for such a device. The wiring into `network_inspect` is
+  the next step.
 - An app already running may keep the trust it loaded until it restarts.
 
 **What is decrypted.** Every `CONNECT` tunnel through the proxy while it is on, with this order of
