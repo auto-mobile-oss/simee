@@ -64,6 +64,7 @@ pub mod indigo;
 pub mod inspector;
 pub mod ios_display;
 pub mod ios_memory;
+pub mod ivf;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;

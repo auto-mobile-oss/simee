@@ -41,7 +41,7 @@ const CACHE_FRAMES: usize = 8;
 
 /// The most a decoded frame may hold (128 MiB of RGBA, 8192 x 4096): a video's size comes from its
 /// file, and ffmpeg's output is read a frame at a time into memory.
-const MAX_FRAME_BYTES: usize = 128 << 20;
+pub(super) const MAX_FRAME_BYTES: usize = 128 << 20;
 /// Frames kept from a WebM seek, among which the last at or before the time is picked, and the
 /// most bytes they may hold together (large frames keep fewer).
 const WEBM_WINDOW: usize = 8;
@@ -53,7 +53,7 @@ fn frame_bytes(width: u32, height: u32) -> Option<usize> {
 }
 
 /// The refusal for a frame over [`MAX_FRAME_BYTES`], or for one with no pixels.
-fn check_frame_size(width: u32, height: u32) -> Result<usize, String> {
+pub(super) fn check_frame_size(width: u32, height: u32) -> Result<usize, String> {
     match frame_bytes(width, height) {
         Some(0) => Err("the video's size is unknown".into()),
         Some(size) if size <= MAX_FRAME_BYTES => Ok(size),
@@ -69,7 +69,7 @@ fn held_frames(width: u32, height: u32, most: usize) -> Result<usize, String> {
 
 /// A WebM's own clock, in nanoseconds: its timestamps are whole milliseconds, so a frame the
 /// muxer rounded up to the millisecond after its true time is still the one asked for by that time.
-fn webm_clock(ns: u64) -> u64 {
+pub(super) fn webm_clock(ns: u64) -> u64 {
     ns.saturating_add(500_000) / 1_000_000 * 1_000_000
 }
 
@@ -111,7 +111,7 @@ pub(super) fn passthrough(version: &str) -> [&'static str; 2] {
 
 /// The ffmpeg binary to use, or the `unsupported` answer saying what to provision. Decoding needs
 /// no encoder, so a build without libvpx is fine here.
-fn ffmpeg_path(status: &ffmpeg::Status) -> Result<(&Path, &str), String> {
+pub(super) fn ffmpeg_path(status: &ffmpeg::Status) -> Result<(&Path, &str), String> {
     match status {
         ffmpeg::Status::Found(r) => Ok((r.path.as_path(), r.version.as_str())),
         ffmpeg::Status::Missing { why } => {

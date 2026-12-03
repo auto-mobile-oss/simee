@@ -355,9 +355,9 @@ fn annexb(nals: &[&[u8]]) -> Vec<u8> {
 
 /// Sample `i` of the fixture video: 10 fps, an IDR every 10 samples, two GOPs to a segment, six
 /// segments' worth cut to three; `i` is in the picture.
-const FRAMES: u64 = 60;
-const FRAME_NS: u64 = 100_000_000;
-const OFFSET_NS: u64 = 500_000_000;
+pub(super) const FRAMES: u64 = 60;
+pub(super) const FRAME_NS: u64 = 100_000_000;
+pub(super) const OFFSET_NS: u64 = 500_000_000;
 
 fn access_unit(i: u64) -> Vec<u8> {
     if i.is_multiple_of(10) { annexb(&[&SPS, &PPS, &[0x65, 0x88, i as u8, 0, 7]]) } else { annexb(&[&[0x41, 0x9a, i as u8, 0x80]]) }
@@ -369,7 +369,7 @@ fn time_of(i: u64) -> u64 {
 
 /// Writes `video/` for the fixture: the samples at `time_of(i)` on the recording clock, `tfdt`
 /// counting from `base_ns` earlier (a ring save's epoch).
-fn video_fixture(rig: &Rig, base_ns: u64) -> String {
+pub(super) fn video_fixture(rig: &Rig, base_ns: u64) -> String {
     let (id, dir) = rig.make();
     let video = dir.join("video");
     std::fs::create_dir_all(&video).unwrap();
@@ -417,7 +417,7 @@ thread_local! {
 }
 
 /// The sample number in an access unit's last slice.
-fn tag(au: &[u8]) -> u8 {
+pub(super) fn tag(au: &[u8]) -> u8 {
     let at = au.windows(4).rposition(|w| w == [0, 0, 0, 1]).unwrap();
     au[at + 4 + 2]
 }
