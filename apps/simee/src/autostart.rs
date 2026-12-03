@@ -239,13 +239,20 @@ mod imp {
         let pid = spawn(launcher, socket, &record_path, &log)?;
         match wait(launcher, deadline, pid, true) {
             // The server started here lost the bind (to a slow recorded one that came up after
-            // all) and exited: the record must not name it. The answering server is the one
-            // waited for when that is still the server; otherwise its PID is unknown and nothing
-            // is recorded.
-            Waited::Ready if launcher.exited().is_some() => {
+            // all) and exits: the record must not name it. The handshake doesn't say who answered
+            // (and no safe call reads a Unix socket's peer PID on macOS), so ours gets a short
+            // window to exit when it could have lost: always when it has already exited, and
+            // when a recorded server was waited for (under the lock, the only one that can race
+            // it to the bind; a fresh start pays nothing). The answering server is the one waited
+            // for when that is still the server; otherwise its PID is unknown and nothing is
+            // recorded.
+            Waited::Ready if lost_bind(launcher, deadline, waited_for.is_some()) => {
                 match waited_for.filter(|p| launcher.is_server(*p)) {
                     Some(answering) => {
-                        write_record(&record_path, &Record { pid: answering, socket: socket.to_owned() }).ok();
+                        // A record that can't be rewritten goes: it names our exited server.
+                        if write_record(&record_path, &Record { pid: answering, socket: socket.to_owned() }).is_err() {
+                            std::fs::remove_file(&record_path).ok();
+                        }
                     }
                     None => {
                         std::fs::remove_file(&record_path).ok();
@@ -272,6 +279,29 @@ mod imp {
                 log.display(),
                 record_path.display()
             ))),
+        }
+    }
+
+    /// How long a server started here gets to exit after the socket answers, when it may have
+    /// lost the bind: it exits as soon as its bind fails.
+    const SETTLE: Duration = Duration::from_millis(300);
+    /// How often that window looks.
+    const SETTLE_POLL: Duration = Duration::from_millis(10);
+
+    /// Whether the server started here exited once the socket answered (it lost the bind): at
+    /// once, or with `may_race`, within [`SETTLE`] (bounded by `deadline`).
+    fn lost_bind(launcher: &mut dyn Launcher, deadline: &Deadline, may_race: bool) -> bool {
+        let start = launcher.now();
+        let window = if may_race { deadline.bound(start, SETTLE) } else { Duration::ZERO };
+        loop {
+            if launcher.exited().is_some() {
+                return true;
+            }
+            let waited = launcher.now().saturating_duration_since(start);
+            if waited >= window {
+                return false;
+            }
+            launcher.sleep(SETTLE_POLL.min(window - waited));
         }
     }
 
@@ -410,6 +440,10 @@ mod imp {
             spawns: u32,
             answers_after: Option<Duration>,
             exits: Option<&'static str>,
+            /// When `exits` takes effect, after the spawn (at once when `None`).
+            exits_after: Option<Duration>,
+            /// Whether `exited` had said so when the socket last answered.
+            exited_at_ready: Option<bool>,
             servers: Vec<u32>,
             refused: bool,
             /// The longest handshake asked for, and when the last one ended.
@@ -424,10 +458,23 @@ mod imp {
                     spawns: 0,
                     answers_after,
                     exits: None,
+                    exits_after: None,
+                    exited_at_ready: None,
                     servers: Vec::new(),
                     refused: false,
                     longest_probe: Duration::ZERO,
                 }
+            }
+        }
+
+        impl Fake {
+            fn has_exited(&self) -> bool {
+                self.exits.is_some()
+                    && match (self.started_at, self.exits_after) {
+                        (Some(t), Some(after)) => self.now >= t + after,
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    }
             }
         }
 
@@ -438,7 +485,10 @@ mod imp {
                     return Probe::Refused("the server is another build or environment".into());
                 }
                 match (self.started_at, self.answers_after) {
-                    (Some(t), Some(after)) if self.now >= t + after => Probe::Ready,
+                    (Some(t), Some(after)) if self.now >= t + after => {
+                        self.exited_at_ready = Some(self.has_exited());
+                        Probe::Ready
+                    }
                     // A server that never answers: each handshake runs to its timeout.
                     (Some(_), None) => {
                         self.now += timeout;
@@ -455,7 +505,7 @@ mod imp {
                 Ok(pid)
             }
             fn exited(&mut self) -> Option<String> {
-                self.exits.map(str::to_owned)
+                self.exits.filter(|_| self.has_exited()).map(str::to_owned)
             }
             fn is_server(&self, pid: u32) -> bool {
                 self.servers.contains(&pid)
@@ -635,6 +685,40 @@ mod imp {
             assert_eq!(fake.spawns, 1);
             assert_eq!(record_in(&dir), Some(Record { pid: 55, socket: sock.clone() }), "the answering server");
             assert_eq!(std::fs::metadata(dir.join(RECORD_FILE)).expect("meta").permissions().mode() & 0o777, 0o600);
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ours_exiting_just_after_the_recorded_server_answers_is_not_recorded() {
+            let dir = temp_dir("lost-bind-late");
+            let sock = dir.join("s.sock");
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // The realistic order: pid 55 binds while ours is still starting, so the socket
+            // answers with ours alive; ours exits a poll later, after its bind fails.
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 1");
+            fake.exits_after = Some(Duration::from_millis(40));
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None), "no hint names the exiting pid");
+            assert_eq!(fake.exited_at_ready, Some(false), "the socket answered while ours ran");
+            assert_eq!(fake.spawns, 1);
+            assert_eq!(record_in(&dir), Some(Record { pid: 55, socket: sock.clone() }), "the answering server");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ours_still_running_after_the_window_is_recorded() {
+            let dir = temp_dir("won-bind");
+            let sock = dir.join("s.sock");
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // Pid 55 never answers its share; ours answers and keeps running past the window.
+            let mut fake = Fake::new(Some(Duration::from_millis(5)));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 0");
+            fake.exits_after = Some(SETTLE * 10);
+            // Pid 55's share passes with no answer (the fake answers only after a spawn).
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(Some(1001)));
+            assert_eq!(record_in(&dir).map(|r| r.pid), Some(1001));
             std::fs::remove_dir_all(dir).ok();
         }
 
