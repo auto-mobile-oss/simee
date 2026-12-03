@@ -11,16 +11,20 @@
 //!   (Android renames the file to `.bak` while it writes it, and restores it after a crash).
 //! - **Writes** are `stopped` mode: a running app keeps its preferences in memory and writes the
 //!   whole copy back on its next `apply`/`commit` (or DataStore update), over a write made under
-//!   it. So a write that changes something stops the app first (`am force-stop`), reads the store
+//!   it, and so does each of its other processes (`<package>:<name>`, a sync service). So a write
+//!   that changes something, while any of them runs, stops the app first (`am force-stop`, every
+//!   process of it; when its processes can't be listed, whatever runs), reads the store
 //!   again (its last write may have landed), applies the ops, writes the file atomically through
 //!   `files::write_file` (a temp file beside it, renamed over it, with the owner, mode and SELinux
 //!   label the file had), removes a stale `.bak` that the app would otherwise restore, and, when
-//!   the app was running, launches it again ([`AndroidPrefs::relaunch`], on by default). A write
+//!   the app's main process was running, launches it again ([`AndroidPrefs::relaunch`], on by default). A write
 //!   that changes nothing touches neither the file nor the app.
 //! - **The feed** keeps one shell open in the app's data dir and polls every [`POLL`]: the
 //!   `cksum` of each store file (one round trip, no file read back), then the bytes of the ones
-//!   whose checksum moved, diffed per key. A file that doesn't parse (caught mid-write) is read
-//!   again on the next poll. When the shell ends (the device stopped) and can't be opened again,
+//!   whose checksum moved, diffed per key. Each check is one script (backups first), never a
+//!   round trip per file. A file that doesn't parse, or that went between its checksum and its
+//!   read (caught mid-write), is read again on the next poll; a store one poll doesn't find is
+//!   reported removed only when the next poll doesn't find it either. When the shell ends (the device stopped) and can't be opened again,
 //!   the feed ends.
 
 mod datastore;
@@ -30,8 +34,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use sim_android::Android;
-use sim_android::apps::Adb;
-use sim_android::files::{Allow, DataShell, Sum};
+use sim_android::apps::{Adb, shell_quote};
+use sim_android::files::{Allow, DataShell, MAX_READ, Sum};
 
 use super::{AppState, Backend, Date, Entries, Op, Sink, Store, StoreKind, Visibility, WriteResult, changes};
 
@@ -122,15 +126,62 @@ fn encode(store: &Store, entries: &Entries) -> Result<Vec<u8>, String> {
 }
 
 /// `store`'s keys as the app would load them (a SharedPreferences backup first), or `None` when
-/// it has no file.
+/// it has no file. One script looks for the backup, then the file, then reads the first it finds,
+/// so a write that renames the file to its backup between two round trips can't hide both. It
+/// looks again when it finds neither, for a rename that fell between its own two tests.
 fn load(shell: &mut DataShell, store: &Store) -> Result<Option<Entries>, String> {
     let path = rel(store);
-    if store.kind == StoreKind::SharedPreferences
-        && let Some(bytes) = shell.read(&format!("{path}{BACKUP}"))?
-    {
-        return decode(store, &bytes).map(Some);
+    let mut candidates = Vec::with_capacity(2);
+    if store.kind == StoreKind::SharedPreferences {
+        candidates.push(format!("{path}{BACKUP}"));
     }
-    shell.read(&path)?.map(|bytes| decode(store, &bytes)).transpose()
+    candidates.push(path);
+    read_first(shell, &candidates)?.map(|bytes| decode(store, &bytes)).transpose()
+}
+
+/// The bytes of the first of `paths` (relative to the data dir) that is a regular file, in one
+/// script, or `None` when none is. At most [`MAX_READ`].
+fn read_first(shell: &mut DataShell, paths: &[String]) -> Result<Option<Vec<u8>>, String> {
+    let list: Vec<String> = paths.iter().map(|p| shell_quote(p)).collect();
+    let script = format!(
+        "found=; for t in 1 2 3; do for p in {}; do if [ -z \"$found\" ] && [ -f \"$p\" ] && [ ! -L \"$p\" ]; then found=$p; fi; done; \
+         [ -n \"$found\" ] && break; done; \
+         if [ -n \"$found\" ]; then n=$(wc -c < \"$found\") || n=x; echo \"F $n\"; base64 < \"$found\"; else echo N; fi",
+        list.join(" ")
+    );
+    let out = shell.run(&script)?;
+    let what = paths.last().map_or("", String::as_str);
+    let mut lines = out.lines();
+    match lines.next().map(str::trim) {
+        Some("N") => Ok(None),
+        Some(head) if head.starts_with("F ") => {
+            // `x`: the file went between the test and the read (a write finishing).
+            let want: usize = head[2..].trim().parse().map_err(|_| format!("{what}: changed while it was read"))?;
+            if want > MAX_READ {
+                return Err(format!("{what}: {want} bytes, more than a read returns ({} MiB)", MAX_READ >> 20));
+            }
+            let text: String = lines.flat_map(|l| l.chars()).filter(|c| !c.is_ascii_whitespace()).collect();
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| format!("{what}: {e}"))?;
+            if bytes.len() == want {
+                Ok(Some(bytes))
+            } else {
+                Err(format!("{what}: read {} of its {want} bytes (did it change while it was read?)", bytes.len()))
+            }
+        }
+        _ => Err(format!("{what}: unexpected answer `{}`", out.lines().last().unwrap_or(""))),
+    }
+}
+
+/// The names of `package`'s running processes: the main one (`<package>`) and its others
+/// (`<package>:<name>`). Run in the app's data shell, which sees at least the app's own uid's.
+fn processes(shell: &mut DataShell, package: &str) -> Result<Vec<String>, String> {
+    let out = shell.run("ps -A -o NAME")?;
+    let ours = |name: &str| name == package || name.strip_prefix(package).is_some_and(|rest| rest.starts_with(':'));
+    let mut names: Vec<String> = out.lines().map(str::trim).filter(|n| ours(n)).map(str::to_owned).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// `entries` with `ops` applied in order.
@@ -151,12 +202,34 @@ fn apply(mut entries: Entries, ops: &[Op]) -> Entries {
 /// What a store's file is now: its checksum, and whether that is its backup's.
 type Seen = (Sum, bool);
 
-/// The checksum of each of `app`'s stores (only `only`, when given), by file.
+/// The checksum of each of `app`'s stores (only `only`, when given), by file. One script lists
+/// the backups first, then the files and the DataStore stores, so a store is never caught between
+/// two round trips; one a write is renaming can still be missed, which the feed confirms on its
+/// next poll before it calls the store removed.
 fn snapshot(shell: &mut DataShell, app: &str, only: Option<&Store>) -> Result<BTreeMap<String, (Store, Seen)>, String> {
     let (shared, suffix) = SHARED_PREFS;
-    let mut files = shell.sums(shared, suffix)?;
-    let backups = shell.sums(shared, &format!("{suffix}{BACKUP}"))?;
-    files.extend(shell.sums(DATASTORE.0, DATASTORE.1)?);
+    let globs = [
+        format!("{}/*{}", shell_quote(shared), shell_quote(&format!("{suffix}{BACKUP}"))),
+        format!("{}/*{}", shell_quote(shared), shell_quote(suffix)),
+        format!("{}/*{}", shell_quote(DATASTORE.0), shell_quote(DATASTORE.1)),
+    ];
+    let script = format!("for f in {}; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then cksum \"$f\"; fi; done; true", globs.join(" "));
+    let mut files = BTreeMap::new();
+    let mut backups = BTreeMap::new();
+    for line in shell.run(&script)?.lines() {
+        let mut fields = line.splitn(3, ' ');
+        let (Some(Ok(crc)), Some(Ok(bytes)), Some(path)) =
+            (fields.next().map(str::parse), fields.next().map(str::parse), fields.next().map(str::to_owned))
+        else {
+            continue;
+        };
+        let sum = Sum { crc, bytes };
+        if path.ends_with(BACKUP) {
+            backups.insert(path, sum);
+        } else {
+            files.insert(path, sum);
+        }
+    }
     let mut out = BTreeMap::new();
     for (path, sum) in files {
         if let Some(store) = store_of(app, &path) {
@@ -189,10 +262,8 @@ impl Backend for AndroidPrefs {
     fn write_batch(&mut self, device: &str, store: &Store, ops: &[Op]) -> Result<WriteResult, String> {
         let adb = self.adb(device)?;
         let path = rel(store);
-        let before = {
-            let mut shell = adb.data_shell(&store.app, ALLOW)?;
-            load(&mut shell, store)?
-        };
+        let mut shell = adb.data_shell(&store.app, ALLOW)?;
+        let before = load(&mut shell, store)?;
         let after = apply(before.clone().unwrap_or_default(), ops);
         // Nothing to change (a delete of a key that isn't there, a value it already has): the
         // app and the file are left alone.
@@ -202,14 +273,21 @@ impl Backend for AndroidPrefs {
         // Checked before anything is stopped: a value a read brought back that the file can't
         // take again fails here, with the app untouched.
         encode(store, &after)?;
+        // Every process of the app holds the preferences it loaded, not only the main one: a
+        // `<package>:sync` service writes them back as well.
         let running = adb.app_running(&store.app)?;
-        if running {
+        // `None`: no process list, so the app is stopped whatever runs (the safe side).
+        let others: Option<Vec<String>> =
+            processes(&mut shell, &store.app).ok().map(|names| names.into_iter().filter(|n| n != &store.app).collect());
+        drop(shell);
+        let stopped = running || others.as_ref().is_none_or(|o| !o.is_empty());
+        if stopped {
             adb.terminate(&store.app)?;
         }
         let file = format!("data/data/{}/{path}", store.app);
         let wrote = (|| -> Result<(), String> {
             // Stopped now: its last apply() may have landed since the first read.
-            let current = if running {
+            let current = if stopped {
                 let mut shell = adb.data_shell(&store.app, ALLOW)?;
                 load(&mut shell, store)?
             } else {
@@ -227,13 +305,25 @@ impl Backend for AndroidPrefs {
             }
             Ok(())
         })();
+        // Only an app whose main process ran is launched again: a background process alone
+        // (a sync service) starts again when the app or the system asks for it.
         let relaunched = (running && self.relaunch).then(|| adb.launch(&store.app, false));
-        let why = "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write";
+        let why = match &others {
+            _ if running => {
+                "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write".to_owned()
+            }
+            Some(others) => format!(
+                "its background process ({}) was running, and a running process writes its in-memory copy back over the file, so the app was stopped for the write",
+                others.join(", ")
+            ),
+            None => "its processes couldn't be listed, and a running process writes its in-memory copy back over the file, so the app was stopped for the write"
+                .to_owned(),
+        };
         match (wrote, relaunched) {
             (Err(e), Some(Ok(_))) => Err(format!("{e} ({} was stopped for the write and launched again)", store.app)),
-            (Err(e), _) if running => Err(format!("{e} ({} was stopped for the write and stays stopped)", store.app)),
+            (Err(e), _) if stopped => Err(format!("{e} ({} was stopped for the write and stays stopped)", store.app)),
             (Err(e), _) => Err(e),
-            (Ok(()), None) if !running => Ok(WriteResult { visible: Visibility::Now, app: AppState::Untouched, note: None }),
+            (Ok(()), None) if !stopped => Ok(WriteResult { visible: Visibility::Now, app: AppState::Untouched, note: None }),
             (Ok(()), None) => Ok(WriteResult {
                 visible: Visibility::Now,
                 app: AppState::Stopped,
@@ -251,17 +341,7 @@ impl Backend for AndroidPrefs {
     }
 
     fn watch(&mut self, device: &str, app: &str, store: Option<&Store>, sink: Sink) -> Result<(), String> {
-        let adb = self.adb(device)?;
-        let mut shell = adb.data_shell(app, ALLOW)?;
-        // The state the feed starts from, taken before this returns: a change made after it is in
-        // the feed.
-        let seen = snapshot(&mut shell, app, store)?;
-        let mut values = BTreeMap::new();
-        for (path, (store, _)) in &seen {
-            // A store that doesn't parse now starts empty; its keys come as additions once it does.
-            values.insert(path.clone(), load(&mut shell, store).ok().flatten().unwrap_or_default());
-        }
-        let feed = Feed { adb, app: app.to_owned(), only: store.cloned(), shell, seen, values, poll: self.poll };
+        let feed = Feed::start(self.adb(device)?, app, store, self.poll)?;
         std::thread::Builder::new()
             .name("simee-prefs-android".into())
             .spawn(move || feed.run(&sink))
@@ -278,10 +358,26 @@ struct Feed {
     shell: DataShell,
     seen: BTreeMap<String, (Store, Seen)>,
     values: BTreeMap<String, Entries>,
+    /// Stores the last poll didn't find: removed only once the next one doesn't either, since a
+    /// write in progress can hide a store from one poll.
+    missing: std::collections::BTreeSet<String>,
     poll: Duration,
 }
 
 impl Feed {
+    /// A feed of `app`'s stores (only `only`, when given), from their state now: a change made
+    /// after this returns is in the feed.
+    fn start(adb: Adb, app: &str, only: Option<&Store>, poll: Duration) -> Result<Feed, String> {
+        let mut shell = adb.data_shell(app, ALLOW)?;
+        let seen = snapshot(&mut shell, app, only)?;
+        let mut values = BTreeMap::new();
+        for (path, (store, _)) in &seen {
+            // A store that doesn't parse now starts empty; its keys come as additions once it does.
+            values.insert(path.clone(), load(&mut shell, store).ok().flatten().unwrap_or_default());
+        }
+        Ok(Feed { adb, app: app.to_owned(), only: only.cloned(), shell, seen, values, missing: Default::default(), poll })
+    }
+
     /// Polls until the feed ends or the device's shell can't be opened again; returning drops the
     /// sink, which ends the feed.
     fn run(mut self, sink: &Sink) {
@@ -311,6 +407,8 @@ impl Feed {
     /// One poll: the changes since the last, sent. `Ok(false)`: the feed ended.
     fn tick(&mut self, sink: &Sink) -> Result<bool, String> {
         let mut now = snapshot(&mut self.shell, &self.app, self.only.as_ref())?;
+        // Back (or never gone): not a removal.
+        self.missing.retain(|path| !now.contains_key(path));
         let paths: Vec<String> =
             self.seen.keys().chain(now.keys()).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         for path in paths {
@@ -321,9 +419,10 @@ impl Feed {
             let Some(store) = new.as_ref().or(old.as_ref()).map(|(store, _)| store.clone()) else { continue };
             let after = if new.is_some() {
                 match load(&mut self.shell, &store) {
-                    Ok(entries) => entries.unwrap_or_default(),
-                    // Caught mid-write: try again next poll, as if it hadn't changed yet.
-                    Err(_) => {
+                    Ok(Some(entries)) => entries,
+                    // Caught mid-write (it doesn't parse, or it went between the checksum and the
+                    // read): try again next poll, as if it hadn't changed yet.
+                    Ok(None) | Err(_) => {
                         match old {
                             Some(o) => now.insert(path.clone(), o),
                             None => now.remove(&path),
@@ -331,7 +430,14 @@ impl Feed {
                         continue;
                     }
                 }
+            } else if self.missing.insert(path.clone()) {
+                // Not found once: a write may be renaming it. Gone only if the next poll agrees.
+                if let Some(o) = old {
+                    now.insert(path.clone(), o);
+                }
+                continue;
             } else {
+                self.missing.remove(&path);
                 Entries::new()
             };
             let before = self.values.get(&path).cloned().unwrap_or_default();
@@ -352,4 +458,4 @@ impl Feed {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;

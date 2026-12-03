@@ -724,10 +724,28 @@ fn a_fresh_read_asks_the_backend_for_one() {
 #[test]
 fn both_platforms_have_a_backend() {
     let mut session = Session::default();
-    // The Android backend asks the device (here: an AVD that doesn't exist); its tests are
-    // `android/tests.rs`.
+    // A session's Android backend asks the device (here: an AVD that doesn't exist).
     let err = call(&mut *session.android, Platform::Android, "simee-no-such-avd-179", "prefs_stores", &json!({"bundle_id": "com.example"}));
-    assert!(!err.expect_err("android").contains("not yet available"));
+    let err = err.expect_err("no such AVD");
+    assert!(err.contains("simee-no-such-avd-179"), "{err}");
+    // The Android backend answers from the device: here the fake one of `android/tests.rs`, whose
+    // app has a SharedPreferences store, read through the same call a session makes.
+    #[cfg(unix)]
+    {
+        use super::android::tests::{APP, SETTINGS, fixture};
+        let f = fixture("both-platforms");
+        f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
+        session.android = Box::new(f.backend());
+        let read = call(
+            &mut *session.android,
+            Platform::Android,
+            "phone",
+            "prefs_read",
+            &json!({"bundle_id": APP, "store": "shared_prefs/settings.xml"}),
+        )
+        .expect("the Android backend reads the device's store");
+        assert_eq!(read[0]["values"]["name"], json!({"type": "string", "value": "Ada"}), "{read}");
+    }
     // The iOS backend answers from the device's files (here: a device that doesn't exist).
     let udid = "1111AAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
     let err = call(&mut *session.ios, Platform::Ios, udid, "prefs_stores", &json!({"bundle_id": "com.example"})).expect_err("no device");

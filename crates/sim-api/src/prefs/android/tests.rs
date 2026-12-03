@@ -12,13 +12,15 @@ use sim_android::testing::{FakeEmulator, fake_emulator, write_script};
 use sim_core::platform::Platform;
 
 use super::super::{Change, PrefValue, Source, call, sink};
-use super::{AndroidPrefs, Backend, Store, StoreKind, datastore, xml};
+use super::{AndroidPrefs, Backend, Feed, Store, StoreKind, datastore, xml};
 
-const APP: &str = "com.example.app";
+pub(in crate::prefs) const APP: &str = "com.example.app";
 const DATA: &str = "data/user/0/com.example.app";
 
-/// Answers `pidof`, `am force-stop`, the launcher query and `am start` from `running` (one
-/// package a line), logging each `am` to `am.log`; everything else goes to the files fake.
+/// Answers `pidof`, `am force-stop`, the launcher query and `am start` from `procs` (one process
+/// name a line: `<package>` or `<package>:<name>`), logging each `am` to `am.log`; everything else
+/// goes to the files fake, whose data shells find `ps` and `cksum` in `fakebin` ([`FAKE_PS`],
+/// [`FAKE_CKSUM`]).
 const FAKE_AM: &str = r#"here=$(dirname "$0")
 all="$*"; last=${all##* }
 # A data shell: its input ends once `stop` is there, as a stopped device's shell does.
@@ -27,19 +29,32 @@ case "$*" in *"exec sh'")
   exit $?;;
 esac
 case "$*" in
-*" shell pidof -s "*) grep -qx "$last" "$here/running" && { echo 4242; exit 0; }; exit 1;;
+*" shell pidof -s "*) grep -qx "$last" "$here/procs" && { echo 4242; exit 0; }; exit 1;;
 *" shell am force-stop "*)
   echo "force-stop $last" >> "$here/am.log"
-  grep -vx "$last" "$here/running" > "$here/running.new"; mv "$here/running.new" "$here/running"; exit 0;;
+  grep -vx -e "$last" -e "$last:.*" "$here/procs" > "$here/procs.new"; mv "$here/procs.new" "$here/procs"; exit 0;;
 *" shell cmd package query-activities "*) echo "$last/.MainActivity"; exit 0;;
 *" shell am start "*)
   c=${last#\'}; c=${c%\'}; p=${c%%/*}
-  echo "start $p" >> "$here/am.log"; echo "$p" >> "$here/running"; echo "Status: ok"; exit 0;;
+  echo "start $p" >> "$here/am.log"; echo "$p" >> "$here/procs"; echo "Status: ok"; exit 0;;
 esac
 exec "$here/adb-files" "$@"
 "#;
 
-struct Fixture {
+/// toybox's `ps -A -o NAME`: a header, then `procs`; fails while `ps-fails` is there.
+const FAKE_PS: &str = r#"here=$(dirname "$0")/..
+[ -e "$here/ps-fails" ] && { echo "ps: bad -o" >&2; exit 1; }
+echo NAME; cat "$here/procs"
+"#;
+
+/// The host's `cksum`, then, while `vanish` is there, the file it summed moved aside: a write
+/// caught between the checksum and the read.
+const FAKE_CKSUM: &str = r#"here=$(dirname "$0")/..
+PATH=${PATH#*fakebin:} cksum "$@" || exit $?
+if [ -e "$here/vanish" ]; then for f in "$@"; do PATH=${PATH#*fakebin:} mv "$f" "$f.aside"; done; fi
+"#;
+
+pub(in crate::prefs) struct Fixture {
     root: PathBuf,
     android: Android,
     fake: FakeFiles,
@@ -53,7 +68,7 @@ impl Drop for Fixture {
     }
 }
 
-fn fixture(tag: &str) -> Fixture {
+pub(in crate::prefs) fn fixture(tag: &str) -> Fixture {
     let root = PathBuf::from("/tmp").join(format!("sa-prefs-android-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let image = root.join("sdk/system-images/android-34/google_apis/arm64-v8a");
@@ -67,17 +82,19 @@ fn fixture(tag: &str) -> Fixture {
     let tools = root.join("sdk/platform-tools");
     std::fs::rename(tools.join("adb"), tools.join("adb-files")).expect("move the files fake");
     write_script(&tools.join("adb"), FAKE_AM);
-    std::fs::write(tools.join("running"), "").expect("running");
+    write_script(&tools.join("fakebin/ps"), FAKE_PS);
+    write_script(&tools.join("fakebin/cksum"), FAKE_CKSUM);
+    std::fs::write(tools.join("procs"), "").expect("procs");
     let _emulator = fake_emulator(&android, "phone");
     Fixture { root, android, fake, tools, _emulator }
 }
 
 impl Fixture {
-    fn backend(&self) -> AndroidPrefs {
+    pub(in crate::prefs) fn backend(&self) -> AndroidPrefs {
         AndroidPrefs::with(self.android.clone()).poll(Duration::from_millis(20))
     }
 
-    fn put(&self, rel: &str, bytes: &[u8]) {
+    pub(in crate::prefs) fn put(&self, rel: &str, bytes: &[u8]) {
         let path = self.fake.on_device(&format!("{DATA}/{rel}"));
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         std::fs::write(path, bytes).expect("write");
@@ -87,12 +104,23 @@ impl Fixture {
         std::fs::read(self.fake.on_device(&format!("{DATA}/{rel}"))).ok()
     }
 
-    fn run(&self, package: &str) {
-        std::fs::write(self.tools.join("running"), format!("{package}\n")).expect("running");
+    /// These processes run (and no others).
+    fn run(&self, procs: &[&str]) {
+        std::fs::write(self.tools.join("procs"), procs.iter().map(|p| format!("{p}\n")).collect::<String>()).expect("procs");
     }
 
     fn running(&self) -> String {
-        std::fs::read_to_string(self.tools.join("running")).unwrap_or_default()
+        std::fs::read_to_string(self.tools.join("procs")).unwrap_or_default()
+    }
+
+    /// Whether `name` (in the fake's tools dir) is there.
+    fn mark(&self, name: &str, on: bool) {
+        let path = self.tools.join(name);
+        if on {
+            std::fs::write(path, "").expect("mark");
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn am(&self) -> Vec<String> {
@@ -104,7 +132,7 @@ impl Fixture {
     }
 }
 
-const SETTINGS: &str = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+pub(in crate::prefs) const SETTINGS: &str = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
     <string name=\"name\">Ada</string>
     <int name=\"launches\" value=\"3\" />
@@ -220,7 +248,7 @@ fn a_write_to_an_app_that_isnt_running_leaves_it_alone() {
 fn a_write_to_a_running_app_stops_it_and_launches_it_again() {
     let f = fixture("running");
     f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
-    f.run(APP);
+    f.run(&[APP]);
     let mut b = f.backend();
     let done =
         f.api(&mut b, "prefs_delete", json!({"bundle_id": APP, "store": "shared_prefs/settings.xml", "key": "tags"})).expect("delete");
@@ -249,7 +277,7 @@ fn a_write_to_a_running_app_stops_it_and_launches_it_again() {
 fn a_write_that_changes_nothing_touches_nothing() {
     let f = fixture("noop");
     f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
-    f.run(APP);
+    f.run(&[APP]);
     let before = f.fake.calls().len();
     let mut b = f.backend();
     for p in [
@@ -345,4 +373,93 @@ fn a_feed_of_one_store_reports_only_it_and_ends_with_the_device() {
     std::fs::write(f.tools.join("stop"), "").expect("stop");
     let ended = source.rx.recv_timeout(Duration::from_secs(10));
     assert_eq!(ended.err(), Some(std::sync::mpsc::RecvTimeoutError::Disconnected));
+}
+
+#[test]
+fn a_write_stops_the_apps_background_processes_too() {
+    let f = fixture("secondary");
+    f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
+    // Only its sync service runs, holding the preferences it loaded.
+    f.run(&["com.example.app:sync", "com.example.application"]);
+    let mut b = f.backend();
+    let done = f
+        .api(
+            &mut b,
+            "prefs_write",
+            json!({"bundle_id": APP, "store": "shared_prefs/settings.xml", "key": "launches", "type": "int", "value": 5}),
+        )
+        .expect("write");
+    assert_eq!(done["app"], "stopped", "{done}");
+    assert!(done["note"].as_str().expect("note").contains("its background process (com.example.app:sync) was running"), "{done}");
+    assert_eq!(f.am(), ["force-stop com.example.app"], "stopped, and not launched: its main process wasn't running");
+    assert_eq!(f.running(), "com.example.application\n", "another package's process is left alone");
+
+    // The main process and a service: both stopped, the app launched again.
+    f.run(&[APP, "com.example.app:sync"]);
+    let done =
+        f.api(&mut b, "prefs_delete", json!({"bundle_id": APP, "store": "shared_prefs/settings.xml", "key": "tags"})).expect("delete");
+    assert_eq!(done["app"], "relaunched", "{done}");
+    assert_eq!(f.running().trim(), APP);
+
+    // No process list: stopped whatever runs.
+    f.run(&[]);
+    f.mark("ps-fails", true);
+    let done =
+        f.api(&mut b, "prefs_delete", json!({"bundle_id": APP, "store": "shared_prefs/settings.xml", "key": "name"})).expect("delete");
+    assert_eq!(done["app"], "stopped", "{done}");
+    assert!(done["note"].as_str().expect("note").contains("couldn't be listed"), "{done}");
+    assert_eq!(f.am().last().map(String::as_str), Some("force-stop com.example.app"));
+    assert!(!xml::parse(&f.get("shared_prefs/settings.xml").expect("file")).expect("parse").contains_key("name"));
+}
+
+/// Every change one poll of `feed` sends.
+fn tick(feed: &mut Feed) -> Vec<Change> {
+    let (tx, source) = sink();
+    assert!(feed.tick(&tx).expect("tick"), "the feed goes on");
+    drop(tx);
+    source.rx.try_iter().collect()
+}
+
+#[test]
+fn a_store_one_poll_misses_isnt_removed_until_the_next_misses_it_too() {
+    let f = fixture("missing");
+    f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
+    let mut b = f.backend();
+    let mut feed = Feed::start(b.adb("phone").expect("adb"), APP, None, Duration::from_millis(20)).expect("feed");
+    let path = f.fake.on_device(&format!("{DATA}/shared_prefs/settings.xml"));
+    let aside = path.with_extension("aside");
+
+    // A write caught between its rename and its new file: neither is there for one poll.
+    std::fs::rename(&path, &aside).expect("aside");
+    assert_eq!(tick(&mut feed), [], "one poll without the store is no removal");
+    std::fs::rename(&aside, &path).expect("back");
+    assert_eq!(tick(&mut feed), [], "it came back as it was");
+
+    // Gone for two polls: removed, every key once.
+    std::fs::remove_file(&path).expect("rm");
+    assert_eq!(tick(&mut feed), []);
+    let mut gone: Vec<(String, Option<PrefValue>)> = tick(&mut feed).into_iter().map(|c| (c.key, c.new)).collect();
+    gone.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(gone.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["launches", "name", "onboarded", "tags"]);
+    assert!(gone.iter().all(|(_, new)| new.is_none()), "{gone:?}");
+    assert_eq!(tick(&mut feed), [], "reported once");
+}
+
+#[test]
+fn a_store_that_goes_between_its_checksum_and_its_read_is_no_removal() {
+    let f = fixture("vanish");
+    f.put("shared_prefs/settings.xml", SETTINGS.as_bytes());
+    let mut b = f.backend();
+    let mut feed = Feed::start(b.adb("phone").expect("adb"), APP, None, Duration::from_millis(20)).expect("feed");
+    let changed = SETTINGS.replace("value=\"3\"", "value=\"4\"");
+    f.put("shared_prefs/settings.xml", changed.as_bytes());
+
+    // The poll sums the new file, then the app's next write renames it away before the read.
+    f.mark("vanish", true);
+    assert_eq!(tick(&mut feed), [], "a store that went mid-write isn't every key removed");
+    f.mark("vanish", false);
+    let path = f.fake.on_device(&format!("{DATA}/shared_prefs/settings.xml"));
+    std::fs::rename(path.with_extension("xml.aside"), &path).expect("back");
+    let got: Vec<(String, Option<PrefValue>, Option<PrefValue>)> = tick(&mut feed).into_iter().map(|c| (c.key, c.old, c.new)).collect();
+    assert_eq!(got, [("launches".to_owned(), Some(PrefValue::Int(3)), Some(PrefValue::Int(4)))]);
 }
