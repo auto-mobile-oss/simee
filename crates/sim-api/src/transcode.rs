@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
+use sim_core::fmp4_read;
 use sim_core::recording::queue::{self, TranscodeLock};
 use sim_core::recording::{Manifest, RecordingStore, Transcode, VideoState};
 use sim_core::webm;
@@ -182,6 +183,51 @@ pub(crate) struct Plan<'a> {
     /// The option that keeps each frame's own time, the one the probed ffmpeg knows: `-fps_mode`,
     /// or `-vsync` on an ffmpeg older than 5.1 (#1617).
     pub sync: &'a str,
+    /// The last frame held to the span's end ([`hold_for`]).
+    pub hold: Option<Hold>,
+}
+
+/// A still tail (#1792): an Android display sends nothing while the screen doesn't change, so a
+/// take's last sample can be seconds before its span ends. The transcode clones that frame once
+/// and shows the clone at `end_ns`, so the WebM's last frame is at the end, as [`webm::check`]
+/// wants. Both times are since the first frame, which is where ffmpeg starts the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hold {
+    pub last_ns: u64,
+    pub end_ns: u64,
+}
+
+impl Hold {
+    /// The filter: `tpad` clones the last frame once, `setpts` moves frames after the last (only
+    /// the clone; a millisecond of margin for rounding) to the end.
+    fn filter(self) -> String {
+        let secs = |ns: u64| format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000);
+        format!("tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,{})\\,{}/TB\\,PTS)", secs(self.last_ns + 1_000_000), secs(self.end_ns))
+    }
+}
+
+/// The hold a take needs: none while its last sample is within a frame of the end (what the check
+/// accepts as it is), or when the segments' times can't be read (the check then decides).
+/// `times` is [`source_times`]; `end_ns` is `span - offset`.
+pub(crate) fn hold_for(times: Option<(u64, u64)>, end_ns: u64, frame_interval_ns: u64) -> Option<Hold> {
+    let (first, last) = times?;
+    let last_ns = last.checked_sub(first)?;
+    (end_ns > last_ns.saturating_add(frame_interval_ns)).then_some(Hold { last_ns, end_ns })
+}
+
+/// The first and last samples' times, on the segments' own clock, from the first and last
+/// segments the index names.
+pub(crate) fn source_times(video: &Path) -> Option<(u64, u64)> {
+    let runs = index_runs(video).ok()?;
+    let time = |init: &str, seg: &str, last: bool| -> Option<u64> {
+        let timescale = fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()?.timescale;
+        let s = fmp4_read::read_segment(&fs::read(video.join(seg)).ok()?).ok()?;
+        let i = if last { s.samples.len().checked_sub(1)? } else { 0 };
+        s.time_ns(i, timescale, 0)
+    };
+    let (first_init, first_segs) = runs.first()?;
+    let (last_init, last_segs) = runs.last()?;
+    Some((time(first_init, first_segs.first()?, false)?, time(last_init, last_segs.last()?, true)?))
 }
 
 /// What ffmpeg reads.
@@ -207,6 +253,10 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
     a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
     a.extend(["-g", "60", "-auto-alt-ref", "0", plan.sync, "vfr"].map(String::from));
+    // In every pass: a second pass reads the first's statistics frame by frame.
+    if let Some(hold) = plan.hold {
+        a.extend(["-vf".into(), hold.filter()]);
+    }
     let last = pass >= plan.preset.passes();
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
@@ -530,7 +580,11 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     let log = work.join("pass");
     // `require` gave a usable report, which has one; the newer name is the default.
     let sync = env.ffmpeg.sync.unwrap_or(ffmpeg::SYNC_OPTIONS[0]);
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None, sync };
+    let offset_ns = m.video.as_ref().map_or(0, |v| v.offset_ns);
+    let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
+    let frame_interval_ns = 1_000_000_000 / u64::from(fps);
+    let hold = hold_for(source_times(&dir.join("video")), webm::time_of(m.span.t1_ns, offset_ns), frame_interval_ns);
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None, sync, hold };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));
@@ -544,9 +598,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
             span_ns,
         )?;
     }
-    let offset_ns = m.video.as_ref().map_or(0, |v| v.offset_ns);
-    let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
-    (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
+    (env.verify)(&out, m.span.t1_ns, offset_ns, frame_interval_ns)?;
     let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
     (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
     fs::rename(&out, dir.join(WEBM)).map_err(|e| format!("rename: {e}"))?;
@@ -564,6 +616,22 @@ pub(crate) fn verify(file: &Path, span_ns: u64, offset_ns: u64, frame_interval_n
 /// Writes `video/`'s init segment and the segments that follow it as one file per run (a run ends
 /// where the index names another init), in the index's order; the files are in `work`.
 fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
+    let runs = index_runs(video)?;
+    let mut files = Vec::new();
+    for (n, (init, segs)) in runs.iter().enumerate() {
+        let path = work.join(format!("run-{n}.mp4"));
+        let mut out = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for name in std::iter::once(init).chain(segs.iter()) {
+            let mut src = File::open(video.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            io::copy(&mut src, &mut out).map_err(|e| format!("{name}: {e}"))?;
+        }
+        files.push(path);
+    }
+    Ok(files)
+}
+
+/// The index's runs in order: each init segment with the media segments that need it.
+fn index_runs(video: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     let index = fs::read_to_string(video.join("index.jsonl")).map_err(|e| format!("index.jsonl: {e}"))?;
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
     for line in index.lines().filter(|l| !l.trim().is_empty()) {
@@ -579,17 +647,7 @@ fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
     if runs.is_empty() {
         return Err("no_segments".into());
     }
-    let mut files = Vec::new();
-    for (n, (init, segs)) in runs.iter().enumerate() {
-        let path = work.join(format!("run-{n}.mp4"));
-        let mut out = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        for name in std::iter::once(init).chain(segs.iter()) {
-            let mut src = File::open(video.join(name)).map_err(|e| format!("{name}: {e}"))?;
-            io::copy(&mut src, &mut out).map_err(|e| format!("{name}: {e}"))?;
-        }
-        files.push(path);
-    }
-    Ok(files)
+    Ok(runs)
 }
 
 /// Runs `argv`, feeding `-progress`'s `out_time_us` to `progress` as a fraction of `span_ns`;
