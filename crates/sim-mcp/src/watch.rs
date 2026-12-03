@@ -8,7 +8,9 @@
 //! subscribed store is watched through it, polled once a second without waiting (the thread is
 //! shared), and re-read only when the feed can't be had or has to start again. A feed is shared by
 //! every reader in the process, so the subscriptions to a store are counted across watchers
-//! ([`Holds`]) and the last one to go stops its feed, instead of leaving it to idle out.
+//! ([`Holds`]) and the last one to go stops its feed, instead of leaving it to idle out. They are
+//! counted by the feed itself, not the URI: the API keys a feed by the resolved device, so
+//! `booted` and the device's UDID naming one store share it.
 //!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
 //! thread and makes no reads), sleeps until its next read is due, and stops when dropped.
@@ -127,37 +129,65 @@ struct Item {
     /// The feed told of a change since the store was last read, so that read is no baseline: the
     /// next re-read announces, with a reset, whatever it finds.
     fed: bool,
+    /// The feed this item holds in [`Holds`] (the id its cursor carries), while it has one.
+    held: Option<u64>,
 }
 
-/// How many subscriptions in this process follow each preferences resource, across watchers
+/// How many subscriptions in this process follow each preferences feed, across watchers
 /// (connections): a feed is shared, so only the last subscription to go stops it.
+///
+/// A hold is on the feed, by the id its cursors carry, not on the URI: the API keeps one feed per
+/// resolved (device, app, store), so subscriptions naming the device differently (`booted`, a
+/// name, the UDID) poll one feed and count as holds on it.
 #[derive(Default)]
-pub struct Holds(Mutex<HashMap<String, usize>>);
+pub struct Holds(Mutex<HashMap<u64, usize>>);
 
 impl Holds {
-    fn take(&self, uri: &str) {
-        *lock(&self.0).entry(uri.to_owned()).or_default() += 1;
+    fn take(&self, feed: u64) {
+        *lock(&self.0).entry(feed).or_default() += 1;
     }
 
     /// Lets one go; true when it was the last.
-    fn release(&self, uri: &str) -> bool {
+    fn release(&self, feed: u64) -> bool {
         let mut holds = lock(&self.0);
-        let Some(n) = holds.get_mut(uri) else { return true };
+        let Some(n) = holds.get_mut(&feed) else { return true };
         *n = n.saturating_sub(1);
         if *n > 0 {
             return false;
         }
-        holds.remove(uri);
+        holds.remove(&feed);
         true
     }
+
+    /// Whether anything holds `feed`.
+    fn held(&self, feed: u64) -> bool {
+        lock(&self.0).contains_key(&feed)
+    }
+}
+
+/// The feed a `prefs_watch` cursor belongs to: the API's cursors are `<feed>:<seq>`.
+fn feed_of(cursor: &str) -> Option<u64> {
+    cursor.split_once(':')?.0.parse().ok()
+}
+
+/// Points `item`'s hold at the feed its cursor now names: a feed that restarted or ended is let go
+/// (it is gone, so there is nothing to stop) and the new one taken.
+fn hold_feed(holds: &Holds, item: &mut Item) {
+    let now = item.feed.as_deref().and_then(feed_of);
+    if now == item.held {
+        return;
+    }
+    if let Some(old) = item.held.take() {
+        holds.release(old);
+    }
+    if let Some(feed) = now {
+        holds.take(feed);
+    }
+    item.held = now;
 }
 
 /// The process's [`Holds`], which every watcher's schedule shares.
 static HOLDS: LazyLock<Arc<Holds>> = LazyLock::new(Arc::default);
-
-fn is_prefs(uri: Option<&str>) -> bool {
-    matches!(uri.and_then(resources::parse), Some(Target::Prefs { .. }))
-}
 
 /// What is watched and when each is next read, apart from any thread or clock: the schedule is
 /// driven by the `clock` it is given, so a test can step through seconds in no time.
@@ -165,9 +195,9 @@ pub struct Schedule {
     pace: Pace,
     items: Vec<Item>,
     holds: Arc<Holds>,
-    /// Feeds whose last subscription went, as (preferences URI, cursor), to stop at the next
-    /// [`Schedule::flush`].
-    stops: Vec<(String, String)>,
+    /// Feeds whose last subscription went, as (preferences URI, cursor, feed), to stop at the next
+    /// [`Schedule::flush`] unless something took them up in between.
+    stops: Vec<(String, String, u64)>,
 }
 
 impl Schedule {
@@ -181,9 +211,13 @@ impl Schedule {
     }
 
     /// Stops the feeds whose last subscription went (`prefs_watch` with `stop`), so they don't
-    /// idle on and count against the process's most feeds.
+    /// idle on and count against the process's most feeds. A feed another subscription took up
+    /// since its last one went (a subscriber arriving between the release and this) keeps running.
     pub fn flush(&mut self, backend: &dyn Backend) {
-        for (uri, cursor) in self.stops.drain(..) {
+        for (uri, cursor, feed) in self.stops.drain(..) {
+            if self.holds.held(feed) {
+                continue;
+            }
             if let Some(Target::Prefs { device, bundle_id, store }) = resources::parse(&uri) {
                 resources::prefs_stop(backend, &device, &bundle_id, store.as_deref(), &cursor);
             }
@@ -212,11 +246,11 @@ impl Schedule {
             if wanted.iter().any(|(key, _)| *key == item.uri) {
                 return true;
             }
-            if let Some(uri) = item.uri.as_deref().filter(|u| is_prefs(Some(u)))
-                && holds.release(uri)
-                && let Some(cursor) = item.feed.take()
+            if let Some(feed) = item.held.take()
+                && holds.release(feed)
+                && let (Some(uri), Some(cursor)) = (item.uri.as_deref(), item.feed.take())
             {
-                stops.push((uri.to_owned(), cursor));
+                stops.push((uri.to_owned(), cursor, feed));
             }
             false
         });
@@ -226,10 +260,7 @@ impl Schedule {
                 continue;
             }
             let period = key.as_deref().map_or(self.pace.state, |u| self.pace.of(u));
-            if let Some(uri) = key.as_deref().filter(|u| is_prefs(Some(u))) {
-                self.holds.take(uri);
-            }
-            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None, feed: None, fed: false });
+            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None, feed: None, fed: false, held: None });
         }
     }
 
@@ -244,11 +275,13 @@ impl Schedule {
         self.flush(backend);
         let now = clock();
         let pace = self.pace;
+        let holds = &self.holds;
         for item in self.items.iter_mut().filter(|item| item.due <= now) {
             let target = item.uri.as_deref().and_then(resources::parse);
             let mut reset = false;
             let changed = if let Some(Target::Prefs { device, bundle_id, store }) = &target {
                 let (changed, was_reset) = prefs_step(item, backend, device, bundle_id, store.as_deref());
+                hold_feed(holds, item);
                 reset = was_reset;
                 changed
             } else if let Some(Target::Network(device)) = target {
@@ -310,10 +343,8 @@ impl Drop for Schedule {
     /// Lets go of its preferences subscriptions; their feeds are stopped only by a
     /// [`Schedule::flush`] (dropping one that holds feeds leaves them to idle out).
     fn drop(&mut self) {
-        for item in &self.items {
-            if let Some(uri) = item.uri.as_deref().filter(|u| is_prefs(Some(u))) {
-                self.holds.release(uri);
-            }
+        for feed in self.items.iter().filter_map(|item| item.held) {
+            self.holds.release(feed);
         }
     }
 }
@@ -691,6 +722,60 @@ mod tests {
         one.schedule.set(&Spec::default(), one.start + 4100 * MS);
         one.run(&fake, 4100, |_| {});
         assert_eq!(stops(&fake).len(), 101);
+    }
+
+    /// A fake API whose one feed (`7`) answers every spelling of the store, as the API keys a feed
+    /// by the resolved device.
+    fn one_feed() -> Fake {
+        let fake = Fake::with_devices();
+        fake.answer("prefs_read", Ok(json!({"values": {}})));
+        fake.answer("prefs_watch", Ok(json!({"cursor": "7:0", "events": []})));
+        fake.answer_with_param("prefs_watch", "cursor", Ok(json!({"cursor": "7:0", "events": []})));
+        fake
+    }
+
+    const PREFS_BOOTED: &str = "simee://devices/booted/prefs/com.example.app/settings";
+
+    #[test]
+    fn subscriptions_naming_the_device_differently_share_the_feeds_hold() {
+        let fake = one_feed();
+        let holds: Arc<Holds> = Arc::default();
+        let mut booted = Stepped::with_holds(Pace::default(), spec(&[PREFS_BOOTED], false), holds.clone());
+        let mut udid = Stepped::with_holds(Pace::default(), spec(&[PREFS], false), holds.clone());
+        booted.run(&fake, 1000, |_| {});
+        udid.run(&fake, 1000, |_| {});
+        // `booted` goes, but the UDID's subscription polls the same feed: it keeps running.
+        booted.schedule.set(&Spec::default(), booted.start + 1005 * MS);
+        booted.run(&fake, 2000, |_| {});
+        udid.run(&fake, 2000, |_| {});
+        assert!(stops(&fake).is_empty());
+        assert_eq!(prefs_resets(&udid), 0);
+        // The UDID's goes too: the feed stops, once.
+        udid.schedule.set(&Spec::default(), udid.start + 2005 * MS);
+        udid.run(&fake, 2100, |_| {});
+        let stopped = stops(&fake);
+        assert_eq!(stopped.len(), 1, "{stopped:?}");
+        assert_eq!((stopped[0]["cursor"].clone(), stopped[0]["device"].clone()), (json!("7:0"), json!("phone")));
+    }
+
+    #[test]
+    fn a_feed_taken_up_between_its_release_and_the_flush_keeps_running() {
+        let fake = one_feed();
+        let holds: Arc<Holds> = Arc::default();
+        let mut one = Stepped::with_holds(Pace::default(), spec(&[PREFS], false), holds.clone());
+        one.run(&fake, 1000, |_| {});
+        // The last subscription goes, its stop waiting for the next flush...
+        one.schedule.set(&Spec::default(), one.start + 1005 * MS);
+        // ...and another connection subscribes, by another spelling, and reads the feed first.
+        let mut two = Stepped::with_holds(Pace::default(), spec(&[PREFS_BOOTED], false), holds.clone());
+        two.run(&fake, 0, |_| {});
+        one.run(&fake, 1100, |_| {});
+        assert!(stops(&fake).is_empty());
+        two.run(&fake, 2000, |_| {});
+        assert_eq!(prefs_resets(&two), 0);
+        // Dropping a schedule lets its holds go without stopping (nothing flushes it).
+        drop(two);
+        assert!(!holds.held(7));
     }
 
     #[test]

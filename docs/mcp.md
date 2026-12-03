@@ -403,8 +403,10 @@ failed), the store's re-read is a fresh baseline: it is announced with `simee/re
 finds, since the client's copy may differ from the last read even when the store is back to it.
 The last subscription to a store (counted across every connection to the server) stops its feed
 when it unsubscribes or its connection ends (`prefs_watch` with `stop`), so a client that cycles
-through many stores doesn't fill the server's 64 feeds. A `prefs_watch` tool caller polling the
-same feed then sees it end (`"ended": true`) and starts a new one with a call without a cursor.
+through many stores doesn't fill the server's 64 feeds. Subscriptions are counted by the feed,
+so `booted` and the device's UDID naming one store are two holds on one feed. A `prefs_watch` tool
+caller following the same feed then gets `"reset": true` and a new cursor at its next poll (a new
+feed: re-read the store); only a caller waiting at the moment of the stop sees `"ended": true`.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't
