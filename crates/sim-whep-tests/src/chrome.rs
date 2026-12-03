@@ -219,6 +219,16 @@ impl Page {
         Ok(reply.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
+    /// The tab's top-left `width`×`height` CSS pixels as they show now, as PNG.
+    pub fn screenshot(&self, width: u32, height: u32) -> Result<Vec<u8>, cdp::Error> {
+        use base64::Engine;
+        let clip = json!({ "x": 0, "y": 0, "width": width, "height": height, "scale": 1 });
+        let params = json!({ "format": "png", "clip": clip, "captureBeyondViewport": true });
+        let shot = lock(&self.cdp).call(Some(&self.session), "Page.captureScreenshot", params)?;
+        let data = string(&shot, "data")?;
+        base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| cdp::Error::Connection(format!("screenshot: {e}")))
+    }
+
     /// Closes the tab.
     pub fn close(&self) -> Result<(), cdp::Error> {
         lock(&self.cdp).call(None, "Target.closeTarget", json!({ "targetId": self.target_id })).map(drop)

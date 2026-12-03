@@ -2624,11 +2624,14 @@ dependencies = [
 name = "simee-whep-tests"
 version = "0.3.0"
 dependencies = [
+ "base64 0.23.1",
  "rustix",
  "serde_json",
+ "simee-api",
  "simee-core",
  "simee-emu-avd",
  "simee-encode",
+ "simee-mcp",
  "simee-rtc",
  "tungstenite",
 ]

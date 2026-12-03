@@ -1249,6 +1249,12 @@ impl Guard {
 }
 
 impl Backend for Guard {
+    /// Watching a device is reading its screen: the policy decides as it would for `screenshot`.
+    fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
+        self.authorize("screenshot", &json!({"device": device}))?;
+        self.inner.video(device)
+    }
+
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
         self.authorize(method, params)?;
         let restricted = self.policy.devices.is_some();

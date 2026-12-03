@@ -1,0 +1,209 @@
+//! `/stream.avcc`: the device view's live video, over real loopback sockets, from a fake encoder.
+
+use std::sync::atomic::AtomicBool;
+
+use sim_api::video::{AccessUnit, Next};
+use sim_core::avcc_stream::{Envelope, Reader};
+
+use super::*;
+use crate::backend::Video;
+
+/// An encoder that never stops: an IDR, then deltas of `size` bytes every `every`. Says it was
+/// dropped (its subscription released) through `gone`.
+struct Endless {
+    n: u64,
+    size: usize,
+    every: Duration,
+    gone: Arc<AtomicBool>,
+}
+
+impl Video for Endless {
+    fn next(&mut self, _: Duration) -> Next {
+        std::thread::sleep(self.every);
+        let key = self.n.is_multiple_of(30);
+        let mut data = Vec::new();
+        if key {
+            data.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xab, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+        }
+        data.extend_from_slice(&[0, 0, 0, 1, if key { 0x65 } else { 0x41 }]);
+        data.resize(data.len() + self.size, 0x5a);
+        let unit =
+            AccessUnit { data, pts: Duration::from_millis(self.n * 33), keyframe: key, heartbeat: false, encode_time: Duration::ZERO };
+        self.n += 1;
+        Next::Unit(Arc::new(unit))
+    }
+
+    fn lost(&mut self) -> bool {
+        false
+    }
+
+    fn request_keyframe(&self) {}
+}
+
+impl Drop for Endless {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A rig whose backend streams [`Endless`] video of `size`-byte units, with a token on the MCP
+/// endpoint; the devices it was asked for, and the flag the last feed sets when dropped.
+fn streaming(scratch: &Scratch, size: usize, every: Duration) -> (Rig, String, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    let path = scratch.0.join("state/mcp-token");
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path.clone());
+    });
+    let token = std::fs::read_to_string(&path).expect("token").trim().to_owned();
+    rig.fake.answer("screen", Ok(json!({"width": 1080, "height": 2400})));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let gone = Arc::new(AtomicBool::new(false));
+    let (log, flag) = (asked.clone(), gone.clone());
+    *rig.fake.video.lock().expect("video") = Some(Box::new(move |device: &str| {
+        log.lock().expect("asked").push(device.to_owned());
+        flag.store(false, Ordering::SeqCst);
+        Ok(Box::new(Endless { n: 0, size, every, gone: flag.clone() }) as Box<dyn Video>)
+    }));
+    (rig, token, asked, gone)
+}
+
+/// Opens the view of `device` as a client with `token` would: the stream URL it is given.
+fn view_url(rig: &Rig, token: &str, device: &str) -> String {
+    let mut client = rig.client();
+    client.token = Some(token.to_owned());
+    let response = client.call("tools/call", modern(json!({"name": "device_view", "arguments": {"device": device}}), false));
+    let url = response["result"]["structuredContent"]["stream"]["url"].as_str().unwrap_or_else(|| panic!("no stream url: {response}"));
+    url.to_owned()
+}
+
+/// Sends a GET for `target` (path and query) with `extra` headers and returns the socket with its
+/// response head read: status and headers (lowercased names).
+fn get(addr: SocketAddr, target: &str, extra: &str) -> (TcpStream, u16, Vec<(String, String)>) {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.set_read_timeout(Some(WAIT)).expect("timeout");
+    write!(stream, "GET {target} HTTP/1.1\r\nHost: {addr}\r\n{extra}\r\n").expect("request");
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(stream.read(&mut byte).expect("head"), 1, "the head ended early: {}", String::from_utf8_lossy(&head));
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8(head).expect("head is text");
+    let mut lines = text.lines();
+    let status = lines.next().and_then(|l| l.split(' ').nth(1)).and_then(|s| s.parse().ok()).expect("status");
+    let headers = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned())).collect();
+    (stream, status, headers)
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+}
+
+fn path_of(url: &str) -> &str {
+    &url[url.find("/stream.avcc").expect("path")..]
+}
+
+#[test]
+fn device_view_over_http_gives_a_stream_url_and_the_view_may_reach_its_origin() {
+    let scratch = Scratch::new("stream-view");
+    let (rig, token, _, _) = streaming(&scratch, 16, Duration::from_millis(5));
+    let origin = format!("http://{}", rig.running.addr());
+    let url = view_url(&rig, &token, "phone");
+    assert!(url.starts_with(&format!("{origin}/stream.avcc?t=")), "{url}");
+    let mut client = rig.client();
+    client.token = Some(token);
+    let read = client.call("resources/read", modern(json!({"uri": crate::app::URI}), false));
+    assert_eq!(read["result"]["contents"][0]["_meta"]["ui"]["csp"]["connectDomains"], json!([origin]), "{read}");
+}
+
+#[test]
+fn a_ticket_streams_its_device_to_any_origin_config_and_idr_first_in_order() {
+    let scratch = Scratch::new("stream-order");
+    let (rig, token, asked, gone) = streaming(&scratch, 64, Duration::from_millis(2));
+    let url = view_url(&rig, &token, "phone");
+    // No bearer token, and the sandboxed frame's own origin: the ticket is the credential.
+    let (mut stream, status, headers) = get(rig.running.addr(), path_of(&url), "Origin: https://sandbox.example\r\n");
+    assert_eq!(status, 200, "{headers:?}");
+    assert_eq!(header(&headers, "content-type"), Some(sim_core::avcc_stream::CONTENT_TYPE));
+    assert_eq!(header(&headers, "access-control-allow-origin"), Some("*"));
+    assert_eq!(header(&headers, "cache-control"), Some("no-store"));
+    let mut reader = Reader::new();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while got.len() < 12 {
+        let n = stream.read(&mut buf).expect("body");
+        assert!(n > 0, "the stream ended after {got:?}");
+        reader.feed(&buf[..n]);
+        while let Some(e) = reader.envelope().expect("envelope") {
+            got.push(e);
+        }
+    }
+    assert!(matches!(got[0], Envelope::Config(_)), "{:?}", got[0]);
+    let times: Vec<(u64, bool)> = got[1..]
+        .iter()
+        .filter_map(|e| match e {
+            Envelope::Frame { pts_us, key, .. } => Some((*pts_us, *key)),
+            _ => None,
+        })
+        .collect();
+    assert!(times[0].1, "the first frame is an IDR: {times:?}");
+    assert!(times.windows(2).all(|w| w[0].0 < w[1].0), "in order: {times:?}");
+    assert_eq!(*asked.lock().expect("asked"), vec!["phone".to_owned()]);
+    drop(stream);
+    // The viewer left: its feed is released and its place freed.
+    let deadline = Instant::now() + WAIT;
+    while !gone.load(Ordering::SeqCst) || rig.running.shared.viewer.active() > 0 {
+        assert!(Instant::now() < deadline, "the stream outlived its viewer");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_stream_without_a_live_ticket_is_refused() {
+    let scratch = Scratch::new("stream-refused");
+    let (rig, token, asked, _) = streaming(&scratch, 16, Duration::from_millis(5));
+    let addr = rig.running.addr();
+    for target in ["/stream.avcc", "/stream.avcc?t=00112233445566778899aabbccddeeff", "/stream.avcc?t=not-hex"] {
+        let (_, status, headers) = get(addr, target, &format!("Authorization: Bearer {token}\r\n"));
+        assert_eq!(status, 403, "{target}: {headers:?}");
+        assert_eq!(header(&headers, "access-control-allow-origin"), Some("*"));
+    }
+    let raw = raw_exchange(addr, format!("POST /stream.avcc HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n\r\n").as_bytes(), WAIT);
+    assert!(raw.starts_with("HTTP/1.1 405"), "{raw}");
+    // A browser's private-network preflight is answered.
+    let raw = raw_exchange(addr, format!("OPTIONS /stream.avcc HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes(), WAIT);
+    assert!(raw.starts_with("HTTP/1.1 204") && raw.contains("Access-Control-Allow-Private-Network: true"), "{raw}");
+    // A name that isn't loopback is refused on a loopback bind (DNS rebinding), ticket or not.
+    let url = view_url(&rig, &token, "phone");
+    let raw = raw_exchange(addr, format!("GET {} HTTP/1.1\r\nHost: rebind.example\r\n\r\n", path_of(&url)).as_bytes(), WAIT);
+    assert!(raw.starts_with("HTTP/1.1 403"), "{raw}");
+    assert!(asked.lock().expect("asked").is_empty(), "no refused request reached the encoder");
+}
+
+#[test]
+fn a_backend_with_no_video_is_a_503_that_says_why() {
+    let scratch = Scratch::new("stream-none");
+    let (rig, token, _, _) = streaming(&scratch, 16, Duration::from_millis(5));
+    *rig.fake.video.lock().expect("video") = None;
+    let url = view_url(&rig, &token, "phone");
+    let addr = rig.running.addr();
+    let raw = raw_exchange(addr, format!("GET {} HTTP/1.1\r\nHost: {addr}\r\n\r\n", path_of(&url)).as_bytes(), WAIT);
+    assert!(raw.starts_with("HTTP/1.1 503") && raw.contains("no live video"), "{raw}");
+}
+
+#[test]
+fn a_viewer_that_stops_reading_is_dropped() {
+    let scratch = Scratch::new("stream-slow");
+    // 256 KB a unit as fast as it can: the socket's buffers fill within a few units.
+    let (rig, token, _, gone) = streaming(&scratch, 256 << 10, Duration::from_millis(1));
+    let url = view_url(&rig, &token, "phone");
+    let (stream, status, _) = get(rig.running.addr(), path_of(&url), "");
+    assert_eq!(status, 200);
+    // Never read again; the server gives up on the write after `STALL`.
+    let deadline = Instant::now() + viewer::STALL + WAIT;
+    while !gone.load(Ordering::SeqCst) || rig.running.shared.viewer.active() > 0 {
+        assert!(Instant::now() < deadline, "a viewer that stopped reading was never dropped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(stream);
+}
