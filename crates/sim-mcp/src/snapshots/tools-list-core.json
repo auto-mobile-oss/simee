@@ -1125,7 +1125,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace?, set?. Toolsets: core, apps.",
+      "description": "Launch an app (iOS: args, env, shaped, ui_trace); malloc_stack_logging: mem_leaks stacks (Android: root); restart (default true) first terminates a running app, false fronts it; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "args": {
@@ -1151,7 +1151,6 @@
             "type": "object"
           },
           "malloc_stack_logging": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "package": {

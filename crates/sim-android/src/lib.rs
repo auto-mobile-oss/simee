@@ -25,6 +25,7 @@ pub mod host;
 pub mod inspect;
 pub mod listing;
 pub mod logcat;
+pub mod malloc_debug;
 pub mod mem;
 pub mod net;
 pub mod notify;

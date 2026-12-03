@@ -1330,6 +1330,20 @@ shell)
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.leaky")
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
     "cmd package query-activities"*) echo "No activities found";;
+    # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
+    # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines
+    # of the log (`malloc.logcat`).
+    *"setprop wrap."*)
+      if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      case "$2" in *'""'*) rm -f "$d/wrap.stale";; esac;;
+    "getprop wrap."*) cat "$d/wrap.stale" 2>/dev/null; true;;
+    "getprop dalvik.vm.force-java-zygote-fork-loop") if [ -e "$d/zygote-loop" ]; then echo true; fi;;
+    "pidof com.example.app") echo 4321;;
+    # `/proc/<pid>/maps` as root: `malloc.maps` is what it holds, `maps.unreadable` fails the read.
+    *"cat /proc/4321/maps")
+      if [ -e "$d/noroot" ] || [ -e "$d/maps.unreadable" ]; then echo "cat: /proc/4321/maps: No such file or directory" >&2; exit 1; fi
+      cat "$d/malloc.maps" 2>/dev/null || echo "7a1c000000-7a1c200000 r-xp 00000000 fd:05 1234  /apex/com.android.runtime/lib64/bionic/libc.so";;
+    "logcat -d -v threadtime -s malloc_debug:I") cat "$d/malloc.logcat" 2>/dev/null; true;;
     "am start"*"com.example.crash/.Gone"*)
       printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.crash/.Gone }\nError type 3\nError: Activity class {com.example.crash/com.example.crash.Gone} does not exist.\n';;
     "am start"*"android.intent.action.VIEW"*"nowhere://"*)

@@ -336,6 +336,43 @@ fn leaks_that_the_report_cut_off_are_marked_truncated_and_similar_ones_stay_apar
 }
 
 #[test]
+fn leaks_with_backtraces_are_grouped_by_stack_with_frames_and_stacks_is_true() {
+    let t = Target { pid: 1, process: "p".into(), package: None };
+    let report = unreachable::parse(
+        " Unreachable memory
+  610 bytes in 3 unreachable allocations
+  ABI: 'arm64'
+
+  300 bytes unreachable at 1a
+   #00 pc 0000000000012345  /apex/com.android.runtime/lib64/bionic/libc.so (malloc+16)
+   #01 pc 00000000000a1b2c  /data/app/x/base.apk!libfoo.so (offset 0x1000) (Foo::bar()+20)
+
+  10 bytes unreachable at 2b
+   #00 pc 0000000000012345  /apex/com.android.runtime/lib64/bionic/libc.so (malloc+16)
+   #01 pc 00000000000ffff0  /data/app/x/base.apk!libfoo.so
+
+  300 bytes unreachable at 3c
+   #00 pc 0000000000012345  /apex/com.android.runtime/lib64/bionic/libc.so (malloc+16)
+   #01 pc 00000000000a1b2c  /data/app/x/base.apk!libfoo.so (offset 0x1000) (Foo::bar()+20)
+",
+    )
+    .expect("report");
+    let m = leaks(&t, &report);
+    assert_eq!(m["stacks"], true);
+    let groups = m["leaks"].as_array().expect("leaks");
+    assert_eq!(groups.len(), 2, "the two allocations from one site are one group: {groups:?}");
+    assert_eq!((groups[0]["count"].as_u64(), groups[0]["bytes"].as_u64()), (Some(2), Some(600)));
+    assert_eq!(groups[0]["instances"], json!([{"address": "0x1a", "size": 300}, {"address": "0x3c", "size": 300}]));
+    assert_eq!(
+        groups[0]["stack"][1],
+        json!({"address": "0x00000000000a1b2c", "symbol": "Foo::bar()", "image": "/data/app/x/base.apk!libfoo.so"})
+    );
+    assert_eq!(groups[1]["stack"][1]["symbol"], "", "no symbolizer: an empty name, not a made-up one");
+    assert_eq!((groups[1]["count"].as_u64(), groups[1]["bytes"].as_u64()), (Some(1), Some(10)));
+    assert!(m["note"].as_str().is_some_and(|n| !n.contains("no allocation stacks")), "{m:?}");
+}
+
+#[test]
 fn a_heap_dump_is_kept_as_a_record_and_mem_heap_reads_it() {
     let (mut s, root, adb, _emulator) = session("heap");
     adb.put("hprof.sample", &hprof());

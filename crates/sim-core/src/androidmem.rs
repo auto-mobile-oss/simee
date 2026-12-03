@@ -4,6 +4,7 @@
 //! pure; `simee-android` runs the commands and `simee-api` shapes the answers like iOS's `mem_*`
 //! results (docs/research/android-memory-tools.md).
 
+pub mod malloc_debug;
 pub mod meminfo;
 pub mod smaps;
 pub mod unreachable;
