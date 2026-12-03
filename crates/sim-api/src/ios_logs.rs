@@ -94,6 +94,8 @@ struct Slot {
     readers: Readers,
     /// Predicates `log stream` refused lately, with when (at most `log_stream::READERS`).
     refused: Vec<(String, i64)>,
+    /// The boot `refused` is for: a new boot forgets them (#1750).
+    refused_in: Option<BootKey>,
 }
 
 impl Slot {
@@ -102,6 +104,15 @@ impl Slot {
         let window = i64::try_from(REFUSED_FOR.as_millis()).unwrap_or(i64::MAX);
         self.refused.retain(|(_, at)| now.saturating_sub(*at) < window);
         self.refused.iter().any(|(p, _)| p == predicate)
+    }
+
+    /// Forgets the refusals of an earlier boot: a stream that ended before its header because
+    /// the device shut down refused nothing, and a new boot tries every predicate again.
+    fn boot(&mut self, key: BootKey) {
+        if self.refused_in != Some(key) {
+            self.refused.clear();
+            self.refused_in = Some(key);
+        }
     }
 
     fn refuse(&mut self, predicate: &str, now: i64) {
@@ -172,6 +183,7 @@ impl LogStreams {
             return None;
         }
         let now = (self.clock)();
+        slot.boot(key);
         // When every recent reader asks for one predicate, the device filters: `log stream
         // --predicate` takes the same NSPredicate `log show` does. Otherwise the stream reads
         // everything and a read with a predicate goes to `log show` (the compact lines don't
@@ -179,10 +191,13 @@ impl LogStreams {
         slot.readers.ask(predicate, now, self.idle);
         // A stream whose predicate `log stream` refused ended before its header: remember it, so
         // the reads asking for it go to `log show` alone for a while rather than each spawning a
-        // stream that ends at once (#1720).
-        let refused = slot.kept.as_ref().and_then(|k| k.filter.clone().filter(|_| held(&k.tail).refused));
-        if let Some(p) = refused {
-            slot.refuse(&p, now);
+        // stream that ends at once (#1720). Only a stream of this boot counts: one from an earlier
+        // boot most likely ended because the device shut down (#1750).
+        let refused = slot.kept.as_ref().filter(|k| held(&k.tail).refused).map(|k| (k.key, k.filter.clone()));
+        if let Some((boot, filter)) = refused {
+            if let Some(p) = filter.filter(|_| boot == key) {
+                slot.refuse(&p, now);
+            }
             *stale = slot.kept.take().map(|k| k.tail);
         }
         let filter = slot.readers.filter().map(str::to_owned);
@@ -543,6 +558,50 @@ mod tests {
         logs(&streams, &source, key(1), "10s", other);
         assert_eq!(source.started.borrow().len(), 5, "it starts again on the next read");
         assert_eq!(source.started.borrow()[4].predicate.as_deref(), other);
+    }
+
+    #[test]
+    fn a_stream_that_ends_before_its_header_in_a_shutdown_refuses_nothing_in_the_next_boot() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let pred = Some("process == \"a\"");
+        let refused = |streams: &LogStreams| {
+            let slot = held(&streams.devices).get("UDID").cloned().expect("slot");
+            held(&slot).refused.len()
+        };
+        // A read with a valid predicate arrives as the device shuts down: its stream ends before
+        // its header, as a refused one would.
+        logs(&streams, &source, key(1), "10s", pred);
+        source.started.borrow()[0].close();
+        until(|| kept(&streams, "UDID").is_some_and(|t| held(&t).ended));
+        // The next read is in the next boot: the earlier boot's stream refused nothing.
+        advance(&at, Duration::from_secs(30));
+        assert_eq!(logs(&streams, &source, key(2), "10s", pred), ["shown 10s"]);
+        assert_eq!(refused(&streams), 0, "not recorded");
+        assert_eq!(source.started.borrow().len(), 2, "the predicate streams");
+        assert_eq!(source.started.borrow()[1].predicate.as_deref(), pred);
+        advance(&at, Duration::from_secs(11));
+        let one = line(now(&at), "one");
+        source.started.borrow()[1].write(HEADER);
+        source.started.borrow()[1].write(&one);
+        until(|| kept_lines(&streams) == 1);
+        advance(&at, Duration::from_secs(1));
+        assert_eq!(logs(&streams, &source, key(2), "10s", pred), [HEADER, &one], "answered from the stream");
+        // A read in the dying boot itself records the refusal, for that boot only: the next
+        // boot forgets it.
+        advance(&at, Duration::from_secs(1));
+        logs(&streams, &source, key(3), "10s", pred);
+        assert_eq!(source.started.borrow().len(), 3);
+        source.started.borrow()[2].close();
+        until(|| kept(&streams, "UDID").is_some_and(|t| held(&t).ended));
+        advance(&at, Duration::from_secs(1));
+        assert_eq!(logs(&streams, &source, key(3), "10s", pred), ["shown 10s"]);
+        assert_eq!((refused(&streams), source.started.borrow().len()), (1, 3), "refused in boot 3: no stream");
+        advance(&at, Duration::from_secs(30));
+        logs(&streams, &source, key(4), "10s", pred);
+        assert_eq!(refused(&streams), 0, "a new boot forgets it");
+        assert_eq!(source.started.borrow().len(), 4, "and the predicate streams well within REFUSED_FOR");
+        assert_eq!(source.started.borrow()[3].predicate.as_deref(), pred);
     }
 
     /// A subscription's reads: `seconds` of one read a second of `last`, with a line arriving

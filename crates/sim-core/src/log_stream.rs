@@ -67,6 +67,11 @@ const NO_STAMP: i64 = i64::MIN;
 /// How far a line's `arrival - stamp` may be from the least seen before it is taken for a step
 /// of the device's local clock rather than a slow delivery. Every UTC offset change is at least
 /// 30 minutes; a line is never that late.
+///
+/// A line delivered exactly this late is still windowed at its logged time. One later than that
+/// is taken for a step: it is windowed at its arrival, and the lines before it move back with the
+/// old skew, out of the short windows. That can't empty a window, since the late line itself is
+/// in every window that reaches its arrival (#1750).
 pub const CLOCK_STEP: Duration = Duration::from_secs(25 * 60);
 const CLOCK_STEP_MS: u64 = CLOCK_STEP.as_secs() * 1_000;
 
@@ -393,6 +398,32 @@ mod tests {
         ring.push(T + 5_000, &e);
         assert_eq!(ring.window(T + 5_100, Duration::from_millis(1_500)), Some(vec![HEADER.into(), d.clone(), e.clone()]));
         assert_eq!(ring.window(T + 5_100, Duration::from_millis(500)), Some(vec![HEADER.into(), e]));
+    }
+
+    #[test]
+    fn a_line_later_than_the_clock_step_is_windowed_at_its_arrival() {
+        let step = i64::try_from(CLOCK_STEP.as_millis()).expect("ms");
+        // Delivered exactly CLOCK_STEP late: a slow delivery, windowed at its logged time.
+        let mut ring = started(1 << 20);
+        let a = line(T + 1_000, "a");
+        ring.push(T + 1_000, &a);
+        let late = line(T + 2_000, "late");
+        let now = T + 2_000 + step;
+        ring.push(now, &late);
+        assert_eq!(ring.window(now, CLOCK_STEP), Some(vec![HEADER.into(), late.clone()]), "by its logged time");
+        assert_eq!(ring.window(now, Duration::from_secs(60)), Some(vec![HEADER.into()]));
+        // A millisecond later: taken for a step, windowed at its arrival.
+        let mut ring = started(1 << 20);
+        ring.push(T + 1_000, &a);
+        let now = now + 1;
+        ring.push(now, &late);
+        assert_eq!(ring.window(now, Duration::from_millis(1)), Some(vec![HEADER.into(), late.clone()]), "at its arrival");
+        assert_eq!(
+            ring.window(now, Duration::from_secs(60)),
+            Some(vec![HEADER.into(), late.clone()]),
+            "and the line before it moved back with the old skew"
+        );
+        assert_eq!(ring.window(now, CLOCK_STEP).map(|l| l.len()), Some(2), "the window still holds the late line");
     }
 
     #[test]
