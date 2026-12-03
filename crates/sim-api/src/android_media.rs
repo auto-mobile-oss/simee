@@ -177,20 +177,17 @@ pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album
         let remote = format!("{dir}/{name}");
         t.push(&file.path, &remote).map_err(|e| partial(&added, e))?;
         commands.push(format!("adb push {} {remote}", file.path.display()));
-        let mut scanned_by = None;
-        for scan in cmd::scans(api, &remote) {
-            let line = scan.join(" ");
-            let (out, code) = t.run(&scan)?;
-            commands.push(line.clone());
-            if code == Some(0) && media::scan_taken(&out) {
-                scanned_by = Some(line);
-                break;
-            }
-        }
+        // `scan` is the command that was taken, or null: from API 30 a refused call leaves the
+        // file to the provider's index on close, which the store's answer below confirms or not.
+        let scan = cmd::scan(api, &remote);
+        let line = scan.join(" ");
+        let (out, code) = t.run(&scan)?;
+        commands.push(line.clone());
+        let scanned_by = (code == Some(0) && media::scan_taken(&out)).then_some(line);
         added.push(Added { file, name, remote, scanned_by, uri: None });
     }
     // From API 30 the provider also indexes what is written to shared storage when it is closed:
-    // the store is the judge of whether pickers see a file, whichever scan was taken.
+    // the store is the judge of whether pickers see a file, whether or not a scan was taken.
     let deadline = clock.now() + INDEX_TIMEOUT;
     loop {
         for a in added.iter_mut().filter(|a| a.uri.is_none()) {
@@ -332,8 +329,12 @@ mod tests {
                     ("Broadcasting: Intent\nBroadcast completed: result=0\n".into(), Some(0))
                 }
                 ["content", "query", .., "--where", clause] => {
-                    let tail = clause.trim_start_matches("_data LIKE '%").trim_end_matches('\'');
-                    match self.store.borrow().iter().position(|p| p.ends_with(tail)) {
+                    let hit = |p: &str| match (clause.strip_prefix("_data LIKE '"), clause.strip_prefix("_data = '")) {
+                        (Some(pat), _) => sql_like(pat.trim_end_matches('\''), p),
+                        (_, Some(exact)) => exact.trim_end_matches('\'').eq_ignore_ascii_case(p),
+                        _ => false,
+                    };
+                    match self.store.borrow().iter().position(|p| hit(p)) {
                         Some(i) => (format!("Row: 0 _id={}\n", 100 + i), Some(0)),
                         None => ("No result found.\n".into(), Some(0)),
                     }
@@ -341,6 +342,20 @@ mod tests {
                 _ => (format!("fake guest: {line}\n"), Some(1)),
             })
         }
+    }
+
+    /// SQLite's `LIKE` with no `ESCAPE`: `%` any run, `_` any one character, ASCII case ignored.
+    fn sql_like(pat: &str, s: &str) -> bool {
+        let (pat, s) = (pat.to_ascii_lowercase().into_bytes(), s.to_ascii_lowercase().into_bytes());
+        fn go(p: &[u8], s: &[u8]) -> bool {
+            match p.split_first() {
+                None => s.is_empty(),
+                Some((b'%', rest)) => (0..=s.len()).any(|i| go(rest, &s[i..])),
+                Some((b'_', rest)) => !s.is_empty() && go(rest, &s[1..]),
+                Some((c, rest)) => s.first() == Some(c) && go(rest, &s[1..]),
+            }
+        }
+        go(&pat, &s)
     }
 
     impl Target for Guest {
@@ -404,15 +419,43 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_scan_call_falls_back_to_the_broadcast() {
-        let f = Files::new("fallback");
+    fn a_refused_scan_call_claims_no_scan() {
+        // From API 30 an unaddressed scanner broadcast reaches no receiver: none is sent, and the
+        // index on close (FUSE) is what lists the file.
+        let f = Files::new("refused");
         let a = f.put("a.jpg", JPEG);
-        let g = Guest { sdk: 33, call_refused: true, ..Guest::default() };
+        let g = Guest { sdk: 33, call_refused: true, fuse: true, ..Guest::default() };
         let r = go(&g, Some(33), json!({"paths": [a], "album": "Camera"})).expect("add");
         let one = &r["added"][0];
         assert_eq!(one["device_path"], "/sdcard/DCIM/Camera/a.jpg");
-        assert!(one["scan"].as_str().expect("scan").starts_with("am broadcast"), "{r}");
+        assert_eq!(one["scan"], Value::Null, "{r}");
         assert_eq!(one["indexed"], true);
+        assert!(!g.ran.borrow().iter().any(|l| l.starts_with("am broadcast")), "{:?}", g.ran.borrow());
+    }
+
+    #[test]
+    fn another_files_row_is_not_this_ones() {
+        // `a-b.jpg` is in the store; `a_b.jpg` never gets indexed. A `LIKE` would take `_` as a
+        // wildcard (and ignore case) and report the other file's row.
+        let f = Files::new("like");
+        let a = f.put("a_b.jpg", JPEG);
+        let g = Guest { sdk: 34, never: true, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a-b.jpg".into(), JPEG.to_vec());
+        g.store.borrow_mut().push("/storage/emulated/0/DCIM/simee/a-b.jpg".into());
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["name"], "a_b.jpg");
+        assert_eq!(r["added"][0]["indexed"], false, "{r}");
+        assert_eq!(r["added"][0]["uri"], Value::Null, "{r}");
+    }
+
+    #[test]
+    fn a_name_differing_only_in_case_is_not_replaced() {
+        let f = Files::new("case");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/A.jpg".into(), b"theirs".to_vec());
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["name"], "a-2.jpg", "{r}");
     }
 
     #[test]
@@ -519,8 +562,8 @@ esac"#,
             r#"here="$(cd "$(dirname "$0")/.." && pwd)"
 case "$1" in
   call) echo "$7" >> "$here/scanned"; echo "Result: Bundle[{}]";;
-  query) for w; do last="$w"; done; tail="${last#_data LIKE \'%}"; tail="${tail%\'}"
-         grep -q "$tail" "$here/scanned" 2>/dev/null && echo "Row: 0 _id=5" || echo "No result found.";;
+  query) for w; do last="$w"; done; want="${last#_data = \'/storage/emulated/0/}"; want="/sdcard/${want%\'}"
+         grep -qxF "$want" "$here/scanned" 2>/dev/null && echo "Row: 0 _id=5" || echo "No result found.";;
 esac"#,
         );
         let adb = Adb {

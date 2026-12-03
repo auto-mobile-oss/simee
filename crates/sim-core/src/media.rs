@@ -227,6 +227,8 @@ fn safe_ext(ext: &str) -> String {
 
 /// `name`, or the first of `name-2`, `name-3`, ... (before its extension) not in `taken`, which
 /// then holds it: files already in the album, and the ones this call added, are never replaced.
+/// `/sdcard` ignores case (sdcardfs, then FUSE), so names are compared, and `taken` holds them,
+/// in ASCII lowercase: `a.jpg` beside an `A.jpg` would replace it.
 pub fn unique_name(name: &str, taken: &mut HashSet<String>) -> String {
     let (stem, ext) = match extension(name) {
         Some(ext) => (&name[..name.len() - ext.len() - 1], format!(".{ext}")),
@@ -234,11 +236,11 @@ pub fn unique_name(name: &str, taken: &mut HashSet<String>) -> String {
     };
     let mut candidate = name.to_owned();
     let mut n = 2u32;
-    while taken.contains(&candidate) {
+    while taken.contains(&candidate.to_ascii_lowercase()) {
         candidate = format!("{stem}-{n}{ext}");
         n += 1;
     }
-    taken.insert(candidate.clone());
+    taken.insert(candidate.to_ascii_lowercase());
     candidate
 }
 
@@ -280,32 +282,36 @@ pub mod android {
     /// broadcast names: an implicit broadcast reaches no manifest receiver from API 26.
     const LEGACY_PROVIDER: &str = "com.android.providers.media";
 
+    /// Where `/sdcard` is, as the media store records a file's `_data`.
+    pub const STORAGE_ROOT: &str = "/storage/emulated/0";
+
     /// What lists the album's files (an error or nothing when it doesn't exist yet).
     pub fn list(dir: &str) -> Argv {
         argv(&["ls", "-1", dir])
     }
 
-    /// The scans to try for the file at `path`, in order, until one is taken: the media provider's
-    /// `scan_file` call from API 30, then (and below 30, alone) the scanner broadcast.
-    pub fn scans(api: u32, path: &str) -> Vec<Argv> {
-        let mut out = Vec::new();
+    /// The scan for the file at `path`: the media provider's `scan_file` call from API 30, the
+    /// scanner broadcast below it. From API 30 there is no broadcast to fall back on: the
+    /// provider is the mainline module, whose package varies by image, so an unaddressed broadcast
+    /// reaches no receiver; it indexes a file written to shared storage when it is closed instead.
+    pub fn scan(api: u32, path: &str) -> Argv {
         if api >= SCAN_FILE_CALL {
-            out.push(argv(&["content", "call", "--uri", "content://media", "--method", "scan_file", "--arg", path]));
+            return argv(&["content", "call", "--uri", "content://media", "--method", "scan_file", "--arg", path]);
         }
         let uri = format!("file://{path}");
         let mut broadcast = argv(&["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", &uri]);
-        if (26..SCAN_FILE_CALL).contains(&api) {
+        if api >= 26 {
             broadcast.extend(argv(&["-p", LEGACY_PROVIDER]));
         }
-        out.push(broadcast);
-        out
+        broadcast
     }
 
-    /// What asks the media store for the row of the file `name` in `album`. Its stored path is
-    /// `/storage/emulated/0/...` (what `/sdcard` links to), so the query matches the path's tail.
-    /// Both names are [`super::safe_name`]'s and [`super::album`]'s, so neither holds a quote.
+    /// What asks the media store for the row of the file `name` in `album`, by its whole stored
+    /// path (`/sdcard` is [`STORAGE_ROOT`] there): never `LIKE`, whose `_` and `%` are wildcards
+    /// and would match another file. Both names are [`super::safe_name`]'s and [`super::album`]'s,
+    /// so neither holds a quote.
     pub fn query(album: &str, name: &str) -> Argv {
-        let clause = format!("_data LIKE '%/DCIM/{album}/{name}'");
+        let clause = format!("_data = '{STORAGE_ROOT}/DCIM/{album}/{name}'");
         argv(&["content", "query", "--uri", "content://media/external/file", "--projection", "_id", "--where", &clause])
     }
 
@@ -315,12 +321,13 @@ pub mod android {
     }
 }
 
-/// The file names in `ls -1`'s output (none when the directory doesn't exist yet).
+/// The file names in `ls -1`'s output (none when the directory doesn't exist yet), in ASCII
+/// lowercase as [`unique_name`] compares them.
 pub fn parse_list(out: &str) -> HashSet<String> {
     if out.contains("No such file or directory") {
         return HashSet::new();
     }
-    out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()
+    out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_ascii_lowercase).collect()
 }
 
 /// The first row's `_id` in `content query`'s output (`Row: 0 _id=42`), if it found one.
@@ -332,7 +339,8 @@ pub fn parse_row_id(out: &str) -> Option<u64> {
 }
 
 /// Whether a scan command's output says it was taken: `content call` prints `Result: ...`, a
-/// broadcast `Broadcast completed`; an exception, an error or `Unknown` is a refusal.
+/// broadcast (below API 30, addressed to the provider) `Broadcast completed`; an exception, an
+/// error or `Unknown` is a refusal.
 pub fn scan_taken(out: &str) -> bool {
     let lower = out.to_ascii_lowercase();
     let refused = ["exception", "error", "unknown", "not found", "denial", "permission"].iter().any(|w| lower.contains(w));
@@ -436,6 +444,14 @@ mod tests {
     }
 
     #[test]
+    fn names_differing_only_in_case_are_the_same_file() {
+        let mut taken = parse_list("A.jpg\nClip.MP4\n");
+        assert_eq!(unique_name("a.jpg", &mut taken), "a-2.jpg");
+        assert_eq!(unique_name("clip.mp4", &mut taken), "clip-2.mp4");
+        assert_eq!(unique_name("A-2.JPG", &mut taken), "A-2-2.JPG");
+    }
+
+    #[test]
     fn albums_are_one_plain_directory() {
         assert_eq!(album(None).as_deref(), Ok("simee"));
         assert_eq!(album(Some("Camera")).as_deref(), Ok("Camera"));
@@ -448,16 +464,17 @@ mod tests {
     #[test]
     fn the_scan_follows_the_api_level() {
         let path = "/sdcard/DCIM/simee/a.jpg";
-        let s = android::scans(34, path);
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].join(" "), "content call --uri content://media --method scan_file --arg /sdcard/DCIM/simee/a.jpg");
-        assert_eq!(s[1].join(" "), "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/DCIM/simee/a.jpg");
-        let s = android::scans(29, path);
-        assert_eq!(s.len(), 1);
-        assert!(s[0].join(" ").ends_with("-p com.android.providers.media"), "{s:?}");
-        let s = android::scans(24, path);
-        assert_eq!(s.len(), 1);
-        assert!(!s[0].contains(&"-p".to_owned()), "{s:?}");
+        // From API 30 only the call: an unaddressed broadcast would reach no receiver.
+        assert_eq!(
+            android::scan(34, path).join(" "),
+            "content call --uri content://media --method scan_file --arg /sdcard/DCIM/simee/a.jpg"
+        );
+        assert_eq!(android::scan(30, path)[0], "content");
+        let s = android::scan(29, path).join(" ");
+        assert!(s.starts_with("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/DCIM/simee/a.jpg"), "{s}");
+        assert!(s.ends_with("-p com.android.providers.media"), "{s}");
+        let s = android::scan(24, path);
+        assert!(!s.contains(&"-p".to_owned()), "{s:?}");
     }
 
     #[test]
@@ -470,8 +487,12 @@ mod tests {
         assert_eq!(parse_row_id("Row: 0 _id=1234\n"), Some(1234));
         assert_eq!(parse_row_id("No result found.\n"), None);
         assert_eq!(android::uri(7), "content://media/external/file/7");
-        assert_eq!(android::query("simee", "a.jpg").last().map(String::as_str), Some("_data LIKE '%/DCIM/simee/a.jpg'"));
+        assert_eq!(android::query("simee", "a.jpg").last().map(String::as_str), Some("_data = '/storage/emulated/0/DCIM/simee/a.jpg'"));
+        // No wildcard: `_` in a safe name is itself.
+        let clause = android::query("my_album", "a_b.jpg").pop().expect("clause");
+        assert_eq!(clause, "_data = '/storage/emulated/0/DCIM/my_album/a_b.jpg'");
+        assert!(!clause.contains("LIKE") && !clause.contains('%'), "{clause}");
         assert_eq!(parse_list("ls: /sdcard/DCIM/simee: No such file or directory\n"), HashSet::new());
-        assert_eq!(parse_list("a.jpg\nb.mp4\n"), ["a.jpg".to_owned(), "b.mp4".to_owned()].into());
+        assert_eq!(parse_list("a.jpg\nB.MP4\n"), ["a.jpg".to_owned(), "b.mp4".to_owned()].into());
     }
 }

@@ -878,7 +878,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS: `simctl addmedia` \
          (no WebM). Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
-         broadcast), then the media store read until it lists each file (device_path, uri, indexed); HEIC from API 28, AVIF 31",
+         broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
+         the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
+         case, as /sdcard is; HEIC from API 28, AVIF 31",
     ),
     (
         "increase_contrast",
