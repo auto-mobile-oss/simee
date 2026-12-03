@@ -53,8 +53,11 @@ changed, and init isn't allowed the mount.
 ## What was built
 
 - `sim_core::ca_image`: the file name and contents (PEM, then the certificate's text), the init
-  script (`on early-init` → `setprop dalvik.vm.extra-opts "${dalvik.vm.extra-opts:-} -Dsystem.certs.enabled=true"`,
-  keeping any options the image sets), and which files an image of an API level gets.
+  script (`on early-init` → `setprop dalvik.vm.extra-opts "${dalvik.vm.extra-opts:- } -Dsystem.certs.enabled=true"`,
+  keeping any options the image sets), and which files an image of an API level gets. The
+  default is one space because init's `expand_props` treats an empty one (`${name:-}`) as none
+  and fails the command when the property is unset, as it is on stock images (#1787); zygote
+  skips the leading space when it splits the options.
 - `emu_ext4::edit`: adds a file (or directory) to an existing ext4 as whole-block writes. The image
   file is only read. The new file's owner, mode and SELinux label are copied from a sibling. It
   supports `metadata_csum`, `uninit_bg`, hashed directories and shared xattr blocks. Nothing
@@ -74,6 +77,14 @@ changed, and init isn't allowed the mount.
   than adding to it. On `google_play` images Play system updates keep the APEX store current, so
   while a CA is declared, CAs Google has since distrusted are trusted again and newer ones are
   missing (#1732).
+- API 34's Conscrypt honors `system.certs.enabled` (#1787, verified on an emu-booted API 34
+  `google_apis` arm64 AVD). With a CA declared and the guest rebooted, `simee-ca.rc` ran at
+  early-init with no error and `dalvik.vm.extra-opts` read `  -Dsystem.certs.enabled=true`. An
+  `HttpsURLConnection` probe started through `app_process` (the runtime start path that reads
+  `dalvik.vm.extra-opts`) got 200 from a host server whose certificate the CA signed. With the
+  property cleared, the same probe failed with `Trust anchor for certification path not found`.
+  An installed app's request hasn't been tried, and Settings > Trusted credentials > System
+  doesn't list the CA.
 
 ## Not yet verified on a device
 
@@ -82,9 +93,8 @@ These need a Mac with an emu-booted `google_play` AVD:
 - A test app's HTTPS is decrypted with inspection on and no root.
 - The CA is still trusted after a guest reboot.
 - The CA is gone after inspection is turned off and the guest reboots.
-- On API 34+, the image's Conscrypt honors `system.certs.enabled`. If the shipped Conscrypt
-  predates the switch, apps keep reading the APEX store and the CA isn't trusted there. `certs`
-  and `network_state` would then report it untrusted.
+- On API 34+, an installed app trusts the CA (an `app_process` probe does; see above), and on
+  a `google_play` image's Conscrypt as well as `google_apis`'.
 - Chrome reads only the user store, which this path doesn't write.
 
 [tcs]: https://github.com/google/conscrypt/blob/master/platform/src/main/java/org/conscrypt/TrustedCertificateStore.java

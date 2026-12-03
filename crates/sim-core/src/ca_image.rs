@@ -76,12 +76,19 @@ fn openssl_time(unix: i64) -> String {
 /// The init script an API 34+ image gets: `system.certs.enabled` added to the options zygote
 /// starts the runtime with (and so to every app's), keeping any the image sets. `early-init`
 /// runs after the build's properties are loaded and before zygote starts.
+///
+/// The default in `${dalvik.vm.extra-opts:- }` is one space, not empty (#1787): init's
+/// `expand_props` (AOSP `system/core/init/util.cpp`, android14-release) takes the text after `:-`
+/// as the default and, when the property is unset or empty and that default is empty too, fails
+/// the command ("property '…' doesn't exist while expanding"); stock images leave the property
+/// unset. The space is harmless: `AndroidRuntime::parseExtraOpts`
+/// (`frameworks/base/core/jni/AndroidRuntime.cpp`) skips leading spaces between options.
 pub fn rc_file() -> String {
     format!(
         "# simee (#713): Conscrypt reads {SYSTEM_STORE}, where simee's CA is, instead of\n\
          # {APEX_STORE}. Only in emu's copy of this boot's system partition.\n\
          on early-init\n    \
-         setprop dalvik.vm.extra-opts \"${{dalvik.vm.extra-opts:-}} -D{CERTS_ENABLED}=true\"\n"
+         setprop dalvik.vm.extra-opts \"${{dalvik.vm.extra-opts:- }} -D{CERTS_ENABLED}=true\"\n"
     )
 }
 
@@ -154,11 +161,26 @@ mod tests {
         let files = image_files(&[root()], 34, &[("0297e8ef.0".into(), "00".repeat(32))]);
         let names: Vec<_> = files.iter().map(|f| (f.dir, f.name.as_str())).collect();
         assert_eq!(names, [(SYSTEM_STORE, "0297e8ef.1"), (INIT_DIR, RC_NAME)], "another CA with the same hash keeps its name");
-        let rc = String::from_utf8(files[1].data.clone()).expect("utf8");
-        assert!(
-            rc.contains("on early-init\n    setprop dalvik.vm.extra-opts \"${dalvik.vm.extra-opts:-} -Dsystem.certs.enabled=true\"\n"),
-            "{rc}"
+        assert_eq!(files[1].data, rc_file().into_bytes());
+    }
+
+    #[test]
+    fn the_init_script_is_the_text_init_accepts_when_the_property_is_unset() {
+        assert_eq!(
+            rc_file(),
+            "# simee (#713): Conscrypt reads /system/etc/security/cacerts, where simee's CA is, instead of\n\
+             # /apex/com.android.conscrypt/cacerts. Only in emu's copy of this boot's system partition.\n\
+             on early-init\n    \
+             setprop dalvik.vm.extra-opts \"${dalvik.vm.extra-opts:- } -Dsystem.certs.enabled=true\"\n"
         );
+    }
+
+    #[test]
+    fn the_init_script_never_has_an_empty_default_init_rejects() {
+        // #1787: init's expand_props fails `${name:-}` when `name` is unset.
+        let rc = rc_file();
+        assert!(!rc.contains(":-}"), "{rc}");
+        assert!(!rc.contains("${dalvik.vm.extra-opts}"), "no default at all fails the same way: {rc}");
     }
 
     #[test]
