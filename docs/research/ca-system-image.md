@@ -53,8 +53,11 @@ changed, and init isn't allowed the mount.
 ## What was built
 
 - `sim_core::ca_image`: the file name and contents (PEM, then the certificate's text), the init
-  script (`on early-init` → `setprop dalvik.vm.extra-opts "${dalvik.vm.extra-opts:-} -Dsystem.certs.enabled=true"`,
-  keeping any options the image sets), and which files an image of an API level gets.
+  script (`on early-init` → `setprop dalvik.vm.extra-opts "${dalvik.vm.extra-opts:- } -Dsystem.certs.enabled=true"`,
+  keeping any options the image sets), and which files an image of an API level gets. The
+  default is one space because init's `expand_props` treats an empty one (`${name:-}`) as none
+  and fails the command when the property is unset, as it is on stock images (#1787); zygote
+  skips the leading space when it splits the options.
 - `emu_ext4::edit`: adds a file (or directory) to an existing ext4 as whole-block writes. The image
   file is only read. The new file's owner, mode and SELinux label are copied from a sibling. It
   supports `metadata_csum`, `uninit_bg`, hashed directories and shared xattr blocks. Nothing
@@ -74,6 +77,11 @@ changed, and init isn't allowed the mount.
   than adding to it. On `google_play` images Play system updates keep the APEX store current, so
   while a CA is declared, CAs Google has since distrusted are trusted again and newer ones are
   missing (#1732).
+- Whether API 34's Conscrypt honors `system.certs.enabled` is still unverified on a device. With
+  the property set by hand on an API 34 `google_apis` image (security patch 2023-09-05) and the
+  framework restarted, the CA wasn't listed under Settings > Trusted credentials > System, though
+  that Conscrypt contains the `system.certs.enabled` string (#1787). An app's HTTPS request to a
+  server signed by the CA is the check that settles it.
 
 ## Not yet verified on a device
 
