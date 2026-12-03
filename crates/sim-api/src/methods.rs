@@ -909,8 +909,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard \
          for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout and posts \
          AppleKeyboardsPreferencesChangedNotification; answers the layout, the keyboards before and after, and the layouts \
-         known. An unknown name is refused with the list (not on Android: a physical keyboard's layout is chosen per input \
-         device in Settings, and no host command sets it)",
+         known. An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical \
+         keyboard's layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the \
+         desktop and `key` send type, not `type`: `type`'s keys are still a US keyboard's, so after a non-US layout \
+         `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for exact text",
     ),
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),

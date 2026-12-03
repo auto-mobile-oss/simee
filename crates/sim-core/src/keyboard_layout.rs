@@ -14,8 +14,8 @@
 //! `com.apple.keylayout.German`), mapped through [`LAYOUTS`]. A source the table doesn't name is
 //! refused with the list, never guessed.
 //!
-//! The table's hardware layout names are those of the iOS Settings' hardware keyboard lists; each
-//! is to be checked on a runtime (docs/ios-versions.md marks them unverified until it is).
+//! The table's hardware layout names follow one rule (see [`LAYOUTS`]) and are unverified on a
+//! device until a runtime checks them (docs/ios-versions.md marks them so).
 
 use crate::locale::{GLOBAL, Run, Saved, parse_defaults};
 
@@ -38,51 +38,44 @@ const fn l(name: &'static str, input_sources: &'static [&'static str], locale: &
 }
 
 /// The layouts `keyboard_layout` knows, by device name.
+///
+/// One rule for every row: the device name (`hw=`) is the internal name of the Mac layout the row
+/// follows, its input source without `com.apple.keylayout.` (`Italian-Pro` for Italian, not the
+/// QZERTY `Italian`; `Swedish-Pro`, not Swedish – Legacy). A row follows only Mac sources that
+/// type the same characters (US, ABC and ABC – Extended); a distinct Mac layout (Polish – QWERTZ,
+/// Czech – QWERTY, Turkish F, Russian – Phonetic, the Legacy and PC variants) has no row and is
+/// refused, never mapped onto a neighbor. Every row is unverified on a device until
+/// docs/ios-versions.md says otherwise.
 pub const LAYOUTS: &[Layout] = &[
-    l("U.S.", &["com.apple.keylayout.US", "com.apple.keylayout.ABC", "com.apple.keylayout.USExtended"], "en_US", "QWERTY"),
-    l("British", &["com.apple.keylayout.British", "com.apple.keylayout.British-PC"], "en_GB", "QWERTY"),
+    l("US", &["com.apple.keylayout.US", "com.apple.keylayout.ABC", "com.apple.keylayout.USExtended"], "en_US", "QWERTY"),
+    l("British", &["com.apple.keylayout.British"], "en_GB", "QWERTY"),
     l("Australian", &["com.apple.keylayout.Australian"], "en_AU", "QWERTY"),
-    l("Canadian English", &["com.apple.keylayout.Canadian"], "en_CA", "QWERTY"),
+    l("Canadian", &["com.apple.keylayout.Canadian"], "en_CA", "QWERTY"),
     l("Irish", &["com.apple.keylayout.Irish"], "en_IE", "QWERTY"),
     l("Dvorak", &["com.apple.keylayout.Dvorak"], "en_US", "QWERTY"),
     l("Colemak", &["com.apple.keylayout.Colemak"], "en_US", "QWERTY"),
-    l("German", &["com.apple.keylayout.German", "com.apple.keylayout.German-DIN-2137"], "de_DE", "QWERTZ-German"),
+    l("German", &["com.apple.keylayout.German"], "de_DE", "QWERTZ-German"),
     l("Austrian", &["com.apple.keylayout.Austrian"], "de_AT", "QWERTZ-German"),
-    l("Swiss German", &["com.apple.keylayout.SwissGerman"], "de_CH", "QWERTZ-German"),
-    l("French", &["com.apple.keylayout.French", "com.apple.keylayout.French-numerical"], "fr_FR", "AZERTY-French"),
-    l("French - PC", &["com.apple.keylayout.French-PC"], "fr_FR", "AZERTY-French"),
+    l("SwissGerman", &["com.apple.keylayout.SwissGerman"], "de_CH", "QWERTZ-German"),
+    l("French", &["com.apple.keylayout.French"], "fr_FR", "AZERTY-French"),
+    l("French-PC", &["com.apple.keylayout.French-PC"], "fr_FR", "AZERTY-French"),
     l("Belgian", &["com.apple.keylayout.Belgian"], "fr_BE", "AZERTY-French"),
-    l("Swiss French", &["com.apple.keylayout.SwissFrench"], "fr_CH", "QWERTZ-French"),
-    l("Canadian French - CSA", &["com.apple.keylayout.Canadian-CSA"], "fr_CA", "QWERTY-French"),
-    l("Spanish - ISO", &["com.apple.keylayout.Spanish-ISO", "com.apple.keylayout.Spanish"], "es_ES", "QWERTY-Spanish"),
-    l("Latin American", &["com.apple.keylayout.LatinAmerican"], "es_MX", "QWERTY-Spanish"),
-    l("Italian", &["com.apple.keylayout.Italian-Pro", "com.apple.keylayout.Italian"], "it_IT", "QWERTY"),
+    l("SwissFrench", &["com.apple.keylayout.SwissFrench"], "fr_CH", "QWERTZ-French"),
+    l("Canadian-CSA", &["com.apple.keylayout.Canadian-CSA"], "fr_CA", "QWERTY-French"),
+    l("Spanish-ISO", &["com.apple.keylayout.Spanish-ISO"], "es_ES", "QWERTY-Spanish"),
+    l("LatinAmerican", &["com.apple.keylayout.LatinAmerican"], "es_MX", "QWERTY-Spanish"),
+    l("Italian-Pro", &["com.apple.keylayout.Italian-Pro"], "it_IT", "QWERTY"),
     l("Portuguese", &["com.apple.keylayout.Portuguese"], "pt_PT", "QWERTY"),
-    l(
-        "Brazilian",
-        &["com.apple.keylayout.Brazilian-ABNT2", "com.apple.keylayout.Brazilian-Pro", "com.apple.keylayout.Brazilian"],
-        "pt_BR",
-        "QWERTY",
-    ),
+    l("Brazilian-ABNT2", &["com.apple.keylayout.Brazilian-ABNT2"], "pt_BR", "QWERTY"),
     l("Dutch", &["com.apple.keylayout.Dutch"], "nl_NL", "QWERTY"),
     l("Danish", &["com.apple.keylayout.Danish"], "da_DK", "QWERTY-Danish"),
     l("Finnish", &["com.apple.keylayout.Finnish"], "fi_FI", "QWERTY-Finnish"),
     l("Norwegian", &["com.apple.keylayout.Norwegian"], "nb_NO", "QWERTY-Norwegian"),
-    l("Swedish", &["com.apple.keylayout.Swedish-Pro", "com.apple.keylayout.Swedish"], "sv_SE", "QWERTY-Swedish"),
-    l("Polish - Pro", &["com.apple.keylayout.PolishPro", "com.apple.keylayout.Polish"], "pl_PL", "QWERTY"),
-    l("Czech", &["com.apple.keylayout.Czech", "com.apple.keylayout.Czech-QWERTY"], "cs_CZ", "QWERTZ"),
-    l(
-        "Turkish",
-        &["com.apple.keylayout.Turkish-QWERTY-PC", "com.apple.keylayout.Turkish-QWERTY", "com.apple.keylayout.Turkish"],
-        "tr_TR",
-        "QWERTY",
-    ),
-    l(
-        "Russian",
-        &["com.apple.keylayout.Russian", "com.apple.keylayout.RussianWin", "com.apple.keylayout.Russian-Phonetic"],
-        "ru_RU",
-        "Russian",
-    ),
+    l("Swedish-Pro", &["com.apple.keylayout.Swedish-Pro"], "sv_SE", "QWERTY-Swedish"),
+    l("PolishPro", &["com.apple.keylayout.PolishPro"], "pl_PL", "QWERTY"),
+    l("Czech", &["com.apple.keylayout.Czech"], "cs_CZ", "QWERTZ"),
+    l("Turkish-QWERTY-PC", &["com.apple.keylayout.Turkish-QWERTY-PC"], "tr_TR", "QWERTY"),
+    l("Russian", &["com.apple.keylayout.Russian"], "ru_RU", "Russian"),
 ];
 
 /// The Darwin notification the device's keyboard rereads its preferences on.
@@ -319,9 +312,9 @@ mod tests {
         assert_eq!(find("German").map(|l| l.locale), Some("de_DE"));
         assert_eq!(find("german").map(|l| l.name), Some("German"));
         assert_eq!(find("com.apple.keylayout.German").map(|l| l.name), Some("German"));
-        assert_eq!(find("com.apple.keylayout.ABC").map(|l| l.name), Some("U.S."));
-        assert_eq!(find("com.apple.keylayout.Spanish-ISO").map(|l| l.name), Some("Spanish - ISO"));
-        assert_eq!(find(" swiss french ").map(|l| l.locale), Some("fr_CH"));
+        assert_eq!(find("com.apple.keylayout.ABC").map(|l| l.name), Some("US"));
+        assert_eq!(find("com.apple.keylayout.Spanish-ISO").map(|l| l.name), Some("Spanish-ISO"));
+        assert_eq!(find(" swissfrench ").map(|l| l.locale), Some("fr_CH"));
         assert_eq!(find("Klingon"), None);
     }
 
@@ -338,6 +331,36 @@ mod tests {
             }
             assert!(l.locale.contains('_') && !l.software.is_empty(), "{}", l.name);
             assert!(!l.name.contains([';', '@', '=', ',']), "{} can't be an hw= value", l.name);
+            // One rule: the device name is the followed Mac layout's own internal name.
+            assert_eq!(l.input_sources[0].strip_prefix("com.apple.keylayout."), Some(l.name), "{}", l.name);
+        }
+    }
+
+    #[test]
+    fn distinct_mac_layouts_are_refused_never_mapped_onto_a_neighbor() {
+        // Each types differently from every row (Polish – QWERTZ's Z is Y on Polish – Pro), so
+        // `host` on such a Mac is refused rather than typing the wrong characters.
+        for source in [
+            "com.apple.keylayout.Polish",
+            "com.apple.keylayout.Czech-QWERTY",
+            "com.apple.keylayout.Turkish",
+            "com.apple.keylayout.Turkish-QWERTY",
+            "com.apple.keylayout.Russian-Phonetic",
+            "com.apple.keylayout.RussianWin",
+            "com.apple.keylayout.Italian",
+            "com.apple.keylayout.Swedish",
+            "com.apple.keylayout.Brazilian",
+            "com.apple.keylayout.Brazilian-Pro",
+            "com.apple.keylayout.Spanish",
+            "com.apple.keylayout.British-PC",
+            "com.apple.keylayout.French-numerical",
+            "com.apple.keylayout.German-DIN-2137",
+        ] {
+            assert_eq!(find(source), None, "{source}");
+            let e = wanted(Some("host"), || Ok(source.into())).expect_err(source);
+            assert!(e.contains(&format!("`{source}` has no iOS hardware layout simee knows")), "{e}");
+            let e = wanted(Some(source), || unreachable!()).expect_err(source);
+            assert!(e.starts_with("unknown keyboard layout"), "{e}");
         }
     }
 
@@ -355,10 +378,10 @@ mod tests {
     fn unknown_layouts_and_host_sources_are_refused_with_the_list() {
         let e = wanted(Some("Klingon"), || unreachable!()).expect_err("unknown");
         assert!(e.starts_with("unknown keyboard layout `Klingon`: use `host`, `restore`"), "{e}");
-        assert!(e.contains("`German`") && e.contains("`U.S.`"), "{e}");
+        assert!(e.contains("`German`") && e.contains("`US`"), "{e}");
         let e = wanted(Some("host"), || Ok("com.apple.inputmethod.Kotoeri.RomajiTyping".into())).expect_err("unmapped");
         assert!(e.contains("`com.apple.inputmethod.Kotoeri.RomajiTyping` has no iOS hardware layout"), "{e}");
-        assert!(e.contains("`Swedish`"), "{e}");
+        assert!(e.contains("`Swedish-Pro`"), "{e}");
         let e = wanted(Some("host"), || Err("no host here".into())).expect_err("no host");
         assert_eq!(e, "no host here");
     }
@@ -380,8 +403,8 @@ mod tests {
         assert_eq!(arrange(&kbs[..1], find("French").expect("row")), ["fr_FR@sw=AZERTY-French;hw=French", "en_US@sw=QWERTY;hw=Automatic"]);
         // An entry with no fields gets hw= alone; an empty device gets the one entry.
         assert_eq!(arrange(&["en_US".to_owned()], find("Dvorak").expect("row")), ["en_US@hw=Dvorak"]);
-        assert_eq!(arrange(&[], find("U.S.").expect("row")), ["en_US@sw=QWERTY;hw=U.S."]);
-        assert_eq!(hardware_of("de_DE@sw=QWERTZ-German;hw=Spanish - ISO"), Some("Spanish - ISO"));
+        assert_eq!(arrange(&[], find("US").expect("row")), ["en_US@sw=QWERTY;hw=US"]);
+        assert_eq!(hardware_of("de_DE@sw=QWERTZ-German;hw=Spanish-ISO"), Some("Spanish-ISO"));
         assert_eq!(hardware_of("emoji@sw=Emoji"), None);
     }
 
