@@ -146,7 +146,7 @@ pub struct Flow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
     /// The proxy's id for the connection this flow came over (0: none, or another process's
-    /// proxy): where [`Shared::record_at`] copies the owner from. Not serialized.
+    /// proxy): where `Shared::record_at` copies the owner from. Not serialized.
     #[serde(skip)]
     pub conn: u64,
 }
