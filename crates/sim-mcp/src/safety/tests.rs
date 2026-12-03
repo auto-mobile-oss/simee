@@ -930,3 +930,32 @@ fn a_setup_confirmation_names_the_request_and_the_license() {
         assert!(text.contains(want), "{want} in {text}");
     }
 }
+
+/// `fault` (#165) asks first when it kills an app (what `kill` asks about) or fills `/data`;
+/// the other kinds, and a storage_fill that removes the fill, don't, and `confirm: true` from the
+/// client never stands in for the person.
+#[test]
+fn a_fault_that_kills_or_fills_storage_is_confirmed() {
+    let open = Safety::default();
+    let kill = json!({"device": "phone", "kind": "kill", "bundle_id": "com.example.app"});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "fault", &kill) else { panic!("fault kill must be confirmed") };
+    assert!(c.message.contains("kill every process of `com.example.app`"), "{}", c.message);
+    let fill = json!({"device": "phone", "kind": "storage_fill", "free_mib": 64});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "fault", &fill) else { panic!("fault storage_fill must be confirmed") };
+    assert!(c.message.contains("fill `/data`") && c.message.contains("64 MiB"), "{}", c.message);
+    for args in [kill, fill] {
+        let mut with = args.clone();
+        with["confirm"] = json!(true);
+        assert!(matches!(open.check(&TwoSets, "agent", "fault", &with), Verdict::Confirm(..)), "{with}");
+    }
+    for args in [
+        json!({"device": "phone", "kind": "storage_fill", "on": false}),
+        json!({"device": "phone", "kind": "doze"}),
+        json!({"device": "phone", "kind": "trim_memory", "pid": 7, "trim_level": "complete"}),
+        json!({"device": "phone", "kind": "reset"}),
+    ] {
+        assert!(matches!(open.check(&TwoSets, "agent", "fault", &args), Verdict::Go(..)), "{args}");
+    }
+    assert!(may_confirm("fault") && !may_confirm("fault_state"));
+    assert!(confirm_sentence("fault").contains("`kind: kill`"));
+}

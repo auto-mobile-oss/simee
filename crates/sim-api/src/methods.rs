@@ -1202,11 +1202,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?",
         "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
          force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket; off puts back the one it \
-         had), inactive (`am set-inactive`), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
+         had, and leaves an app simee never set alone), inactive (`am set-inactive`), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
          restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
          always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
-         /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data; off removes it). Doze and battery saver \
-         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on. trim_memory \
+         /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze and battery saver \
+         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails. trim_memory \
          (`am send-trim-memory` to bundle_id or pid at trim_level) and kill (`am kill`: a background app's processes) act \
          once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
