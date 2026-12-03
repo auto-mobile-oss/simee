@@ -396,8 +396,13 @@ before they were read, or started again (its cursor is gone), sends the update w
 `"_meta": {"simee/reset": true}`: re-read the store. A feed that ended (the device stopped) is
 started again at the next read, which re-reads the store and announces it if it differs. A store
 whose feed can't be had (its platform has no feed yet, or the server runs its most feeds) is
-re-read every 2 s instead. Unsubscribing leaves the feed to end after 5 minutes nobody reads it,
-as a feed a tool started does, since another reader may share it.
+re-read every 2 s instead. When a feed is lost after it told of a change (it ended, or a poll
+failed), the store's re-read is a fresh baseline: it is announced with `simee/reset` whatever it
+finds, since the client's copy may differ from the last read even when the store is back to it.
+The last subscription to a store (counted across every connection to the server) stops its feed
+when it unsubscribes or its connection ends (`prefs_watch` with `stop`), so a client that cycles
+through many stores doesn't fill the server's 64 feeds. A `prefs_watch` tool caller polling the
+same feed then sees it end (`"ended": true`) and starts a new one with a call without a cursor.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

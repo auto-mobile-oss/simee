@@ -42,7 +42,7 @@ pub struct PrefsArgs {
     /// iOS: read through cfprefsd, for writes the app hasn't flushed to disk yet.
     #[arg(long)]
     pub fresh: bool,
-    /// JSON: the method's answer as is; with `--follow`, one change per line.
+    /// JSON: the method's answer as is; with `--follow`, one value per line (the read, then each change).
     #[arg(long)]
     pub json: bool,
 }
@@ -132,7 +132,10 @@ pub fn run(a: PrefsArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Writ
             read["fresh"] = true.into();
         }
         let values = call("prefs_read", read)?;
-        if a.json {
+        if a.json && a.follow {
+            // Following, every JSON value is one line, the read first.
+            writeln!(out, "{}", serde_json::to_string(&values)?)?;
+        } else if a.json {
             writeln!(out, "{}", serde_json::to_string_pretty(&values)?)?;
         } else {
             write!(out, "{}", read_text(&values, a.store.as_deref()))?;
@@ -471,6 +474,24 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1], change);
         assert_eq!(s.methods(), ["prefs_write", "prefs_watch", "prefs_watch"]);
+    }
+
+    #[test]
+    fn follow_json_prints_the_read_on_one_line_before_the_changes() {
+        let read = json!([{"store": {"id": "s"}, "values": {"theme": {"type": "string", "value": "light"}}}]);
+        let change = json!({"store": "s", "key": "theme", "old": null, "new": {"type": "string", "value": "dark"}, "at": "t"});
+        let mut s = Script::new(vec![
+            ("prefs_watch", json!({"cursor": "1:0", "events": []})),
+            ("prefs_read", read.clone()),
+            ("prefs_watch", json!({"cursor": "1:1", "events": [change], "ended": true})),
+        ]);
+        let (out, _) = s.run(&["phone", "a.b", "s", "--follow", "--json"]).expect("follow");
+        let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+        assert_eq!(lines, [read.clone(), change]);
+        // Without --follow the read is one value, pretty-printed as before.
+        let mut s = Script::new(vec![("prefs_read", read.clone())]);
+        let (out, _) = s.run(&["phone", "a.b", "s", "--json"]).expect("read");
+        assert_eq!(out, format!("{}\n", serde_json::to_string_pretty(&read).expect("json")));
     }
 
     #[test]
