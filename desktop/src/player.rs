@@ -8,8 +8,10 @@
 //! then decodes what the cursor asks for, the newest request first, and keeps the decoded GOP
 //! ([`GopCache`]) so scrubbing within it is a copy and a step forward decodes one frame. What
 //! decodes is a [`Source`]: in the window [`ApiSource`], whose [`sim_api::RecordingDecoder`] keeps
-//! one decoder open for the session (the host's ffmpeg kept running, or OpenH264) and feeds it a
-//! frame at a time; in tests a fake.
+//! one decoder open for the session and feeds it a frame at a time; in tests a fake. The decoder
+//! is [`recording_codec`]'s: on macOS VideoToolbox (`VtCodec`: H.264, and VP9 where the host
+//! registers its decoder), falling back to the host's codec (ffmpeg kept running, or OpenH264)
+//! for a stream it can't take (`Preferred`).
 //!
 //! A frame the decoder hasn't caught up with yet leaves the last one on screen, and the transport
 //! says which time is coming: the cursor is the truth, the picture follows.
@@ -88,7 +90,7 @@ impl Source for ApiSource {
         let (dir, manifest) = sim_api::open_recording(&self.id)?;
         let video = manifest.video.as_ref().ok_or("the recording has no video")?;
         let index = playback::read_index(&dir, video)?;
-        self.decoder = sim_api::RecordingDecoder::open(&dir, video, sim_api::host_codec()).ok();
+        self.decoder = sim_api::RecordingDecoder::open(&dir, video, recording_codec()).ok();
         let (mut events, mut markers) = (Vec::new(), Vec::new());
         let mut cursor: Option<String> = None;
         for _ in 0..EVENT_PAGES {
@@ -126,6 +128,171 @@ impl Source for ApiSource {
         let bytes = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("recording_frame's image: {e}"))?;
         out(to, sim_core::frame::decode_png(&bytes)?);
         Ok(())
+    }
+}
+
+// ----- the codec -------------------------------------------------------------------------------
+
+/// The codec a recording plays through: VideoToolbox first on macOS, the host's codec for what it
+/// can't decode; the host's codec elsewhere.
+pub fn recording_codec() -> Box<dyn sim_api::Codec> {
+    #[cfg(target_os = "macos")]
+    return Box::new(Preferred::new(Box::new(VtCodec::new()), sim_api::host_codec()));
+    #[cfg(not(target_os = "macos"))]
+    sim_api::host_codec()
+}
+
+/// One codec tried first, another for the streams it refuses: a stream whose start fails on the
+/// first goes to the second, and so does one that fails on it mid-stream (the failed decode is
+/// reported, and the player's next request starts over on the second). Another stream tries the
+/// first again.
+#[cfg(any(target_os = "macos", test))]
+pub struct Preferred {
+    first: Box<dyn sim_api::Codec>,
+    fallback: Box<dyn sim_api::Codec>,
+    /// The stream started, and whether it runs on the fallback.
+    stream: Option<(sim_api::VideoStream, bool)>,
+    /// The stream the first codec failed on.
+    refused: Option<sim_api::VideoStream>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Preferred {
+    pub fn new(first: Box<dyn sim_api::Codec>, fallback: Box<dyn sim_api::Codec>) -> Preferred {
+        Preferred { first, fallback, stream: None, refused: None }
+    }
+
+    /// Whether the stream started runs on the fallback.
+    pub fn on_fallback(&self) -> bool {
+        self.stream.is_some_and(|(_, f)| f)
+    }
+
+    fn active(&mut self) -> Result<&mut dyn sim_api::Codec, String> {
+        match self.stream {
+            Some((_, false)) => Ok(&mut *self.first),
+            Some((_, true)) => Ok(&mut *self.fallback),
+            None => Err("the decoder isn't started".into()),
+        }
+    }
+
+    /// A failure on the first codec sends its stream to the fallback from the next start on.
+    fn failed(&mut self, e: String) -> String {
+        if let Some((stream, false)) = self.stream {
+            self.refused = Some(stream);
+            self.first.stop();
+            self.stream = None;
+        }
+        e
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl sim_api::Codec for Preferred {
+    fn start(&mut self, stream: sim_api::VideoStream) -> Result<(), String> {
+        if self.refused != Some(stream) {
+            match self.first.start(stream) {
+                Ok(()) => {
+                    if self.on_fallback() {
+                        self.fallback.stop();
+                    }
+                    self.stream = Some((stream, false));
+                    return Ok(());
+                }
+                Err(_) => {
+                    self.first.stop();
+                    self.refused = Some(stream);
+                }
+            }
+        }
+        self.fallback.start(stream)?;
+        self.stream = Some((stream, true));
+        Ok(())
+    }
+
+    fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
+        let sent = self.active()?.send(unit, show);
+        sent.map_err(|e| self.failed(e))
+    }
+
+    fn receive(&mut self) -> Result<Frame, String> {
+        let got = self.active()?.receive();
+        got.map_err(|e| self.failed(e))
+    }
+
+    fn stop(&mut self) {
+        self.first.stop();
+        self.fallback.stop();
+        self.stream = None;
+    }
+}
+
+/// VideoToolbox through `sim_encode::Decoder`, one persistent session per stream: H.264 access
+/// units, and VP9 frames where `vp9` says the host decodes them. Each picture asked for comes back
+/// IOSurface-backed and is copied out as RGBA (the frame cache and the canvas hold RGBA frames;
+/// handing the surface to the canvas without the copy is a follow-up).
+#[cfg(target_os = "macos")]
+pub struct VtCodec {
+    decoder: Option<(sim_api::VideoStream, sim_encode::Decoder)>,
+    shown: std::collections::VecDeque<Frame>,
+    /// Whether VideoToolbox decodes VP9 here (a test makes it say no).
+    vp9: fn() -> bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Default for VtCodec {
+    fn default() -> VtCodec {
+        VtCodec::new()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl VtCodec {
+    pub fn new() -> VtCodec {
+        VtCodec::with_vp9(sim_encode::vp9_available)
+    }
+
+    fn with_vp9(vp9: fn() -> bool) -> VtCodec {
+        VtCodec { decoder: None, shown: Default::default(), vp9 }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl sim_api::Codec for VtCodec {
+    fn start(&mut self, stream: sim_api::VideoStream) -> Result<(), String> {
+        use sim_core::ivf::Fourcc;
+        if self.decoder.as_ref().is_some_and(|(s, _)| *s == stream) {
+            return Ok(());
+        }
+        self.stop();
+        let decoder = match stream.fourcc {
+            Fourcc::H264 => sim_encode::Decoder::new(),
+            Fourcc::Vp9 if (self.vp9)() => sim_encode::Decoder::vp9(stream.width, stream.height).map_err(|e| e.to_string())?,
+            Fourcc::Vp9 => return Err("unsupported: VideoToolbox has no VP9 decoder on this host".into()),
+            other => return Err(format!("unsupported: VideoToolbox decoding {other:?}")),
+        };
+        self.decoder = Some((stream, decoder));
+        Ok(())
+    }
+
+    fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
+        let (_, decoder) = self.decoder.as_mut().ok_or("the decoder isn't started")?;
+        let picture = decoder.decode_picture(unit, show).map_err(|e| e.to_string())?;
+        if show {
+            let picture = picture.ok_or("VideoToolbox gave no picture")?;
+            let (width, height) = picture.size();
+            let rgba = picture.rgba().map_err(|e| e.to_string())?;
+            self.shown.push_back(Frame { width, height, rgba });
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Frame, String> {
+        self.shown.pop_front().ok_or_else(|| "no picture was asked for".into())
+    }
+
+    fn stop(&mut self) {
+        self.decoder = None;
+        self.shown.clear();
     }
 }
 
@@ -1200,12 +1367,17 @@ mod tests {
         video: sim_core::recording::Video,
         fed: Arc<AtomicUsize>,
         decoder: Option<sim_api::RecordingDecoder>,
+        /// The codec to decode with; [`CounterCodec`] when none.
+        codec: Option<Box<dyn sim_api::Codec>>,
     }
 
     impl Source for Files {
         fn open(&mut self) -> Result<Opened, String> {
             let index = playback::read_index(&self.dir, &self.video)?;
-            let codec = Box::new(CounterCodec { fed: self.fed.clone(), shown: Default::default() });
+            let codec = match self.codec.take() {
+                Some(c) => c,
+                None => Box::new(CounterCodec { fed: self.fed.clone(), shown: Default::default() }),
+            };
             self.decoder = Some(sim_api::RecordingDecoder::open(&self.dir, &self.video, codec)?);
             let duration_ns = index.times().last().copied().unwrap_or(0) + 100_000_000;
             Ok(Opened { title: "ring".into(), kind: None, duration_ns, index, events: vec![], markers: vec![] })
@@ -1259,7 +1431,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-player-ring-{}", std::process::id()));
         let video = ring_saved(&dir);
         let fed = Arc::new(AtomicUsize::new(0));
-        let files = Files { dir: dir.clone(), video, fed: fed.clone(), decoder: None };
+        let files = Files { dir: dir.clone(), video, fed: fed.clone(), decoder: None, codec: None };
         let mut p = PlaybackSession::open("ring", Box::new(files), Box::new(|| {}));
         settle(&mut p);
         assert_eq!(p.error, None);
@@ -1290,10 +1462,379 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ----- the codec: VideoToolbox first, the host's codec for what it refuses (#1055)
+
+    /// A codec that refuses at `start` or, after `sends_ok` units, at `send`; it counts starts.
+    struct Refusing {
+        starts: Arc<AtomicUsize>,
+        sends_ok: Option<usize>,
+        sent: usize,
+    }
+
+    impl sim_api::Codec for Refusing {
+        fn start(&mut self, _: sim_api::VideoStream) -> Result<(), String> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.sends_ok.is_none() { Err("unsupported: injected".into()) } else { Ok(()) }
+        }
+
+        fn send(&mut self, _: &[u8], _: bool) -> Result<(), String> {
+            self.sent += 1;
+            if self.sends_ok.is_some_and(|n| self.sent > n) { Err("injected decode failure".into()) } else { Ok(()) }
+        }
+
+        fn receive(&mut self) -> Result<Frame, String> {
+            Err("injected: no picture".into())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    fn ring_session(name: &str, codec: Box<dyn sim_api::Codec>) -> (PlaybackSession, Arc<AtomicUsize>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("simee-player-{name}-{}", std::process::id()));
+        let video = ring_saved(&dir);
+        let fed = Arc::new(AtomicUsize::new(0));
+        let files = Files { dir: dir.clone(), video, fed: fed.clone(), decoder: None, codec: Some(codec) };
+        (PlaybackSession::open(name, Box::new(files), Box::new(|| {})), fed, dir)
+    }
+
+    #[test]
+    fn a_stream_the_first_codec_refuses_plays_on_the_fallback() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let fed = Arc::new(AtomicUsize::new(0));
+        let first = Box::new(Refusing { starts: starts.clone(), sends_ok: None, sent: 0 });
+        let fallback = Box::new(CounterCodec { fed: fed.clone(), shown: Default::default() });
+        let (mut p, _, dir) = ring_session("refused", Box::new(Preferred::new(first, fallback)));
+        settle(&mut p);
+        assert_eq!(p.error, None);
+        assert_eq!(counter_of(&p.pixels.rgba()), 6, "the fallback's frame");
+        assert!(fed.load(Ordering::SeqCst) > 0, "the fallback decoded");
+        for t in [1_234_000_000, 4_050_000_000] {
+            p.command(Command::Seek(t));
+            settle(&mut p);
+            assert_eq!(counter_of(&p.pixels.rgba()), p.wanted().unwrap());
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "a refused stream isn't offered to the first codec again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decode_failing_on_the_first_codec_moves_the_stream_to_the_fallback() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let fed = Arc::new(AtomicUsize::new(0));
+        let first = Box::new(Refusing { starts: starts.clone(), sends_ok: Some(2), sent: 0 });
+        let fallback = Box::new(CounterCodec { fed: fed.clone(), shown: Default::default() });
+        let mut codec = Preferred::new(first, fallback);
+        let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: 96, height: 160 };
+        use sim_api::Codec as _;
+        codec.start(stream).expect("starts on the first");
+        assert!(!codec.on_fallback());
+        assert!(codec.send(b"a", false).is_ok() && codec.send(b"b", false).is_ok());
+        assert!(codec.send(b"c", true).is_err(), "the failure is reported");
+        codec.stop();
+        codec.start(stream).expect("starts again");
+        assert!(codec.on_fallback(), "the stream that failed goes to the fallback");
+        // And through the player: the first request fails, the player asks again and the fallback answers.
+        let first = Box::new(Refusing { starts: starts.clone(), sends_ok: Some(1), sent: 0 });
+        let fallback = Box::new(CounterCodec { fed: fed.clone(), shown: Default::default() });
+        let (mut p, _, dir) = ring_session("failing", Box::new(Preferred::new(first, fallback)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        p.tick(0.0);
+        while p.opened.is_none() || p.shown != p.wanted() {
+            assert!(Instant::now() < deadline, "the fallback answered");
+            p.wait(Duration::from_millis(50));
+            p.tick(0.0);
+        }
+        assert_eq!((p.shown, counter_of(&p.pixels.rgba())), (Some(6), 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_counter_survives_a_round_trip() {
         for n in [0, 7, 255, 256, 1234] {
             assert_eq!(counter_of(&counter_frame(40, 20, n).rgba), n);
+        }
+    }
+
+    // ----- VideoToolbox on recordings ffmpeg made (#1055; macOS)
+
+    #[cfg(target_os = "macos")]
+    mod vt {
+        use std::io::Write;
+        use std::path::{Path, PathBuf};
+        use std::process::{Command as Process, Stdio};
+
+        use super::*;
+
+        const W: u32 = 128;
+        const H: u32 = 96;
+        const FRAMES: usize = 20;
+        const GOP: usize = 5;
+
+        /// Frame `n`'s solid color: far from every other frame's.
+        fn color(n: usize) -> [u8; 3] {
+            [(16 + n * 11) as u8, (230 - n * 9) as u8, (40 + (n * 53) % 170) as u8]
+        }
+
+        /// The frame on screen, by its center pixel's color (checked to be near that frame's).
+        fn frame_on_screen(p: &PlaybackSession) -> usize {
+            assert_eq!(p.pixels.size(), (W, H));
+            let rgba = p.pixels.rgba();
+            let at = ((H / 2 * W + W / 2) * 4) as usize;
+            let px = [rgba[at], rgba[at + 1], rgba[at + 2]];
+            let d = |c: [u8; 3]| (0..3).map(|i| (i32::from(c[i]) - i32::from(px[i])).pow(2)).sum::<i32>();
+            let n = (0..FRAMES).min_by_key(|&n| d(color(n))).expect("frames");
+            assert!((0..3).all(|i| px[i].abs_diff(color(n)[i]) <= 12), "pixel {px:?} near frame {n}'s {:?}", color(n));
+            n
+        }
+
+        fn ffmpeg() -> Option<PathBuf> {
+            let env = std::env::var_os("SIMEE_FFMPEG").map(PathBuf::from);
+            let path = std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).map(|d| d.join("ffmpeg")).collect::<Vec<_>>())
+                .unwrap_or_default();
+            env.into_iter().chain([PathBuf::from("/opt/homebrew/bin/ffmpeg")]).chain(path).find(|p| p.is_file())
+        }
+
+        /// The fixture's frames through ffmpeg with `args`, written to `out`; false (with a SKIP
+        /// line) when ffmpeg or its encoder is missing.
+        fn encode(args: &[&str], out: &Path) -> bool {
+            let Some(ffmpeg) = ffmpeg() else {
+                eprintln!("SKIP: no ffmpeg (set SIMEE_FFMPEG)");
+                return false;
+            };
+            let size = format!("{W}x{H}");
+            let mut child = Process::new(ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-s",
+                    &size,
+                    "-r",
+                    "10",
+                    "-i",
+                    "pipe:0",
+                ])
+                .args(args)
+                .arg(out)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("ffmpeg starts");
+            let mut stdin = child.stdin.take().expect("stdin");
+            for n in 0..FRAMES {
+                let px: Vec<u8> = (0..W * H).flat_map(|_| color(n)).collect();
+                stdin.write_all(&px).expect("ffmpeg reads the frames");
+            }
+            drop(stdin);
+            let done = child.wait_with_output().expect("ffmpeg runs");
+            if !done.status.success() {
+                eprintln!("SKIP: ffmpeg {args:?}: {}", String::from_utf8_lossy(&done.stderr).trim());
+            }
+            done.status.success()
+        }
+
+        fn temp(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("simee-player-vt-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("video")).unwrap();
+            dir
+        }
+
+        /// A recording of ffmpeg's H.264 as a take writes one: `init.mp4` from the first IDR's SPS
+        /// and PPS, two segments of 10 frames, `index.jsonl`.
+        fn h264_recording(dir: &Path) -> Option<sim_core::recording::Video> {
+            use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+            let stream_path = dir.join("fixture.h264");
+            let keyint = format!("keyint={GOP}:min-keyint={GOP}:scenecut=0:aud=1");
+            if !encode(&["-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", "-x264-params", &keyint, "-f", "h264"], &stream_path) {
+                return None;
+            }
+            let stream = std::fs::read(&stream_path).unwrap();
+            // Access units at their delimiters (type 9), each NAL behind a 4-byte start code.
+            let mut aus: Vec<Vec<u8>> = Vec::new();
+            let mut nals: Vec<&[u8]> = Vec::new();
+            let at: Vec<usize> = (0..stream.len().saturating_sub(3)).filter(|&i| stream[i..i + 3] == [0, 0, 1]).map(|i| i + 3).collect();
+            for (k, &a) in at.iter().enumerate() {
+                let mut b = at.get(k + 1).map_or(stream.len(), |&n| n - 3);
+                while b > a && stream[b - 1] == 0 {
+                    b -= 1;
+                }
+                nals.push(&stream[a..b]);
+            }
+            for nal in &nals {
+                if nal[0] & 0x1f == 9 || aus.is_empty() {
+                    aus.push(Vec::new());
+                }
+                let au = aus.last_mut().unwrap();
+                au.extend_from_slice(&[0, 0, 0, 1]);
+                au.extend_from_slice(nal);
+            }
+            assert_eq!(aus.len(), FRAMES, "one access unit per frame");
+            let sps = nals.iter().find(|n| n[0] & 0x1f == 7).expect("an SPS");
+            let pps = nals.iter().find(|n| n[0] & 0x1f == 8).expect("a PPS");
+            let video = dir.join("video");
+            let mut mux = Fmp4Muxer::new(W as u16, H as u16, TIMESCALE);
+            std::fs::write(video.join("init.mp4"), mux.init(sps, pps).unwrap()).unwrap();
+            let mut index = String::new();
+            for seq in 0..2usize {
+                let samples: Vec<Sample<'_>> = (seq * 10..seq * 10 + 10)
+                    .map(|n| Sample { annexb: &aus[n], pts_ns: n as u64 * 100_000_000, keyframe: n % GOP == 0 })
+                    .collect();
+                std::fs::write(video.join(format!("seg-{:06}.m4s", seq + 1)), mux.segment(&samples, seq as u32 + 1).unwrap().media)
+                    .unwrap();
+                index.push_str(&format!("{}\n", json!({"seq": seq + 1, "t_ns": seq as u64 * 1_000_000_000})));
+            }
+            std::fs::write(video.join("index.jsonl"), index).unwrap();
+            Some(serde_json::from_value(json!({"state": "segments", "codec": "h264", "width": W, "height": H})).unwrap())
+        }
+
+        /// A transcoded recording: ffmpeg's VP9 in `video.webm`.
+        fn vp9_recording(dir: &Path) -> Option<sim_core::recording::Video> {
+            let g = GOP.to_string();
+            let args = [
+                "-c:v",
+                "libvpx-vp9",
+                "-g",
+                &g,
+                "-keyint_min",
+                &g,
+                "-crf",
+                "10",
+                "-b:v",
+                "0",
+                "-auto-alt-ref",
+                "0",
+                "-lag-in-frames",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "webm",
+            ];
+            if !encode(&args, &dir.join("video.webm")) {
+                return None;
+            }
+            std::fs::remove_dir_all(dir.join("video")).unwrap();
+            Some(serde_json::from_value(json!({"state": "webm", "codec": "vp9", "file": "video.webm", "width": W, "height": H})).unwrap())
+        }
+
+        fn play(name: &str, dir: &Path, video: sim_core::recording::Video, codec: Box<dyn sim_api::Codec>) -> PlaybackSession {
+            let files = Files { dir: dir.to_owned(), video, fed: Arc::default(), decoder: None, codec: Some(codec) };
+            let mut p = PlaybackSession::open(name, Box::new(files), Box::new(|| {}));
+            settle(&mut p);
+            assert_eq!(p.error, None);
+            p
+        }
+
+        /// Every frame stepped through in order, then seeks into other GOPs: the frame on screen is
+        /// the cursor's, by its color.
+        fn steps_and_seeks(p: &mut PlaybackSession) {
+            assert_eq!(p.opened.as_ref().unwrap().index.len(), FRAMES);
+            assert_eq!(frame_on_screen(p), 0);
+            for n in 1..FRAMES {
+                p.command(Command::Frame(Dir::Forward));
+                settle(p);
+                assert_eq!(p.error, None);
+                assert_eq!(frame_on_screen(p), n, "step to frame {n}");
+            }
+            for t in [1_300_000_000, 250_000_000, 1_950_000_000, 1_000_000_000, 700_000_000, 0] {
+                p.command(Command::Seek(t));
+                settle(p);
+                assert_eq!(p.error, None);
+                let want = p.wanted().unwrap();
+                assert_eq!(want, (t / 100_000_000) as usize);
+                assert_eq!(frame_on_screen(p), want, "the seek to {t} ns");
+            }
+        }
+
+        #[test]
+        fn videotoolbox_plays_an_h264_recording_from_its_segments() {
+            let dir = temp("h264");
+            let Some(video) = h264_recording(&dir) else { return };
+            let mut p = play("vt-h264", &dir, video, Box::new(VtCodec::new()));
+            steps_and_seeks(&mut p);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn videotoolbox_plays_a_vp9_webm() {
+            if !sim_encode::vp9_available() {
+                eprintln!("SKIP: VideoToolbox has no VP9 decoder here");
+                return;
+            }
+            let dir = temp("vp9");
+            let Some(video) = vp9_recording(&dir) else { return };
+            let mut p = play("vt-vp9", &dir, video, Box::new(VtCodec::new()));
+            steps_and_seeks(&mut p);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A codec standing in for the host's ffmpeg: each picture is solid in frame `n`'s color,
+        /// `n` the units since the last VP9 keyframe (right within the first GOP); it counts what
+        /// it decoded.
+        struct Stand {
+            fed: Arc<AtomicUsize>,
+            n: usize,
+            shown: std::collections::VecDeque<Frame>,
+        }
+
+        impl sim_api::Codec for Stand {
+            fn start(&mut self, _: sim_api::VideoStream) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
+                if unit[0] >> 6 == 0b10 && unit[0] & 0b0000_1100 == 0 {
+                    self.n = 0;
+                }
+                self.fed.fetch_add(1, Ordering::SeqCst);
+                if show {
+                    let [r, g, b] = color(self.n);
+                    let rgba = (0..W * H).flat_map(|_| [r, g, b, 255]).collect();
+                    self.shown.push_back(Frame { width: W, height: H, rgba });
+                }
+                self.n += 1;
+                Ok(())
+            }
+
+            fn receive(&mut self) -> Result<Frame, String> {
+                self.shown.pop_front().ok_or_else(|| "nothing asked".into())
+            }
+
+            fn stop(&mut self) {
+                self.shown.clear();
+            }
+        }
+
+        /// With VP9 made unavailable to VideoToolbox, the WebM plays on the fallback codec.
+        #[test]
+        fn without_vp9_in_videotoolbox_the_webm_plays_on_the_fallback() {
+            let dir = temp("vp9-fallback");
+            let Some(video) = vp9_recording(&dir) else { return };
+            let fed = Arc::new(AtomicUsize::new(0));
+            let fallback = Box::new(Stand { fed: fed.clone(), n: 0, shown: Default::default() });
+            let codec = Preferred::new(Box::new(VtCodec::with_vp9(|| false)), fallback);
+            let p = play("vt-fallback", &dir, video, Box::new(codec));
+            assert_eq!(frame_on_screen(&p), 0);
+            assert!(fed.load(Ordering::SeqCst) > 0, "the fallback decoded the WebM");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn videotoolbox_refuses_vp9_when_the_host_has_no_decoder() {
+            use sim_api::Codec as _;
+            let stream = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::Vp9, width: W, height: H };
+            let err = VtCodec::with_vp9(|| false).start(stream).expect_err("refused");
+            assert!(err.starts_with("unsupported:"), "{err}");
+            let h264 = sim_api::VideoStream { fourcc: sim_core::ivf::Fourcc::H264, width: W, height: H };
+            assert!(VtCodec::with_vp9(|| false).start(h264).is_ok(), "H.264 still decodes");
         }
     }
 }

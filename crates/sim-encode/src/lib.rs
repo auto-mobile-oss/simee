@@ -12,7 +12,9 @@
 //! - [`EncoderConfig`]: profile (Constrained Baseline or Main), hardware policy, fps, bitrate and
 //!   its ceiling, keyframe interval, the largest output size.
 //! - `vt` (macOS): `VtEncoder`, a real-time `VTCompressionSession` (no frame reordering), and
-//!   `Decoder`, which checks that output decodes. `source` (macOS): `IosSource` wraps the
+//!   `Decoder`, a persistent `VTDecompressionSession` (H.264, and VP9 where `vp9_available`) whose
+//!   pictures are IOSurface-backed BGRA pixel buffers: the recordings player's decoder and the
+//!   check that the encoder's output decodes. `source` (macOS): `IosSource` wraps the
 //!   device's framebuffer `IOSurface` as the pixel buffer (no copy, no color conversion on the
 //!   CPU); [`AndroidSource`] copies emu's RGBA frames into an IOSurface-backed pool (one copy).
 //! - `linux` (Linux, `openh264` feature): `OpenH264Encoder`, Cisco's OpenH264 built from source,
@@ -52,7 +54,7 @@ pub use linux_source::AndroidSource;
 pub use source::{AndroidSource, IosSource};
 pub use stream::{AccessUnit, Controls, Encoder, Flow, Source, Stats};
 #[cfg(target_os = "macos")]
-pub use vt::{Decoder, VtEncoder};
+pub use vt::{Decoder, VtEncoder, vp9_available, vp9_support};
 
 /// Whether this build has an encoder: VideoToolbox on macOS, OpenH264 on Linux when built with
 /// the `openh264` feature, nothing elsewhere yet.

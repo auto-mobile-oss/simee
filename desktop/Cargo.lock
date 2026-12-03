@@ -4149,6 +4149,7 @@ dependencies = [
  "simee-core",
  "simee-coresim",
  "simee-debug",
+ "simee-encode",
  "simee-hostclock",
  "simee-netshape",
  "wgpu",
