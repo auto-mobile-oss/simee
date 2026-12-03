@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 2);
+    assert_eq!(RULES, 3);
 }
 
 #[test]
@@ -89,4 +89,13 @@ fn an_sms_body_and_console_commands_are_content_and_leave_as_a_size() {
     assert_eq!(console["args"]["commands"], "[redacted]");
     let one = redact("console", &json!({"command": "sms send 555 482913"}));
     assert_eq!(one["command"], "[redacted] (19 bytes)");
+}
+
+#[test]
+fn clipboard_text_leaves_the_audit_row_as_a_size() {
+    let args = json!({"device": "phone", "text": "hunter2"});
+    let out = redact("clipboard_set", &args);
+    assert_eq!(out["text"], "[redacted] (7 bytes)");
+    assert_eq!(out["device"], "phone");
+    assert!(!out.to_string().contains("hunter2"), "{out}");
 }
