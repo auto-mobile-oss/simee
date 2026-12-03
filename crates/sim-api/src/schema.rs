@@ -120,6 +120,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ceiling" => Int,
         // every iOS method's device set (#409)
         "set" => Str,
+        // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
+        "dns" if method == "connections" => Bool,
         // park, unpark and boot_many's spares (#653)
         "ready" => Bool,
         "ready_timeout_s" | "park_spare" => Int,

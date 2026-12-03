@@ -123,7 +123,16 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             if bytes {
                 sim_android::net::attach_opened(&mut sockets, &d.nat_flows().unwrap_or_default());
             }
-            Ok(sockets.iter().map(connection).collect())
+            // The names the guest resolved through emu's NAT (#651): one console command, simee's emu only.
+            let with_dns = crate::params::opt_bool(p, "dns")?.unwrap_or(false);
+            let lookups = d.nat_dns().unwrap_or_default();
+            let names = sim_core::dns::NameMap::from_lookups(&lookups);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
+            let mut rows: Vec<Value> = sockets.iter().map(|s| connection(s, &names, now)).collect();
+            if with_dns {
+                rows.extend(lookups.iter().map(dns_row));
+            }
+            Ok(Value::Array(rows))
         }
         "port_reverse" => port_reverse(android, d, p),
         "traffic" => Ok(d
@@ -568,7 +577,9 @@ fn profile_of(c: &Conditions, offline: bool) -> Profile {
 }
 
 /// A socket as iOS's `connections` row (`lsof`'s names and endpoints), with its `uid`.
-fn connection(s: &sim_android::net::Socket) -> Value {
+/// A `connections` row. `host` is the name a lookup returned for the remote address, as of when
+/// the socket opened (else `now`); a row with none keeps only its address.
+fn connection(s: &sim_android::net::Socket, names: &sim_core::dns::NameMap, now: u64) -> Value {
     let row = sim_debug::net::Connection::from_socket(&sim_debug::net::Socket {
         pid: s.pid.unwrap_or_default(),
         process: s.process.clone(),
@@ -588,7 +599,26 @@ fn connection(s: &sim_android::net::Socket) -> Value {
             out[key] = json!(n);
         }
     }
+    if !s.remote.ip().is_unspecified()
+        && let Some(name) = names.name(s.remote.ip(), s.opened.unwrap_or(now))
+    {
+        out["host"] = json!(name);
+    }
     out
+}
+
+/// A `connections {dns: true}` row: one lookup the NAT saw.
+fn dns_row(l: &sim_core::dns::Lookup) -> Value {
+    let cnames: Vec<&str> = l
+        .answers
+        .iter()
+        .filter_map(|a| match &a.data {
+            sim_core::dns::Data::Cname(n) => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    json!({"kind": "dns", "id": l.id, "name": l.name, "type": sim_core::dns::type_name(l.qtype), "rcode": l.rcode.map(sim_core::dns::rcode_name),
+        "addresses": l.addrs().map(|a| a.to_string()).collect::<Vec<_>>(), "cnames": cnames, "asked": l.asked_ms, "answered": l.answered_ms})
 }
 
 #[cfg(all(test, unix))]
@@ -1181,6 +1211,48 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.contains("@net:ss")).count(), 1, "ss ran in the one call that asked: {calls:?}");
         assert_eq!(calls.len(), 3, "one adb call per listing: {calls:?}");
         run(&mut s, "connections", json!({"bytes": "yes"})).expect_err("a bool");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A lookup the NAT saw names the socket to the address it returned (#651); a socket to an
+    /// address no lookup returned keeps only its address. With `dns`, the lookups follow as rows.
+    #[test]
+    fn connections_name_their_hosts_from_the_nats_dns_log() {
+        let (mut s, root, _adb, emulator) = session("conndns");
+        let guest = "10.0.2.15:40000".parse().expect("guest");
+        let query = b"\x00\x07\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x06google\x03com\x00\x00\x01\x00\x01";
+        let mut answer = query.to_vec();
+        answer[2] = 0x81;
+        answer[7] = 1;
+        answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 216, 58, 46, 46]);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as u64;
+        {
+            let flows = emulator.nat_flows.lock().expect("flows");
+            flows.dns.record(now - 20, guest, false, query);
+            flows.dns.record(now - 10, guest, true, &answer);
+        }
+        let rows = run(&mut s, "connections", json!({})).expect("connections");
+        let rows = rows.as_array().expect("rows");
+        let named = rows.iter().find(|r| r["remote"] == "216.58.46.46:443").expect("the app's socket");
+        assert_eq!(named["host"], "www.google.com", "{named}");
+        assert_eq!(named["remote"], "216.58.46.46:443", "the address stays beside the name");
+        let mapped = rows.iter().find(|r| r["remote"] == "[::ffff:216.58.46.46]:443").expect("the v4-mapped socket");
+        assert_eq!(mapped["host"], "www.google.com", "a v4-mapped address is the same address");
+        let others: Vec<&Value> = rows.iter().filter(|r| !r["remote"].as_str().unwrap_or_default().contains("216.58.46.46")).collect();
+        assert!(!others.is_empty());
+        for r in others {
+            assert!(r.get("host").is_none(), "no lookup returned its address, so no name: {r}");
+        }
+        assert!(rows.iter().all(|r| r.get("kind").is_none()), "lookups only with dns");
+        let with = run(&mut s, "connections", json!({"dns": true})).expect("connections");
+        let with = with.as_array().expect("rows");
+        assert_eq!(with.len(), rows.len() + 1);
+        assert_eq!(
+            with.last(),
+            Some(&json!({"kind": "dns", "id": 7, "name": "www.google.com", "type": "A", "rcode": "NOERROR", "addresses": ["216.58.46.46"],
+                "cnames": [], "asked": now - 20, "answered": now - 10}))
+        );
+        run(&mut s, "connections", json!({"dns": 1})).expect_err("a bool");
         std::fs::remove_dir_all(root).ok();
     }
 

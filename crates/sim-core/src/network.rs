@@ -10,7 +10,8 @@
 //! while any is set (with none, the report is stock's byte for byte).
 //!
 //! [`NatFlows`] is simee's too: when each TCP connection through emu's NAT started, which
-//! `network flows` reports.
+//! `network flows` reports, and the DNS the guest sent through it ([`crate::dns::DnsLog`]), which
+//! `network dns` reports.
 
 /// A `network speed` preset: its name, stock's display name, and upload/download in bits/s.
 /// `0` means no limit.
@@ -256,6 +257,10 @@ impl Conditions {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NatFlows {
     tcp: std::collections::HashMap<(std::net::SocketAddrV4, std::net::SocketAddrV4), u64>,
+    /// The DNS queries and answers that crossed the NAT (#651): simee's `network dns`, for the
+    /// names `connections` gives the addresses its sockets reach.
+    /// Behind its own lock: the NAT logs to it and the console copies it without taking this one.
+    pub dns: crate::dns::SharedDnsLog,
 }
 
 /// One line of [`NatFlows::report`]: a TCP connection the guest opened, its ends as the guest

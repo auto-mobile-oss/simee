@@ -990,7 +990,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "connections",
-        "device, bytes?; iOS: set?",
+        "device, bytes?; Android: dns?; iOS: set?",
         "Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by \
          the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for \
          one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the \
@@ -1000,7 +1000,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Android TCP rows get opened under simee's emu when the connection crossed its NAT: when its SYN reached the NAT, on the \
          host's clock (the console's network flows, one console command); the guest kernel records no open time (ss's tcp_info, \
          /proc/net/tcp and the socket inode's times, which sockfs leaves 0, have none), so loopback and adb sockets, listeners, \
-         UDP and the stock emulator's rows have none",
+         UDP and the stock emulator's rows have none. Under simee's emu, Android rows also get host: the name the guest last \
+         resolved to the remote address through the NAT's resolver by when the socket opened (else the soonest after), from the \
+         console's network dns (one console command): only what that recent log still holds, its last 512 DNS messages, so a \
+         busy device's older sockets lose their host within seconds, and a name counts for at most its answer's TTL or 10 \
+         minutes; a row with no such lookup has no host, and its remote stays the address (never a reverse lookup). dns \
+         (Android, simee's emu): the log's lookups follow the sockets as rows {kind: \"dns\", id, name, type, rcode, addresses, \
+         cnames, asked, answered} (id: the DNS message's; times unix ms, null for a half the log lost or an answer not yet back)",
     ),
     (
         "traffic",

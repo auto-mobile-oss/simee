@@ -9,7 +9,11 @@
 //!   A row stays open while the listing still has it, and closes with the time it was seen open
 //!   (from the open time the device reports, when its row has one). A TCP socket's row carries
 //!   the bytes the device counted for it; a socket with none (UDP) shows "—". A socket to port 53
-//!   is DNS.
+//!   is DNS. The Host column is the name the app resolved to the socket's address where the
+//!   device saw the lookup (Android under simee's emu, #651), else the address.
+//! - **DNS lookups** (`connections {dns}`, Android under simee's emu): each lookup the guest sent
+//!   through the NAT's resolver, its name in the Host column, its type as the method and the
+//!   addresses (after any CNAMEs) as the path.
 //! - **Proxied requests** (`network_flows`): each plain HTTP request or HTTPS tunnel through the
 //!   device's proxy (iOS's shaping proxy; on Android the proxy Inspect HTTPS points the guest at),
 //!   with its method, bytes each way, duration and outcome. With Inspect HTTPS on (#182, the
@@ -34,6 +38,10 @@ use std::rc::Rc;
 
 /// How far apart two readings of one socket's open time may be and still be that socket.
 const OPENED_TOLERANCE_MS: u64 = 5;
+
+/// How far apart two listings' starts of one DNS lookup (same id, name and type) may be: a query
+/// the log has since lost moves the start to its answer, which a resolver gives up on well within this.
+const DNS_SAME_LOOKUP_MS: u64 = 10_000;
 
 use crate::debug::{DebugAction, Queue, act, bytes};
 use crate::icons;
@@ -92,13 +100,15 @@ pub enum Source {
     Proxy,
     /// `connections`: the device's open sockets.
     Socket,
+    /// `connections {dns}`: a DNS lookup the device's NAT saw (#651).
+    Dns,
 }
 
 impl Source {
     pub fn method(self) -> &'static str {
         match self {
             Source::Proxy => "network_flows",
-            Source::Socket => "connections",
+            Source::Socket | Source::Dns => "connections",
         }
     }
 }
@@ -185,6 +195,8 @@ pub struct Request {
     pub remote: Option<String>,
     /// A proxied connection's identity (start in milliseconds, the proxy's sequence number).
     flow_key: Option<(u64, u64)>,
+    /// A DNS lookup's message id (#651).
+    dns_id: Option<u16>,
     last_seen_ms: u64,
 }
 
@@ -263,6 +275,12 @@ impl Gap {
         match (self, source) {
             (Gap::App, Source::Proxy) => "The connection closed before simee listed it, so its socket could not be matched to a process",
             (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
+            (Gap::App, Source::Dns) => "The device's resolver (netd) asks on the app's behalf, so a lookup has no app",
+            (Gap::Path | Gap::Status, Source::Dns) => "No answer yet: the lookup's addresses show here once it is answered",
+            (Gap::Size, Source::Dns) => "A DNS lookup: the sizes of its messages aren't kept",
+            (Gap::Headers | Gap::Body | Gap::Replay, Source::Dns) => {
+                "A DNS lookup, not a request: its name and answers are the whole of it"
+            }
             (Gap::Path | Gap::Status, Source::Proxy) => {
                 "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunneled), so there's no path or status"
             }
@@ -484,6 +502,35 @@ pub fn lenient_rows<T: serde::de::DeserializeOwned>(v: Value) -> Vec<T> {
         .collect()
 }
 
+/// A DNS lookup row of `connections {dns}` (#651): the name and type asked for, the answer's code,
+/// the CNAMEs and addresses returned, and when it was asked and answered (unix ms).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct DnsLookup {
+    /// The DNS message's id, which the query and its answer share.
+    #[serde(default)]
+    pub id: Option<u16>,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub rcode: Option<String>,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub cnames: Vec<String>,
+    #[serde(default)]
+    pub asked: Option<u64>,
+    #[serde(default)]
+    pub answered: Option<u64>,
+}
+
+/// The DNS lookup rows of a `connections` listing (those with `kind: "dns"`); its socket rows are
+/// [`lenient_rows`]'.
+pub fn dns_rows(v: &Value) -> Vec<DnsLookup> {
+    let Value::Array(rows) = v else { return Vec::new() };
+    rows.iter().filter(|r| r["kind"] == "dns").filter_map(|r| serde_json::from_value(r.clone()).ok()).collect()
+}
+
 impl Stream {
     /// Forgets every row (another device is on the stage).
     pub fn clear(&mut self) {
@@ -563,6 +610,7 @@ impl Stream {
                 if f.request_body_size.unwrap_or(0) + f.response_body_size.unwrap_or(0) > 0 { Bodies::Unloaded } else { Bodies::None };
             let id = self.next();
             self.rows.push(Request {
+                dns_id: None,
                 id,
                 source: Source::Proxy,
                 category,
@@ -635,9 +683,14 @@ impl Stream {
                 // The counters only grow while it is open, so a row that closes keeps its last.
                 r.sent = c.bytes_out.or(r.sent);
                 r.received = c.bytes_in.or(r.received);
+                if let Some(name) = &c.host {
+                    r.host.clone_from(name);
+                }
                 continue;
             }
-            let (host, port) = split_addr(&c.remote);
+            let (addr, port) = split_addr(&c.remote);
+            // The name the app resolved, where the device saw the lookup; else the address.
+            let host = c.host.clone().unwrap_or(addr);
             let udp = c.protocol.to_ascii_uppercase().starts_with("UDP");
             let category = match (port, udp) {
                 (Some(53), _) => Category::Dns,
@@ -646,6 +699,7 @@ impl Stream {
             };
             let id = self.next();
             self.rows.push(Request {
+                dns_id: None,
                 id,
                 source: Source::Socket,
                 category,
@@ -683,6 +737,90 @@ impl Stream {
                 remote: Some(c.remote.clone()),
                 flow_key: None,
                 last_seen_ms: now,
+            });
+        }
+        self.settle();
+    }
+
+    /// Adds the DNS lookups `connections {dns}` lists (#651): a lookup the stream has is updated
+    /// (its answer came since), a new one is a row. A lookup is its message id, name and type, at
+    /// a start within [`DNS_SAME_LOOKUP_MS`] of the row's (ids repeat over time; a lookup whose
+    /// query the log lost starts at its answer instead), so two lookups in one millisecond stay two.
+    pub fn merge_dns(&mut self, lookups: &[DnsLookup]) {
+        if lookups.is_empty() {
+            return;
+        }
+        self.rev += 1;
+        let mut have: std::collections::HashMap<(Option<u16>, String, String), Vec<usize>> = std::collections::HashMap::new();
+        for (i, r) in self.rows.iter().enumerate().filter(|(_, r)| r.source == Source::Dns) {
+            have.entry((r.dns_id, r.host.clone(), r.method.clone())).or_default().push(i);
+        }
+        for l in lookups {
+            let Some(started_ms) = l.asked.or(l.answered) else { continue };
+            let mut answers: Vec<String> = l.cnames.iter().map(|c| format!("{c} →")).collect();
+            answers.push(l.addresses.join(", "));
+            let path = l.answered.map(|_| answers.join(" ").trim().to_owned()).filter(|p| !p.is_empty());
+            let (outcome, error) = match (l.answered, l.rcode.as_deref()) {
+                (None, _) => (Outcome::Open, None),
+                (Some(_), Some("NOERROR") | None) => (Outcome::Ok, None),
+                (Some(_), Some(code)) => (Outcome::Failed, Some(code.to_owned())),
+            };
+            let state = l.rcode.clone().unwrap_or_else(|| "waiting".to_owned());
+            let duration_ms = l.asked.zip(l.answered).map(|(a, b)| b.saturating_sub(a));
+            let key = (l.id, l.name.clone(), l.kind.clone());
+            let same = have.get(&key).and_then(|rows| {
+                rows.iter().copied().find(|&i| {
+                    let r = &self.rows[i];
+                    // Without an id (an older API), only the same start is the same lookup.
+                    let window = if l.id.is_some() { DNS_SAME_LOOKUP_MS } else { 0 };
+                    r.started_ms.abs_diff(started_ms) <= window
+                })
+            });
+            if let Some(i) = same {
+                let r = &mut self.rows[i];
+                (r.path, r.outcome, r.error, r.state, r.duration_ms) = (path, outcome, error, state, duration_ms);
+                continue;
+            }
+            let id = self.next();
+            have.entry(key).or_default().push(self.rows.len());
+            self.rows.push(Request {
+                id,
+                dns_id: l.id,
+                source: Source::Dns,
+                category: Category::Dns,
+                started_ms,
+                opened_ms: None,
+                whole_seconds: false,
+                app: None,
+                pid: None,
+                method: l.kind.clone(),
+                protocol: "DNS".to_owned(),
+                host: l.name.clone(),
+                port: None,
+                path,
+                status: None,
+                full_url: None,
+                request_headers: Vec::new(),
+                response_headers: Vec::new(),
+                content_type: None,
+                ttfb_ms: None,
+                inspect: None,
+                inspect_note: None,
+                mocked: None,
+                request_body: None,
+                response_body: None,
+                bodies: Bodies::None,
+                outcome,
+                state,
+                sent: None,
+                received: None,
+                duration_ms,
+                approximate: false,
+                error,
+                local: None,
+                remote: None,
+                flow_key: None,
+                last_seen_ms: started_ms,
             });
         }
         self.settle();
@@ -1851,6 +1989,85 @@ mod tests {
         }
     }
 
+    /// #651: a socket the device named shows the name in the Host column (and keeps its address
+    /// as Remote); one with no name keeps the address as its host. A name that comes later fills
+    /// the row in.
+    #[test]
+    fn a_named_socket_shows_its_host_name_and_an_unnamed_one_its_address() {
+        let mut st = Stream::default();
+        let named = Connection { host: Some("www.google.com".into()), ..sock(7, "TCP", "142.250.72.14:443") };
+        st.merge_sockets(&[named, sock(8, "TCP", "17.253.4.125:443")], 1_000);
+        let host = |st: &Stream, pid: i32| st.rows.iter().find(|r| r.pid == Some(pid)).map(|r| (r.host.clone(), r.remote.clone()));
+        assert_eq!(host(&st, 7), Some(("www.google.com".into(), Some("142.250.72.14:443".into()))));
+        assert_eq!(host(&st, 8), Some(("17.253.4.125".into(), Some("17.253.4.125:443".into()))), "no lookup: the address");
+        assert_eq!(cells(&st.rows[0], 0, true)[3].0, "www.google.com");
+        assert_eq!(cells(&st.rows[1], 0, true)[3].0, "17.253.4.125");
+        let later = Connection { host: Some("apple.com".into()), ..sock(8, "TCP", "17.253.4.125:443") };
+        st.merge_sockets(&[later], 3_000);
+        assert_eq!(host(&st, 8).map(|h| h.0), Some("apple.com".into()));
+    }
+
+    /// #651: `connections {dns}`'s lookups are rows of their own, in the DNS category: the name
+    /// asked for as the host, the type as the method, the CNAMEs and addresses as the path. A
+    /// lookup listed again (answered since) updates its row; a failed one says its code.
+    #[test]
+    fn dns_lookups_are_rows_with_their_question_and_answers() {
+        let listing = serde_json::json!([
+            {"pid": 1, "process": "p", "protocol": "TCP", "local": "10.0.2.15:1", "remote": "1.2.3.4:443", "state": "ESTABLISHED"},
+            {"kind": "dns", "name": "www.google.com", "type": "A", "rcode": null, "addresses": [], "cnames": [], "asked": 1_000, "answered": null},
+            {"kind": "dns", "name": "nope.test", "type": "AAAA", "rcode": "NXDOMAIN", "addresses": [], "cnames": [], "asked": 1_100, "answered": 1_140},
+        ]);
+        assert_eq!(lenient_rows::<Connection>(listing.clone()).len(), 1, "a lookup isn't a socket");
+        let mut st = Stream::default();
+        st.merge_dns(&dns_rows(&listing));
+        assert_eq!(st.rows.len(), 2);
+        let google = &st.rows[0];
+        assert_eq!(
+            (google.source, google.category, google.method.as_str(), google.host.as_str()),
+            (Source::Dns, Category::Dns, "A", "www.google.com")
+        );
+        assert_eq!((google.outcome, google.path.as_deref()), (Outcome::Open, None), "not answered yet");
+        let nx = &st.rows[1];
+        assert_eq!((nx.outcome, nx.error.as_deref(), nx.duration_ms), (Outcome::Failed, Some("NXDOMAIN"), Some(40)));
+        let answered = serde_json::json!([{"kind": "dns", "name": "www.google.com", "type": "A", "rcode": "NOERROR",
+            "addresses": ["142.250.72.14", "142.250.72.15"], "cnames": ["www3.l.google.com"], "asked": 1_000, "answered": 1_030}]);
+        st.merge_dns(&dns_rows(&answered));
+        assert_eq!(st.rows.len(), 2, "the same lookup, answered");
+        let google = &st.rows[0];
+        assert_eq!((google.outcome, google.duration_ms), (Outcome::Ok, Some(30)));
+        assert_eq!(google.path.as_deref(), Some("www3.l.google.com → 142.250.72.14, 142.250.72.15"));
+        let row = cells(google, 0, true);
+        assert_eq!(
+            (row[1].0.as_str(), row[3].0.as_str(), row[4].0.as_str(), row[8].0.as_str()),
+            ("A", "www.google.com", "www3.l.google.com → 142.250.72.14, 142.250.72.15", "DNS")
+        );
+        assert!(Gap::App.why(Source::Dns, true).contains("resolver"));
+    }
+
+    /// Two lookups of one name in one millisecond are two rows (their ids differ); one whose query
+    /// the log lost since (its start moves to the answer) is still the same row.
+    #[test]
+    fn dns_rows_are_keyed_by_message_id() {
+        let row = |id: u16, asked: Option<u64>, answered: Option<u64>| DnsLookup {
+            id: Some(id),
+            name: "a.test".into(),
+            kind: "A".into(),
+            rcode: answered.map(|_| "NOERROR".into()),
+            addresses: answered.map(|_| vec!["10.0.0.1".into()]).unwrap_or_default(),
+            asked,
+            answered,
+            ..Default::default()
+        };
+        let mut st = Stream::default();
+        st.merge_dns(&[row(1, Some(1_000), None), row(2, Some(1_000), None)]);
+        assert_eq!(st.rows.len(), 2, "same millisecond, different ids");
+        st.merge_dns(&[row(1, None, Some(1_040))]);
+        assert_eq!(st.rows.len(), 2, "the query left the log; its answer is the same lookup");
+        assert_eq!(st.rows.iter().filter(|r| r.outcome == Outcome::Ok).count(), 1);
+        st.merge_dns(&[row(1, Some(60_000), None)]);
+        assert_eq!(st.rows.len(), 3, "the id again, a minute on: another lookup");
+    }
+
     #[test]
     fn sockets_open_close_and_listeners_are_left_out() {
         let mut st = Stream::default();
@@ -2602,6 +2819,51 @@ mod tests {
                 assert!(rt.find(key).is_some(), "{key}");
             }
             assert!(help(&rt, "detail-path").is_some_and(|h| h.contains("Inspect HTTPS")));
+        }
+
+        /// #651: on Android a socket shows the name the guest resolved, and a lookup is a row
+        /// whose detail has its name and answers.
+        #[test]
+        fn android_rows_show_resolved_names_and_dns_lookups() {
+            fn scene(s: &mut State) {
+                crate::network_android_scene(s);
+                let named = Connection {
+                    pid: 980,
+                    process: "com.example.app".into(),
+                    protocol: "TCP".into(),
+                    local: "10.0.2.15:52000".into(),
+                    remote: "142.250.72.99:443".into(),
+                    state: "ESTABLISHED".into(),
+                    host: Some("maps.google.com".into()),
+                    ..Default::default()
+                };
+                let now = crate::requests::now_ms();
+                let lookup = crate::requests::DnsLookup {
+                    name: "maps.google.com".into(),
+                    kind: "A".into(),
+                    rcode: Some("NOERROR".into()),
+                    addresses: vec!["142.250.72.99".into()],
+                    asked: Some(now),
+                    answered: Some(now + 12),
+                    ..Default::default()
+                };
+                let st = &mut s.debug.requests;
+                // Only these two, so both are in view.
+                st.clear();
+                st.merge_sockets(&[named], now);
+                st.merge_dns(&[lookup]);
+            }
+            let mut rt = runtime(scene);
+            let st = &rt.state.debug.requests;
+            let socket = st.rows.iter().find(|r| r.remote.as_deref() == Some("142.250.72.99:443")).map(|r| (r.id, r.host.clone()));
+            let dns = st.rows.iter().find(|r| r.category == Category::Dns && r.host == "maps.google.com").map(|r| r.id);
+            let (Some((socket, host)), Some(dns)) = (socket, dns) else { panic!("both rows") };
+            assert_eq!(host, "maps.google.com");
+            assert!(rt.find(&format!("request-{socket}")).is_some() && rt.find(&format!("request-{dns}")).is_some());
+            press(&mut rt, &format!("request-{dns}"));
+            assert_eq!(rt.state.debug.requests.selected, Some(dns));
+            assert!(rt.find("detail-host").is_some() && rt.find("detail-path").is_some());
+            assert!(help(&rt, "detail-app").is_some_and(|h| h.contains("resolver")), "a lookup says why it has no app");
         }
 
         /// Export (#710) sits beside the category tabs on both platforms, says what the file

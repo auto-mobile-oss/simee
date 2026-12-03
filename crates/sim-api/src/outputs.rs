@@ -575,7 +575,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("kill", "null"),
     (
         "connections",
-        "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number, bytes_in?: number, bytes_out?: number, opened?: number}]",
+        "[{pid: number|null, process: string, protocol: string, local: string, remote: string, state: string, uid?: number, bytes_in?: number, bytes_out?: number, opened?: number, host?: string} | {kind: string, id: number, name: string, type: string, rcode: string|null, addresses: [string], cnames: [string], asked: number|null, answered: number|null}]",
     ),
     ("traffic", "[{pid: number|null, process: string, bytes_in: number, bytes_out: number, uid?: number}]"),
     (

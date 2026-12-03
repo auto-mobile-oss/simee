@@ -181,6 +181,37 @@ fn dns_to_the_resolver_address_is_forwarded_and_a_long_answer_is_fragmented() {
     assert_eq!(&datagram[packet::UDP_HDR..], &expect[..]);
 }
 
+/// A query the guest sends the resolver and the answer it gets back both land in the NAT's DNS
+/// log (#651), so `network dns` reports the lookup with the address returned.
+#[test]
+fn a_forwarded_query_and_its_answer_land_in_the_dns_log() {
+    let resolver = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let at = resolver.local_addr().expect("addr");
+    let fake = std::thread::spawn(move || {
+        let mut b = [0u8; 512];
+        let (len, from) = resolver.recv_from(&mut b).expect("query");
+        let mut answer = b[..len].to_vec();
+        answer[2] = 0x81;
+        answer[3] = 0x80;
+        answer[7] = 1;
+        answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 142, 250, 1, 1]);
+        resolver.send_to(&answer, from).expect("answer");
+    });
+    let flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>> = Arc::default();
+    let mut n = nat(Config { dns: Dns::Fixed(at), flows: flows.clone(), ..Config::default() });
+    let src = SocketAddrV4::new(GUEST, 51001);
+    let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06google\x03com\x00\x00\x01\x00\x01";
+    n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
+    next_frame(&mut n, Duration::from_secs(5), |f| f.len() > 34 && f[23] == packet::PROTO_UDP).expect("the answer");
+    fake.join().expect("resolver");
+    let lookups = sim_core::dns::Lookup::parse_report(&flows.lock().expect("flows").dns.report());
+    assert_eq!(lookups.len(), 1, "{lookups:?}");
+    let l = &lookups[0];
+    assert_eq!((l.name.as_str(), l.qtype, l.rcode), ("google.com", sim_core::dns::TYPE_A, Some(0)));
+    assert!(l.asked_ms.is_some() && l.answered_ms >= l.asked_ms, "{l:?}");
+    assert_eq!(l.addrs().collect::<Vec<_>>(), [std::net::IpAddr::V4(Ipv4Addr::new(142, 250, 1, 1))]);
+}
+
 #[test]
 fn ping_to_the_gateway_is_answered_and_other_addresses_go_through_an_icmp_socket() {
     let mut n = nat(Config::default());
