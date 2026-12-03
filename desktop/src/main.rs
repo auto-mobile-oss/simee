@@ -29,7 +29,7 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed, hud, hud-android, hud-3d, overlays,
 //! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
 //! playback, playback-foldable, playback-watch and their -light); a release
 //! build needs `--features tooling` for it.
@@ -89,6 +89,7 @@ mod scene;
 mod scope;
 mod settings;
 mod settings_window;
+mod share;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -169,6 +170,8 @@ pub enum Action {
     ToggleView3d,
     /// The record button, the ring dot and the ring setting ([`record`], #1053).
     Record(record::Op),
+    /// The Share control: start, copy the WHEP URL of, stop a stream ([`share`], #266).
+    Share(share::Op),
     /// A change of the 3D view: face on, a saved view, flip, spin ([`scene::Command`]).
     View3d(scene::Command),
     Debug(debug::DebugAction),
@@ -284,8 +287,12 @@ pub struct State {
     pub hud: hud::Hud,
     /// The record button and the ring indicator ([`record`], #1053).
     pub rec: record::Rec,
+    /// A quit waiting on whether to save the rings first ([`record::may_quit`]).
+    pub quit: record::Quit,
     /// The open recordings, and the one playing on the stage ([`player`], #1054).
     pub player: player::Player,
+    /// The Share control's streams ([`share`], #266).
+    pub share: share::Share,
     /// The Logs and Network searches while a recording plays ([`events`], #1056).
     pub recorded_finds: events::Finds,
     pub hud_scene: Option<sim_core::frames::Rollup>,
@@ -847,7 +854,9 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
+        quit: record::Quit::default(),
         player: player::Player::default(),
+        share: share::Share::default(),
         recorded_finds: events::Finds::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
@@ -1737,6 +1746,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.debug.start(w.clone());
         s.rec.start(w.clone());
         s.player.connect(w.clone());
+        s.share.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.perf.connect(w.clone());
@@ -1931,6 +1941,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             player::apply(s, op);
             continue;
         }
+        if let Action::Share(op) = action {
+            share::apply_main(s, op, tx);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -2103,7 +2117,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) | Action::Share(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -2301,7 +2315,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
+    changed |= record::poll_quit(s, tx);
     changed |= player::poll(s, t, tx);
+    changed |= share::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
@@ -2893,6 +2909,9 @@ static SCENES: &[Scene] = &[
     ("palette-light", palette::light_scene),
     ("palette-android", palette::android_scene),
     ("tool-confirm", palette::confirm_scene),
+    ("quit-save", record::quit_scene),
+    ("quit-save-light", record::quit_light_scene),
+    ("quit-save-failed", record::quit_failed_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
     ("camera-blocked", camera_tool::blocked_scene),
     ("placed-camera-sources", camera_tool::page_scene),
@@ -2959,6 +2978,7 @@ fn main() {
                 SCENES,
                 record::SCENES,
                 player::SCENES,
+                share::SCENES,
                 &events::SCENES[..],
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
@@ -3009,6 +3029,8 @@ fn main() {
             .on_visibility(on_visibility)
             .on_focus(on_focus)
             .on_window(panes::remember_window)
+            .on_close_request(record::on_close_request)
+            .on_quit_request(record::on_quit_request)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
             .init(move || {

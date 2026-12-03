@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -219,13 +219,13 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `repair_input` |
+| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input` |
 | `observe` | `screen`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
-| `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
+| `settings` | `appearance`, `location`, `location_route`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain`, `db_list`, `db_tables`, `db_query`, `db_exec` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `inspect_ca`, `certs`, `cert_install`, `cert_remove` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`, `port_reverse`, `network_env`, `cellular`, `inspect_ca`, `certs`, `cert_install`, `cert_remove` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
@@ -261,6 +261,8 @@ reverse):
 | Tools | Platforms |
 | --- | --- |
 | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `thumbnail`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
+| `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
 | `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording; or `continuous: true` with `angle`, through the runtime's hinge relay as Xcode's slider, returning at once) |
 | `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
@@ -284,6 +286,7 @@ reverse):
 | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` | Android, iOS (iOS is implemented; Android answers "not yet available") |
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
 | `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
+| `port_reverse` | Android (`adb reverse` mappings from a device port to a host port, kept per AVD in its `simee/` directory so a boot through simee makes them again; iOS has none: a simulator shares the Mac's network) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
@@ -533,8 +536,14 @@ sandboxed frame next to the conversation. The page:
 
 The page is one file (`crates/sim-mcp/src/app.html`) with no external origins; it takes the host's
 theme variables where it is given them. A host without app support sees the tool as an ordinary
-one that returns the screen size. The frame rate is one screenshot a second; a live stream would
-need a push channel the API doesn't have.
+one that returns the screen size.
+
+Over HTTP the view is live: `device_view`'s result carries `stream.url`, the server's
+`/stream.avcc` with a ticket for that device, and the App resource's CSP allows that origin
+(`connectDomains`). The page decodes the device's H.264 there with WebCodecs onto a canvas, and
+falls back to one screenshot a second when it can't (no stream over stdio, a refused or stalled
+stream, no WebCodecs). The format, the tickets and the backpressure are in
+[streaming.md](streaming.md#in-a-browser-without-a-media-server-1175).
 
 ## Over HTTP
 
@@ -733,6 +742,11 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 - A request with an `Origin` header (a browser page) is refused with 403 unless the origin is a
   loopback one, and on a loopback bind a `Host` that isn't a loopback name is refused too: a page on
   another site can't reach the server through DNS rebinding.
+- `/stream.avcc`, the device view's video, is the one path a page of another origin may read: it
+  takes no bearer token but a ticket (`?t=`, 256 random bits) that a `device_view` call made
+  through the client's policy, naming one device and holding that client's policy, kept 10 minutes
+  past its last use. It shows video only. `Host` is checked as above. At most 8 streams run at once,
+  and a viewer whose write blocks for 2 s is dropped.
 - Framing is strict, so a proxy and this server can't read one request two ways: `Content-Length`
   is ASCII digits only, chunk sizes hex digits only, `Transfer-Encoding` at most once and exactly
   `chunked`, never both; a `GET`, `DELETE` or other non-`POST` with a body is refused. Any 4xx or 5xx

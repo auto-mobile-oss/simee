@@ -96,6 +96,8 @@ pub mod tests {
         ISOLATED.get_or_init(|| {
             let dir = sim_api::private_state_dir("desktop-tests").expect("a private state dir for the tests");
             sim_api::use_state_dir(dir.path().to_owned()).expect("the tests' state dir is the first");
+            // The performance store too, with the recordings in it: noting input asks it who records a device.
+            sim_api::use_perf_dir(dir.path().join("perf")).expect("the tests' perf store is the first");
             dir
         });
     }
@@ -116,6 +118,9 @@ pub mod tests {
         assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         assert!(name.starts_with("simee-state-desktop-tests-"), "{name}");
+        // Nor the user's performance store: it is the private folder's, and set for good.
+        let other = std::env::temp_dir().join("not-the-tests-perf");
+        assert_eq!(sim_api::use_perf_dir(other), Err(dir.join("perf")), "the perf store is the private folder's");
     }
 
     /// A headless run that `SIMEE_STATE_DIR` names nothing for gets a private, empty folder for

@@ -156,6 +156,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks),
   - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them),
   - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220),
+  - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713),
   - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120),
   - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard),
   - `console.rs` (what console commands end or delete, whose names emu's console parser shares),
@@ -167,6 +168,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101),
   - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More),
   - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes"),
+  - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line),
   - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154),
   - BGRA→RGBA conversion,
   - `Frame` and PNG encoding,
@@ -197,6 +199,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `grpc/` (what a gRPC server speaks: HTTP/2 frames, HPACK with Huffman, length-prefixed messages and status trailers, the stock emulator's audio messages),
   - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O),
   - `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050),
+  - `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back),
   - `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037),
   - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap),
   - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time),
@@ -204,15 +207,18 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app),
   - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames),
   - `wav.rs` (a captured WAV read back: its level and strongest tone),
-  - `perfetto.rs` (a Perfetto trace's ftrace print events and track events, read from the protobuf with no schema and no `trace_processor_shell`),
+  - `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`),
+  - `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets; docs/research/vm-profiler.md),
   - `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md),
   - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859),
   - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863),
-  - `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic; truncated or malformed input is an error or `truncated`, never a panic; #1046),
+  - `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic, `video_blocks`: where each frame's bytes are, for the player's decoder; truncated or malformed input is an error or `truncated`, never a panic; #1046),
+  - `ivf.rs` (the IVF container's file and frame headers: how the player's decoder frames each unit for ffmpeg; #1054),
   - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864),
   - `tooling_apply.rs` (what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target; #862),
   - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version),
   - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468),
+  - `log_stream.rs` (iOS `logs {stream: true}`'s kept `log stream`, #139: the compact lines' own timestamps, windows cut at them with continuation lines kept with their first, the ring's budget counting each line's overhead, and the one `predicate` every reader asks for that the device filters by),
   - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042),
   - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
   - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
@@ -261,7 +267,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   device: an emulator's display socket serving a screen the test controls), `publish.rs` (that display through
   `AndroidSource`, the host's encoder and the WHIP publisher, stages timed, a stall switch), `chrome.rs` and
   `cdp.rs` (headless Chromium on a temporary profile, a blocking DevTools client), `viewer.rs` with `player.js`
-  (a WHEP player page and its snapshots), `timeline.rs` (stage percentiles, freeze detection, color
+  (a WHEP player page and its snapshots), `mcp_view.rs` (the MCP App view's own stream in Chromium, no media server: `simee-mcp`'s `/stream.avcc` decoded by `app.html` under a fake Apps host, #1175), `timeline.rs` (stage percentiles, freeze detection, color
   comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
   tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
   Docs: `docs/streaming.md` "Chromium playback tests".
@@ -287,11 +293,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-vmm` — `x86/` (the backend-neutral x86_64 machine model, tested on every host: `layout.rs` the board's addresses, `acpi.rs` RSDP/XSDT/FADT/FACS/DSDT/MADT/HPET for a CPU count, `boot.rs` the 64-bit Linux boot protocol: bzImage header, e820, zero page, GDT, identity page tables and `LongModeState`; the seam WHPX and Intel Macs' VMX share), `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
   seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and
   wakers), `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch,
-  syndrome decoding), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio
+  syndrome decoding), `profile/` (the whole-system profiler's guest-memory half, #186: the stage-1 page-table walk, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio
   transport, queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics
   on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
   services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`), `modem/`,
-  `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `vhost_user.rs` (serves a device to QEMU
+  `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead), `vhost_user.rs` (serves a device to QEMU
   over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`), `vfio_user.rs`
   (serves a PCI function over vfio-user: the goldfish address space, and the goldfish pipe's
   carrier), `acpi.rs` (the SSDT that describes the pipe to x86 guests), `soft.rs` (software mode:
@@ -311,7 +317,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing,
-  `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
+  `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4, vbmeta's `HASHTREE_DISABLED`; #713), `testing.rs` (fixture system images, `testing` feature), `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
   metadata, the debug ramdisk's cpio in a legacy LZ4 frame).
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
   on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
@@ -326,8 +332,10 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
-- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, and `read.rs` (one file
-  out of an ext4 image: extents, hashed directories, bounds-checked). `crates/emu-fdt` — the
+- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, `read.rs` (one file
+  out of an ext4 image: extents, hashed directories, bounds-checked) and `edit.rs` (a file or
+  directory added to an existing ext4 as block writes laid over it, checksums and hashed
+  directories kept, the image only read; #713). `crates/emu-fdt` — the
   device tree writer.
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle) and `path_dacl` (a file's or directory's, by path), `create_dir_with_sddl` (a directory made with its own access list: unix's 0700 as `sim_core::hostfs::PRIVATE_DIR_SDDL`, used by `emu_avd::private::private_dir` and `sim-api`'s `private_state_dir`), `ctrl_break` (Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, how `sim-android` asks it to stop), `Job` (a child and what it starts in a Job Object, killed whole: `sim-api`'s `procgroup`, the Windows side of a unix process group). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API:
@@ -340,7 +348,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `tooling_cleanup` (`tooling/cleanup.rs`: the dry-run plan and its `plan_token`, then only that plan's candidates, each re-checked before it goes; compaction punches holes through `emu-sparse`; the plan's data and token are `sim_core::tooling_cleanup`; iOS is #864's follow-up),
   - `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`),
   - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834),
-  - the iOS backend's methods (`ios.rs`; on non-macOS hosts `ios_unavailable.rs`),
+  - the iOS backend's methods (`ios.rs`; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139),
   - `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods;
     - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);
     - `feed.rs` `record_feed`'s sending queue;
@@ -351,6 +359,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
     - `attach.rs` `recording_attach` and the automatic attach of a perf record committed during a recording (#1045);
     - `perf_window.rs` `perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop;
     - `frame.rs` `recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache);
+    - `decoder.rs` `RecordingDecoder`, the desktop player's persistent decoder (#1054: one frame at a time into a `Codec` kept open, the host's ffmpeg reading IVF or OpenH264; tests in `decoder_tests.rs`, ffmpeg's SKIP unless `SIMEE_REQUIRE_FFMPEG`);
     - `take.rs` one take's worker on a subscription to the device's shared encoder (`sim_encode::hub`);
     - `segments.rs` the 2 s fMP4 segments (`Cutter` in memory, shared with the ring), `init.mp4` and `index.jsonl`;
     - `ring.rs` `record_ring` and `record_save` (#1049: the ring's worker in the owner, saves rebased through `tfdt_base_ns`, admission's reservation);
@@ -359,6 +368,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections),
   - the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`),
   - server and client (`lib.rs`),
+  - `video.rs` (a device's live H.264 for a viewer in this process, #1175: a short-queued subscription to the device's shared encoder, an IDR first),
   - `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates),
   - `xctrace.rs` (running xctrace with a deadline),
   - `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport").
@@ -372,7 +382,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   revision statelessly, `initialize` for older clients), `tools.rs` (one tool per `METHODS` entry,
   annotations, results, which methods are tasks), `resources.rs` (`simee://` URIs), `tasks.rs` (the
   Tasks extension), `watch.rs` (polled change notifications), `app.rs` + `app.html` (the device
-  view, an MCP App), `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker
+  view, an MCP App: a WebCodecs player for the HTTP stream, screenshots otherwise), `viewer.rs` (its `/stream.avcc` over HTTP, #1175: tickets that name a device and carry the client's guarded backend, the pump, backpressure), `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker
   threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations,
   the policy's guarded backend, which devices a call names), `policy.rs`, `audit.rs`, `drain.rs` (stop
   taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`, `docs/mcp-clients.md` (`simee mcp install`).
@@ -411,6 +421,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `timeline.rs` (the playing recording's timeline under the transport, #1066: the lanes over `sim_core::timeline::lanes`, hover, click to seek, drag to select, wheel zoom, hidden lanes in `registry.rs`' prefs, `perf_record_open` on an attachment; the `PlaybackSession` holds it beside its cursor, which it reaches through `Hooks`; scenes `timeline`, `timeline-light`),
   - `events.rs` (the playing recording's rows, #1056: the Events pane (`PaneId::Events`) and the Logs and Network panes in playback, read through `recording_events` with the search as `q`, the session's cursor lighting a row in each, click and ↑/↓ to seek, Follow and its chip, a flow's detail; scenes `playback-events`, `playback-logs`, `playback-network`),
   - `recordings.rs` (the sidebar's Recordings pane, #1065: every recording on the host, open (emits `Action::OpenRecording`; the player handles it), keep, rename, export (`recording_export`: format, redacted unless a confirmed reveal) and attach a file (`recording_attach`, also by dropping one on a row) and delete (asks first), over the debug panel's API worker with no device named; the palette lists recordings by name; its list logic is `sim_core::recording::listing`; scenes `pane-recordings`, `pane-recordings-empty`, `recordings-delete`, `recordings-rename`, `recordings-export`, `recordings-attach`),
+  - `share.rs` (the Share control, #266: the toolbar's Share starts `stream_start` of the stage device, a plate shows its state, the WHEP URL with Copy, and Stop; the lease renewed by `stream_status`; the states are `share::Machine`, tested against a fake API; iOS and Android, every form factor, main window only; scenes `share-*`),
   - `logs.rs` (the Logs pane, #1468: monospaced virtualized rows, wrap, a sticky time and level gutter, level colors, a find box and saved highlight rules, kept per window; scenes `logs-*`; the parsing and matching are `sim-core`'s `logview.rs`),
   - `mocks.rs` (the Network pane's mock editor, #708: the device's rules, a form over `network_mock`, rules kept as JSON so an edit changes only the form's fields),
   - `breakpoints.rs` (the Network pane's paused requests, #709: what `network_paused` lists, Continue, Drop and a form whose edits become `network_release`'s `edit`; scene `network-paused`),

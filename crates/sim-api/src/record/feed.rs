@@ -43,12 +43,23 @@ struct State {
     carrying: u64,
     /// Lines ever pushed: a line's position in the queue's history, which [`Feeder::mark`] reads.
     pushed: u64,
+    /// Calls in [`Feeder::drain`] now, and the most there have been at once.
+    #[cfg(test)]
+    draining: (u32, u32),
 }
 
 impl Feeder {
     pub fn new(cap: usize, send: Arc<Send>) -> Arc<Feeder> {
         Arc::new(Feeder {
-            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false, carrying: 0, pushed: 0 }),
+            state: Mutex::new(State {
+                queue: FeedQueue::new(cap),
+                running: false,
+                sending: false,
+                carrying: 0,
+                pushed: 0,
+                #[cfg(test)]
+                draining: (0, 0),
+            }),
             wake: Condvar::new(),
             sent: Condvar::new(),
             send,
@@ -88,6 +99,21 @@ impl Feeder {
     /// stay queued, so lines pushed after `mark`, which other recordings of the device want, are
     /// never discarded.
     pub fn drain(&self, mark: u64, deadline: Instant) -> u64 {
+        #[cfg(test)]
+        {
+            let mut state = self.state();
+            state.draining.0 += 1;
+            state.draining.1 = state.draining.1.max(state.draining.0);
+        }
+        let lost = self.wait_sent(mark, deadline);
+        #[cfg(test)]
+        {
+            self.state().draining.0 -= 1;
+        }
+        lost
+    }
+
+    fn wait_sent(&self, mark: u64, deadline: Instant) -> u64 {
         let mut state = self.state();
         loop {
             // The oldest line not yet settled: in flight, else at the queue's front.
@@ -102,6 +128,12 @@ impl Feeder {
             };
             state = self.sent.wait_timeout(state, left).unwrap_or_else(|p| p.into_inner()).0;
         }
+    }
+
+    /// The most [`Feeder::drain`] calls there have been at once.
+    #[cfg(test)]
+    pub fn peak_drains(&self) -> u32 {
+        self.state().draining.1
     }
 
     /// Lines waiting.

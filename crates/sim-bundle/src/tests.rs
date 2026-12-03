@@ -75,7 +75,7 @@ fn manifests_round_trip_through_json() {
     assert_eq!(json["format"], 1);
     assert_eq!(json["identity"]["android"]["api"], "36");
     assert_eq!((json["captures"]["ram"].as_bool(), json["resume"].as_str()), (Some(false), Some("cold-boot")));
-    assert!(json["disks"][0].get("base").is_none(), "base is reserved and absent");
+    assert!(json["disks"][0].get("base").is_none(), "no base, none written");
     let _ = fs::remove_dir_all(tmp);
 }
 
@@ -240,9 +240,9 @@ fn damaged_bundles_are_refused() {
         assert!(matches!(extract("linked"), Err(Error::Unsupported(_))));
     }
 
-    // A base delta (#171) is reserved: a format 1 reader refuses it before writing.
+    // A base delta (#171): `Reader::open`, which takes no base, refuses it before writing.
     let mut delta = m.clone();
-    delta.disks[0].base = Some(Base { kind: "golden".into(), identity: "x".into(), blake3: hash(b"base") });
+    delta.disks[0].base = Some(Base { kind: "golden".into(), identity: "x".into(), blake3: hash(b"base"), size: 4 << 20 });
     delta.disks[0].extents[1] = Extent { offset: CHUNK_SIZE, len: CHUNK_SIZE, hash: None, zero: false, from_base: true };
     archive(&tmp.join("delta.tar"), &delta.to_json(), &chunks);
     assert!(matches!(Reader::open(&tmp.join("delta.tar")), Err(Error::Unsupported(_))));
@@ -328,4 +328,185 @@ fn link_hints_are_bounded_and_printable() {
         let e = m.validate().expect_err(what).to_string();
         assert!(e.contains("link hint"), "{what}: {e}");
     }
+}
+
+/// A chunk of data that is `seed`'s and no other chunk's.
+fn patterned(seed: u8, len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i as u32).wrapping_mul(2_654_435_761).wrapping_add(u32::from(seed) << 24).to_le_bytes()[3] ^ seed).collect()
+}
+
+/// Writes `chunks` (index, data) into a new file of `size` bytes, leaving the rest as holes.
+fn sparse(path: &Path, size: u64, chunks: &[(u64, &[u8])]) -> Vec<u8> {
+    let f = fs::File::create(path).expect("create");
+    f.set_len(size).expect("len");
+    let mut bytes = vec![0u8; size as usize];
+    for (i, data) in chunks {
+        let at = i * CHUNK_SIZE;
+        f.write_all_at(data, at).expect("write");
+        bytes[at as usize..at as usize + data.len()].copy_from_slice(data);
+    }
+    bytes
+}
+
+fn golden_base() -> Base {
+    Base { kind: "avd-golden".into(), identity: "36_google_apis_arm64-v8a_0123456789ab".into(), blake3: String::new(), size: 0 }
+}
+
+#[test]
+fn deltas_store_only_what_differs_from_the_base_and_extract_byte_identical() {
+    let tmp = scratch("delta");
+    let c = CHUNK_SIZE;
+    let cs = c as usize;
+    let chunk = |seed| patterned(seed, cs);
+    // The base: data in chunks 0, 1, 2, 6 and 7; chunks 3 to 5 a hole.
+    let base_path = tmp.join("golden-userdata.img");
+    let base = sparse(&base_path, 8 * c, &[(0, &chunk(1)), (1, &chunk(2)), (2, &chunk(3)), (6, &chunk(4)), (7, &chunk(5))]);
+    // The device: chunk 1 differs by a byte, chunk 3 has data where the base has a hole, chunk 6
+    // was zeroed, and it is a chunk and a half longer than the base.
+    let mut one = chunk(2);
+    one[12345] ^= 1;
+    let disk_path = tmp.join("userdata.img");
+    let tail = patterned(9, cs + cs / 2);
+    let data = sparse(
+        &disk_path,
+        9 * c + c / 2,
+        &[(0, &chunk(1)), (1, &one), (2, &chunk(3)), (3, &chunk(6)), (6, &vec![0; cs]), (7, &chunk(5)), (8, &tail)],
+    );
+    let disks = |p: &Path| Contents { disks: vec![("simee/userdata.img".into(), p.to_path_buf())], ..contents(&disk_path) };
+    let bases = [("simee/userdata.img".to_owned(), golden_base(), base_path.clone())];
+
+    for to in ["d", "d.tar"] {
+        let bundle = tmp.join(to);
+        let (m, s) = header().export_against(&disks(&disk_path), &bases, &bundle, &Options::default()).expect("export");
+        let d = &m.disks[0];
+        let b = d.base.as_ref().expect("a delta");
+        assert_eq!((b.kind.as_str(), b.blake3.as_str(), b.size), ("avd-golden", hash(&base).as_str(), 8 * c));
+        assert_eq!(d.blake3, hash(&data));
+        // base, changed, base, new, zeros (holes in both, then zeroed data), base, the tail.
+        let kind = |e: &Extent| {
+            if e.from_base {
+                "base"
+            } else if e.zero {
+                "zero"
+            } else {
+                "chunk"
+            }
+        };
+        let shape: Vec<(u64, u64, &str)> = d.extents.iter().map(|e| (e.offset / (c / 2), e.len / (c / 2), kind(e))).collect();
+        assert_eq!(
+            shape,
+            [
+                (0, 2, "base"),
+                (2, 2, "chunk"),
+                (4, 2, "base"),
+                (6, 2, "chunk"),
+                (8, 6, "zero"),
+                (14, 2, "base"),
+                (16, 2, "chunk"),
+                (18, 1, "chunk")
+            ]
+        );
+        assert_eq!(s.data_bytes, 3 * c + c / 2 + 12, "the changed, new and tail chunks, and config.ini");
+        assert_eq!(s.zero_bytes, 3 * c);
+        // Four distinct disk chunks and config.ini; nothing of the base.
+        assert_eq!(s.unique_chunks, 5);
+
+        // A reader that can't take a base refuses it, as before.
+        assert!(matches!(Reader::open(&bundle), Err(Error::Unsupported(_))));
+        // Missing or different bases are refused before anything is written.
+        let out = tmp.join(format!("out-{to}"));
+        fs::create_dir_all(&out).expect("out");
+        let err = Reader::open_with_deltas(&bundle).expect("open").extract_with_bases(&out, &[]).expect_err("no base");
+        assert!(matches!(&err, Error::Refused(e) if e.contains("no copy")), "{err}");
+        let other = tmp.join("other.img");
+        let mut changed = base.clone();
+        changed[5 * cs] = 1;
+        fs::write(&other, &changed).expect("other");
+        let wrong = [("simee/userdata.img".to_owned(), other.clone())];
+        let err = Reader::open_with_deltas(&bundle).expect("open").extract_with_bases(&out, &wrong).expect_err("wrong base");
+        assert!(matches!(&err, Error::Refused(e) if e.contains("isn't that disk")), "{err}");
+        fs::write(&other, &base[..cs]).expect("short");
+        assert!(matches!(Reader::open_with_deltas(&bundle).expect("open").extract_with_bases(&out, &wrong), Err(Error::Refused(_))));
+        assert_eq!(fs::read_dir(&out).expect("out").count(), 0, "nothing written");
+
+        let given = [("simee/userdata.img".to_owned(), base_path.clone())];
+        let r = Reader::open_with_deltas(&bundle).expect("open");
+        assert_eq!(r.manifest(), &m);
+        let x = r.extract_with_bases(&out, &given).expect("extract");
+        assert_eq!(fs::read(out.join("simee/userdata.img")).expect("disk"), data, "byte-identical");
+        assert_eq!(fs::read(out.join("config.ini")).expect("config"), b"AvdId=pixel\n");
+        assert_eq!(x.written_bytes, s.data_bytes, "only the chunks count as written");
+    }
+
+    // A base that shares nothing with the disk isn't recorded: the bundle needs none.
+    let unrelated = tmp.join("unrelated.img");
+    sparse(&unrelated, 8 * c, &[(0, &chunk(7))]);
+    let none = [("simee/userdata.img".to_owned(), golden_base(), unrelated)];
+    let (m, _) = header().export_against(&disks(&disk_path), &none, &tmp.join("plain"), &Options::default()).expect("export");
+    assert!(m.disks[0].base.is_none() && m.disks[0].extents.iter().all(|e| !e.from_base));
+    Reader::open(&tmp.join("plain")).expect("a plain bundle");
+    // With no bases it plans what `export` plans.
+    let (with, _) = header().export_against(&contents(&disk_path), &[], &tmp.join("p2"), &Options::default()).expect("export");
+    let (plain, _) = export(header(), &contents(&disk_path), &tmp.join("p3"), &Options::default()).expect("export");
+    assert_eq!(with, plain);
+    // A base for a disk the bundle doesn't have.
+    let stray = [("simee/cache.img".to_owned(), golden_base(), base_path.clone())];
+    assert!(header().export_against(&contents(&disk_path), &stray, &tmp.join("p4"), &Options::default()).is_err());
+    assert!(!tmp.join("p4").exists());
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn holes_are_zeros_found_without_reading() {
+    let tmp = scratch("holes");
+    let c = CHUNK_SIZE;
+    let path = tmp.join("sparse.img");
+    let bytes = sparse(&path, 40 * c, &[(1, &patterned(1, 4096)), (30, &patterned(2, CHUNK_SIZE as usize))]);
+    let f = fs::File::open(&path).expect("open");
+    // Every nonzero byte is in a reported data range (a file system may report more).
+    if let Some(ranges) = crate::store::data_ranges(&f, 40 * c) {
+        for (i, _) in bytes.iter().enumerate().filter(|(_, b)| **b != 0) {
+            assert!(ranges.iter().any(|&(s, e)| s <= i as u64 && (i as u64) < e), "byte {i} in {ranges:?}");
+        }
+    }
+    let d = crate::store::plan_disk_against("simee/userdata.img", &path, None, c).expect("plan");
+    let shape: Vec<(u64, u64, bool)> = d.extents.iter().map(|e| (e.offset / c, e.len / c, e.zero)).collect();
+    assert_eq!(shape, [(0, 1, true), (1, 1, false), (2, 28, true), (30, 1, false), (31, 9, true)]);
+    assert_eq!(d.blake3, hash(&bytes));
+
+    // The cursor over reported ranges, as offsets only grow.
+    let mut h = crate::store::Holes { data: Some(vec![(4096, 8192), (20_000, 30_000)]), at: 0 };
+    assert!(h.is_hole(0, 4096));
+    assert!(!h.is_hole(0, 4097));
+    assert!(!h.is_hole(8191, 1));
+    assert!(h.is_hole(8192, 11_808));
+    assert!(!h.is_hole(8192, 11_809));
+    assert!(h.is_hole(30_000, 1 << 20));
+    let mut unknown = crate::store::Holes { data: None, at: 0 };
+    assert!(!unknown.is_hole(0, 1), "a host that can't say reads everything");
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn bases_are_checked_by_shape() {
+    let tmp = scratch("baseshape");
+    let (disk, _) = sample_disk(&tmp);
+    let (mut m, _) = export(header(), &contents(&disk), &tmp.join("b"), &Options::default()).expect("export");
+    m.disks[0].base = Some(Base { blake3: hash(b"base"), size: 2 * CHUNK_SIZE, ..golden_base() });
+    m.disks[0].extents[1] = Extent { offset: CHUNK_SIZE, len: CHUNK_SIZE, hash: None, zero: false, from_base: true };
+    m.validate().expect("a delta");
+    assert_eq!(m.stored_bytes(), CHUNK_SIZE + CHUNK_SIZE + 1000 + 12, "base ranges are written too");
+    let mut short = m.clone();
+    short.disks[0].base.as_mut().expect("base").size = CHUNK_SIZE;
+    assert!(short.validate().expect_err("past the base").to_string().contains("ends past the base"));
+    for (kind, identity) in [("", "x"), ("Golden", "x"), ("a/b", "x"), ("k", ""), ("k", "../x"), ("k", ".x"), ("k", "a/b"), ("k", "a b")] {
+        let mut bad = m.clone();
+        let b = bad.disks[0].base.as_mut().expect("base");
+        (b.kind, b.identity) = (kind.into(), identity.into());
+        assert!(bad.validate().is_err(), "{kind:?} {identity:?}");
+    }
+    let mut long = m.clone();
+    long.disks[0].base.as_mut().expect("base").identity = "x".repeat(Base::MAX_IDENTITY + 1);
+    assert!(long.validate().is_err());
+    let _ = fs::remove_dir_all(tmp);
 }

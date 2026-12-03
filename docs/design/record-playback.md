@@ -682,10 +682,22 @@ canvas into **playback mode**:
   none is selected), Home / End, Esc back to the live device) and a scrubber; the frame index read
   from the segments or the WebM; the decoder thread with the GOP cache; the stage switching to
   playback. Until the timeline (#1066) says which lane has the focus, ⇧←/⇧→ step through the events
-  track's input, device and app rows as one list. The thread's source is still the one-shot
-  `recording_frame` per frame asked for (its own cache holds the last GOP it decoded); the
-  persistent VideoToolbox/OpenH264 decoder and ffmpeg pipe, the surface handoff, and the bezel and
-  rotation from recorded events are the issue's next slice.
+  track's input, device and app rows as one list.
+- **The persistent decoder** (#1054's second slice, `sim_api::RecordingDecoder`, `crates/sim-api/src/record/decoder.rs`):
+  the thread's source keeps one decoder open for the whole session and feeds it the recording's
+  frames one at a time: a segment's H.264 samples as Annex B (the SPS and PPS before a keyframe),
+  the WebM's VP9 blocks as they are (`sim_core::webm::video_blocks`). A step forward feeds one
+  frame; a seek into another GOP feeds from its keyframe; a failure makes the next call start at
+  the keyframe. The decoder is the host's ffmpeg kept running, reading IVF on stdin
+  (`sim_core::ivf`) and writing RGBA: IVF frames each unit, so ffmpeg decodes it as it arrives,
+  where a raw Annex B stream waits for the next frame's start code (one frame behind, measured).
+  The input's probing options (`-probesize 32 -analyzeduration 0 -fpsprobesize 0`) stop ffmpeg
+  holding the first frames back, and `-threads 1` on the output stops the frame-threaded rawvideo
+  encoder (ffmpeg 7) holding each picture until the next. A Linux build with `openh264` decodes
+  H.264 in process instead. VideoToolbox's decoder reports sizes, not pixels, so macOS decodes
+  through ffmpeg too for now. A WebM the decoder can't read (a codec IVF can't carry) falls back to
+  `recording_frame` per frame. The surface handoff and the bezel and rotation from recorded events
+  are still to come.
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows

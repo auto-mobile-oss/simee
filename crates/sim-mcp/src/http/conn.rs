@@ -36,6 +36,11 @@ impl Conn {
         self.tcp.set_read_timeout(Some(remaining(deadline)?))
     }
 
+    /// One write may block at most `timeout`.
+    pub(super) fn set_write_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.tcp.set_write_timeout(Some(timeout))
+    }
+
     /// Looks at the client's side without blocking or consuming a request: over TLS the records
     /// that arrived are taken in (their plaintext waits for the next read), because a client's
     /// `close_notify` is bytes in the socket and would otherwise look like a client still there.

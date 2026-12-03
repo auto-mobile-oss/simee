@@ -49,6 +49,7 @@ sim-hostclock.workspace = true
 emu-kvm.workspace = true
 
 [dev-dependencies]
+emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }
 sim-android.workspace = true
 

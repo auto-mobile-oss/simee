@@ -370,8 +370,8 @@ struct Parser<R> {
     info: Info,
     /// The video track's number, once Tracks has been read.
     video_number: Option<u64>,
-    /// Each video block's presentation time and keyframe flag, when asked for ([`video_frames`]).
-    blocks: Option<Vec<(u64, bool)>>,
+    /// Each video block, when asked for ([`video_blocks`]).
+    blocks: Option<Vec<VideoBlock>>,
 }
 
 /// Reads a file's structure: see the module comment.
@@ -387,7 +387,27 @@ pub fn parse<R: Read + Seek>(mut r: R) -> Result<Info> {
 
 /// Every video frame's presentation time and whether it is a keyframe, in file order (the
 /// player's frame index, #1054): the same walk as [`parse`], keeping each block.
-pub fn video_frames<R: Read + Seek>(mut r: R) -> Result<Vec<(u64, bool)>> {
+pub fn video_frames<R: Read + Seek>(r: R) -> Result<Vec<(u64, bool)>> {
+    Ok(video_blocks(r)?.into_iter().map(|b| (b.pts_ns, b.keyframe)).collect())
+}
+
+/// One video block: its frame's presentation time, whether it is a keyframe, and where the
+/// frame's bytes are in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoBlock {
+    pub pts_ns: u64,
+    pub keyframe: bool,
+    /// The payload after the block's header: the frame, unless `laced`.
+    pub offset: u64,
+    pub len: u64,
+    /// The block holds several frames behind a lacing header (no muxer laces video; a reader of
+    /// the payload refuses it).
+    pub laced: bool,
+}
+
+/// Every video block in file order ([`video_frames`] with where each frame's bytes are): what
+/// the player's decoder reads a frame from (#1054).
+pub fn video_blocks<R: Read + Seek>(mut r: R) -> Result<Vec<VideoBlock>> {
     let len = r.seek(SeekFrom::End(0))?;
     r.seek(SeekFrom::Start(0))?;
     let info = Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() };
@@ -694,7 +714,8 @@ impl<R: Read + Seek> Parser<R> {
         info.frames += 1;
         info.keyframes += u64::from(keyframe);
         if let Some(blocks) = &mut self.blocks {
-            blocks.push((pts, keyframe));
+            let header = track.len + 3;
+            blocks.push(VideoBlock { pts_ns: pts, keyframe, offset: at + header, len: size - header, laced: rest[2] & 0x06 != 0 });
         }
         Ok(())
     }
@@ -869,6 +890,28 @@ pub(crate) mod tests {
         let want: Vec<(u64, bool)> = (0..8).map(|n| (ms(n * 250), n % 4 == 0)).collect();
         // The audio blocks are not frames.
         assert_eq!(frames, want);
+    }
+
+    #[test]
+    fn video_blocks_say_where_each_frames_bytes_are() {
+        let f = file();
+        let blocks = video_blocks(Cursor::new(&f)).unwrap();
+        assert_eq!(blocks.len(), 8);
+        for (b, (pts, key)) in blocks.iter().zip(video_frames(Cursor::new(&f)).unwrap()) {
+            assert_eq!((b.pts_ns, b.keyframe, b.laced), (pts, key, false));
+            assert_eq!(&f[b.offset as usize..(b.offset + b.len) as usize], &[7; 20], "the frame's payload, after the block header");
+        }
+    }
+
+    #[test]
+    fn a_laced_video_block_says_so() {
+        let mut laced = simple_block(1, 0, true, &[7; 20]);
+        // The flags byte follows the element header (2 bytes), the track (1) and the timecode (2).
+        laced[5] |= 0x02;
+        let cluster = el(ID_CLUSTER, &cat(&[uint_el(ID_CLUSTER_TIMECODE, 0), laced]));
+        let f = cat(&[header(), el(ID_SEGMENT, &cat(&[info_el(100.0), tracks(), cluster]))]);
+        let blocks = video_blocks(Cursor::new(f)).unwrap();
+        assert!(blocks[0].laced);
     }
 
     #[test]

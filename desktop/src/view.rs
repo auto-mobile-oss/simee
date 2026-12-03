@@ -88,7 +88,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
-    let root = root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t));
+    let root =
+        root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t)).children(crate::record::quit_sheet(s, t));
     // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
     root.children(crate::settings_window::overlay(s, t))
 }
@@ -207,6 +208,14 @@ impl Toolbar {
                     at,
                     Tool { key: crate::link_control::KEY.into(), glyph: crate::link_control::icon(&v), label: b.label, action, why: b.why },
                 );
+            }
+            // Share (#266): a stream of the device over WebRTC, on both platforms; before the
+            // screenshot, dimmed while its call is out.
+            {
+                let (label, why) = crate::share::toolbar(s, &d.udid);
+                let at = tools.iter().position(|t| t.key == "screenshot-button").unwrap_or(tools.len());
+                let action = Action::Share(crate::share::Op::Toggle);
+                tools.insert(at, Tool { key: crate::share::BUTTON_KEY.into(), glyph: &icons::EXPORT, label, action, why });
             }
             if d.state == DeviceState::Booted {
                 // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
@@ -725,6 +734,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             .children((!s.media && live).then(|| crate::hud::main_overlay(s)).flatten())
             // The record button and the ring dot (#1053), over the bottom center.
             .children(live.then(|| crate::record::main_overlay(s, stage_w)).flatten())
+            // The Share control's plate (#266), above the record bar while a stream is out.
+            .children(live.then(|| crate::share::main_overlay(s, stage_w)).flatten())
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media && live).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.

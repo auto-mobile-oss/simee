@@ -73,12 +73,12 @@ pub(crate) fn host_store() -> Result<Store, String> {
 
 static PERF_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Makes `dir` this process's performance store, ahead of `$SIMEE_PERF_DIR` and the home
-/// directory, as [`crate::use_state_dir`] does for the state directory: for tests, which must
-/// neither read nor write the user's store, nor need a `HOME` to run (#1580). The first call
-/// wins; a later one naming another directory is an error naming the one in use.
-#[cfg(test)]
-pub(crate) fn use_perf_dir(dir: std::path::PathBuf) -> Result<(), std::path::PathBuf> {
+/// Makes `dir` this process's performance store (and so where its recordings are), ahead of
+/// `$SIMEE_PERF_DIR` and the home directory, as [`crate::use_state_dir`] does for the state
+/// directory: for tests, sim-api's and a front end's, which must neither read nor write the
+/// user's store, nor need a `HOME` to run (#1580). The first call wins; a later one naming another
+/// directory is an error naming the one in use.
+pub fn use_perf_dir(dir: std::path::PathBuf) -> Result<(), std::path::PathBuf> {
     match PERF_DIR.set(dir) {
         Ok(()) => Ok(()),
         Err(dir) => match PERF_DIR.get() {

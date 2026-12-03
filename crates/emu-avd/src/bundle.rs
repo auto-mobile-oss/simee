@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sim_bundle::{AndroidImage, Captures, Contents, Device, GuestIdentity, Identity, Reader, Secret};
+use sim_bundle::{AndroidImage, Base, Captures, Contents, Device, GuestIdentity, Identity, Reader, Secret};
 pub use sim_bundle::{Extracted, Manifest, Options, Summary};
 use sim_core::platform::Platform;
 
@@ -20,6 +20,10 @@ pub const GUEST_IDENTIFIERS: [&str; 3] = ["ro.serialno", "android_id", "per-app 
 /// What an import says about guest identity, in its result and in the manifest.
 pub const DUPLICATED_IDENTITY: &str = "the import is the same device to the guest as the AVD it came from: ro.serialno, \
      android_id and per-app SSAIDs live in the copied user data";
+
+/// The [`Base`] kind of an AVD disk exported as a delta (#171): the same disk of its image's
+/// golden ([`crate::golden`]), named by the golden's directory name.
+pub const GOLDEN_BASE: &str = "avd-golden";
 
 /// An export's manifest and what it wrote.
 #[derive(Clone, Debug)]
@@ -190,11 +194,63 @@ impl Env {
         )))
     }
 
+    /// The bases `avd`'s `disks` are exported against: each one's file in the golden of its image
+    /// and shape, when this host has that golden and the disk. None without one (an AVD whose
+    /// image has no golden here exports whole).
+    fn golden_bases(&self, avd: &crate::Avd, disks: &[(String, PathBuf)]) -> Vec<(String, Base, PathBuf)> {
+        // No goldens here: nothing to key (which would hash the image and start a hash cache).
+        if !self.golden_root().is_dir() {
+            return Vec::new();
+        }
+        let Some(golden) = self.golden_key(avd).ok().and_then(|k| self.find_golden(&k)) else { return Vec::new() };
+        disks
+            .iter()
+            .filter_map(|(path, _)| {
+                let file = path.strip_prefix("simee/")?;
+                golden.disks.iter().any(|(f, _)| f == file).then(|| {
+                    let base = Base { kind: GOLDEN_BASE.into(), identity: golden.key.name.clone(), blake3: String::new(), size: 0 };
+                    (path.clone(), base, golden.dir.join(file))
+                })
+            })
+            .collect()
+    }
+
+    /// The host file of each base `m`'s disks are deltas against: the same disk of the golden the
+    /// base names. A base of another kind, or a golden (or disk of it) this host lacks, is refused
+    /// with what to do; the files' contents are checked when they are read.
+    fn bases_for(&self, m: &Manifest) -> Result<Vec<(String, PathBuf)>> {
+        let mut out = Vec::new();
+        for d in &m.disks {
+            let Some(b) = &d.base else { continue };
+            if b.kind != GOLDEN_BASE {
+                return Err(Error::Config(format!("{} is a delta against a {} base, which AVD imports don't know", d.path, b.kind)));
+            }
+            let file = d.path.strip_prefix("simee/").unwrap_or(&d.path);
+            let golden = self.goldens().into_iter().find(|g| g.key.name == b.identity);
+            match golden {
+                Some(g) if g.disks.iter().any(|(f, n)| f == file && *n == b.size) => out.push((d.path.clone(), g.dir.join(file))),
+                _ => {
+                    return Err(Error::Config(format!(
+                        "{} is a delta against the golden {} (its {file}), which this host doesn't have; only the host that \
+                         exported it (or one holding the same golden) can import this bundle",
+                        d.path, b.identity
+                    )));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Exports AVD `name`, stopped, to a bundle at `to` (a `.tar` file, else a new directory):
     /// its simee disks ([`CLONED_DISKS`]), `config.ini` without host paths ([`portable_config`])
     /// and `boot.prop`. Its instance lock is held throughout, so it can't start meanwhile; a
     /// running AVD (simee's or the stock emulator's lock held) is refused. Stock's own files
     /// (qcow2 overlays, snapshots) never go in.
+    ///
+    /// When this host has the golden of the AVD's image and shape ([`Env::find_golden`]), each
+    /// disk is a delta against the golden's same disk ([`GOLDEN_BASE`], #171): the ranges still
+    /// as the golden left them aren't stored, and an import needs that golden, checked by hash.
+    /// A disk that shares nothing with it is stored whole.
     pub fn export_avd(&self, name: &str, to: &Path, opts: &Options) -> Result<Exported> {
         let avd = self.load(name)?;
         if let Some(lock) = held_lock(&avd.dir) {
@@ -251,7 +307,8 @@ impl Env {
             tree: Vec::new(),
             links: Vec::new(),
         };
-        let (manifest, summary) = sim_bundle::export(header, &contents, to, opts)?;
+        let bases = self.golden_bases(&avd, &contents.disks);
+        let (manifest, summary) = header.export_against(&contents, &bases, to, opts)?;
         drop(lock);
         Ok(Exported { manifest, summary })
     }
@@ -267,6 +324,11 @@ impl Env {
     /// interrupted import is removed first), verified, then renamed to `<name>.avd`; the pointer
     /// `<name>.ini` comes last. A failure at any step leaves nothing behind.
     ///
+    /// A disk exported as a delta against a golden ([`GOLDEN_BASE`]) needs that same golden
+    /// here, found by name and checked by length and hash before anything is written: a golden
+    /// built on another host has other bytes (its user data is encrypted with its own key), so
+    /// such a bundle imports only where its golden is.
+    ///
     /// The import keeps the guest identity of the AVD it came from ([`DUPLICATED_IDENTITY`]).
     pub fn import_avd(&self, from: &Path, name: &str, allow_mismatch: bool) -> Result<Imported> {
         if !valid_avd_name(name) {
@@ -277,7 +339,7 @@ impl Env {
         if dir.exists() || pointer.exists() {
             return Err(Error::Config(format!("AVD '{name}' already exists")));
         }
-        let reader = Reader::open(from)?;
+        let reader = Reader::open_with_deltas(from)?;
         let m = reader.manifest().clone();
         if m.platform != Platform::Android {
             return Err(Error::Config(format!("the bundle is an {} device's; this imports Android AVDs", m.platform.label())));
@@ -292,6 +354,7 @@ impl Env {
             return Err(Error::Config("the bundle has no config.ini".into()));
         }
         let found = self.find_image(image, allow_mismatch)?;
+        let bases = self.bases_for(&m)?;
         let sysdir = found.rel.clone();
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&self.avd_home).map_err(|e| io(&self.avd_home, e))?;
@@ -302,7 +365,7 @@ impl Env {
         std::fs::create_dir(&partial).map_err(|e| io(&partial, e))?;
         let mut placed = false;
         let made = (|| -> Result<(Extracted, Vec<String>)> {
-            let extracted = reader.extract(&partial)?;
+            let extracted = reader.extract_with_bases(&partial, &bases)?;
             let cfg = partial.join("config.ini");
             let (config, dropped) = portable_config(&read(&cfg)?);
             let config: String = config
@@ -547,6 +610,74 @@ mod tests {
         let avd = env.load("copy").expect("load");
         assert!(avd.config.values().all(|v| !host_path(v)), "{:?}", avd.config);
         assert_eq!(home_entries(&env, &keep), ["copy.avd", "copy.ini"], "the stale partial is gone");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Publishes a golden for AVD `name`'s image and shape holding `disks`, as a build leaves one.
+    fn make_golden(env: &Env, name: &str, disks: &[(&str, Vec<u8>)]) -> crate::golden::Golden {
+        let key = env.golden_key(&env.load(name).expect("load")).expect("key");
+        let dir = env.golden_root().join(&key.name);
+        std::fs::create_dir_all(&dir).expect("golden");
+        for (f, data) in disks {
+            std::fs::write(dir.join(f), data).expect("disk");
+        }
+        let list: Vec<String> = disks.iter().map(|(f, d)| format!("{f}:{}", d.len())).collect();
+        let ini = format!("disks={}\nimage={}\nshape={}\npackage={}\ncomplete=yes\n", list.join(","), key.image, key.shape, key.package);
+        std::fs::write(dir.join("golden.ini"), ini).expect("ini");
+        env.find_golden(&key).expect("complete")
+    }
+
+    #[test]
+    fn exports_are_deltas_against_the_golden_and_import_byte_identical() {
+        let (tmp, env) = setup("delta");
+        let disks = state_dir(&tmp.join("avd/golden.avd"));
+        // The golden the AVD was cloned from: since then the AVD wrote its first chunk.
+        let mut userdata = std::fs::read(disks.join("userdata.img")).expect("userdata");
+        let mut settled = userdata.clone();
+        settled[..5].copy_from_slice(b"world");
+        let golden = make_golden(&env, "golden", &[("userdata.img", settled.clone()), ("encryptionkey.img", b"key".to_vec())]);
+        // And a chunk the golden had that the AVD rewrote to what it was.
+        std::fs::write(disks.join("userdata.img"), &userdata).expect("userdata");
+
+        for to in ["delta.tar", "delta-dir"] {
+            let bundle = tmp.join(to);
+            let ex = env.export_avd("golden", &bundle, &Options::default()).expect("export");
+            let by_path = |p: &str| ex.manifest.disks.iter().find(|d| d.path == p).expect("disk").clone();
+            let user = by_path("simee/userdata.img");
+            let base = user.base.as_ref().expect("userdata is a delta");
+            assert_eq!((base.kind.as_str(), base.identity.as_str()), (GOLDEN_BASE, golden.key.name.as_str()));
+            assert_eq!((base.blake3.clone(), base.size), (sim_bundle::hash(&settled), settled.len() as u64));
+            let kinds: Vec<(bool, bool, bool)> = user.extents.iter().map(|e| (e.hash.is_some(), e.zero, e.from_base)).collect();
+            assert_eq!(kinds, [(true, false, false), (false, true, false), (false, false, true)], "changed, zeros, the golden's");
+            assert!(by_path("simee/encryptionkey.img").extents.iter().all(|e| e.from_base), "the key is the golden's");
+            assert!(by_path("simee/cache.img").base.is_none(), "the golden has no cache.img");
+            assert_eq!(ex.summary.data_bytes, (1 << 20) + ex.manifest.files.iter().map(|f| f.size).sum::<u64>());
+
+            let name = format!("copy-{}", to.replace('.', "-"));
+            env.import_avd(&bundle, &name, false).expect("import");
+            let avd = env.load(&name).expect("load");
+            for f in CLONED_DISKS {
+                assert_eq!(std::fs::read(state_dir(&avd.dir).join(f)).ok(), std::fs::read(disks.join(f)).ok(), "{f} byte-identical");
+            }
+        }
+
+        // Another host's golden of the same image and shape has other bytes: refused, nothing left.
+        let keep: Vec<String> = home_entries(&env, &[]);
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        userdata[3 << 19] = 7;
+        std::fs::write(golden.dir.join("userdata.img"), &userdata).expect("other golden");
+        let err = env.import_avd(&tmp.join("delta.tar"), "other", false).expect_err("other golden").to_string();
+        assert!(err.contains("isn't that disk"), "{err}");
+        assert_eq!(home_entries(&env, &keep), Vec::<String>::new());
+        // No golden at all: refused before anything is written, saying which golden it needs.
+        std::fs::remove_dir_all(&golden.dir).expect("rm golden");
+        let err = env.import_avd(&tmp.join("delta.tar"), "other", false).expect_err("no golden").to_string();
+        assert!(err.contains(&golden.key.name) && err.contains("doesn't have"), "{err}");
+        assert_eq!(home_entries(&env, &keep), Vec::<String>::new());
+        // With no golden, an export is whole again.
+        let ex = env.export_avd("golden", &tmp.join("whole.tar"), &Options::default()).expect("export");
+        assert!(ex.manifest.disks.iter().all(|d| d.base.is_none()));
+        Reader::open(&tmp.join("whole.tar")).expect("any reader takes it");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

@@ -440,6 +440,11 @@ pub fn park_signal(pid: i32, signal: sim_core::park::Signal) -> Result<(), sim_c
     })
 }
 
+/// Asks `pid` to exit (SIGTERM), as `kill <pid>` does, without spawning it.
+pub fn terminate(pid: i32) -> std::io::Result<()> {
+    signal(pid, libc::SIGTERM)
+}
+
 /// Sends `signal` to `pid` (`kill(2)`; 0 checks that it may be signaled).
 pub fn signal(pid: i32, signal: i32) -> std::io::Result<()> {
     // SAFETY: kill(2) takes plain integers and has no memory effects on this process.

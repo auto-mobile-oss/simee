@@ -20,6 +20,9 @@
 mod attach;
 #[cfg(test)]
 mod attach_tests;
+mod decoder;
+#[cfg(test)]
+mod decoder_tests;
 pub(crate) mod events;
 mod export;
 mod export_bundle;
@@ -126,6 +129,7 @@ pub(crate) fn stop_all() {
 }
 
 pub(crate) use attach::auto_attach;
+pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
 pub use events::{as_source, note_input};
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};

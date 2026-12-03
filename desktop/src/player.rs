@@ -7,8 +7,9 @@
 //! The decoder thread is persistent: it opens the recording (its frame index, events and markers),
 //! then decodes what the cursor asks for, the newest request first, and keeps the decoded GOP
 //! ([`GopCache`]) so scrubbing within it is a copy and a step forward decodes one frame. What
-//! decodes is a [`Source`]: in the window [`ApiSource`], the API's own `recording_frame` (segments
-//! through OpenH264 or the host's ffmpeg, the WebM through ffmpeg); in tests a fake.
+//! decodes is a [`Source`]: in the window [`ApiSource`], whose [`sim_api::RecordingDecoder`] keeps
+//! one decoder open for the session (the host's ffmpeg kept running, or OpenH264) and feeds it a
+//! frame at a time; in tests a fake.
 //!
 //! A frame the decoder hasn't caught up with yet leaves the last one on screen, and the transport
 //! says which time is coming: the cursor is the truth, the picture follows.
@@ -57,17 +58,20 @@ pub struct Opened {
 pub trait Source: Send + 'static {
     /// Opens the recording. Runs on the decoder thread, before anything is decoded.
     fn open(&mut self) -> Result<Opened, String>;
-    /// Decodes frames `from..=to` of `index` (`fresh`: from a keyframe with the decoder reset)
-    /// and gives back those it decoded, in order, `to`'s among them: a one-shot decoder gives only
-    /// that one.
-    fn decode(&mut self, index: &FrameIndex, from: usize, to: usize, fresh: bool) -> Result<Vec<(usize, Frame)>, String>;
+    /// Decodes frames `from..=to` of `index` (`fresh`: from a keyframe with the decoder reset),
+    /// handing each one decoded to `out` in order, `to`'s among them: a one-shot decoder hands
+    /// only that one, and a decoder that can't carry on from `from` may start earlier, at the
+    /// GOP's keyframe.
+    fn decode(&mut self, index: &FrameIndex, from: usize, to: usize, fresh: bool, out: &mut dyn FnMut(usize, Frame)) -> Result<(), String>;
 }
 
 /// A recording's frames through the API in this process: `open_recording` and the frame index
-/// read from its files, the events through `recording_events`, each frame through
-/// `recording_frame` (whose own cache holds the GOP it decoded last).
+/// read from its files, the events through `recording_events`, and the frames through a
+/// [`sim_api::RecordingDecoder`] kept open for the session. A recording that decoder can't read
+/// (a WebM codec IVF can't carry) gets each frame from `recording_frame` instead.
 pub struct ApiSource {
     id: String,
+    decoder: Option<sim_api::RecordingDecoder>,
 }
 
 /// Pages of `recording_events` read when a recording opens: 100,000 rows at most.
@@ -75,7 +79,7 @@ const EVENT_PAGES: usize = 100;
 
 impl ApiSource {
     pub fn new(id: &str) -> ApiSource {
-        ApiSource { id: id.to_owned() }
+        ApiSource { id: id.to_owned(), decoder: None }
     }
 }
 
@@ -84,6 +88,7 @@ impl Source for ApiSource {
         let (dir, manifest) = sim_api::open_recording(&self.id)?;
         let video = manifest.video.as_ref().ok_or("the recording has no video")?;
         let index = playback::read_index(&dir, video)?;
+        self.decoder = sim_api::RecordingDecoder::open(&dir, video, sim_api::host_codec()).ok();
         let (mut events, mut markers) = (Vec::new(), Vec::new());
         let mut cursor: Option<String> = None;
         for _ in 0..EVENT_PAGES {
@@ -111,12 +116,16 @@ impl Source for ApiSource {
         })
     }
 
-    fn decode(&mut self, index: &FrameIndex, _: usize, to: usize, _: bool) -> Result<Vec<(usize, Frame)>, String> {
+    fn decode(&mut self, index: &FrameIndex, from: usize, to: usize, fresh: bool, out: &mut dyn FnMut(usize, Frame)) -> Result<(), String> {
+        if let Some(d) = &mut self.decoder {
+            return d.decode(index, from, to, fresh, out);
+        }
         let t_ns = index.get(to).ok_or("no such frame")?.t_ns;
         let answer = sim_api::call_method(&mut sim_api::Session::default(), "recording_frame", &json!({"id": self.id, "t_ns": t_ns}))?;
         let png = answer["png"].as_str().ok_or("recording_frame gave no image")?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("recording_frame's image: {e}"))?;
-        Ok(vec![(to, sim_core::frame::decode_png(&bytes)?)])
+        out(to, sim_core::frame::decode_png(&bytes)?);
+        Ok(())
     }
 }
 
@@ -238,14 +247,14 @@ fn serve(source: &mut dyn Source, index: &FrameIndex, cache: &mut GopCache<Arc<F
         Plan::Decode { from, fresh, .. } => (from, fresh),
     };
     let mut got = None;
-    for (i, frame) in source.decode(index, from, target, fresh)? {
+    source.decode(index, from, target, fresh, &mut |i, frame| {
         cache.set_max_held(playback::held_frames(frame.width, frame.height));
         let frame = Arc::new(frame);
         cache.put(index, i, frame.clone());
         if i == target {
             got = Some(frame);
         }
-    }
+    })?;
     got.ok_or_else(|| "the decoder gave no frame for that time".to_owned())
 }
 
@@ -787,9 +796,10 @@ mod tests {
             Ok(self.opened.clone())
         }
 
-        fn decode(&mut self, _: &FrameIndex, from: usize, to: usize, _: bool) -> Result<Vec<(usize, Frame)>, String> {
+        fn decode(&mut self, _: &FrameIndex, from: usize, to: usize, _: bool, out: &mut dyn FnMut(usize, Frame)) -> Result<(), String> {
             self.decoded.fetch_add(to + 1 - from, Ordering::SeqCst);
-            Ok((from..=to).map(|i| (i, counter_frame(8, 8, i))).collect())
+            (from..=to).for_each(|i| out(i, counter_frame(8, 8, i)));
+            Ok(())
         }
     }
 
@@ -1060,7 +1070,7 @@ mod tests {
     /// an H.264 stream (`SIMEE_BENCH_H264`, Annex B with access unit delimiters, e.g. ffmpeg's
     /// `-x264-params aud=1:keyint=60`) cut into 2 s segments under `SIMEE_PERF_DIR`, then random
     /// seeks and frame steps timed from the command to the frame on screen. Decodes through the
-    /// API's `recording_frame` (OpenH264 or the host's ffmpeg).
+    /// window's source: the persistent decoder (the host's ffmpeg kept running, or OpenH264).
     /// `cargo test --release seek_latency -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -1152,6 +1162,132 @@ mod tests {
             })
             .unwrap();
         id
+    }
+
+    // ----- the window's source: the recording's files through `sim_api::RecordingDecoder`
+
+    /// A codec that decodes a fixture access unit to its counter frame (the number in its last
+    /// slice), counting what it is fed.
+    struct CounterCodec {
+        fed: Arc<AtomicUsize>,
+        shown: std::collections::VecDeque<Frame>,
+    }
+
+    impl sim_api::Codec for CounterCodec {
+        fn start(&mut self, _: sim_api::VideoStream) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
+            self.fed.fetch_add(1, Ordering::SeqCst);
+            let at = unit.windows(4).rposition(|w| w == [0, 0, 0, 1]).ok_or("no slice")?;
+            if show {
+                self.shown.push_back(counter_frame(8, 8, usize::from(unit[at + 6]) | usize::from(unit[at + 7]) << 8));
+            }
+            Ok(())
+        }
+
+        fn receive(&mut self) -> Result<Frame, String> {
+            self.shown.pop_front().ok_or_else(|| "no picture was asked for".into())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    /// A recording's directory read the way [`ApiSource`] reads one, decoded by [`CounterCodec`].
+    struct Files {
+        dir: std::path::PathBuf,
+        video: sim_core::recording::Video,
+        fed: Arc<AtomicUsize>,
+        decoder: Option<sim_api::RecordingDecoder>,
+    }
+
+    impl Source for Files {
+        fn open(&mut self) -> Result<Opened, String> {
+            let index = playback::read_index(&self.dir, &self.video)?;
+            let codec = Box::new(CounterCodec { fed: self.fed.clone(), shown: Default::default() });
+            self.decoder = Some(sim_api::RecordingDecoder::open(&self.dir, &self.video, codec)?);
+            let duration_ns = index.times().last().copied().unwrap_or(0) + 100_000_000;
+            Ok(Opened { title: "ring".into(), kind: None, duration_ns, index, events: vec![], markers: vec![] })
+        }
+
+        fn decode(
+            &mut self,
+            index: &FrameIndex,
+            from: usize,
+            to: usize,
+            fresh: bool,
+            out: &mut dyn FnMut(usize, Frame),
+        ) -> Result<(), String> {
+            self.decoder.as_mut().ok_or("not open")?.decode(index, from, to, fresh, out)
+        }
+    }
+
+    /// A ring save's `video/` (#1049): 60 frames 100 ms apart on the ring's clock, an IDR every
+    /// 10, 20 to a segment, and the origin 650 ms in, so frames 0 to 6 predate it.
+    fn ring_saved(dir: &std::path::Path) -> sim_core::recording::Video {
+        use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+        const SPS: [u8; 8] = [0x67, 0x42, 0xc0, 0x1e, 0xda, 0x18, 0x56, 0x80];
+        const PPS: [u8; 4] = [0x68, 0xce, 0x3c, 0x80];
+        let annexb = |nals: &[&[u8]]| -> Vec<u8> { nals.iter().flat_map(|n| [&[0, 0, 0, 1][..], n].concat()).collect() };
+        let au = |n: u64| {
+            let slice = [if n.is_multiple_of(10) { 0x65 } else { 0x41 }, 0x88, n as u8, (n >> 8) as u8, 0x80];
+            if n.is_multiple_of(10) { annexb(&[&SPS, &PPS, &slice]) } else { annexb(&[&slice]) }
+        };
+        let video = dir.join("video");
+        std::fs::create_dir_all(&video).unwrap();
+        let mut mux = Fmp4Muxer::new(96, 160, TIMESCALE);
+        std::fs::write(video.join("init.mp4"), mux.init(&SPS, &PPS).unwrap()).unwrap();
+        let mut index = String::new();
+        for seq in 0..3u64 {
+            let aus: Vec<Vec<u8>> = (seq * 20..seq * 20 + 20).map(au).collect();
+            let samples: Vec<Sample<'_>> =
+                aus.iter().zip(seq * 20..).map(|(a, n)| Sample { annexb: a, pts_ns: n * 100_000_000, keyframe: n % 10 == 0 }).collect();
+            std::fs::write(video.join(format!("seg-{seq:06}.m4s")), mux.segment(&samples, seq as u32 + 1).unwrap().media).unwrap();
+            index.push_str(&format!("{}\n", json!({"seq": seq, "t_ns": (seq * 2_000_000_000).saturating_sub(650_000_000)})));
+        }
+        std::fs::write(video.join("index.jsonl"), index).unwrap();
+        serde_json::from_value(json!({"state": "segments", "codec": "h264", "width": 96, "height": 160, "tfdt_base_ns": 650_000_000}))
+            .unwrap()
+    }
+
+    /// The decoder handoff on a ring save: the session's thread asks the recording's decoder, the
+    /// decoder feeds the codec one frame at a time, and after every move of the cursor the frame
+    /// on screen is the cursor's, by its counter. The time mapping is `tfdt - video.tfdt_base_ns`.
+    #[test]
+    fn the_recordings_decoder_hands_over_the_cursors_frame_on_a_ring_save() {
+        let dir = std::env::temp_dir().join(format!("simee-player-ring-{}", std::process::id()));
+        let video = ring_saved(&dir);
+        let fed = Arc::new(AtomicUsize::new(0));
+        let files = Files { dir: dir.clone(), video, fed: fed.clone(), decoder: None };
+        let mut p = PlaybackSession::open("ring", Box::new(files), Box::new(|| {}));
+        settle(&mut p);
+        assert_eq!(p.error, None);
+        let index = &p.opened.as_ref().unwrap().index;
+        assert_eq!(&index.times()[..8], [0, 0, 0, 0, 0, 0, 0, 50_000_000], "frames before the origin are at 0");
+        assert_eq!((p.shown, counter_of(&p.pixels.rgba())), (Some(6), 6), "the screen at 0 is the last frame before the origin");
+        assert_eq!(fed.load(Ordering::SeqCst), 7, "decoded from the IDR before the origin");
+        p.command(Command::Frame(Dir::Forward));
+        settle(&mut p);
+        assert_eq!((counter_of(&p.pixels.rgba()), fed.load(Ordering::SeqCst)), (7, 8), "a step forward feeds one frame");
+        let script = [
+            Command::Seek(1_234_000_000),
+            Command::Frame(Dir::Forward),
+            Command::Frame(Dir::Back),
+            Command::Seek(250_000_000),
+            Command::Seek(4_050_000_000),
+            Command::End,
+            Command::Start,
+            Command::Seek(2_000_000_000),
+        ];
+        for c in script {
+            p.command(c);
+            settle(&mut p);
+            assert_eq!(p.error, None);
+            let want = p.opened.as_ref().unwrap().index.frame_at(p.cursor.t_ns).unwrap();
+            assert_eq!(counter_of(&p.pixels.rgba()), want, "after {c:?} the cursor is at {} ns", p.cursor.t_ns);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

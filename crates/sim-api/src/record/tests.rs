@@ -1810,10 +1810,11 @@ mod flows {
         let ids = [id_of(&rig.start(json!({}))), id_of(&rig.start(json!({})))];
         let gate = stuck_flows(&rig);
         queue_flows(&rig, 2);
-        let started = Instant::now();
+        let feeder = rig.rec.feeders.lock().unwrap().get(&("pixel".to_owned(), "network:local".to_owned())).cloned().unwrap();
         rig.rec.stop_all();
-        // Each take waits the full DRAIN for a stuck owner: one after the other it would be twice that.
-        assert!(started.elapsed() < DRAIN * 2 - ms(300), "{:?}", started.elapsed());
+        // Each take waits the full DRAIN for a stuck owner, on its own thread: both waited at once,
+        // not one after the other (which would take twice as long).
+        assert_eq!(feeder.peak_drains(), 2, "the takes drained one at a time");
         for id in &ids {
             assert_eq!(rig.manifest(id).tracks.network.unwrap().dropped, 2, "{id}");
         }
