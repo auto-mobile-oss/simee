@@ -3413,6 +3413,8 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    // Needs a Unix socket path: on Windows the API is a named pipe and auto-start is unsupported.
+    #[cfg(unix)]
     #[test]
     fn a_failed_auto_start_fails_the_command_and_a_refused_server_runs_here() {
         let root = android_root("autostart-fail");
