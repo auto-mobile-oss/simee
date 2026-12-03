@@ -750,9 +750,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scroll",
-        "device, x, y, dx, dy; iOS: set?, panel?, repair?",
+        "device, x, y, dx, dy; iOS: set?, panel?, display?(main|outer|inner), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (dy > 0 scrolls down, as a wheel does) with touch drags that rest before \
-         each lift (no fling), starting again on the far side when one would leave the screen. Answers {strokes}",
+         each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes}",
     ),
     (
         "touch",

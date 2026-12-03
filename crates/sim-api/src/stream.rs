@@ -1200,6 +1200,18 @@ impl InputQueue {
         if state.closed {
             return Err("the device input has stopped".to_owned());
         }
+        // A wheel sends tens of events a second and a scroll plays for a quarter second or more:
+        // one behind a scroll still waiting adds its delta to that one (#1243), so a trackpad
+        // never fills the queue ahead of a touch.
+        if let ([Queued { call: ("scroll", next), .. }], Some(Queued { call: ("scroll", waiting), .. })) =
+            (calls.as_slice(), state.calls.back_mut())
+        {
+            for axis in ["dx", "dy"] {
+                let sum = waiting[axis].as_f64().unwrap_or(0.0) + next[axis].as_f64().unwrap_or(0.0);
+                waiting[axis] = json!(sum);
+            }
+            return Ok(());
+        }
         if !calls.iter().any(|c| c.release) && state.calls.len() + calls.len() > self.cap {
             return Err(format!("device busy: {} calls are already waiting on the device", state.calls.len()));
         }
@@ -2491,6 +2503,35 @@ pub(crate) mod tests {
         let began = Instant::now();
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
         assert!(began.elapsed() < Duration::from_secs(10), "stop dropped the queued turns");
+    }
+
+    #[test]
+    fn wheel_events_behind_a_waiting_scroll_add_up_into_it() {
+        let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let mut sink = DeviceSink::new(Platform::Ios, map, queue.clone(), Arc::new(SystemClock));
+        let frame = FrameSize::new(2556, 1179);
+        let wheel = |dy: f64| InputEvent::Wheel { point: Point { x: 0.5, y: 0.5, frame }, dx: 0.0, dy };
+        // A trackpad's second of events: far more than the queue holds.
+        for _ in 0..4 * INPUT_QUEUE {
+            sink.input(&wheel(1.0)).expect("coalesced, never busy");
+        }
+        let stopping = AtomicBool::new(false);
+        let (method, first) = queue.pop(&stopping).expect("one scroll");
+        assert_eq!(method, "scroll");
+        let per = first["dy"].as_f64().expect("dy") / (4 * INPUT_QUEUE) as f64;
+        assert!(per > 0.0, "{first}");
+        // Taken: the device is playing it, so the next wheel waits as a scroll of its own, and a
+        // touch queues behind that one.
+        sink.input(&wheel(1.0)).expect("queued");
+        sink.input(&wheel(1.0)).expect("coalesced");
+        sink.input(&InputEvent::Key { phase: KeyPhase::Down, usage: 4 }).expect("a key");
+        sink.input(&wheel(1.0)).expect("a scroll after the key");
+        let (method, second) = queue.pop(&stopping).expect("the next scroll");
+        assert_eq!(method, "scroll");
+        assert!((second["dy"].as_f64().expect("dy") - 2.0 * per).abs() < 1e-9, "{second}");
+        assert_eq!(queue.pop(&stopping).expect("the key").0, "key");
+        assert_eq!(queue.pop(&stopping).expect("the last scroll").0, "scroll");
     }
 
     #[test]

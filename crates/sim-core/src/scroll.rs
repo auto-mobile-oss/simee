@@ -18,6 +18,16 @@ use crate::gesture::{self, Phase, Sample};
 /// home indicator, the status bar and the back gesture's edges (serve-sim's 8%).
 pub const EDGE_MARGIN: f64 = 0.08;
 
+/// How far from the point a stroke reaches along each axis, as a share of the side: a later
+/// stroke comes down again at the far end of this span, on the content the first one touched,
+/// not on a navigation or tab bar at the screen's edge.
+pub const SPAN: f64 = 0.25;
+
+/// The shortest stroke, in pixels: past the touch slop on every device (iOS's 10 points is 30
+/// pixels at 3x, Android's 8 dp is 21 at 2.625x), so a leftover never lands as a tap. A screen
+/// whose span is narrower takes half the span.
+pub const MIN_STROKE: f64 = 40.0;
+
 /// The most strokes one call plans; a longer scroll is refused, not cut short.
 pub const MAX_STROKES: usize = 32;
 
@@ -49,8 +59,15 @@ impl Stroke {
 
 /// The strokes that scroll content at `at` by `(dx, dy)` pixels on a `screen` that many pixels
 /// across. Points run from 0 to the side's length minus one, as a screenshot's pixels do. No
-/// strokes for a zero delta. Refused: a point off the screen, a delta that isn't a number, a
-/// delta along an axis too short to drag on, or one needing more than [`MAX_STROKES`] strokes.
+/// strokes for a delta under a pixel. Refused: a point off the screen, a delta that isn't a
+/// number, a delta along an axis too short to drag on, or one needing more than [`MAX_STROKES`]
+/// strokes.
+///
+/// Every stroke stays within [`SPAN`] of `at` (inside the safe box), so a later stroke touches
+/// down on what the first one did, not on a bar at the screen's edge. No stroke but a whole
+/// scroll's one is shorter than [`MIN_STROKE`] (past the platforms' touch slop, so none lands as
+/// a tap): a short leftover runs on past the span inside the box, or the stroke before it ends
+/// early to leave it that much.
 pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, String> {
     if ![at.x, at.y, dx, dy, screen.width, screen.height].iter().all(|v| v.is_finite()) {
         return Err("scroll: x, y, dx and dy must be numbers".into());
@@ -62,46 +79,78 @@ pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, St
     if !(0.0..=max_x).contains(&at.x) || !(0.0..=max_y).contains(&at.y) {
         return Err(format!("scroll: ({}, {}) is off the {}x{} screen", at.x, at.y, screen.width, screen.height));
     }
-    // The inner box per axis, and the finger's travel: against the scroll.
-    let bounds = [(EDGE_MARGIN * max_x, (1.0 - EDGE_MARGIN) * max_x), (EDGE_MARGIN * max_y, (1.0 - EDGE_MARGIN) * max_y)];
-    let mut rest = [-dx, -dy];
-    for (axis, &(lo, hi)) in bounds.iter().enumerate() {
-        if rest[axis] != 0.0 && hi - lo < 1.0 {
+    if dx.hypot(dy) < 1.0 {
+        return Ok(Vec::new());
+    }
+    // The safe box per axis, and the finger's travel: against the scroll.
+    let sides = [max_x, max_y];
+    let boxed = sides.map(|side| (EDGE_MARGIN * side, (1.0 - EDGE_MARGIN) * side));
+    let travel = [-dx, -dy];
+    for axis in 0..2 {
+        let (lo, hi) = boxed[axis];
+        if travel[axis] != 0.0 && hi - lo < 1.0 {
             let name = ["x", "y"][axis];
             return Err(format!("scroll: the screen is too small to drag along {name} ({}x{})", screen.width, screen.height));
         }
     }
-    let mut pos = [at.x.clamp(bounds[0].0, bounds[0].1), at.y.clamp(bounds[1].0, bounds[1].1)];
+    let start = [at.x.clamp(boxed[0].0, boxed[0].1), at.y.clamp(boxed[1].0, boxed[1].1)];
+    // The span each stroke stays in: around the (boxed) point, inside the box.
+    let span: [(f64, f64); 2] =
+        std::array::from_fn(|a| ((start[a] - SPAN * sides[a]).max(boxed[a].0), (start[a] + SPAN * sides[a]).min(boxed[a].1)));
+    // The shortest stroke: at most half the narrowest span a stroke runs in, so a fresh span
+    // always holds two.
+    let min_len = (0..2).filter(|&a| travel[a] != 0.0).map(|a| (span[a].1 - span[a].0) / 2.0).fold(MIN_STROKE, f64::min);
+    let mut pos = start;
+    let mut rest = travel;
     let mut strokes = Vec::new();
-    while rest.iter().any(|r| *r != 0.0) {
-        // The share of what is left that fits before the finger meets the box, and which axes
-        // meet it there.
-        let room = |axis: usize| {
-            let (lo, hi) = bounds[axis];
-            let r = rest[axis];
-            if r > 0.0 {
-                (hi - pos[axis]) / r
-            } else if r < 0.0 {
-                (pos[axis] - lo) / -r
-            } else {
-                f64::INFINITY
-            }
+    // The share of what is left that fits before the finger leaves `bounds` on `axis`.
+    let room = |bounds: &[(f64, f64); 2], pos: &[f64; 2], rest: &[f64; 2], axis: usize| {
+        let (lo, hi) = bounds[axis];
+        let r = rest[axis];
+        if r > 0.0 {
+            (hi - pos[axis]) / r
+        } else if r < 0.0 {
+            (pos[axis] - lo) / -r
+        } else {
+            f64::INFINITY
+        }
+    };
+    // Each pass either finishes, draws a stroke, or lifts to the far side of an axis whose span
+    // it reached; two lifts in a row re-anchor both axes, after which a stroke always fits.
+    for _ in 0..3 * MAX_STROKES + 3 {
+        let len = rest[0].hypot(rest[1]);
+        let t_span = room(&span, &pos, &rest, 0).min(room(&span, &pos, &rest, 1));
+        let hit = [room(&span, &pos, &rest, 0) <= t_span, room(&span, &pos, &rest, 1) <= t_span];
+        let t = if t_span >= 1.0 {
+            Some(1.0)
+        } else if t_span * len < min_len {
+            // Too short to drag: lift to the far side first.
+            None
+        } else if (1.0 - t_span) * len >= min_len {
+            Some(t_span)
+        } else if room(&boxed, &pos, &rest, 0).min(room(&boxed, &pos, &rest, 1)) >= 1.0 {
+            // A short leftover: carry it in this stroke, past the span but inside the box.
+            Some(1.0)
+        } else if len - min_len >= min_len {
+            // Or end this stroke early to leave the next one `min_len`.
+            Some(1.0 - min_len / len)
+        } else {
+            // Or lift now: the whole rest fits in a fresh span.
+            None
         };
-        let t = room(0).min(room(1)).min(1.0);
-        let end = [pos[0] + rest[0] * t, pos[1] + rest[1] * t];
-        if t > 0.0 {
+        let end = t.map_or(pos, |t| [pos[0] + rest[0] * t, pos[1] + rest[1] * t]);
+        if let Some(t) = t {
             if strokes.len() == MAX_STROKES {
                 return Err(format!("scroll: ({dx}, {dy}) needs more than {MAX_STROKES} strokes on this screen; scroll less at a time"));
             }
             strokes.push(Stroke { from: Point::new(pos[0], pos[1]), to: Point::new(end[0], end[1]) });
+            if t >= 1.0 {
+                return Ok(strokes);
+            }
+            rest = rest.map(|r| r * (1.0 - t));
         }
-        if t >= 1.0 {
-            break;
-        }
-        let hit = [room(0) <= t, room(1) <= t];
         for axis in 0..2 {
-            rest[axis] *= 1.0 - t;
-            let (lo, hi) = bounds[axis];
+            let (lo, hi) = span[axis];
             pos[axis] = match (hit[axis], rest[axis] > 0.0) {
                 (false, _) => end[axis],
                 // Come down again on the side it moves away from.
@@ -110,7 +159,7 @@ pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, St
             };
         }
     }
-    Ok(strokes)
+    Err(format!("scroll: ({dx}, {dy}) found no strokes on this {}x{} screen", screen.width, screen.height))
 }
 
 /// The strokes as touch samples: each a [`gesture::swipe`] held still before its lift (no fling),
@@ -163,24 +212,70 @@ mod tests {
     }
 
     #[test]
-    fn a_long_scroll_re_anchors_at_the_far_edge_and_adds_up() {
+    fn a_long_scroll_starts_every_stroke_near_the_point_and_adds_up() {
         let at = Point::new(589.0, 1278.0);
         let strokes = plan(PHONE, at, 0.0, 6000.0).expect("planned");
         assert!(strokes.len() > 2, "{strokes:?}");
         let (tx, ty) = travel(&strokes);
         assert!(tx.abs() < 1e-9 && (ty + 6000.0).abs() < 1e-6, "({tx}, {ty})");
-        let (lo, hi) = (EDGE_MARGIN * 2555.0, (1.0 - EDGE_MARGIN) * 2555.0);
+        let reach = SPAN * 2555.0;
         assert_eq!(strokes[0].from, at);
         for (i, s) in strokes.iter().enumerate() {
             assert!(inside(&PHONE, s.from) && inside(&PHONE, s.to), "{s:?}");
             assert_eq!(s.from.x, at.x, "x stays put");
+            assert!((s.from.y - at.y).abs() <= reach + 1e-9, "stroke {i} starts near the point: {s:?}");
             if i > 0 {
-                assert!((s.from.y - hi).abs() < 1e-9, "re-anchored at the bottom: {s:?}");
+                assert!((s.from.y - (at.y + reach)).abs() < 1e-9, "re-anchored at the span's bottom: {s:?}");
             }
             if i + 1 < strokes.len() {
-                assert!((s.to.y - lo).abs() < 1e-9, "ran to the top: {s:?}");
+                assert!((s.to.y - (at.y - reach)).abs() < 1e-9, "ran to the span's top: {s:?}");
             }
         }
+    }
+
+    #[test]
+    fn strokes_start_near_the_point_wherever_it_is() {
+        // An iPhone's list near the top, the middle and the bottom, scrolled both ways: no stroke
+        // after the first comes down on the nav bar or the tab bar.
+        for y in [300.0, 700.0, 1278.0, 2000.0, 2300.0] {
+            for dy in [-5000.0, 5000.0] {
+                let at = Point::new(589.0, y);
+                let strokes = plan(PHONE, at, 0.0, dy).expect("planned");
+                let (_, ty) = travel(&strokes);
+                assert!((ty + dy).abs() < 1e-6, "y {y}, dy {dy}: {ty}");
+                for s in &strokes {
+                    assert!((s.from.y - y).abs() <= SPAN * 2555.0 + 1e-9, "y {y}, dy {dy}: {s:?}");
+                    assert!(inside(&PHONE, s.from) && inside(&PHONE, s.to), "{s:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_stroke_but_a_whole_scroll_is_shorter_than_the_minimum() {
+        let at = Point::new(589.0, 1278.0);
+        let reach = SPAN * 2555.0;
+        // Leftovers of every size after the first stroke and after full spans.
+        for extra in [0.5, 1.0, 5.0, 20.0, 39.0, 41.0, 100.0] {
+            for full in [0.0, 1.0, 3.0] {
+                let dy = reach + full * 2.0 * reach + extra;
+                let strokes = plan(PHONE, at, 0.0, dy).expect("planned");
+                let (_, ty) = travel(&strokes);
+                assert!((ty + dy).abs() < 1e-6, "{dy}: {ty}");
+                for s in &strokes {
+                    assert!(s.length() >= MIN_STROKE - 1e-9, "{dy}: {s:?} of {strokes:?}");
+                    assert!(inside(&PHONE, s.from) && inside(&PHONE, s.to), "{s:?}");
+                }
+            }
+        }
+        // A point at the span's edge (the box's): a few pixels of room are skipped, not tapped.
+        let edge = Point::new(589.0, EDGE_MARGIN * 2555.0 + 3.0);
+        let strokes = plan(PHONE, edge, 0.0, 500.0).expect("planned");
+        assert!(strokes.iter().all(|s| s.length() >= MIN_STROKE), "{strokes:?}");
+        assert_eq!(travel(&strokes), (0.0, -500.0));
+        // A short scroll on its own is still one stroke; under a pixel is none.
+        assert_eq!(plan(PHONE, at, 0.0, 12.0).expect("planned").len(), 1);
+        assert_eq!(plan(PHONE, at, 0.4, -0.6).expect("planned"), []);
     }
 
     #[test]
@@ -202,9 +297,9 @@ mod tests {
         assert!(strokes.len() >= 2);
         let (tx, ty) = travel(&strokes);
         assert!((tx + 100.0).abs() < 1e-6 && (ty + 1000.0).abs() < 1e-6, "({tx}, {ty})");
-        // The second stroke starts where the first left x, and at the bottom of the box.
+        // The second stroke starts where the first left x, and at the bottom of the span.
         assert!((strokes[1].from.x - strokes[0].to.x).abs() < 1e-9);
-        assert!((strokes[1].from.y - (1.0 - EDGE_MARGIN) * 999.0).abs() < 1e-9);
+        assert!((strokes[1].from.y - (500.0 + SPAN * 999.0)).abs() < 1e-9);
     }
 
     #[test]
