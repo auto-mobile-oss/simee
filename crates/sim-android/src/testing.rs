@@ -1337,11 +1337,13 @@ shell)
     "cmd package query-activities"*) echo "No activities found";;
     # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
     # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines
-    # of the log (`malloc.logcat`).
+    # of the log (`malloc.logcat`); `getprop wrap.` reads `wrap.stale` and fails with `wrap.unreadable`.
     *"setprop wrap."*)
       if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       case "$2" in *'""'*) rm -f "$d/wrap.stale";; esac;;
-    "getprop wrap."*) cat "$d/wrap.stale" 2>/dev/null; true;;
+    "getprop wrap."*)
+      if [ -e "$d/wrap.unreadable" ]; then echo "getprop: service manager unavailable" >&2; exit 1; fi
+      cat "$d/wrap.stale" 2>/dev/null; true;;
     "getprop dalvik.vm.force-java-zygote-fork-loop") if [ -e "$d/zygote-loop" ]; then echo true; fi;;
     "pidof com.example.app") echo 4321;;
     # `/proc/<pid>/maps` as root: `malloc.maps` is what it holds, `maps.unreadable` fails the read.
