@@ -1036,6 +1036,11 @@ impl Debug {
             if !host && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
+            // A write's answer for another app (the pick moved while adb stopped the app) would
+            // show under this one, and its Launch would start this app: dropped.
+            if matches!(tag, Tag::PrefsChange(_)) && self.prefs.app != app {
+                continue;
+            }
             if !self.newest(tag, seq) {
                 continue;
             }
@@ -1198,7 +1203,9 @@ impl Debug {
                     self.prefs.error = None;
                 }
                 Tag::PrefsStores => self.prefs.known = crate::prefs_pane::store_list(&value),
-                Tag::PrefsChange(deleted) => self.prefs.change = Some(crate::prefs_pane::Change::of(&value, deleted)),
+                Tag::PrefsChange(deleted) => {
+                    self.prefs.change = app.map(|app| crate::prefs_pane::Change::of(&value, deleted, &app));
+                }
                 // Something changed: read the stores again, on this device (`drain` has checked
                 // it is the one the panes show).
                 Tag::PrefsWatch => {

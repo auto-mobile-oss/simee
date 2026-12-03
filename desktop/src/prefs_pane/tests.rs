@@ -175,12 +175,19 @@ fn the_add_form_checks_its_key_and_value() {
     assert!(p.add().is_err());
 }
 
+/// The answers `crates/sim-api/src/prefs/android.rs` and the iOS backend give: Android always
+/// says `visible: now`, with what it did to the app; iOS says `now` and `untouched`.
 #[test]
 fn a_change_says_what_the_app_sees() {
-    let stopped = Change::of(&json!({"key": "k", "visible": "after_relaunch", "app": "stopped", "note": "it was running"}), false);
-    assert!(stopped.needs_launch());
+    let stopped = Change::of(&json!({"key": "k", "visible": "now", "app": "stopped", "note": "it was running"}), false, "a");
+    assert!(stopped.needs_launch(), "Android's stopped app offers Launch");
     assert!(stopped.line().starts_with("Wrote k: the app was stopped first") && stopped.line().ends_with("it was running"));
-    let now = Change::of(&json!({"key": "k", "visible": "now", "app": "untouched"}), true);
+    assert!(!stopped.line().contains("sees it now"), "a stopped app doesn't see it now");
+    assert_eq!(stopped.bundle, "a");
+    let relaunched = Change::of(&json!({"key": "k", "visible": "now", "app": "relaunched", "note": "then launched again"}), false, "a");
+    assert!(!relaunched.needs_launch());
+    assert!(relaunched.line().starts_with("Wrote k: the app was stopped first, then launched again, and sees it now"));
+    let now = Change::of(&json!({"key": "k", "visible": "now", "app": "untouched"}), true, "a");
     assert!(!now.needs_launch());
     assert_eq!(now.line(), "Deleted k: the app sees it now.");
     let tool = delete_tool("s", "k", true);
@@ -294,6 +301,7 @@ fn android_shows_its_stores_with_add_and_the_relaunch_note() {
 
     let mut rt = window(relaunch_scene);
     rt.poll = None;
+    assert_eq!(rt.state.debug.prefs.change.as_ref().map(|c| c.visible.as_str()), Some("now"), "the answer Android gives");
     assert!(texts(&rt, "prefs-change-line").contains("launches again"));
     press(&mut rt, "prefs-launch");
     let [Action::Debug(DebugAction::Api { method: "launch", params, .. })] = rt.state.actions.as_slice() else {
@@ -322,10 +330,19 @@ fn every_scene_renders() {
 
 static CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 
-fn fake(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+fn fake(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+    answer(s, method, p)
+}
+
+/// The fake's answers, without recording the call (for a test running beside one that reads
+/// [`CALLS`]).
+fn answer(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "prefs_delete" | "prefs_write" => Ok(json!({"store": p["store"], "key": p["key"], "visible": "after_relaunch", "app": "stopped"})),
+        "prefs_write" if p["key"] == "refused" => Err("refused".into()),
+        // Android's answer when the app was running (`prefs/android.rs`).
+        "prefs_delete" | "prefs_write" => Ok(json!({"store": p["store"], "key": p["key"], "visible": "now", "app": "stopped",
+            "note": "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write; it stays stopped and reads the new values when it starts"})),
         "prefs_read" => Ok(json!([{"store": {"id": "shared_prefs/settings.xml", "kind": "shared_preferences", "name": "settings.xml"},
             "values": {"left": {"type": "string", "value": "x"}}}])),
         "prefs_stores" => Ok(json!([{"id": "shared_prefs/settings.xml", "kind": "shared_preferences", "name": "settings.xml"}])),
@@ -387,4 +404,64 @@ fn delete_and_add_reach_the_api_and_say_what_the_app_sees() {
     pump(&mut rt.state);
     assert!(CALLS.lock().expect("calls").is_empty());
     assert!(rt.state.debug.prefs.error.as_deref().is_some_and(|e| e.contains("name")));
+}
+
+/// A write's answer that lands after another app was picked (adb takes seconds to stop the app)
+/// is dropped: neither its line nor its Launch shows under the new app, and nor does its error.
+#[test]
+fn a_late_write_answer_never_lands_under_another_app() {
+    let mut rt = window(android);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), answer);
+    rt.state.debug.aim("A", true);
+    demo(&mut rt.state.debug, true);
+    let write = |key: &str| DebugAction::PrefsWrite {
+        store: "shared_prefs/settings.xml".into(),
+        key: key.into(),
+        ty: "string".into(),
+        value: json!("v"),
+    };
+    rt.state.debug.perform("A", write("api_base"));
+    rt.state.debug.perform("A", DebugAction::PrefsApp("com.example.notes".into()));
+    pump(&mut rt.state);
+    assert_eq!(rt.state.debug.prefs.app.as_deref(), Some("com.example.notes"));
+    assert_eq!(rt.state.debug.prefs.change, None, "the shop's answer is dropped");
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(info(&rt, "prefs-change").is_none() && info(&rt, "prefs-launch").is_none());
+
+    // A refused write's error is the old app's too.
+    rt.state.debug.perform("A", DebugAction::PrefsApp("com.example.shop".into()));
+    pump(&mut rt.state);
+    rt.state.debug.perform("A", write("refused"));
+    rt.state.debug.perform("A", DebugAction::PrefsApp("com.example.notes".into()));
+    pump(&mut rt.state);
+    assert_eq!(rt.state.debug.prefs.error, None);
+
+    // The same write with the app kept shows, and Launch starts the app it was for.
+    rt.state.debug.perform("A", write("api_base"));
+    pump(&mut rt.state);
+    let change = rt.state.debug.prefs.change.clone().expect("the answer");
+    assert_eq!((change.bundle.as_str(), change.needs_launch()), ("com.example.notes", true));
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    press(&mut rt, "prefs-launch");
+    let [Action::Debug(DebugAction::Api { method: "launch", params, .. })] = rt.state.actions.as_slice() else {
+        panic!("{:?}", rt.state.actions)
+    };
+    assert_eq!(params["bundle_id"], json!("com.example.notes"));
+}
+
+/// A bool's switch makes its write when pressed, from the value then: a key that went away
+/// since the frame was drawn says so instead of writing a stale value.
+#[test]
+fn a_bool_switch_writes_from_the_value_when_pressed() {
+    let mut rt = window(ios);
+    rt.poll = None;
+    let vip = format!("{}-2-value", stem(&rt, "profile"));
+    assert!(info(&rt, &vip).is_some());
+    rt.state.debug.prefs.stores[0].entries.retain(|e| e.key != "profile");
+    press(&mut rt, &vip);
+    assert!(rt.state.actions.is_empty(), "nothing written");
+    assert!(rt.state.debug.prefs.error.as_deref().is_some_and(|e| e.contains("no longer")));
 }
