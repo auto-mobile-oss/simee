@@ -2929,6 +2929,8 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
                 }
             }
             Action::Record(op) => record_op(w, op),
+            // Its streams are the main window's (#266): share a device from there.
+            Action::Share(_) => w.status = Some("Share runs in the main window: put the device back there to share it".into()),
             // Its Vision Pro's head (#1536), on this window's own line.
             Action::ToggleLookAround => crate::vision_nav::toggle(w),
             Action::Head(step) => crate::vision_nav::step(w, step),
