@@ -307,7 +307,7 @@ pub(crate) fn responsible_pid(pid: i32) -> Option<i32> {
     (who > 0).then_some(who)
 }
 
-/// Starts `exe` with `args` (after argv[0], which is `exe`) and this process's environment plus
+/// Starts `exe` with `args` (after `argv[0]`, which is `exe`) and this process's environment plus
 /// [`crate::tcc::DISCLAIMED_ENV`]`=1`, disclaiming responsibility: the child is its own
 /// responsible process, so TCC asks it (its bundle) for the camera instead of whoever started
 /// this process. libsystem's private `responsibility_spawnattrs_setdisclaim` (what terminals and

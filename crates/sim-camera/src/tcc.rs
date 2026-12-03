@@ -417,7 +417,7 @@ pub fn host_disclaim(exe: &std::path::Path) -> Disclaim {
     disclaim_decision(facts)
 }
 
-/// Starts `exe` with `args` (not counting argv[0]) and this environment plus [`DISCLAIMED_ENV`]`=1`
+/// Starts `exe` with `args` (not counting `argv[0]`) and this environment plus [`DISCLAIMED_ENV`]`=1`
 /// as its own responsible process (macOS's private `responsibility_spawnattrs_setdisclaim`), and
 /// returns its pid. `Error::Unavailable` where the host has no such call (older macOS, Linux).
 pub fn respawn_disclaimed(exe: &std::path::Path, args: &[std::ffi::OsString]) -> Result<i32> {
