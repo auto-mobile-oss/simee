@@ -252,6 +252,14 @@ simee call fold '{"device":"Fold","posture":"half-opened"}'
 simee call ca_debug '{"device":"booted","option":"blended-layers","on":true}'
 ```
 
+A command forwards to a matching `simee serve` on that socket when one listens. With
+`SIMEE_AUTOSTART=1` (or `--autostart`), the first command that finds none starts one (detached,
+its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it), so a script of
+repeated commands connects to the simulator service once instead of on every command. It runs
+until stopped: `kill -INT <pid>`. A server of an older build is left alone, and the command says
+how to stop it
+([docs/api.md](api.md), "Auto-start").
+
 The desktop window serves the same API on `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a socket). Full reference:
 [docs/api.md](api.md).
 

@@ -201,3 +201,65 @@ fn the_pipe_is_open_to_its_owner_and_nobody_else() {
     let owner = sim_winpipe::owner_sid(pipe.as_handle()).expect("the pipe's owner");
     assert_eq!(owner, me, "the server names itself the owner, whatever its token's default owner is");
 }
+
+/// `SIMEE_AUTOSTART=1` (#116): the first command that could go to a server starts `simee serve`
+/// (this binary), records its PID, and is answered by it; the next command uses it without
+/// starting another. The test stops it by its recorded PID.
+#[cfg(unix)]
+#[test]
+fn auto_start_starts_one_server_and_later_commands_use_it() {
+    let at = Endpoint::new("auto");
+    let state = at.dir.join("state");
+    let run = || {
+        let out = command(&at, &["--verbose", "form-factors", "--platform", "android"])
+            .env("SIMEE_AUTOSTART", "1")
+            .env("SIMEE_SOCKET", &at.path)
+            .env("SIMEE_STATE_DIR", &state)
+            .env("SIMEE_TOOLING_CHECK", "off")
+            .output()
+            .expect("simee runs");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{}: {err}", out.status);
+        (String::from_utf8(out.stdout).expect("utf-8"), err)
+    };
+    let (first, err) = run();
+    let record = std::fs::read_to_string(state.join("serve/autostart.pid")).expect("the server is recorded");
+    let pid: u32 = record.lines().find_map(|l| l.strip_prefix("pid=")).and_then(|p| p.parse().ok()).expect("a pid");
+    assert!(record.contains(&format!("socket={}", at.path.display())), "{record}");
+    // Whatever happens next, the server goes when the test does.
+    struct Stop(u32);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = Command::new("kill").args(["-INT", &self.0.to_string()]).status();
+            let until = Instant::now() + DEADLINE;
+            while sim_api::process_alive(self.0) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    let stop = Stop(pid);
+    // What auto-start checks before trusting a record: the PID's command line is this server's.
+    let args = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().expect("ps");
+    assert!(sim_core::autostart::is_serve_of(&String::from_utf8_lossy(&args.stdout), &at.path), "{args:?}");
+    let mode = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
+    };
+    assert_eq!((mode(&state.join("serve")), mode(&state.join("serve/serve.log"))), (0o700, 0o600));
+    assert!(err.contains(&format!("started `simee serve` (pid {pid})")) && err.contains("`form_factors` runs on the server"), "{err}");
+    let (second, err) = run();
+    assert_eq!(second, first, "the same reply");
+    assert!(err.contains("`form_factors` runs on the server") && !err.contains("started"), "the running server is used: {err}");
+    drop(stop);
+    assert!(!sim_api::process_alive(pid), "the server stops on SIGINT");
+}
+
+/// Windows has no auto-start yet: asking for it fails the command, saying so.
+#[cfg(windows)]
+#[test]
+fn auto_start_is_unsupported_on_windows() {
+    let at = Endpoint::new("auto");
+    let out = command(&at, &["form-factors"]).env("SIMEE_AUTOSTART", "1").env("SIMEE_SOCKET", &at.path).output().expect("simee runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("unsupported on Windows"), "{err}");
+}
