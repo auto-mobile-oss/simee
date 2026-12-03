@@ -1115,6 +1115,26 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// A running device with no adb to reach it answers a filter from emu's file, as the
+    /// unfiltered answer does, and says what the file can't answer.
+    #[test]
+    fn logs_with_a_filter_fall_back_to_the_file_when_there_is_no_adb() {
+        if std::process::Command::new("adb").arg("version").output().is_ok_and(|o| o.status.success()) {
+            eprintln!("SKIP: the host has adb on its PATH, which the device would be asked through");
+            return;
+        }
+        let (mut s, root, _adb, _emulator) = session("logsfilternoadb");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n11-29 09:00:01.000 1 1 W other: not\n")
+            .expect("logcat");
+        std::fs::remove_file(root.join("sdk/platform-tools/adb")).expect("no adb");
+        assert_eq!(run(&mut s, "logs", json!({"tag": "file"})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        let e = run(&mut s, "logs", json!({"min_level": "debug"})).expect_err("below info");
+        assert!(e.starts_with("adb can't reach phone (adb not found"), "{e}");
+        assert!(e.contains("info and up only"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// A host's adb that doesn't know the device blocks on "waiting for device": the call is
     /// answered from the AVD's files, not with no lines.
     #[test]

@@ -20,15 +20,38 @@ pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Valu
     reports(&d.adb(android)?, app)
 }
 
-/// The device's crash reports over `adb`, newest first; `app`'s alone when given.
+/// The device's crash reports over `adb`, newest first; `app`'s alone when given. Each DropBox
+/// tag is read by its own `dumpsys`, so one tag's large entries (an ANR's stacks) can't push the
+/// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
+/// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
 fn reports(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<Value, String> {
-    let ran = adb.exec("sh", &["-c".to_owned(), sim_core::dropbox::command()], &[], DUMP)?;
-    if ran.exit_code.is_some_and(|c| c != 0) && ran.stdout.trim().is_empty() {
-        return Err(format!("dumpsys dropbox failed: {}", ran.stderr.trim()));
+    let mut cut = Vec::new();
+    let mut entries = Vec::new();
+    for tag in sim_core::dropbox::TAGS {
+        let ran = adb.exec("dumpsys", &["dropbox", "--print", tag].map(str::to_owned), &[], DUMP)?;
+        if ran.exit_code.is_some_and(|c| c != 0) && ran.stdout.trim().is_empty() {
+            return Err(format!("dumpsys dropbox --print {tag} failed: {}", ran.stderr.trim()));
+        }
+        if ran.truncated {
+            cut.push(*tag);
+        }
+        entries.extend(sim_core::dropbox::parse(&ran.stdout));
     }
-    let reports =
-        sim_core::dropbox::parse(&ran.stdout).into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).map(|e| Value::String(e.report()));
-    Ok(Value::Array(reports.collect()))
+    // Newest first across tags, as one dump of every tag would sort them.
+    entries.sort_by(|a, b| b.time.cmp(&a.time));
+    let note = (!cut.is_empty()).then(|| Value::String(incomplete(&cut)));
+    let reports = entries.into_iter().filter(|e| app.is_none_or(|a| e.is_of(a))).map(|e| Value::String(e.report()));
+    Ok(Value::Array(note.into_iter().chain(reports).collect()))
+}
+
+/// The note a list whose `cut` tags' dumps reached [`DUMP`]'s cap starts with.
+fn incomplete(cut: &[&str]) -> String {
+    format!(
+        "incomplete: `dumpsys dropbox --print` printed more than {} MiB for {}, so the newest reports of {} are missing",
+        DUMP.max_bytes >> 20,
+        cut.join(", "),
+        if cut.len() == 1 { "that tag" } else { "those tags" }
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -76,12 +99,35 @@ mod tests {
                 "2026-11-29 09:00:00 data_app_anr com.example.app pid 4000: Broadcast of Intent",
             ]
         );
-        // One dumpsys per crash tag, in one adb call.
+        // One dumpsys per crash tag, each its own adb call (and its own cap).
         let asked = rig.guest_calls();
         let dumps: Vec<&String> = asked.iter().filter(|c| c.starts_with("dumpsys ")).collect();
-        assert_eq!(dumps.len(), sim_core::dropbox::TAGS.len(), "{asked:?}");
-        assert!(dumps.iter().all(|c| c.starts_with("dumpsys dropbox --print ")), "{asked:?}");
-        assert_eq!(rig.adb_calls().len(), 1, "{:?}", rig.adb_calls());
+        let want: Vec<String> = sim_core::dropbox::TAGS.iter().map(|t| format!("dumpsys dropbox --print {t}")).collect();
+        assert_eq!(dumps, want.iter().collect::<Vec<_>>(), "{asked:?}");
+        assert_eq!(rig.adb_calls().len(), sim_core::dropbox::TAGS.len(), "{:?}", rig.adb_calls());
+    }
+
+    #[test]
+    fn a_tag_cut_at_its_cap_says_the_list_is_incomplete_and_the_other_tags_still_come_back() {
+        let rig = GuestRig::new("crash-cut");
+        dropbox(&rig);
+        // An ANR dump past the cap: its own tag is cut, the crashes after it in TAGS are whole.
+        let anr = "========================================\n2026-11-29 09:00:00 data_app_anr (text, 100 bytes)\nProcess: com.example.app\nPID: 4000\nSubject: Input dispatching timed out\n\n";
+        let stack = "  at a.b.C.d(C.kt:1)\n".repeat(DUMP.max_bytes / 20 + 10);
+        rig.guest_file("dropbox.data_app_anr", &format!("{anr}{stack}"));
+        let got = reports(&rig.adb(SERIAL), None).expect("reports");
+        let list = got.as_array().expect("list");
+        assert_eq!(
+            list[0].as_str(),
+            Some(
+                "incomplete: `dumpsys dropbox --print` printed more than 16 MiB for data_app_anr, so the newest reports of that tag are missing"
+            )
+        );
+        assert!(list.iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("2026-11-29 10:16:00 system_app_crash "))), "a later tag");
+        // An app's list keeps the note: what it misses may be the app's.
+        let mine = reports(&rig.adb(SERIAL), Some("com.android.systemui")).expect("mine");
+        assert!(mine[0].as_str().is_some_and(|n| n.starts_with("incomplete: ")), "{}", mine[0]);
+        assert_eq!(incomplete(&["a", "b"]).rsplit(" of ").next(), Some("those tags are missing"));
     }
 
     #[test]

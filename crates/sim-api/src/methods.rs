@@ -876,7 +876,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?",
-        "Log lines (default last 1m): iOS's unified log; Android's console, then logcat (info+), up to lines (1000), filtered by bundle_id, tag, min_level (V..F). stream: later calls read one kept stream",
+        "Log lines (default 1m): iOS's unified log; Android's console, logcat (info+), up to lines (1000), by bundle_id (running if API<30), tag, min_level (V..F; <I needs adb). stream: one kept stream",
     ),
     (
         "processes",
@@ -1065,9 +1065,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "crash_reports",
         "device; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first. iOS: the host's report files (paths). Android: the crashes, ANRs and \
-         tombstones the device's DropBox kept, each a string headed `<time> <tag> <process> pid <pid>: <summary>`; bundle_id \
-         keeps that app's",
+        "Crash reports for this device, newest first: iOS entries are host file paths, Android entries are report text. Android: \
+         the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
+         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
     ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (

@@ -12,9 +12,11 @@
 //!
 //! With a filter (`bundle_id`, `tag`, or a `min_level` other than info) a running device answers
 //! from one `logcat -d` over adb, filtered in the guest: an app by its uid (`--uid`) from API 30,
-//! by its processes' pids before, a tag and a level as a logcat filter spec. A device that isn't
-//! running answers from emu's logcat file, filtered here by tag and level (it can't tell an app's
-//! lines: its pids are another boot's).
+//! by its running processes' pids before (an app with none is an error there), a tag and a level
+//! as a logcat filter spec. A device that isn't running, or that has no adb to reach it, answers
+//! from emu's logcat file, filtered here by tag and level. That file can't tell an app's lines
+//! (its pids are another boot's) and holds info and up only ([`sim_android::LOGCAT_FILTER`]), so
+//! an app or a `min_level` below info is an error there.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
@@ -90,6 +92,14 @@ impl Filters {
 
 /// The least priority the unfiltered answer keeps ([`sim_android::LOGCAT_FILTER`]'s).
 const DEFAULT_LEVEL: char = 'I';
+
+/// logcat's priority letters, least first.
+const LEVELS: &str = "VDIWEF";
+
+/// Whether priority `a` is below `b`.
+fn below(a: char, b: char) -> bool {
+    LEVELS.find(a) < LEVELS.find(b)
+}
 
 /// logcat's priority letter for a `min_level`: a letter or its name, either case.
 fn level(name: &str) -> Option<char> {
@@ -172,17 +182,33 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     Ok(out.into_iter().map(Value::String).collect())
 }
 
-/// `logs` with filters: a running device's `logcat -d`, else emu's logcat file filtered here.
+/// `logs` with filters: a running device's `logcat -d`, else (not running, or no adb to reach it,
+/// as the unfiltered answer falls back) emu's logcat file filtered here.
 fn filtered(android: &Android, d: &sim_android::Device, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
-    if d.running.is_some() {
-        return device_lines(&d.adb(android)?, filters, last, lines);
-    }
+    let why = match d.running.as_ref().map(|_| d.adb(android)) {
+        Some(Ok(adb)) => return device_lines(&adb, filters, last, lines),
+        Some(Err(e)) => format!("adb can't reach {} ({e})", d.info.name),
+        None => format!("{} isn't running", d.info.name),
+    };
+    file_lines(d.avd.as_ref().map(|a| a.dir.as_path()), filters, lines, &why)
+}
+
+/// The newest `lines` of emu's logcat file in the AVD directory `dir` that `filters` keep, read
+/// because of `why` (the device can't be asked). An app, or a level below the file's own, is an
+/// error that says so: the file can't answer it, and an empty list would say there were no lines.
+fn file_lines(dir: Option<&std::path::Path>, filters: &Filters, lines: usize, why: &str) -> Result<Vec<String>, String> {
     if let Some(app) = &filters.app {
-        return Err(format!("{} isn't running: an app's lines ({app}) are read from the running device", d.info.name));
+        return Err(format!("{why}: an app's lines ({app}) are read from the running device over adb"));
     }
-    let Some(avd) = &d.avd else { return Ok(Vec::new()) };
+    if below(filters.min_level, DEFAULT_LEVEL) {
+        return Err(format!(
+            "{why}: emu's saved logcat holds info and up only (`{}`), so a min_level below info is read from the running device over adb",
+            sim_android::LOGCAT_FILTER
+        ));
+    }
+    let Some(dir) = dir else { return Ok(Vec::new()) };
     // The whole file (emu rolls it over at 4 MiB): what the filter keeps may be anywhere in it.
-    let all = sim_android::logcat_tail(&avd.dir, usize::MAX);
+    let all = sim_android::logcat_tail(dir, usize::MAX);
     Ok(keep(all.iter().map(String::as_str), filters, None, lines))
 }
 
@@ -204,15 +230,25 @@ fn device_lines(adb: &sim_android::apps::Adb, filters: &Filters, last: Duration,
         } else {
             let mine: Vec<i32> = adb.processes()?.into_iter().filter(|p| p.package.as_deref() == Some(app)).map(|p| p.pid).collect();
             // No process: nothing of the app's can be told apart (its earlier processes' pids
-            // may be anyone's now).
+            // may be anyone's now). Said, not answered with no lines: this is when an app that
+            // just crashed is asked about.
             if mine.is_empty() {
-                return Ok(Vec::new());
+                return Err(format!(
+                    "{app} has no running process: before API 30 an app's lines are told by its processes' pids, so logs by app need it running there (API 30 and up read them by uid)"
+                ));
             }
             pids = Some(mine);
         }
     }
     args.extend(filters.spec());
     let ran = adb.exec("sh", &args, &[], ONE_SHOT)?;
+    // logcat prints oldest first: a cut dump lost the newest lines, the ones asked for.
+    if ran.truncated {
+        return Err(format!(
+            "logcat printed more than {} MiB for this window, so its newest lines were cut: ask a shorter `last` or a narrower filter",
+            ONE_SHOT.max_bytes >> 20
+        ));
+    }
     if ran.exit_code.is_some_and(|c| c != 0) {
         return Err(format!("logcat -d failed: {}", ran.stderr.trim()));
     }

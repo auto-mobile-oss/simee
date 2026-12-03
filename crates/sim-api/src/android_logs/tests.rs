@@ -235,10 +235,13 @@ mod one_shot {
         let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect("lines");
         assert_eq!(lines.len(), 2, "both of the app's processes, not SystemUI's: {lines:?}");
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999940.000 *:I");
-        // An app with no process has nothing that can be told apart: no logcat at all.
+        // An app with no process has nothing that can be told apart: no logcat at all, and an
+        // error that says why, not an empty list that reads as "no lines" (it just crashed).
         let none = filters(json!({"bundle_id": "com.example.gone"})).expect("filters");
         let before = rig.guest_calls().len();
-        assert_eq!(device_lines(&rig.adb(SERIAL), &none, Duration::from_secs(60), 100), Ok(Vec::new()));
+        let e = device_lines(&rig.adb(SERIAL), &none, Duration::from_secs(60), 100).expect_err("no process");
+        assert!(e.starts_with("com.example.gone has no running process: before API 30"), "{e}");
+        assert!(e.contains("API 30 and up"), "{e}");
         assert!(!rig.guest_calls()[before..].iter().any(|c| c.starts_with("logcat ")), "{:?}", rig.guest_calls());
     }
 
@@ -256,6 +259,58 @@ mod one_shot {
             Err("com.example.missing isn't installed on the device".into())
         );
     }
+
+    #[test]
+    fn a_logcat_cut_at_its_cap_is_an_error_not_its_oldest_lines() {
+        let rig = rig("cut", 36);
+        // One line past the cap: what was read is the oldest 16 MiB, the newest lines lost.
+        let line = "11-29 10:00:00.000   100   100 I MyApp   : xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n";
+        rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() + 2));
+        let f = filters(json!({"tag": "MyApp"})).expect("filters");
+        let e = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect_err("cut");
+        assert!(e.starts_with("logcat printed more than 16 MiB for this window"), "{e}");
+        // Neighbor: just under the cap is answered.
+        rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() - 1));
+        assert_eq!(device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 3).map(|l| l.len()), Ok(3));
+    }
+}
+
+/// The logcat file emu wrote under a fresh AVD directory, and that directory.
+#[cfg(unix)]
+fn saved_logcat(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sa-logfile-{tag}-{}", std::process::id()));
+    let state = emu_avd::state_dir(&dir);
+    std::fs::create_dir_all(&state).expect("state dir");
+    // As emu writes it: info and up only.
+    std::fs::write(state.join("logcat.txt"), format!("{}\n", LOG[2..].join("\n"))).expect("logcat");
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn the_saved_logcat_answers_a_tag_and_level_and_refuses_what_it_cant_hold() {
+    let dir = saved_logcat("refuse");
+    let f = |p: Value| filters(p).expect("filters");
+    let why = "phone isn't running";
+    let got = file_lines(Some(&dir), &f(json!({"tag": "Other"})), 100, why).expect("tag");
+    assert_eq!(got, [LOG[3], LOG[5]]);
+    assert_eq!(file_lines(Some(&dir), &f(json!({"min_level": "error"})), 100, why), Ok(vec![LOG[4].to_owned(), LOG[5].to_owned()]));
+    // Below info: the file never had those lines, so an empty answer would be a false "none".
+    for level in ["debug", "verbose"] {
+        let e = file_lines(Some(&dir), &f(json!({"min_level": level})), 100, why).expect_err(level);
+        assert!(e.starts_with("phone isn't running: emu's saved logcat holds info and up only (`*:I`)"), "{level}: {e}");
+    }
+    let e =
+        file_lines(Some(&dir), &f(json!({"bundle_id": "com.example.app"})), 100, "adb can't reach phone (adb not found)").expect_err("app");
+    assert_eq!(e, "adb can't reach phone (adb not found): an app's lines (com.example.app) are read from the running device over adb");
+    assert_eq!(file_lines(None, &f(json!({"tag": "Other"})), 100, why), Ok(Vec::new()), "no AVD directory, no file");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn levels_order_verbose_to_fatal() {
+    assert!(below('V', 'I') && below('D', 'I'));
+    assert!(!below('I', 'I') && !below('W', 'I') && !below('F', 'E'));
 }
 
 #[cfg(unix)]

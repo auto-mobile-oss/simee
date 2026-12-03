@@ -3,8 +3,8 @@
 //! one report string, the shape iOS's `crash_reports` answers (a list of strings, newest first).
 //!
 //! `dumpsys dropbox` matches an entry only when every search word matches it (a tag or part of
-//! the date), so one call can't ask for two tags: [`command`] is a guest shell loop, one call per
-//! tag, and [`parse`] reads their outputs back to back.
+//! the date), so one call can't ask for two tags: the caller runs one per tag, and [`parse`] reads
+//! an output (or several back to back).
 //!
 //! What one call prints (DropBoxManagerService's `dump`): a preamble (`Drop box contents: N
 //! entries`, `Max entries: ...`, `Searching for: <tag>`), then each entry as a line of `=`, a
@@ -28,12 +28,6 @@ pub const TAGS: &[&str] = &[
 
 /// The line DropBox prints before each entry.
 const SEPARATOR: &str = "========================================";
-
-/// The guest shell loop that prints every crash tag's entries: one `dumpsys dropbox --print` per
-/// tag, back to back.
-pub fn command() -> String {
-    format!("for t in {}; do dumpsys dropbox --print \"$t\"; done", TAGS.join(" "))
-}
 
 /// What kind of crash an entry records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,9 +200,9 @@ fn is_clock(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// [`command`]'s output on a guest with an app crash and an ANR, a system app crash, an app's
-    /// native crash, an old image's text tombstone, an empty tag and a binary entry, laid out as
-    /// DropBoxManagerService's `dump` prints them.
+    /// Every tag's `dumpsys dropbox --print`, back to back, on a guest with an app crash and an
+    /// ANR, a system app crash, an app's native crash, an old image's text tombstone, an empty tag
+    /// and a binary entry, laid out as DropBoxManagerService's `dump` prints them.
     const OUT: &str = "\
 Drop box contents: 9 entries
 Max entries: 1000
@@ -415,10 +409,7 @@ Abort message: 'boom'
     }
 
     #[test]
-    fn the_command_asks_for_each_tag_on_its_own() {
-        let c = command();
-        assert!(c.starts_with("for t in data_app_crash data_app_anr "), "{c}");
-        assert!(c.ends_with("; do dumpsys dropbox --print \"$t\"; done"), "{c}");
+    fn every_tag_is_a_crashs() {
         assert_eq!(TAGS.iter().filter_map(|t| Kind::of(t)).count(), TAGS.len(), "every tag is a crash's");
     }
 }
