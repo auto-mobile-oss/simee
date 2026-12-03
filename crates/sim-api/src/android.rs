@@ -574,6 +574,29 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let plan = sim_core::scroll::plan(sim_core::geometry::Size::new(f64::from(w), f64::from(h)), at, dx, dy)?;
             d.play(&sim_core::scroll::samples(&plan)).map(|()| json!({"strokes": plan.len()}))
         }
+        // Several fingers at once (#1176) over the display socket's `touches` lines, planned on
+        // the guest's layout as tap and swipe are.
+        "pinch" => {
+            let req = crate::params::pinch_request(p)?;
+            let (w, h) = d.layout_size()?;
+            let pinch = sim_core::multitouch::plan_pinch(&req, sim_core::geometry::Size::new(f64::from(w), f64::from(h)))?;
+            d.play_fingers(&android, &pinch.frames())?;
+            Ok(crate::params::pinch_answer(&pinch))
+        }
+        "multi_touch" => {
+            let req = crate::params::multi_touch_request(p)?;
+            let (w, h) = d.layout_size()?;
+            let plan = sim_core::multitouch::plan_multi_touch(&req, sim_core::geometry::Size::new(f64::from(w), f64::from(h)))?;
+            d.play_fingers(&android, &plan.frames())?;
+            Ok(crate::params::multi_touch_answer(&plan))
+        }
+        "drag_path" => {
+            let (points, hold, release) = crate::params::drag_path_request(p)?;
+            let (w, h) = d.layout_size()?;
+            let samples =
+                sim_core::multitouch::plan_drag_path(&points, hold, release, sim_core::geometry::Size::new(f64::from(w), f64::from(h)))?;
+            null(d.play(&samples))
+        }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             null(d.touch(at.x, at.y, phase))

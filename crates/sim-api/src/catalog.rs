@@ -186,6 +186,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
         | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import"
         | "car_start" => Act,
+        // Several fingers at once, and a drag along a path (#1176).
+        "pinch" | "multi_touch" | "drag_path" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
         "repair_input" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
@@ -357,6 +359,7 @@ pub fn group(method: &str) -> Option<Group> {
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
+        "pinch" | "multi_touch" | "drag_path" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "keyboard_layout" | "memory_warning" | "notify" | "carplay"

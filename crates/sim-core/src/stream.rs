@@ -10,6 +10,10 @@
 //!   that turns them as it draws; without it a turned device's frames come turned upright;
 //! - `touch <x> <y> down|move|up` in pixels of the screen as the guest rotated its display (the
 //!   frames' pixels, turned upright when the stream says to turn them);
+//! - `touches down|move|up <x1> <y1> <x2> <y2> ...`: 2 to [`MAX_TOUCHES`] fingers at once (a
+//!   pinch, a multi-finger swipe), in the same pixels as `touch`; every finger shares the phase.
+//!   Only servers that advertise [`INPUT_VERSION`] 2 or later read it (see [`ADVERTISED_INPUT_KEY`]):
+//!   an older one ignores the line, so a client checks before sending;
 //! - `key <name>`: press and release a key by its console name (`HOME`, `BACK`, `POWER`, `A`, ...);
 //! - `wheel <ticks>` on the rotary / scroll device;
 //! - `surfaces <name>`: send frames as IOSurfaces to the Mach port checked in under bootstrap name
@@ -361,6 +365,21 @@ pub fn wheel_units(clicks: i32) -> i32 {
     clicks.saturating_mul(WHEEL_UNITS_PER_CLICK)
 }
 
+/// The input lines this server reads, as a version: 2 added `touches` (several fingers at once).
+pub const INPUT_VERSION: u32 = 2;
+/// The first [`INPUT_VERSION`] that reads `touches`.
+pub const TOUCHES_INPUT_VERSION: u32 = 2;
+/// The running-instance file's key (`pid_<pid>.ini`) where emu says its [`INPUT_VERSION`]; an emu
+/// that predates it writes none (version 1).
+pub const ADVERTISED_INPUT_KEY: &str = "display.input";
+/// The most fingers one `touches` line carries: the touch screen's slots.
+pub const MAX_TOUCHES: usize = 10;
+
+/// The [`INPUT_VERSION`] an advertisement's `display.input` value says (1 without one).
+pub fn advertised_input_version(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(1)
+}
+
 /// One client → server line. `Wheel` carries rotary clicks; the server scales them with
 /// [`wheel_units`].
 #[derive(Clone, Debug, PartialEq)]
@@ -378,6 +397,12 @@ pub enum Input {
     Touch {
         x: f32,
         y: f32,
+        phase: Phase,
+    },
+    /// 2 to [`MAX_TOUCHES`] fingers at once, sharing `phase`; each finger keeps its index across
+    /// a gesture's lines.
+    Touches {
+        points: Vec<(f32, f32)>,
         phase: Phase,
     },
     Key(String),
@@ -405,6 +430,13 @@ impl Input {
                 };
                 format!("touch {x:.0} {y:.0} {phase}")
             }
+            Self::Touches { points, phase } => {
+                let mut line = format!("touches {}", phase_name(*phase));
+                for (x, y) in points {
+                    line.push_str(&format!(" {x:.0} {y:.0}"));
+                }
+                line
+            }
             Self::Key(name) => format!("key {name}"),
             Self::Wheel(ticks) => format!("wheel {ticks}"),
             Self::Surfaces(name) => format!("surfaces {name}"),
@@ -429,6 +461,15 @@ impl Input {
                     _ => Phase::Up,
                 },
             },
+            ["touches", phase, xy @ ..] if xy.len() % 2 == 0 && (4..=2 * MAX_TOUCHES).contains(&xy.len()) => Self::Touches {
+                points: xy.chunks(2).map(|c| Some((c[0].parse().ok()?, c[1].parse().ok()?))).collect::<Option<_>>()?,
+                phase: match *phase {
+                    "down" => Phase::Down,
+                    "move" => Phase::Move,
+                    "up" => Phase::Up,
+                    _ => return None,
+                },
+            },
             ["key", name] => Self::Key((*name).to_owned()),
             ["wheel", ticks] => Self::Wheel(ticks.parse().ok()?),
             ["surfaces", name] => Self::Surfaces((*name).to_owned()),
@@ -438,9 +479,36 @@ impl Input {
     }
 }
 
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Down => "down",
+        Phase::Move => "move",
+        Phase::Up => "up",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touches_lines_round_trip_and_bad_ones_are_dropped() {
+        let two = Input::Touches { points: vec![(10.4, 20.0), (30.0, 40.6)], phase: Phase::Move };
+        assert_eq!(two.to_line(), "touches move 10 20 30 41");
+        assert_eq!(
+            Input::parse("touches move 10 20 30 41"),
+            Some(Input::Touches { points: vec![(10.0, 20.0), (30.0, 41.0)], phase: Phase::Move })
+        );
+        for bad in ["touches down 1 2", "touches down 1 2 3", "touches lift 1 2 3 4", "touches up 1 2 3 x", "touches up"] {
+            assert_eq!(Input::parse(bad), None, "{bad}");
+        }
+        let ten = format!("touches up {}", ["1 2"; MAX_TOUCHES].join(" "));
+        assert!(matches!(Input::parse(&ten), Some(Input::Touches { points, .. }) if points.len() == MAX_TOUCHES));
+        assert_eq!(Input::parse(&format!("{ten} 1 2")), None, "more fingers than slots");
+        assert_eq!(advertised_input_version(None), 1);
+        assert_eq!(advertised_input_version(Some("2")), TOUCHES_INPUT_VERSION);
+        assert_eq!(advertised_input_version(Some("junk")), 1);
+    }
 
     #[test]
     fn ring_shm_names_round_trip_and_stay_short() {

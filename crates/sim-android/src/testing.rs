@@ -83,7 +83,8 @@ pub fn fake_stock_emulator(android: &Android, avd: &str) -> FakeEmulator {
 }
 
 /// [`fake_emulator`] as a simee emu built before `network loss`: advertised `emulator=simee`, but
-/// its console answers `network loss` with stock's `KO:  bad sub-command`.
+/// its console answers `network loss` with stock's `KO:  bad sub-command`, and it advertises no
+/// display input version (it predates `touches`).
 pub fn fake_old_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, true)
 }
@@ -377,9 +378,11 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     });
     std::fs::create_dir_all(&running).expect("running");
     let emulator = if stock { "" } else { "emulator=simee\n" };
+    // The display socket's input version (`touches`, #1176): an old emu advertises none.
+    let input = if stock || no_loss { String::new() } else { format!("{}=2\n", sim_core::stream::ADVERTISED_INPUT_KEY) };
     // Stock writes `avd.dir`; simee trusts a stock advertisement only for that AVD directory.
     let dir = if stock { format!("avd.dir={}\n", android.env.content_dir(avd).expect("avd dir").display()) } else { String::new() };
-    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}", port + 1);
+    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}{input}", port + 1);
     // simee trusts a stock advertisement only once its PID is a qemu started with `-avd <avd>`
     // (#927), so the stock fake advertises a stand-in whose command line is one.
     let pid = if stock { stock_stand_in(avd) } else { advertised.unwrap_or_else(std::process::id) };

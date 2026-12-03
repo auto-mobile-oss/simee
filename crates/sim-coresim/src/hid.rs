@@ -251,6 +251,30 @@ impl Hid {
         unsafe { (self.mouse)(&point, ptr::null(), target, event_type, u64::from(edge), 1.0, 1.0) }
     }
 
+    /// Two fingers at once (a pinch, a two-finger tap or swipe; #1176), each normalized like
+    /// [`Hid::touch`]: the builder's second point, which it turns into a second contact in the
+    /// same digitizer message (AutoMobile's simulator HID helper pinches through it). On the main
+    /// digitizer, or the screen `screen_id` names (an iPhone Duo's inner one). A move the
+    /// service coalesced (null) is dropped as one finger's is. The builder takes two points, so
+    /// three or more fingers can't be sent this way.
+    pub fn touch_pair(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Result<()> {
+        let target = screen_id.map_or(TARGET_TOUCH, sim_core::duo::digitizer_target);
+        let event_type = match phase {
+            Phase::Down => 1,
+            Phase::Up => 2,
+            Phase::Move => 6,
+        };
+        let first = CGPoint { x: a.x.clamp(0.0, 1.0), y: a.y.clamp(0.0, 1.0) };
+        let second = CGPoint { x: b.x.clamp(0.0, 1.0), y: b.y.clamp(0.0, 1.0) };
+        // SAFETY: both points outlive the call; a non-null second point makes the builder add a
+        // second contact; size (1, 1) makes it treat both as normalized; edge 0 (none).
+        let message = unsafe { (self.mouse)(&first, &second, target, event_type, 0, 1.0, 1.0) };
+        if message.is_null() && phase == Phase::Move {
+            return Ok(());
+        }
+        self.send(message)
+    }
+
     /// Sends one touch sample. `at` is normalized to `0..=1` on both axes, origin top-left.
     /// Moves sent less than ~16 ms apart are coalesced by the service and silently dropped.
     pub fn touch(&self, at: Point, phase: Phase) -> Result<()> {

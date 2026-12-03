@@ -1276,10 +1276,12 @@ impl Advertisement {
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
-            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{extra}",
+            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
             console_port + 1,
             avd_dir.display(),
-            cmdline.join("\" \"")
+            cmdline.join("\" \""),
+            sim_core::stream::ADVERTISED_INPUT_KEY,
+            sim_core::stream::INPUT_VERSION
         );
         write_atomically(&path, &body).ok()?;
         let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -2550,6 +2552,9 @@ mod tests {
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.ends_with(lines), "{text}");
+        // Clients read the display socket's input version here before sending `touches` (#1176).
+        let version = emu_avd::parse_ini(&text).get(sim_core::stream::ADVERTISED_INPUT_KEY).cloned();
+        assert_eq!(sim_core::stream::advertised_input_version(version.as_deref()), sim_core::stream::INPUT_VERSION);
         #[cfg(unix)]
         {
             use sim_core::hostfs::PermissionsExt;

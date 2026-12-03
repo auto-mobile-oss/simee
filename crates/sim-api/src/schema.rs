@@ -46,6 +46,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
         "button" if method == "stylus" => Bool,
+        // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
+        "points" if method == "drag_path" => Objects,
+        "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
+        "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
         "from" | "to" if method.starts_with("perf_") => Int,
         "metrics" => Strings,
@@ -511,7 +515,7 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "touch", "stylus", "pointer", "vision"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
@@ -519,6 +523,9 @@ fn unit(method: &str, name: &str) -> Option<&'static str> {
         return Some("device pixels, not points");
     }
     if method == "scroll" && matches!(name, "dx" | "dy") {
+        return Some("device pixels, not points");
+    }
+    if matches!(method, "pinch" | "multi_touch") && matches!(name, "distance_start" | "distance_end" | "distance" | "finger_spacing") {
         return Some("device pixels, not points");
     }
     if matches!(method, "scene_locate" | "scene_tap") && matches!(name, "x" | "y") {

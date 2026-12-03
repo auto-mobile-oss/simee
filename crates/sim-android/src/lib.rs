@@ -305,6 +305,17 @@ impl Android {
         })
     }
 
+    /// The display socket's input version the running instance `r` advertises
+    /// ([`sim_core::stream::ADVERTISED_INPUT_KEY`]): 1 when it says none (an emu that predates
+    /// `touches`, or the stock emulator).
+    pub fn display_input_version(&self, r: &Running) -> u32 {
+        let text = self.running_dir.as_ref().and_then(|dir| std::fs::read_to_string(dir.join(format!("pid_{}.ini", r.pid))).ok());
+        let kv = text.as_deref().map(emu_avd::parse_ini);
+        sim_core::stream::advertised_input_version(
+            kv.as_ref().and_then(|kv| kv.get(sim_core::stream::ADVERTISED_INPUT_KEY)).map(String::as_str),
+        )
+    }
+
     /// Every AVD with its directory resolved once ([`Env::content_dir`], `None` where its pointer
     /// can't be read), for a listing to look at each AVD's lock and config without resolving it
     /// twice.
@@ -1707,6 +1718,38 @@ impl Device {
                 |s| {
                     let (x, y) = Self::to_view(view.as_ref(), s.point.x, s.point.y);
                     display.send(&Input::Touch { x, y, phase: s.phase })
+                },
+            )
+        })
+    }
+
+    /// Plays frames of 2 to [`sim_core::stream::MAX_TOUCHES`] fingers at once (a pinch, a
+    /// multi-finger tap or swipe; #1176), pixels of the guest's layout as [`play`](Self::play)'s,
+    /// over the display socket's `touches` lines. Refused before any input on an emu whose display
+    /// socket predates them.
+    pub fn play_fingers(&self, android: &Android, frames: &[sim_core::multitouch::Frame]) -> Result<(), String> {
+        use sim_core::stream::{MAX_TOUCHES, TOUCHES_INPUT_VERSION};
+        let avd = self.touch_screen()?;
+        let version = android.display_input_version(self.running_simee("several fingers at once")?);
+        if version < TOUCHES_INPUT_VERSION {
+            return Err(format!(
+                "{}'s emu predates several fingers at once (display input {version}, needs {TOUCHES_INPUT_VERSION}): boot it with this build's emu",
+                self.info.name
+            ));
+        }
+        if let Some(f) = frames.iter().find(|f| !(2..=MAX_TOUCHES).contains(&f.points.len())) {
+            return Err(format!("{} fingers in one frame; the display socket takes 2 to {MAX_TOUCHES}", f.points.len()));
+        }
+        let view = self.folded_view()?;
+        self.with_display(avd, |display| {
+            let start = Instant::now();
+            sim_core::multitouch::pace_frames(
+                frames,
+                || start.elapsed(),
+                sleep,
+                |f| {
+                    let points = f.points.iter().map(|p| Self::to_view(view.as_ref(), p.x, p.y)).collect();
+                    display.send(&Input::Touches { points, phase: f.phase })
                 },
             )
         })
@@ -3389,6 +3432,39 @@ mod tests {
         assert_eq!(wait_for(&fake.display, 2), ["touch 100 200 down", "touch 100 200 up"]);
         assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a device with Rotary input"));
         assert!(f.android.delete(&d).expect_err("running").contains("is running"));
+    }
+
+    /// #1176: several fingers go over the display socket as `touches` lines, down to up in order;
+    /// an emu that predates them is refused before any input.
+    #[test]
+    fn several_fingers_go_down_and_up_together_and_old_emus_refuse() {
+        use sim_core::geometry::Point;
+        use sim_core::multitouch::Frame;
+        let f = fixture("fingers");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("running");
+        let frame = |a: f64, b: f64, phase, ms| Frame {
+            points: vec![Point::new(a, 500.0), Point::new(b, 500.0)],
+            phase,
+            delay: Duration::from_millis(ms),
+        };
+        let frames = [frame(400.0, 600.0, Phase::Down, 0), frame(380.0, 620.0, Phase::Move, 5), frame(380.0, 620.0, Phase::Up, 5)];
+        d.play_fingers(&f.android, &frames).expect("pinch");
+        assert_eq!(
+            wait_for(&fake.display, 3),
+            ["touches down 400 500 600 500", "touches move 380 500 620 500", "touches up 380 500 620 500"]
+        );
+        let one = [Frame { points: vec![Point::new(1.0, 1.0)], phase: Phase::Down, delay: Duration::ZERO }];
+        assert!(d.play_fingers(&f.android, &one).expect_err("one finger").contains("takes 2 to 10"));
+        drop(fake);
+        let g = fixture("oldfingers");
+        g.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let old = crate::testing::fake_old_emulator(&g.android, "phone");
+        let d = g.android.device("phone").expect("running");
+        let e = d.play_fingers(&g.android, &frames).expect_err("old emu");
+        assert!(e.contains("predates several fingers at once"), "{e}");
+        assert!(old.display.lock().expect("lines").is_empty(), "nothing sent");
     }
 
     #[test]

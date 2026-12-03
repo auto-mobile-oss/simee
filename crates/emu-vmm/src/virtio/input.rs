@@ -424,6 +424,37 @@ fn move_events(from: (i32, i32), to: (i32, i32), c: Contact) -> Vec<InputEvent> 
     ev
 }
 
+/// The report for fingers `points` (axis values, finger `i` on slot `i`, at most [`MAX_SLOTS`])
+/// in `phase`, as stock's screen sends its contacts: a down is each slot's tracking id, position,
+/// pressure and touch size; a move each slot's position; a lift each slot's zero pressure and
+/// tracking id -1; one `SYN_REPORT` after all of them. `None` on a device that isn't a touch
+/// screen, or for no fingers or more than its slots.
+pub fn touches_events(kind: Kind, points: &[(i32, i32)], phase: sim_core::gesture::Phase) -> Option<Vec<InputEvent>> {
+    use sim_core::gesture::Phase;
+    if !matches!(kind, Kind::Touch { screen: true, .. }) || points.is_empty() || points.len() > MAX_SLOTS as usize {
+        return None;
+    }
+    let abs = |code, value| InputEvent::new(EV_ABS, code, value);
+    let mut ev = Vec::with_capacity(points.len() * 7 + 1);
+    for (slot, &(x, y)) in (0i32..).zip(points) {
+        ev.push(abs(ABS_MT_SLOT, slot));
+        match phase {
+            Phase::Down => ev.extend([
+                abs(ABS_MT_TRACKING_ID, slot),
+                abs(ABS_MT_POSITION_X, x),
+                abs(ABS_MT_POSITION_Y, y),
+                abs(ABS_MT_PRESSURE, FINGER_PRESSURE),
+                abs(ABS_MT_TOUCH_MAJOR, FINGER_SIZE),
+                abs(ABS_MT_TOUCH_MINOR, FINGER_SIZE),
+            ]),
+            Phase::Move => ev.extend([abs(ABS_MT_POSITION_X, x), abs(ABS_MT_POSITION_Y, y)]),
+            Phase::Up => ev.extend([abs(ABS_MT_PRESSURE, 0), abs(ABS_MT_TRACKING_ID, -1)]),
+        }
+    }
+    ev.push(InputEvent::syn());
+    Some(ev)
+}
+
 /// Sends events to one virtio-input device; cheap to clone, usable from any thread.
 #[derive(Clone)]
 pub struct InputHandle {
@@ -443,6 +474,16 @@ impl InputHandle {
     pub fn touch(&self, x: i32, y: i32, down: bool) {
         let (x, y) = self.kind.axis(x, y);
         let _ = self.tx.send(Msg::Touch { x, y, down });
+    }
+
+    /// Several fingers at once at device pixels (a pinch, a multi-finger swipe; #1176): finger
+    /// `i` on slot `i`, all in one report, so the guest sees them go down, move and lift together.
+    /// See [`touches_events`]. Never coalesced; the next [`touch`](Self::touch) sends its full set.
+    pub fn touches(&self, points: &[(i32, i32)], phase: sim_core::gesture::Phase) {
+        let axes: Vec<(i32, i32)> = points.iter().map(|&(x, y)| self.kind.axis(x, y)).collect();
+        if let Some(events) = touches_events(self.kind, &axes, phase) {
+            self.send(events);
+        }
     }
 
     /// One stylus sample at device pixels (a touch screen; see `PenState`).
@@ -1436,6 +1477,62 @@ mod tests {
         // The next touch is a down again: the full set.
         rig.send([touch(5, 5, true)]);
         assert_eq!(rig.take().len(), 9);
+    }
+
+    /// #1176: two fingers go down, move and lift in one report each, finger i on slot i; the
+    /// single finger's next down sends its full set (slot 0 first).
+    #[test]
+    fn several_fingers_share_each_report_on_their_own_slots() {
+        use sim_core::gesture::Phase;
+        let (dev, h) = Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "t");
+        h.touches(&[(180, 640), (540, 640)], Phase::Down);
+        h.touches(&[(170, 640), (550, 640)], Phase::Move);
+        h.touches(&[(170, 640), (550, 640)], Phase::Up);
+        h.touch(360, 640, true);
+        let abs = |c: u16, v: i32| InputEvent::new(EV_ABS, c, v);
+        let down = |slot, x| {
+            [
+                abs(ABS_MT_SLOT, slot),
+                abs(ABS_MT_TRACKING_ID, slot),
+                abs(ABS_MT_POSITION_X, x),
+                abs(ABS_MT_POSITION_Y, 16384),
+                abs(ABS_MT_PRESSURE, 1024),
+                abs(ABS_MT_TOUCH_MAJOR, 0x500),
+                abs(ABS_MT_TOUCH_MINOR, 0x500),
+            ]
+        };
+        let q = dev.take_queued();
+        assert_eq!(q[0], [down(0, 8192).as_slice(), &down(1, 24576), &[InputEvent::syn()]].concat());
+        assert_eq!(
+            q[1],
+            [
+                abs(ABS_MT_SLOT, 0),
+                abs(ABS_MT_POSITION_X, 7737),
+                abs(ABS_MT_POSITION_Y, 16384),
+                abs(ABS_MT_SLOT, 1),
+                abs(ABS_MT_POSITION_X, 25032),
+                abs(ABS_MT_POSITION_Y, 16384),
+                InputEvent::syn()
+            ]
+        );
+        assert_eq!(
+            q[2],
+            [
+                abs(ABS_MT_SLOT, 0),
+                abs(ABS_MT_PRESSURE, 0),
+                abs(ABS_MT_TRACKING_ID, -1),
+                abs(ABS_MT_SLOT, 1),
+                abs(ABS_MT_PRESSURE, 0),
+                abs(ABS_MT_TRACKING_ID, -1),
+                InputEvent::syn()
+            ]
+        );
+        assert_eq!(q[3][0], abs(ABS_MT_SLOT, 0), "the kernel's slot is 1 now: the next touch says 0");
+        assert_eq!(q.len(), 4);
+        // Not on a touchpad, and never more fingers than slots.
+        assert_eq!(touches_events(Kind::Touch { width: 10, height: 10, screen: false }, &[(1, 1), (2, 2)], Phase::Down), None);
+        let screen = Kind::Touch { width: 10, height: 10, screen: true };
+        assert_eq!(touches_events(screen, &[(1, 1); MAX_SLOTS as usize + 1], Phase::Down), None);
     }
 
     #[test]

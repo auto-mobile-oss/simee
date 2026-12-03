@@ -291,6 +291,9 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car); iOS: set?, repair? | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
 | `scroll` | Android, iOS | device, x, y, dx, dy; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Scroll what is at pixel (x, y) by (dx, dy) pixels (dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes} |
+| `pinch` | Android, iOS | device, x?, y?, direction?(in\|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300) |
+| `multi_touch` | Android, iOS | device, action(tap\|long_press\|swipe), x?, y?, fingers?, finger_spacing?, direction?(up\|down\|left\|right), distance?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | 2-5 fingers (default 2; iOS 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction |
+| `drag_path` | Android, iOS | device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000) |
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms?; iOS: set?, repair? | Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80) |
 | `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace) |
@@ -629,6 +632,18 @@ says what an agent needs to choose and call it. The rest is here.
   `wheel` events behind a scroll still waiting add to it. Both platforms drag through their touch path: Android's display-socket wheel is the rotary encoder, which
   goes to the focused view and only vertically; iOS's pointer-service scroll is untried. Each stroke loses the platform's touch slop
   (about 10 points) before the content moves. Stream input's `wheel` calls it.
+- `pinch`, `multi_touch`, `drag_path` (#1176): planned in `sim_core::multitouch` on AutoMobile's `pinchOn`, `multiTouch` and
+  `dragPath`, with their limits and messages (parameter names in snake_case; `multi_touch` also takes `longPress`). `pinch` needs
+  `direction`, `scale`, or both distances; the distances are kept from max(10, a tenth of the screen's smaller side) to 0.9 of
+  it, and a finger that would leave the screen refuses the call. The fingers start on the horizontal axis and turn clockwise
+  (y down) by `rotation_degrees`, radius and angle changing together, so `scale: 1` turns without zooming. It answers the
+  distances, scale and turn it played. `multi_touch` lays the fingers in a row (`finger_spacing` 10-400, default a tenth of the
+  width within 40-160), shifted to stay on screen; a swipe's `distance` (default 0.3 of the screen) is shortened to the room
+  left, with a `warning`, and refused under 20 pixels. `drag_path` moves at most 50 ms apart along each segment
+  (`duration_ms` 1-5000), at most 20 s down in all. Android sends every finger in one report a frame over the display socket's
+  `touches` line, which an emu advertises with `display.input=2` in its running-instance file: an older emu is refused before
+  any input (boot it with this build's emu). iOS sends two fingers through the HID message builder's second point, and refuses
+  3 or more.
 - `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
   bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
 - `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).
