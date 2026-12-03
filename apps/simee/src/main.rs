@@ -3347,8 +3347,10 @@ mod tests {
     }
 
     /// A starter from a function, counting its hints.
+    #[cfg(unix)]
     struct FnStart<F>(F, std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
+    #[cfg(unix)]
     impl<F: FnMut(&std::path::Path) -> Result<sim_api::Client, autostart::Failure>> autostart::Start for FnStart<F> {
         fn start(&mut self, socket: &std::path::Path) -> Result<sim_api::Client, autostart::Failure> {
             (self.0)(socket)
@@ -3359,6 +3361,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn starter(f: impl FnMut(&std::path::Path) -> Result<sim_api::Client, autostart::Failure> + 'static) -> Starter {
         Box::new(FnStart(f, std::sync::Arc::default()))
     }
