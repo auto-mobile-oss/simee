@@ -696,7 +696,7 @@ it through the method table (so the publisher's thread never waits on a device):
 | `button` down … up | `button` with `hold_ms` the time it was held (10 ms to 10 s), on the `up` |
 | `rotate` | `rotate {orientation}` (iOS); the screen size is read again so later points map onto the new shape |
 | `fold` | `fold {posture}` (`half_open` → `half-opened`, `open` → `opened`) |
-| `wheel` | a `scroll` at the point by the deltas scaled to device pixels: drags held still before each lift, so nothing flings; wheel events behind a scroll still waiting add to it, so a trackpad never fills the input queue |
+| `wheel` | a `scroll` at the point by the deltas scaled to device pixels: drags held still before each lift, so nothing flings; wheel events behind a scroll still waiting add to it, so a trackpad never fills the input queue; a merged wheel event keeps the first event's (x, y), and the sum stops at what one scroll plans (`scroll::max_delta`: half of `MAX_STROKES` strokes of a quarter side each, per axis), the excess dropped |
 
 A point from a frame of another shape (the device rotated while it was in flight) is refused
 with a `sink` error, except a lift, which lifts where the finger was. One touch at a time: a

@@ -1151,6 +1151,9 @@ type Call = (&'static str, Value);
 struct Queued {
     call: Call,
     release: bool,
+    /// A scroll's most `(dx, dy)` on the screen it was mapped onto ([`sim_core::scroll::max_delta`]):
+    /// wheel events added up into it stop there.
+    scroll_max: Option<(f64, f64)>,
 }
 
 #[derive(Default)]
@@ -1202,13 +1205,16 @@ impl InputQueue {
         }
         // A wheel sends tens of events a second and a scroll plays for a quarter second or more:
         // one behind a scroll still waiting adds its delta to that one (#1243), so a trackpad
-        // never fills the queue ahead of a touch.
-        if let ([Queued { call: ("scroll", next), .. }], Some(Queued { call: ("scroll", waiting), .. })) =
+        // never fills the queue ahead of a touch. The sum stops at what one scroll can plan (a
+        // fast flick outruns the device; the excess is dropped, not refused), and keeps the first
+        // event's point.
+        if let ([Queued { call: ("scroll", next), scroll_max, .. }], Some(Queued { call: ("scroll", waiting), .. })) =
             (calls.as_slice(), state.calls.back_mut())
         {
-            for axis in ["dx", "dy"] {
+            let (max_x, max_y) = scroll_max.unwrap_or((f64::INFINITY, f64::INFINITY));
+            for (axis, max) in [("dx", max_x), ("dy", max_y)] {
                 let sum = waiting[axis].as_f64().unwrap_or(0.0) + next[axis].as_f64().unwrap_or(0.0);
-                waiting[axis] = json!(sum);
+                waiting[axis] = json!(sum.clamp(-max, max));
             }
             return Ok(());
         }
@@ -1242,6 +1248,11 @@ impl InputQueue {
             state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
         }
     }
+}
+
+/// The most one scroll moves on the device `map` maps onto, per axis.
+fn scroll_max(map: &DisplayMap) -> (f64, f64) {
+    sim_core::scroll::max_delta(sim_core::geometry::Size::new(f64::from(map.device.width), f64::from(map.device.height)))
 }
 
 /// Whether `call` lets go of something the device holds.
@@ -1556,7 +1567,8 @@ impl DeviceSink {
                 let map = self.map();
                 let (x, y) = map.to_device(point).map_err(|e| e.to_string())?;
                 let (dx, dy) = map.delta_to_device(*dx, *dy, point.frame);
-                ("scroll", json!({"x": x, "y": y, "dx": dx, "dy": dy}))
+                let (max_x, max_y) = scroll_max(&map);
+                ("scroll", json!({"x": x, "y": y, "dx": dx.clamp(-max_x, max_x), "dy": dy.clamp(-max_y, max_y)}))
             }
         }))
     }
@@ -1571,7 +1583,11 @@ impl InputSink for DeviceSink {
             other => vec![other],
         };
         let turn = calls.iter().any(|c| matches!(c.0, "rotate" | "fold"));
-        let queued = calls.into_iter().map(|call| Queued { release: is_release(&call), call }).collect();
+        let max = scroll_max(&self.map());
+        let queued = calls
+            .into_iter()
+            .map(|call| Queued { release: is_release(&call), scroll_max: (call.0 == "scroll").then_some(max), call })
+            .collect();
         let pushed = if turn { self.queue.reserve_turn() } else { Ok(()) }.and_then(|()| {
             self.queue.push(queued).inspect_err(|_| {
                 if turn {
@@ -2535,6 +2551,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_flick_merges_up_to_what_one_scroll_plans_and_never_errors() {
+        let device = DisplayMap::new(1179, 2556);
+        let map = Arc::new(Mutex::new(device));
+        let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
+        let mut sink = DeviceSink::new(Platform::Ios, map, queue.clone(), Arc::new(SystemClock));
+        // A viewer at a third of the device's size: each wheel pixel is three device pixels.
+        let frame = FrameSize::new(393, 852);
+        let wheel = |dx: f64, dy: f64| InputEvent::Wheel { point: Point { x: 0.5, y: 0.9, frame }, dx, dy };
+        let (max_x, max_y) = scroll_max(&device);
+        let screen = sim_core::geometry::Size::new(1179.0, 2556.0);
+        let stopping = AtomicBool::new(false);
+        // Three seconds of a 120 Hz trackpad flicking hard, both ways, while the device is busy.
+        for sign in [1.0, -1.0] {
+            for i in 0..360 {
+                sink.input(&wheel(sign * 4.0, sign * 40.0)).expect("coalesced, never refused");
+                let state = queue.lock();
+                assert_eq!(state.calls.len(), 1, "one scroll waits, however long the flick");
+                let p = &state.calls[0].call.1;
+                let (dx, dy) = (p["dx"].as_f64().expect("dx"), p["dy"].as_f64().expect("dy"));
+                assert!(dx.abs() <= max_x && dy.abs() <= max_y, "event {i}: ({dx}, {dy}) past ({max_x}, {max_y})");
+            }
+            let (method, p) = queue.pop(&stopping).expect("the merged scroll");
+            assert_eq!(method, "scroll");
+            assert_eq!(p["dy"].as_f64(), Some(sign * max_y), "the excess is dropped: {p}");
+            let at = sim_core::geometry::Point::new(p["x"].as_f64().expect("x"), p["y"].as_f64().expect("y"));
+            sim_core::scroll::plan(screen, at, p["dx"].as_f64().expect("dx"), p["dy"].as_f64().expect("dy")).expect("one scroll plans it");
+        }
+    }
+
+    #[test]
     fn the_sink_refuses_a_turn_past_the_bound_at_once_and_a_finished_turn_frees_its_place() {
         let map = Arc::new(Mutex::new(DisplayMap::new(2556, 1179)));
         let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
@@ -2626,7 +2672,7 @@ pub(crate) mod tests {
         let (handle, done) = spawn_input(queue.clone(), make, map, shared.clone(), &target).expect("input thread");
         let turn = || {
             queue.reserve_turn().expect("a place");
-            queue.push(vec![Queued { call: ("rotate", json!({})), release: false }]).expect("queued");
+            queue.push(vec![Queued { call: ("rotate", json!({})), release: false, scroll_max: None }]).expect("queued");
         };
         let wait = |what: &str, cond: &dyn Fn() -> bool| {
             let began = Instant::now();
@@ -2641,7 +2687,7 @@ pub(crate) mod tests {
         }
         wait("the input thread took the turns", &|| queue.lock().calls.is_empty());
         // The input thread is in order: once it has made a plain call, it has sent the turns.
-        queue.push(vec![Queued { call: ("key", json!({})), release: false }]).expect("queued");
+        queue.push(vec![Queued { call: ("key", json!({})), release: false, scroll_max: None }]).expect("queued");
         assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("key"));
         go.send(()).expect("go");
         wait("all three lost turns were reported", &|| shared.lock().input_errors == 3);
@@ -2713,9 +2759,9 @@ pub(crate) mod tests {
         let target = device("iphone", Platform::Ios, DeviceState::Booted);
         let (handle, done) = spawn_input(queue.clone(), make, map, shared.clone(), &target).expect("input thread");
         queue.reserve_turn().expect("a place");
-        queue.push(vec![Queued { call: ("rotate", json!({})), release: false }]).expect("queued");
+        queue.push(vec![Queued { call: ("rotate", json!({})), release: false, scroll_max: None }]).expect("queued");
         // A plain call after it: when it has run, the turn has been dealt with.
-        queue.push(vec![Queued { call: ("key", json!({})), release: false }]).expect("queued");
+        queue.push(vec![Queued { call: ("key", json!({})), release: false, scroll_max: None }]).expect("queued");
         assert_eq!(seen.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("key"), "the turn didn't run on the input thread");
         let began = Instant::now();
         while shared.lock().input_errors < 1 {

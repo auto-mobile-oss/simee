@@ -162,6 +162,17 @@ pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, St
     Err(format!("scroll: ({dx}, {dy}) found no strokes on this {}x{} screen", screen.width, screen.height))
 }
 
+/// The most `(dx, dy)` one scroll on a `screen` takes, per axis, wherever its point is: a delta
+/// within it always plans in [`MAX_STROKES`] or fewer strokes. Half of [`MAX_STROKES`] strokes
+/// along each axis, each as long as the narrowest span (a point at the safe box's edge has only
+/// [`SPAN`] of the side to one side): the other half covers lifts, short leftovers and a
+/// diagonal's second axis. A caller adding deltas up (a stream's wheel events, #1243) caps the
+/// sum here.
+pub fn max_delta(screen: Size) -> (f64, f64) {
+    let reach = |side: f64| MAX_STROKES as f64 / 2.0 * SPAN * (side - 1.0).max(0.0);
+    (reach(screen.width), reach(screen.height))
+}
+
 /// The strokes as touch samples: each a [`gesture::swipe`] held still before its lift (no fling),
 /// the next one touching down 40 ms after it.
 pub fn samples(strokes: &[Stroke]) -> Vec<Sample> {
@@ -203,6 +214,28 @@ mod tests {
         assert_eq!(strokes, [Stroke { from: Point::new(589.0, 1278.0), to: Point::new(589.0, 978.0) }]);
         let up = plan(PHONE, Point::new(589.0, 1278.0), -40.0, -300.0).expect("planned");
         assert_eq!(up, [Stroke { from: Point::new(589.0, 1278.0), to: Point::new(629.0, 1578.0) }]);
+    }
+
+    #[test]
+    fn the_largest_delta_plans_anywhere_on_any_screen() {
+        let screens = [PHONE, Size::new(2556.0, 1179.0), Size::new(1080.0, 2400.0), Size::new(450.0, 450.0), Size::new(1920.0, 1080.0)];
+        for screen in screens {
+            let (mx, my) = max_delta(screen);
+            assert!(mx > 0.0 && my > 0.0);
+            for i in 0..=10 {
+                for j in 0..=10 {
+                    let at = Point::new((screen.width - 1.0) * f64::from(i) / 10.0, (screen.height - 1.0) * f64::from(j) / 10.0);
+                    for (sx, sy) in
+                        [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.3)]
+                    {
+                        let (dx, dy) = (sx * mx, sy * my);
+                        let strokes = plan(screen, at, dx, dy).unwrap_or_else(|e| panic!("{screen:?} at {at:?}: {e}"));
+                        let (tx, ty) = travel(&strokes);
+                        assert!((tx + dx).abs() < 1e-6 && (ty + dy).abs() < 1e-6, "({tx}, {ty})");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
