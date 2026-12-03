@@ -19,6 +19,7 @@ pub mod ca_image;
 pub mod ca_trust;
 pub mod carplay;
 pub mod cert;
+pub mod clipboard;
 pub mod clock;
 pub mod compose_inspector;
 pub mod compose_trace;

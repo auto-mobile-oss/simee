@@ -72,6 +72,8 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "create" => Err(format!("cannot create an iOS device: {REASON}")),
         "boot_many" => Err(format!("cannot boot iOS devices: {REASON}")),
         "import" => Err(format!("cannot import an iOS device: {REASON}")),
+        // `simctl pbcopy` / `pbpaste` need a Mac with Xcode (#162).
+        "clipboard_get" | "clipboard_set" => Err(format!("the iOS pasteboard is unsupported here: {REASON}")),
         // Read like the iOS backend does: its captures are a counter's ids, and none exist here.
         "audio_capture_stop" => Err(format!("no capture `{}`", crate::params::need_str(p, "capture_id")?)),
         _ => {
