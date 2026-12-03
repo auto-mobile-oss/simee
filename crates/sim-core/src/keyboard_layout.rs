@@ -3,7 +3,7 @@
 //!
 //! An iOS keyboard is an `AppleKeyboards` entry in the device's global defaults,
 //! `<locale>@sw=<software layout>;hw=<hardware layout>`, and the hardware keyboard types through
-//! the `hw=` layout of the keyboard in use. [`plan`] puts an entry for the wanted layout's language
+//! the `hw=` layout of the keyboard in use. [`apply`] puts an entry for the wanted layout's language
 //! first (keeping the device's own entry for that language and changing only its `hw=`), makes it
 //! the keyboard last used, and keeps what the device had so `restore` can put it back; the caller
 //! then posts [`CHANGED`] so the device's keyboard reads the new defaults. Every change goes through
