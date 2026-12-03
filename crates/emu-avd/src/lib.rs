@@ -17,6 +17,7 @@ pub mod gpu;
 mod ini;
 pub mod private;
 pub mod sdk_device;
+pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
