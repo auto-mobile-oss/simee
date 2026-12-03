@@ -29,10 +29,10 @@
 //! `device`, which never renews a take's lease. The same overlay is in the main window (flat or
 //! 3D) and in each pop-out, on every platform and form factor with a display.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::tok::{radius, type_};
 use rune::{Color, El, Icon, Tx, icon, row, text};
@@ -129,14 +129,15 @@ enum Done {
     Status(Result<Value, String>),
     Started(Result<Value, String>),
     Stopped(Result<Value, String>),
-    Saved(Result<Value, String>),
+    /// `record_save` asked for as request `id` (see `Rec::submit_id`).
+    Saved(u64, Result<Value, String>),
     /// `record_ring` set to `seconds` (0 disarms).
     Ring(u64, Result<Value, String>),
 }
 
 type Results = Arc<Mutex<Vec<(String, Done)>>>;
 /// What a job is for, the API method and its parameters (with the device in them).
-type Job = (String, &'static str, Value);
+type Job = (u64, String, &'static str, Value);
 
 /// The thread that calls the API for a window.
 struct Worker {
@@ -167,7 +168,11 @@ pub struct Rec {
     /// What to say on the status line, taken by the window's poll.
     note: Option<String>,
     /// The devices whose save, asked for on the way out, hasn't answered yet, and the saves that failed.
-    quit_saves: BTreeSet<String>,
+    /// Keyed by request id: an answer is matched to its own request, not to its device.
+    quit_saves: BTreeMap<u64, String>,
+    /// The request id of the ring-dot save out, and the last id handed out.
+    save_id: Option<u64>,
+    next_id: u64,
     quit_failed: Vec<(String, String)>,
 }
 
@@ -191,14 +196,14 @@ impl Rec {
         let out = results.clone();
         let spawned = std::thread::Builder::new().name("simee-record".into()).spawn(move || {
             let mut session = sim_api::Session::default();
-            for (kind, method, params) in rx {
+            for (id, kind, method, params) in rx {
                 let device = params["device"].as_str().unwrap_or_default().to_owned();
                 let result = call(&mut session, method, &params);
                 let done = match kind.as_str() {
                     "status" => Done::Status(result),
                     "start" => Done::Started(result),
                     "stop" => Done::Stopped(result),
-                    "save" => Done::Saved(result),
+                    "save" => Done::Saved(id, result),
                     _ => Done::Ring(params["seconds"].as_u64().unwrap_or(0), result),
                 };
                 if let Ok(mut r) = out.lock() {
@@ -212,9 +217,17 @@ impl Rec {
         }
     }
 
-    fn submit(&self, kind: &str, method: &'static str, device: &str, mut params: Value) -> bool {
+    fn submit(&mut self, kind: &str, method: &'static str, device: &str, params: Value) -> bool {
+        self.submit_id(kind, method, device, params).is_some()
+    }
+
+    /// [`Rec::submit`], returning the request's id (the answer carries it back) when it was sent.
+    fn submit_id(&mut self, kind: &str, method: &'static str, device: &str, mut params: Value) -> Option<u64> {
         params["device"] = json!(device);
-        self.worker.as_ref().is_some_and(|w| w.jobs.send((kind.to_owned(), method, params)).is_ok())
+        self.next_id += 1;
+        let id = self.next_id;
+        let w = self.worker.as_ref()?;
+        w.jobs.send((id, kind.to_owned(), method, params)).is_ok().then_some(id)
     }
 
     /// A headless scene's recorder in a fixed state.
@@ -271,7 +284,7 @@ impl Rec {
             self.device = device.map(str::to_owned);
             changed |= std::mem::take(&mut self.status) != Status::default();
             (self.polled_at, self.read_pending) = (None, false);
-            (self.starting, self.stopping, self.saving) = (false, false, false);
+            (self.starting, self.stopping, self.saving, self.save_id) = (false, false, false, None);
         }
         let Some(device) = self.device.clone() else { return changed };
         if self.fixed.is_some() {
@@ -335,9 +348,11 @@ impl Rec {
                         Err(e) => format!("Can't stop the recording: {}", reason(&e)),
                     });
                 }
-                Done::Saved(r) => {
-                    self.saving = false;
-                    if self.quit_saves.remove(&device)
+                Done::Saved(id, r) => {
+                    if self.save_id == Some(id) {
+                        (self.saving, self.save_id) = (false, None);
+                    }
+                    if self.quit_saves.remove(&id).is_some()
                         && let Err(e) = &r
                     {
                         self.quit_failed.push((device.clone(), reason(e)));
@@ -399,7 +414,8 @@ impl Rec {
             self.note = Some("Nothing to save: the ring is off".into());
             return;
         }
-        self.saving = self.submit("save", "record_save", device, json!({"label": "desktop"}));
+        self.save_id = self.submit_id("save", "record_save", device, json!({"label": "desktop"}));
+        self.saving = self.save_id.is_some();
     }
 
     /// Arms the rings of `want` that are booted, and disarms those no longer wanted: the setting
@@ -443,8 +459,8 @@ impl Rec {
         self.quit_failed.clear();
         let mut all = true;
         for d in devices {
-            if self.submit("save", "record_save", d, json!({"label": "desktop quit"})) {
-                self.quit_saves.insert(d.clone());
+            if let Some(id) = self.submit_id("save", "record_save", d, json!({"label": "desktop quit"})) {
+                self.quit_saves.insert(id, d.clone());
             } else {
                 all = false;
             }
@@ -470,9 +486,28 @@ pub struct Quit {
     pub failed: Vec<(String, String)>,
     /// The person answered: the quit goes ahead without asking again.
     pub answered: bool,
+    /// When it was answered. The answer covers the quit it was given for, not later ones: the
+    /// system may cancel that quit (nothing tells the window), so it lapses after [`QUIT_GRACE`].
+    pub answered_at: Option<Instant>,
 }
 
+/// How long an answer to the quit question stands for the quit it was given for.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
+
 impl Quit {
+    /// The quit as answered just now.
+    fn answered_now() -> Quit {
+        Quit { answered: true, answered_at: Some(Instant::now()), ..Quit::default() }
+    }
+
+    /// Whether the answer still stands; a lapsed one is forgotten, so the next quit asks again.
+    fn answer_stands(&mut self) -> bool {
+        if self.answered && self.answered_at.is_none_or(|at| at.elapsed() >= QUIT_GRACE) {
+            *self = Quit::default();
+        }
+        self.answered
+    }
+
     pub fn asking(&self) -> bool {
         !self.rings.is_empty()
     }
@@ -489,7 +524,7 @@ pub enum QuitChoice {
 /// Whether the app may quit now. With rings this window armed (and so loses), not yet: the
 /// question goes up and the quit waits on its answer ([`answer_quit`]).
 pub fn may_quit(s: &mut State) -> bool {
-    if s.quit.answered || s.quit.saving {
+    if s.quit.answer_stands() || s.quit.saving {
         return s.quit.answered;
     }
     let rings: Vec<(String, String)> = s
@@ -531,7 +566,7 @@ pub fn answer_quit(s: &mut State, choice: QuitChoice, tx: &mut Tx) {
     match choice {
         QuitChoice::Cancel => s.quit = Quit::default(),
         QuitChoice::Quit => {
-            s.quit = Quit { answered: true, ..Quit::default() };
+            s.quit = Quit::answered_now();
             tx.quit();
         }
         QuitChoice::Save => {
@@ -561,7 +596,7 @@ pub fn poll_quit(s: &mut State, tx: &mut Tx) -> bool {
         failed.iter().map(|(u, why)| (names.get(u.as_str()).map_or_else(|| u.clone(), |n| (*n).to_owned()), why.clone())).collect();
     s.quit.saving = false;
     if failed.is_empty() {
-        s.quit = Quit { answered: true, ..Quit::default() };
+        s.quit = Quit::answered_now();
         tx.quit();
     } else {
         s.quit.failed = failed;
@@ -934,8 +969,20 @@ pub fn stroke_args(stroke: &sim_core::hid::KeyStroke) -> Value {
     args
 }
 
+/// Every stroke `note_strokes` was handed in a test, by device.
+#[cfg(test)]
+static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// How many strokes a test has had noted for `device`.
+#[cfg(test)]
+pub fn noted_strokes(device: &str) -> usize {
+    NOTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|d| *d == device).count()
+}
+
 /// Tells the recorder of `device` of the key strokes the window typed by itself: one `key` event each.
 pub fn note_strokes(device: &str, strokes: &[sim_core::hid::KeyStroke]) {
+    #[cfg(test)]
+    NOTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(strokes.iter().map(|_| device.to_owned()));
     for stroke in strokes {
         sim_api::note_input(device, "key", stroke_args(stroke), sim_hostclock::mono_ns(), 0);
     }
@@ -1482,6 +1529,7 @@ mod tests {
 
     #[test]
     fn a_carplay_touch_a_turn_of_the_crown_and_typed_strokes_say_what_the_api_would() {
+        crate::state_dir::tests::isolate();
         use sim_core::gesture::Phase;
         assert_eq!(carplay_touch_args(10.4, 20.6, Phase::Move), json!({"x": 10.0, "y": 21.0, "phase": "move", "display": "carplay"}));
         assert_eq!(rotary_args(-3), json!({"ticks": -3}), "as `rotary {{ticks}}` takes it");
@@ -1584,6 +1632,53 @@ mod tests {
         answer_quit(&mut s, QuitChoice::Save, &mut tx);
         settle(&mut s, &mut tx);
         assert!(s.quit.answered && s.quit.failed.is_empty());
+    }
+
+    /// A save for a device that is still out when Save and quit is clicked (the ring dot's) answers
+    /// first: it neither counts as the quit's save nor puts its failure on the quit (#1733).
+    #[test]
+    fn quit_saves_are_matched_by_request_not_by_device() {
+        let mut r = Rec::default();
+        // A worker that never answers: the answers below are the test's own.
+        r.start_with(Arc::new(|| {}), |_, _, _| {
+            std::thread::park_timeout(Duration::from_secs(30));
+            Ok(json!({}))
+        });
+        r.armed.insert("pixel_9".into());
+        r.saving = true;
+        r.save_id = Some(1);
+        r.next_id = 1;
+        assert!(r.save_for_quit(&["pixel_9".to_owned()]));
+        let w = r.worker.as_ref().expect("a worker");
+        // The dot's save (id 1) fails first, then the quit's own (id 2) succeeds.
+        w.results.lock().expect("lock").push(("pixel_9".into(), Done::Saved(1, Err("dot failed".into()))));
+        r.drain();
+        assert!(!r.saving, "the dot's save answered");
+        assert_eq!(r.quit_saves.len(), 1, "the quit's own save is still out");
+        assert!(r.quit_failed.is_empty(), "the dot's failure isn't the quit's");
+        let id = *r.quit_saves.keys().next().expect("id");
+        let w = r.worker.as_ref().expect("a worker");
+        w.results.lock().expect("lock").push(("pixel_9".into(), Done::Saved(id, Err("quota".into()))));
+        r.drain();
+        assert!(r.quit_saves.is_empty());
+        assert_eq!(r.quit_failed.len(), 1);
+    }
+
+    /// The answer covers the quit it was given for: a cancelled "Quit without saving" doesn't
+    /// let later quits through unasked (#1733).
+    #[test]
+    fn a_lapsed_quit_answer_asks_again() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let mut tx = Tx::default();
+        s.rec.armed.insert("pixel_9".into());
+        assert!(!may_quit(&mut s));
+        answer_quit(&mut s, QuitChoice::Quit, &mut tx);
+        assert!(may_quit(&mut s), "the quit it was given for goes ahead");
+        // The system cancelled that quit; later, the person quits again.
+        s.quit.answered_at = Instant::now().checked_sub(QUIT_GRACE + Duration::from_secs(1));
+        assert!(!may_quit(&mut s), "asks again");
+        assert!(s.quit.asking() && !s.quit.answered);
     }
 
     #[test]

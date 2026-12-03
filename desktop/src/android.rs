@@ -256,7 +256,7 @@ impl Screen {
         }
         let mut strokes = strokes;
         strokes.truncate(STROKE_LIMIT);
-        crate::record::note_strokes(&self.udid, &strokes);
+        let noted = strokes.clone();
         let queued: QueuedStrokes = Arc::new(Mutex::new(Some(strokes)));
         let job = queued.clone();
         if console.run(move |find: &Lookup| {
@@ -267,6 +267,8 @@ impl Screen {
                 None => Ok(None),
             }
         }) {
+            // Only strokes the queue took reached (or will reach) the guest; a refused job's didn't.
+            crate::record::note_strokes(&self.udid, &noted);
             *tail = Some(queued);
         }
     }
@@ -359,6 +361,7 @@ mod tests {
 
     /// The same, counting the lookups (one per job that reaches the device).
     fn counted_console(outbox: Outbox, lookups: Arc<std::sync::atomic::AtomicUsize>) -> Worker<Lookup> {
+        crate::state_dir::tests::isolate();
         let find: Lookup = Box::new(move || {
             lookups.fetch_add(1, Ordering::Relaxed);
             let info = sim_core::device::DeviceInfo {
@@ -384,6 +387,7 @@ mod tests {
 
     /// A display socket that accepts one client and reads whatever it sends until the test ends.
     fn quiet_display(name: &str) -> PathBuf {
+        crate::state_dir::tests::isolate();
         let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
@@ -447,6 +451,7 @@ mod tests {
         let mut backend = sim_android::Android::from_env();
         (backend.env.avd_home, backend.env.sdk_root, backend.running_dir) = (avds, None, Some(running.clone()));
         let dir = quiet_display("lookup");
+        crate::state_dir::tests::isolate();
         let outbox = Outbox::default();
         let worker = Worker::start("test-lookup", lookup(backend, "pixel".into()), outbox.clone());
         let screen = Screen::connect("pixel", dir.clone(), 1080, worker).expect("connect");
@@ -462,6 +467,29 @@ mod tests {
         assert_eq!(outbox.take(), ["running: false", "running: true"]);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A refused stroke job (the queue is full) never reached the guest, so the recording gets
+    /// no `key` event for it (#1733); an accepted one does.
+    #[test]
+    fn strokes_the_queue_drops_are_not_recorded() {
+        let dir = quiet_display("dropped");
+        let screen = Screen::connect("pixel-dropped", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        assert!(screen.console(move |_| {
+            gate.recv().ok();
+            Ok(None)
+        }));
+        // Fill the queue behind the gate, with console jobs that end any stroke job in progress.
+        while screen.console(|_| Ok(None)) {}
+        let before = crate::record::noted_strokes("pixel-dropped");
+        screen.strokes(vec![stroke('A')]);
+        assert_eq!(crate::record::noted_strokes("pixel-dropped"), before, "dropped: nothing noted");
+        release.send(()).expect("release");
+        wait_idle(&screen);
+        screen.strokes(vec![stroke('A')]);
+        assert_eq!(crate::record::noted_strokes("pixel-dropped"), before + 1, "accepted: noted");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -873,6 +901,7 @@ mod tests {
 
     /// A display socket that accepts one client and keeps the lines it sends.
     fn listening_display(name: &str) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
+        crate::state_dir::tests::isolate();
         let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
