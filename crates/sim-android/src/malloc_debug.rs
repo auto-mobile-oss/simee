@@ -29,6 +29,13 @@ pub struct BacktraceLaunch {
     pub verified: bool,
 }
 
+/// A property's value as `getprop` printed it: the output less its line ending, nothing else, so a
+/// value's own leading or trailing spaces survive.
+fn getprop_value(output: &str) -> &str {
+    let output = output.strip_suffix('\n').unwrap_or(output);
+    output.strip_suffix('\r').unwrap_or(output)
+}
+
 impl Adb {
     /// [`Adb::launch`] (always a restart: the property is read at process start) with malloc_debug's
     /// backtraces on in the app. Refuses, saying why and what to use instead, without root or where
@@ -41,11 +48,16 @@ impl Adb {
             return Err(why);
         }
         let property = format!("wrap.{package}");
-        // Whatever was there (a developer's own wrap) comes back after the launch; our own value,
-        // left by a launch that died, is not worth restoring.
-        let previous = self.shell(&format!("getprop {property}"), self.deadlines.query).unwrap_or_default();
-        let previous = previous.trim().to_owned();
-        let previous = if previous == WRAP_VALUE { String::new() } else { previous };
+        // Whatever was there (a developer's own wrap) comes back after the launch, verbatim; our own
+        // value, left by a launch that died, is not worth restoring. A value that can't be read
+        // can't be put back, so nothing is set.
+        let previous = self.shell(&format!("getprop {property}"), self.deadlines.query).map_err(|e| {
+            format!(
+                "reading {property} failed, so malloc_stack_logging set nothing (it couldn't put the current value back afterwards): {e}"
+            )
+        })?;
+        let previous = getprop_value(&previous);
+        let previous = if previous == WRAP_VALUE { String::new() } else { previous.to_owned() };
         self.set_wrap(&property, WRAP_VALUE)?;
         let launched = self.launch(package, true);
         // Whatever launch did, the property doesn't stay behind.
@@ -213,6 +225,32 @@ mod tests {
         let props = setprops(&rig);
         assert_eq!(props.len(), 2, "{props:?}");
         assert!(props[1].contains(r#"setprop wrap.com.example.app "LIBC_DEBUG_MALLOC_OPTIONS=fill \$HOME logwrapper""#), "{}", props[1]);
+    }
+
+    #[test]
+    fn a_wrap_property_that_cant_be_read_stops_the_launch_before_anything_is_set() {
+        let rig = AdbRig::new("mallocunreadable");
+        rig.fake.put("wrap.unreadable", b"");
+        let e = rig.adb("emulator-5554").launch_with_backtraces("com.example.app").expect_err("getprop failed");
+        assert!(e.contains("reading wrap.com.example.app failed") && e.contains("set nothing"), "{e}");
+        assert!(setprops(&rig).is_empty() && !rig.fake.calls().iter().any(|c| c.contains("am start")), "{:?}", rig.fake.calls());
+    }
+
+    #[test]
+    fn a_wrap_value_comes_back_with_its_own_spaces() {
+        let rig = AdbRig::new("mallocspaces");
+        rig.fake.put("wrap.stale", b" logwrapper \n");
+        rig.adb("emulator-5554").launch_with_backtraces("com.example.app").expect("launch");
+        let props = setprops(&rig);
+        assert_eq!(props.len(), 2, "{props:?}");
+        assert!(props[1].contains(r#"setprop wrap.com.example.app " logwrapper ""#), "{}", props[1]);
+    }
+
+    #[test]
+    fn getprop_output_loses_only_its_line_ending() {
+        assert_eq!(super::getprop_value(" a b \n"), " a b ");
+        assert_eq!(super::getprop_value("x\r\n"), "x");
+        assert_eq!(super::getprop_value(""), "");
     }
 
     #[test]
