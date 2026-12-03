@@ -120,11 +120,17 @@ mod imp {
         std::fs::read_to_string(dir.join(RECORD_FILE)).ok().and_then(|t| Record::parse(&t))
     }
 
+    /// `ps`'s arguments for process `pid`'s whole command line: `-ww` so no `ps` cuts it at the
+    /// terminal's width (a long socket path would never match).
+    fn ps_args(pid: u32) -> [String; 5] {
+        ["-ww".into(), "-o".into(), "args=".into(), "-p".into(), pid.to_string()]
+    }
+
     /// Whether `pid` runs `simee serve --socket <socket>`: its command line, as `ps` prints it.
     fn is_serve_process(pid: u32, socket: &Path) -> bool {
         sim_api::process_alive(pid)
             && std::process::Command::new("ps")
-                .args(["-o", "args=", "-p", &pid.to_string()])
+                .args(ps_args(pid))
                 .stderr(std::process::Stdio::null())
                 .output()
                 .is_ok_and(|out| out.status.success() && sim_core::autostart::is_serve_of(&String::from_utf8_lossy(&out.stdout), socket))
@@ -211,6 +217,9 @@ mod imp {
         let probe = launcher.probe(deadline.bound(launcher.now(), HANDSHAKE));
         let decided = plan(probe, record.as_ref(), socket, |p| launcher.is_server(p));
         let now = launcher.now();
+        // The recorded server waited for, if any: the one that answers when it wins the bind
+        // after its record was dropped.
+        let mut waited_for = None;
         match decided {
             Plan::Use => return Ok(None),
             Plan::Refuse(why) => return Err(Failure::Refused(why)),
@@ -222,12 +231,35 @@ mod imp {
                 Waited::Refused(why) => return Err(Failure::Refused(why)),
                 Waited::Timeout | Waited::Gone | Waited::Exited(_) => {
                     std::fs::remove_file(&record_path).ok();
+                    waited_for = Some(pid);
                 }
             },
             Plan::Start => {}
         }
         let pid = spawn(launcher, socket, &record_path, &log)?;
         match wait(launcher, deadline, pid, true) {
+            // The server started here lost the bind (to a slow recorded one that came up after
+            // all) and exits: the record must not name it. The handshake doesn't say who answered
+            // (and no safe call reads a Unix socket's peer PID on macOS), so ours gets a short
+            // window to exit when it could have lost: always when it has already exited, and
+            // when a recorded server was waited for (under the lock, the only one that can race
+            // it to the bind; a fresh start pays nothing). The answering server is the one waited
+            // for when that is still the server; otherwise its PID is unknown and nothing is
+            // recorded.
+            Waited::Ready if lost_bind(launcher, deadline, waited_for.is_some()) => {
+                match waited_for.filter(|p| launcher.is_server(*p)) {
+                    Some(answering) => {
+                        // A record that can't be rewritten goes: it names our exited server.
+                        if write_record(&record_path, &Record { pid: answering, socket: socket.to_owned() }).is_err() {
+                            std::fs::remove_file(&record_path).ok();
+                        }
+                    }
+                    None => {
+                        std::fs::remove_file(&record_path).ok();
+                    }
+                }
+                Ok(None)
+            }
             Waited::Ready => Ok(Some(pid)),
             Waited::Refused(why) => Err(Failure::Refused(why)),
             Waited::Exited(status) => {
@@ -250,22 +282,47 @@ mod imp {
         }
     }
 
+    /// How long a server started here gets to exit after the socket answers, when it may have
+    /// lost the bind: it exits as soon as its bind fails.
+    const SETTLE: Duration = Duration::from_millis(300);
+    /// How often that window looks.
+    const SETTLE_POLL: Duration = Duration::from_millis(10);
+
+    /// Whether the server started here exited once the socket answered (it lost the bind): at
+    /// once, or with `may_race`, within [`SETTLE`] (bounded by `deadline`).
+    fn lost_bind(launcher: &mut dyn Launcher, deadline: &Deadline, may_race: bool) -> bool {
+        let start = launcher.now();
+        let window = if may_race { deadline.bound(start, SETTLE) } else { Duration::ZERO };
+        loop {
+            if launcher.exited().is_some() {
+                return true;
+            }
+            let waited = launcher.now().saturating_duration_since(start);
+            if waited >= window {
+                return false;
+            }
+            launcher.sleep(SETTLE_POLL.min(window - waited));
+        }
+    }
+
     /// Starts the server and records it.
     fn spawn(launcher: &mut dyn Launcher, socket: &Path, record_path: &Path, log: &Path) -> Result<u32, Failure> {
         let pid = launcher.spawn().map_err(|e| {
             Failure::Failed(format!("can't start `simee serve` on {}: {e} (its log is {})", socket.display(), log.display()))
         })?;
-        let record = Record { pid, socket: socket.to_owned() };
-        // Written whole (0600), then renamed: a reader never sees half a record.
+        write_record(record_path, &Record { pid, socket: socket.to_owned() }).map_err(|e| {
+            Failure::Failed(format!("started `simee serve` (pid {pid}) but can't record it in {}: {e}", record_path.display()))
+        })?;
+        Ok(pid)
+    }
+
+    /// Writes `record` whole (0600), then renames it into place: a reader never sees half a record.
+    fn write_record(record_path: &Path, record: &Record) -> io::Result<()> {
         let tmp = record_path.with_extension("pid.tmp");
         std::fs::remove_file(&tmp).ok();
         private_file(&tmp, true)
             .and_then(|mut f| f.write_all(record.to_text().as_bytes()))
             .and_then(|()| std::fs::rename(&tmp, record_path))
-            .map_err(|e| {
-                Failure::Failed(format!("started `simee serve` (pid {pid}) but can't record it in {}: {e}", record_path.display()))
-            })?;
-        Ok(pid)
     }
 
     /// `dir` and its parents, `dir` itself only this user's (0700), even if it was there before.
@@ -383,6 +440,10 @@ mod imp {
             spawns: u32,
             answers_after: Option<Duration>,
             exits: Option<&'static str>,
+            /// When `exits` takes effect, after the spawn (at once when `None`).
+            exits_after: Option<Duration>,
+            /// Whether `exited` had said so when the socket last answered.
+            exited_at_ready: Option<bool>,
             servers: Vec<u32>,
             refused: bool,
             /// The longest handshake asked for, and when the last one ended.
@@ -397,10 +458,23 @@ mod imp {
                     spawns: 0,
                     answers_after,
                     exits: None,
+                    exits_after: None,
+                    exited_at_ready: None,
                     servers: Vec::new(),
                     refused: false,
                     longest_probe: Duration::ZERO,
                 }
+            }
+        }
+
+        impl Fake {
+            fn has_exited(&self) -> bool {
+                self.exits.is_some()
+                    && match (self.started_at, self.exits_after) {
+                        (Some(t), Some(after)) => self.now >= t + after,
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    }
             }
         }
 
@@ -411,7 +485,10 @@ mod imp {
                     return Probe::Refused("the server is another build or environment".into());
                 }
                 match (self.started_at, self.answers_after) {
-                    (Some(t), Some(after)) if self.now >= t + after => Probe::Ready,
+                    (Some(t), Some(after)) if self.now >= t + after => {
+                        self.exited_at_ready = Some(self.has_exited());
+                        Probe::Ready
+                    }
                     // A server that never answers: each handshake runs to its timeout.
                     (Some(_), None) => {
                         self.now += timeout;
@@ -428,7 +505,7 @@ mod imp {
                 Ok(pid)
             }
             fn exited(&mut self) -> Option<String> {
-                self.exits.map(str::to_owned)
+                self.exits.filter(|_| self.has_exited()).map(str::to_owned)
             }
             fn is_server(&self, pid: u32) -> bool {
                 self.servers.contains(&pid)
@@ -591,6 +668,78 @@ mod imp {
             assert!(why.contains("exited (exit status: 1)") && why.contains(LOG_FILE), "{why}");
             assert!(!dir.join(RECORD_FILE).exists());
             std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn a_recorded_server_that_wins_the_bind_after_its_share_is_recorded_not_ours() {
+            let dir = temp_dir("lost-bind");
+            let sock = dir.join("s.sock");
+            // Pid 55, recorded and still `simee serve`, is too slow for its share; it then binds
+            // first, so the server started here exits while the socket answers.
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // The fake's socket answers from the spawn on: pid 55 bound it, and ours has exited.
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 1");
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None), "no hint names the exited pid");
+            assert_eq!(fake.spawns, 1);
+            assert_eq!(record_in(&dir), Some(Record { pid: 55, socket: sock.clone() }), "the answering server");
+            assert_eq!(std::fs::metadata(dir.join(RECORD_FILE)).expect("meta").permissions().mode() & 0o777, 0o600);
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ours_exiting_just_after_the_recorded_server_answers_is_not_recorded() {
+            let dir = temp_dir("lost-bind-late");
+            let sock = dir.join("s.sock");
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // The realistic order: pid 55 binds while ours is still starting, so the socket
+            // answers with ours alive; ours exits a poll later, after its bind fails.
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 1");
+            fake.exits_after = Some(Duration::from_millis(40));
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None), "no hint names the exiting pid");
+            assert_eq!(fake.exited_at_ready, Some(false), "the socket answered while ours ran");
+            assert_eq!(fake.spawns, 1);
+            assert_eq!(record_in(&dir), Some(Record { pid: 55, socket: sock.clone() }), "the answering server");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ours_still_running_after_the_window_is_recorded() {
+            let dir = temp_dir("won-bind");
+            let sock = dir.join("s.sock");
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // Pid 55 never answers its share; ours answers and keeps running past the window.
+            let mut fake = Fake::new(Some(Duration::from_millis(5)));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 0");
+            fake.exits_after = Some(SETTLE * 10);
+            // Pid 55's share passes with no answer (the fake answers only after a spawn).
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(Some(1001)));
+            assert_eq!(record_in(&dir).map(|r| r.pid), Some(1001));
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn an_answer_after_ours_exited_from_an_unknown_server_drops_the_record() {
+            let dir = temp_dir("unknown-answer");
+            let sock = dir.join("s.sock");
+            // Pid 99 isn't a server: nothing is waited for, and the PID of whoever answers once
+            // ours exits can't be learned.
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 99, socket: sock.clone() }.to_text()).expect("record");
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.exits = Some("exit status: 1");
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None));
+            assert_eq!(fake.spawns, 1);
+            assert!(!dir.join(RECORD_FILE).exists(), "no record names a dead process");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ps_reads_the_whole_command_line() {
+            assert_eq!(ps_args(42), ["-ww", "-o", "args=", "-p", "42"]);
         }
 
         /// A host on the real clock whose server comes up 50 ms after the first start, shared by
