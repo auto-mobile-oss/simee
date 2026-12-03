@@ -149,6 +149,7 @@ fn plan<'a>(preset: Preset, audio: Option<&'a [&'a str]>) -> Plan<'a> {
         pass_log: Path::new("/w/pass"),
         audio,
         sync: "-fps_mode",
+        hold: None,
     }
 }
 
@@ -473,6 +474,92 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
     let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+}
+
+/// Writes a recording's `video/` the way the segmenter does from a real two-second 30 fps H.264
+/// clip with no B-frames: `init.mp4`, one `seg-<n>.m4s` per fragment (a `moof` and its `mdat`)
+/// and their index. `None` when the host's ffmpeg can't make the clip.
+fn real_segments(report: &Report, tmp: &Path, video: &Path) -> Option<()> {
+    let src = tmp.join("src.mp4");
+    let made = Command::new(&report.path)
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=2", "-c:v", "libx264"])
+        .args(["-bf", "0", "-g", "30", "-movflags", "empty_moov+frag_keyframe+default_base_moof", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let bytes = fs::read(&src).unwrap();
+    let mut boxes = Vec::new();
+    let mut at = 0;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        boxes.push((bytes[at + 4..at + 8].to_vec(), at, at + size));
+        at += size;
+    }
+    let first_moof = boxes.iter().find(|b| b.0 == b"moof").unwrap().1;
+    fs::write(video.join("init.mp4"), &bytes[..first_moof]).unwrap();
+    let mut index = String::new();
+    for (seq, moof) in boxes.iter().filter(|b| b.0 == b"moof").enumerate() {
+        let end = boxes.iter().find(|b| b.0 == b"mdat" && b.1 >= moof.2).unwrap().2;
+        fs::write(video.join(format!("seg-{seq:06}.m4s")), &bytes[moof.1..end]).unwrap();
+        index.push_str(&format!("{{\"seq\":{seq}}}\n"));
+    }
+    fs::write(video.join("index.jsonl"), index).unwrap();
+    Some(())
+}
+
+/// #1792: an Android display sends nothing while the screen is still, so a take whose last
+/// seconds are still has its last frame well before the span's end. The transcode holds that
+/// frame to the end, which the check then finds there.
+#[test]
+fn a_still_tail_is_held_to_the_end_of_the_span() {
+    let status = ffmpeg::status();
+    let Ok(report) = status.require() else {
+        eprintln!("SKIP: no ffmpeg with libvpx-vp9 and Opus ({})", status.require().unwrap_err());
+        return;
+    };
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    if real_segments(report, &rig._tmp.0, &dir.join("video")).is_none() {
+        eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
+        return;
+    }
+    // The clip's last frame is at 1.967 s; the take went on, still, to 3.5 s.
+    rig.store.update("dev", &id, |m| m.span.t1_ns = 3_500_000_000).unwrap();
+    assert_eq!(source_times(&dir.join("video")), Some((0, 1_966_666_666)));
+    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+    let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
+    assert_eq!(info.last_pts_ns, Some(3_500_000_000), "the last frame is held to the span's end");
+}
+
+#[test]
+fn a_hold_clones_the_last_frame_to_the_end_in_every_pass_and_none_is_no_filter() {
+    let mut p = plan(Preset::Size, None);
+    for pass in 1..=2 {
+        assert!(!args(&p, pass).iter().any(|a| a == "-vf"), "no hold, no filter");
+    }
+    p.hold = Some(Hold { last_ns: 1_966_666_666, end_ns: 3_500_000_000 });
+    for pass in 1..=2 {
+        let a = args(&p, pass);
+        let at = a.iter().position(|a| a == "-vf").expect("the hold's filter");
+        assert_eq!(a[at + 1], "tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,1.967666666)\\,3.500000000/TB\\,PTS)");
+    }
+}
+
+#[test]
+fn only_a_tail_longer_than_a_frame_is_held() {
+    let frame = 33_333_333;
+    assert_eq!(hold_for(Some((0, 1_970_000_000)), 2_000_000_000, frame), None, "the last frame is within a frame of the end");
+    assert_eq!(hold_for(Some((0, 1_966_666_666)), 3_500_000_000, frame), Some(Hold { last_ns: 1_966_666_666, end_ns: 3_500_000_000 }));
+    // A ring save's segments are on the ring's clock: what counts is the time since the first.
+    assert_eq!(
+        hold_for(Some((5_000_000_000, 6_966_666_666)), 3_500_000_000, frame),
+        Some(Hold { last_ns: 1_966_666_666, end_ns: 3_500_000_000 })
+    );
+    assert_eq!(hold_for(None, 3_500_000_000, frame), None, "unreadable segments are transcoded as they are");
 }
 
 #[test]

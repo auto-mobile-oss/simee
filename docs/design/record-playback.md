@@ -295,7 +295,11 @@ the first frame arrives after `origin_mono_ns`, so a take's first sample is at `
 first timestamp to 0, so the WebM's presentation time is **`t - video.offset_ns`**, and the
 transcode must make that exact: the muxed segments carry `t` in `tfdt` (as 90 kHz ticks, converted from ns), the command line does not
 use `-copyts`, and `webm::check` **asserts the first presentation time is 0 (within 1 ms) and the
-last is `span - offset_ns` within one frame interval**, failing the commit otherwise. Everything
+last is `span - offset_ns` within one frame interval**, failing the commit otherwise. A still tail
+(an Android display sends nothing while the screen doesn't change, so the last sample can be
+seconds before the span ends; #1792) is held: when the last sample is more than a frame before
+`span - offset_ns`, the transcode clones it once (`tpad=stop_mode=clone:stop=1`) and `setpts` shows
+the clone at `span - offset_ns`, in every pass. Everything
 that reads video (`recording_frame`, the player, export) adds `offset_ns` once, in `sim_core::webm`'s
 `time_of(t_ns)`; nothing else does the arithmetic. Audio segments are placed in the WebM by the
 same offset.
