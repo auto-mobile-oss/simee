@@ -1,0 +1,574 @@
+//! iOS `logs {stream: true}`'s kept streams (#117, #139): one in-device `log stream --style compact`
+//! per device and boot, read into a ring that later calls answer their window from. The ring, the
+//! windows and which predicate a stream carries are `sim_core::log_stream`; this is the threads
+//! and locks around them, and `ios.rs` spawns the stream. Builds and tests on every host.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
+use std::time::Duration;
+
+use sim_core::log_stream::{self, Readers, Ring};
+use sim_core::reuse::BootKey;
+
+use crate::params::err;
+
+/// Where a device's log comes from: a running stream, or one window read from the log store.
+pub(crate) trait LogSource {
+    /// Starts `log stream --style compact`, filtered by `predicate`.
+    fn stream(&self, predicate: Option<&str>) -> Result<LogPipe, String>;
+    /// `log show --style compact --last <last>`, filtered by `predicate`.
+    fn show(&self, last: &str, predicate: Option<&str>) -> Result<Vec<String>, String>;
+}
+
+/// How a running stream is stopped: a signal, never a spawn or a wait (#139).
+pub(crate) type Stop = Box<dyn FnOnce() + Send>;
+
+/// A running stream: its output, and how to stop it.
+pub(crate) struct LogPipe {
+    pub(crate) reader: Box<dyn std::io::Read + Send>,
+    pub(crate) stop: Stop,
+}
+
+/// The host's time as Unix milliseconds.
+pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The host's wall clock, which the compact lines' timestamps are read against.
+pub(crate) fn wall_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A stream's state, shared with the thread reading it and the one stopping it when idle.
+struct Tail {
+    ring: Ring,
+    /// Its output closed (the device shut down, or it was stopped).
+    ended: bool,
+    used: i64,
+    stop: Option<Stop>,
+}
+
+impl Tail {
+    /// Marks it ended and lets go of its lines; returns how to stop the stream, for the caller
+    /// to call once it holds no lock.
+    #[must_use]
+    fn end(&mut self) -> Option<Stop> {
+        let stop = if self.ended { None } else { self.stop.take() };
+        self.ended = true;
+        self.ring.clear();
+        stop
+    }
+}
+
+type SharedTail = Arc<Mutex<Tail>>;
+
+/// Ends a stream, signaling it after its lock is released.
+fn end(tail: &SharedTail) {
+    let stop = held(tail).end();
+    if let Some(stop) = stop {
+        stop();
+    }
+}
+
+/// A device's stream: the boot it is for and the predicate it carries.
+struct Kept {
+    key: BootKey,
+    filter: Option<String>,
+    tail: SharedTail,
+}
+
+/// A device's stream and who reads it.
+#[derive(Default)]
+struct Slot {
+    kept: Option<Kept>,
+    readers: Readers,
+}
+
+/// One log stream per device, kept for the boot it started in, stopped when it is idle for `idle`.
+///
+/// The map of devices is locked only to find a device's slot: starting a stream (a CoreSimulator
+/// call) waits for nothing but other calls on that device, and stopping one (a signal) happens
+/// after every lock is released, so one device's stream never holds up another's (#139).
+pub(crate) struct LogStreams {
+    devices: Mutex<HashMap<String, Arc<Mutex<Slot>>>>,
+    /// `stop_all` ran: no stream starts again in this process.
+    closed: AtomicBool,
+    capacity: usize,
+    idle: Duration,
+    clock: Clock,
+}
+
+impl LogStreams {
+    pub(crate) fn new(capacity: usize, idle: Duration, clock: Clock) -> Self {
+        Self { devices: Mutex::default(), closed: AtomicBool::new(false), capacity, idle, clock }
+    }
+
+    fn slot(&self, udid: &str) -> Arc<Mutex<Slot>> {
+        held(&self.devices).entry(udid.to_owned()).or_default().clone()
+    }
+
+    /// The lines of the window `last` from `udid`'s stream, starting it (and stopping one from an
+    /// earlier boot or for another predicate) as needed; `None` when `log show` answers instead.
+    pub(crate) fn window(
+        &self,
+        udid: &str,
+        key: Option<BootKey>,
+        last: &str,
+        predicate: Option<&str>,
+        source: &impl LogSource,
+    ) -> Option<Vec<String>> {
+        let slot = self.slot(udid);
+        let mut stale = None;
+        let lines = self.window_in(&mut held(&slot), key, last, predicate, source, &mut stale);
+        if let Some(tail) = stale {
+            end(&tail);
+        }
+        lines
+    }
+
+    fn window_in(
+        &self,
+        slot: &mut Slot,
+        key: Option<BootKey>,
+        last: &str,
+        predicate: Option<&str>,
+        source: &impl LogSource,
+        stale: &mut Option<SharedTail>,
+    ) -> Option<Vec<String>> {
+        let Some(key) = key else {
+            *stale = slot.kept.take().map(|k| k.tail);
+            return None;
+        };
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let now = (self.clock)();
+        // When every recent reader asks for one predicate, the device filters: `log stream
+        // --predicate` takes the same NSPredicate `log show` does. Otherwise the stream reads
+        // everything and a read with a predicate goes to `log show` (the compact lines don't
+        // carry every field a predicate can name).
+        slot.readers.ask(predicate, now, self.idle);
+        let filter = slot.readers.filter();
+        let running = slot.kept.as_ref().is_some_and(|k| k.key == key && k.filter.as_deref() == filter && !held(&k.tail).ended);
+        if !running {
+            let filter = filter.map(str::to_owned);
+            *stale = slot.kept.take().map(|k| k.tail);
+            let tail = self.start(source, filter.as_deref()).ok()?;
+            slot.kept = Some(Kept { key, filter, tail });
+        }
+        let kept = slot.kept.as_ref()?;
+        if kept.filter.as_deref() != predicate {
+            return None;
+        }
+        let mut tail = held(&kept.tail);
+        // It may have ended (idle, or the device shut down) since the check above released the
+        // lock: its ring is empty then, so `log show` answers rather than a bare header.
+        if tail.ended {
+            return None;
+        }
+        tail.used = now;
+        tail.ring.window(now, log_stream::window(last)?)
+    }
+
+    /// Stops every stream, and starts none after (`simee serve`'s shutdown): the in-device
+    /// `log stream`s end now rather than at their next write to a closed pipe.
+    pub(crate) fn stop_all(&self) {
+        self.closed.store(true, Ordering::Release);
+        let slots: Vec<_> = held(&self.devices).values().cloned().collect();
+        for slot in slots {
+            let kept = held(&slot).kept.take();
+            if let Some(kept) = kept {
+                end(&kept.tail);
+            }
+        }
+    }
+
+    fn start(&self, source: &impl LogSource, predicate: Option<&str>) -> Result<SharedTail, String> {
+        let LogPipe { reader, stop } = source.stream(predicate)?;
+        let now = (self.clock)();
+        let tail = Arc::new(Mutex::new(Tail { ring: Ring::new(self.capacity, now), ended: false, used: now, stop: Some(stop) }));
+        let (reading, clock) = (tail.clone(), self.clock.clone());
+        std::thread::Builder::new().name("simee-logs".into()).spawn(move || read_log(reader, &reading, &*clock)).map_err(err)?;
+        let (watched, clock, idle) = (tail.clone(), self.clock.clone(), self.idle);
+        let idle_ms = i64::try_from(idle.as_millis()).unwrap_or(i64::MAX);
+        std::thread::Builder::new()
+            .name("simee-logs-idle".into())
+            .spawn(move || {
+                let every = (idle / 4).min(Duration::from_secs(15));
+                loop {
+                    sleep(every);
+                    let stop = {
+                        let mut tail = held(&watched);
+                        if tail.ended {
+                            return;
+                        }
+                        if clock().saturating_sub(tail.used) < idle_ms {
+                            continue;
+                        }
+                        tail.end()
+                    };
+                    if let Some(stop) = stop {
+                        stop();
+                    }
+                    return;
+                }
+            })
+            .map_err(err)?;
+        Ok(tail)
+    }
+}
+
+/// Reads a stream's lines into its ring until its output closes.
+fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dyn Fn() -> i64) {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let line = text.trim_end_matches(['\n', '\r']);
+        let now = clock();
+        let mut tail = held(tail);
+        if tail.ended {
+            return;
+        }
+        tail.ring.push(now, line);
+    }
+    // It exited by itself: nothing to stop.
+    let mut tail = held(tail);
+    tail.stop = None;
+    let _ = tail.end();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    const HEADER: &str = "Timestamp               Ty Process[PID:TID]";
+    /// 2026-11-26 21:35:04.000 as Unix milliseconds: the test clock's start, the device's local
+    /// time being UTC.
+    const T: i64 = 1_795_728_904_000;
+
+    /// A compact line logged at `ms` (on 2026-11-26).
+    fn line(ms: i64, text: &str) -> String {
+        let of_day = (ms - (T - 77_704_000)).rem_euclid(86_400_000);
+        let (h, m, s, milli) = (of_day / 3_600_000, of_day / 60_000 % 60, of_day / 1_000 % 60, of_day % 1_000);
+        format!("2026-11-26 {h:02}:{m:02}:{s:02}.{milli:03} Df a[1:2] {text}")
+    }
+
+    /// One stream the fake started: where its lines are written, its predicate, and whether it
+    /// was stopped.
+    struct Started {
+        writer: Arc<Mutex<Option<std::io::PipeWriter>>>,
+        stopped: Arc<AtomicBool>,
+        predicate: Option<String>,
+    }
+
+    impl Started {
+        fn write(&self, line: &str) {
+            let mut w = held(&self.writer);
+            writeln!(w.as_mut().expect("stream open"), "{line}").expect("write");
+        }
+        fn close(&self) {
+            held(&self.writer).take();
+        }
+        fn stopped(&self) -> bool {
+            self.stopped.load(Ordering::Acquire)
+        }
+    }
+
+    /// A stop that says it began on `began`, then waits for `release`.
+    struct SlowStop {
+        began: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    /// A device log: streams the test writes, and a `log show` that says it was asked.
+    #[derive(Default)]
+    struct FakeLog {
+        started: RefCell<Vec<Started>>,
+        shown: Cell<u32>,
+        /// The next stream's stop is slow.
+        slow: RefCell<Option<SlowStop>>,
+    }
+
+    impl LogSource for FakeLog {
+        fn stream(&self, predicate: Option<&str>) -> Result<LogPipe, String> {
+            let (reader, writer) = std::io::pipe().map_err(err)?;
+            let writer = Arc::new(Mutex::new(Some(writer)));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (w, s, slow) = (writer.clone(), stopped.clone(), self.slow.borrow_mut().take());
+            let stop = move || {
+                if let Some(slow) = slow {
+                    let _ = slow.began.send(());
+                    let _ = slow.release.recv();
+                }
+                s.store(true, Ordering::Release);
+                held(&w).take();
+            };
+            self.started.borrow_mut().push(Started { writer, stopped, predicate: predicate.map(str::to_owned) });
+            Ok(LogPipe { reader: Box::new(reader), stop: Box::new(stop) })
+        }
+
+        fn show(&self, last: &str, _: Option<&str>) -> Result<Vec<String>, String> {
+            self.shown.set(self.shown.get() + 1);
+            Ok(vec![format!("shown {last}")])
+        }
+    }
+
+    /// A clock the test moves.
+    fn clock() -> (Arc<Mutex<i64>>, Clock) {
+        let at = Arc::new(Mutex::new(T));
+        let read = at.clone();
+        (at, Arc::new(move || *held(&read)))
+    }
+
+    fn advance(at: &Mutex<i64>, by: Duration) {
+        *held(at) += i64::try_from(by.as_millis()).expect("ms");
+    }
+
+    fn now(at: &Mutex<i64>) -> i64 {
+        *held(at)
+    }
+
+    fn key(n: u64) -> Option<BootKey> {
+        BootKey::of(true, Some(n), None)
+    }
+
+    /// What `logs` answers: the stream's window, else `log show`.
+    fn logs(streams: &LogStreams, source: &FakeLog, key: Option<BootKey>, last: &str, predicate: Option<&str>) -> Vec<String> {
+        streams.window("UDID", key, last, predicate, source).unwrap_or_else(|| source.show(last, predicate).expect("shown"))
+    }
+
+    /// Waits (up to 2 s) until `done`, looking every millisecond: a subscription's test waits
+    /// on a line 240 times, and a 10 ms poll made that 11 to 14 s of sleeping (#795).
+    fn until(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if done() {
+                return;
+            }
+            sleep(Duration::from_millis(1));
+        }
+        assert!(done(), "timed out");
+    }
+
+    fn kept(streams: &LogStreams, udid: &str) -> Option<SharedTail> {
+        let slot = held(&streams.devices).get(udid).cloned()?;
+        held(&slot).kept.as_ref().map(|k| k.tail.clone())
+    }
+
+    fn kept_lines(streams: &LogStreams) -> usize {
+        kept(streams, "UDID").map_or(0, |t| held(&t).ring.len())
+    }
+
+    fn last_kept(streams: &LogStreams) -> Option<String> {
+        kept(streams, "UDID").and_then(|t| held(&t).ring.last().map(str::to_owned))
+    }
+
+    fn streams(capacity: usize, idle: Duration) -> (Arc<Mutex<i64>>, LogStreams) {
+        let (at, clock) = clock();
+        (at, LogStreams::new(capacity, idle, clock))
+    }
+
+    #[test]
+    fn later_calls_answer_from_the_stream_the_first_started() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        assert_eq!(logs(&streams, &source, key(1), "10s", None), ["shown 10s"], "nothing streamed before the first call");
+        assert_eq!(source.started.borrow().len(), 1);
+        assert_eq!(source.started.borrow()[0].predicate, None);
+        advance(&at, Duration::from_secs(20));
+        let (one, two) = (line(now(&at), "one"), line(now(&at) + 1, "two"));
+        for l in [HEADER, &one, "  continued", &two] {
+            source.started.borrow()[0].write(l);
+        }
+        until(|| kept_lines(&streams) == 3);
+        advance(&at, Duration::from_secs(1));
+        let lines = logs(&streams, &source, key(1), "10s", None);
+        assert_eq!(lines, [HEADER, &one, "  continued", &two]);
+        advance(&at, Duration::from_secs(2));
+        assert_eq!(logs(&streams, &source, key(1), "1s", None), [HEADER], "an empty window keeps the header, as log show does");
+        assert_eq!((source.shown.get(), source.started.borrow().len()), (1, 1), "answered without spawning");
+    }
+
+    #[test]
+    fn windows_before_the_stream_and_other_predicates_go_to_log_show() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        logs(&streams, &source, key(1), "1m", None);
+        source.started.borrow()[0].write(HEADER);
+        advance(&at, Duration::from_secs(30));
+        assert_eq!(logs(&streams, &source, key(1), "1m", None), ["shown 1m"], "the stream has run for 30 s of the minute");
+        assert_eq!(logs(&streams, &source, key(1), "boot", None), ["shown boot"]);
+        assert_eq!(
+            logs(&streams, &source, key(1), "10s", Some("process == \"a\"")),
+            ["shown 10s"],
+            "a reader without a predicate is recent: the stream stays unfiltered"
+        );
+        assert_eq!(source.started.borrow().len(), 1);
+        assert_eq!(logs(&streams, &source, None, "10s", None), ["shown 10s"], "boots can't be told apart");
+        assert!(source.started.borrow()[0].stopped(), "and the stream from before is stopped");
+        assert_eq!(source.shown.get(), 5);
+    }
+
+    #[test]
+    fn a_predicate_every_reader_asks_for_goes_to_the_device() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let pred = Some("process == \"a\"");
+        assert_eq!(logs(&streams, &source, key(1), "10s", pred), ["shown 10s"]);
+        assert_eq!(source.started.borrow()[0].predicate.as_deref(), pred, "the device filters");
+        let filtering = "Filtering the log data using \"process == \\\"a\\\"\"";
+        advance(&at, Duration::from_secs(20));
+        let one = line(now(&at), "one");
+        for l in [filtering, HEADER, &one] {
+            source.started.borrow()[0].write(l);
+        }
+        until(|| kept_lines(&streams) == 1);
+        advance(&at, Duration::from_secs(1));
+        assert_eq!(logs(&streams, &source, key(1), "10s", pred), [filtering, HEADER, &one], "answered from the filtered stream");
+        assert_eq!(logs(&streams, &source, key(1), "10s", Some("process == \"b\"")), ["shown 10s"], "another predicate");
+        assert_eq!(source.started.borrow().len(), 2, "the stream restarts unfiltered");
+        assert!(source.started.borrow()[0].stopped());
+        assert_eq!(source.started.borrow()[1].predicate, None);
+        assert_eq!(logs(&streams, &source, key(1), "10s", pred), ["shown 10s"], "the first predicate goes to log show now");
+        assert_eq!(source.started.borrow().len(), 2, "and doesn't restart the stream while both are recent");
+        // Once the other reader has been gone for the idle time, the stream carries the
+        // predicate again.
+        advance(&at, Duration::from_secs(299));
+        logs(&streams, &source, key(1), "10s", pred);
+        assert_eq!(source.started.borrow().len(), 2);
+        advance(&at, Duration::from_secs(1));
+        logs(&streams, &source, key(1), "10s", pred);
+        assert_eq!(source.started.borrow().len(), 3);
+        assert_eq!(source.started.borrow()[2].predicate.as_deref(), pred);
+    }
+
+    /// A subscription's reads: `seconds` of one read a second of `last`, with a line arriving
+    /// each second; how many of them `log show` answered. The stream's ring holds `keep` lines.
+    fn shown_by_a_subscription(last: &str, keep: usize, seconds: i64) -> (u32, usize) {
+        // The heavy-log case: a boot fills the ring in a few seconds.
+        let capacity = keep * log_stream::entry_cost(&line(T, "0000"));
+        let (at, streams) = streams(capacity, Duration::from_secs(300));
+        let source = FakeLog::default();
+        logs(&streams, &source, key(1), last, None);
+        source.started.borrow()[0].write(HEADER);
+        for second in 1..=seconds {
+            advance(&at, Duration::from_secs(1));
+            let l = line(now(&at), &format!("{second:04}"));
+            source.started.borrow()[0].write(&l);
+            until(|| last_kept(&streams).as_deref() == Some(l.as_str()));
+            logs(&streams, &source, key(1), last, None);
+        }
+        (source.shown.get(), source.started.borrow().len())
+    }
+
+    #[test]
+    fn a_short_window_read_every_second_stops_spawning_log_show_once_the_stream_is_that_old() {
+        // The logs resource asks for a 5 s window (`sim-mcp`'s LOG_WINDOW) once a second. A ring
+        // that holds a boot's 10 s of lines answers every read after the first 5 s from the
+        // stream: `log show` ran for the first read, then for the 5 reads that reach back
+        // before the stream started, and never after.
+        let (shown, streams) = shown_by_a_subscription("5s", 10, 120);
+        assert_eq!(streams, 1, "one stream the whole time");
+        assert_eq!(shown, 1 + 4, "the first read and the four before the stream is 5 s old, then none for 115 more");
+        // A window the ring can't hold falls back on every read: the cost of a 30 s window on
+        // a just-booted device.
+        let (shown, _) = shown_by_a_subscription("30s", 10, 120);
+        assert_eq!(shown, 1 + 120);
+    }
+
+    #[test]
+    fn a_new_boot_or_a_closed_stream_starts_another() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        logs(&streams, &source, key(1), "10s", None);
+        logs(&streams, &source, key(2), "10s", None);
+        assert!(source.started.borrow()[0].stopped(), "the earlier boot's stream is stopped");
+        assert_eq!(source.started.borrow().len(), 2);
+        source.started.borrow()[1].close();
+        until(|| kept(&streams, "UDID").is_some_and(|t| held(&t).ended));
+        advance(&at, Duration::from_secs(1));
+        logs(&streams, &source, key(2), "10s", None);
+        assert_eq!(source.started.borrow().len(), 3);
+        assert!(!source.started.borrow()[1].stopped(), "a stream that exited isn't signaled");
+    }
+
+    #[test]
+    fn an_idle_stream_stops() {
+        let (at, streams) = streams(1 << 20, Duration::from_millis(40));
+        let source = FakeLog::default();
+        logs(&streams, &source, key(1), "10s", None);
+        sleep(Duration::from_millis(100));
+        assert!(!source.started.borrow()[0].stopped(), "no time passed on its clock");
+        advance(&at, Duration::from_millis(40));
+        until(|| source.started.borrow()[0].stopped());
+        logs(&streams, &source, key(1), "10s", None);
+        assert_eq!(source.started.borrow().len(), 2, "the next call starts another");
+    }
+
+    #[test]
+    fn stopping_one_devices_stream_holds_up_no_other_call() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let streams = Arc::new(streams);
+        let (began_tx, began) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let stopping = {
+            let streams = streams.clone();
+            std::thread::spawn(move || {
+                let source = FakeLog::default();
+                *source.slow.borrow_mut() = Some(SlowStop { began: began_tx, release: release_rx });
+                streams.window("A", key(1), "10s", None, &source);
+                // A reboot: the first boot's stream stops, slowly.
+                streams.window("A", key(2), "10s", None, &source);
+                source.started.borrow().iter().map(Started::stopped).collect::<Vec<_>>()
+            })
+        };
+        began.recv_timeout(Duration::from_secs(2)).expect("the stop began");
+        // While it is being stopped, calls on another device and on the same one go on.
+        let (done_tx, done) = mpsc::channel();
+        let other = {
+            let streams = streams.clone();
+            std::thread::spawn(move || {
+                let source = FakeLog::default();
+                streams.window("B", key(1), "10s", None, &source);
+                done_tx.send("B").expect("send");
+                streams.window("A", key(2), "10s", None, &source);
+                done_tx.send("A").expect("send");
+                source.started.borrow().len()
+            })
+        };
+        let answered: Vec<_> = (0..2).map(|_| done.recv_timeout(Duration::from_secs(2))).collect();
+        release.send(()).expect("release");
+        assert_eq!(answered, [Ok("B"), Ok("A")], "neither waited for the stop");
+        assert_eq!(other.join().expect("other"), 1, "B started its stream; A's second boot already had one");
+        assert_eq!(stopping.join().expect("stopping"), [true, false]);
+    }
+
+    #[test]
+    fn stop_all_stops_every_stream_and_starts_none_after() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        streams.window("A", key(1), "10s", None, &source);
+        streams.window("B", key(1), "10s", Some("process == \"b\""), &source);
+        assert_eq!(source.started.borrow().len(), 2);
+        streams.stop_all();
+        assert!(source.started.borrow().iter().all(Started::stopped), "every stream stopped");
+        assert!(kept(&streams, "A").is_none() && kept(&streams, "B").is_none());
+        assert_eq!(streams.window("A", key(1), "10s", None, &source), None, "log show answers");
+        assert_eq!(source.started.borrow().len(), 2, "and no stream starts again");
+    }
+}

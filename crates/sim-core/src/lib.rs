@@ -67,6 +67,7 @@ pub mod ios_memory;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
+pub mod log_stream;
 pub mod logcat;
 pub mod logline;
 pub mod logview;
