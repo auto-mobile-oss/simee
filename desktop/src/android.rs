@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::Pixels;
+use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::hid::{KeyStroke, linux_keycode};
 use sim_core::rotation::Rotation;
@@ -67,6 +68,10 @@ pub struct Screen {
     shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
+    /// The emulator's number of the frame last handed to `pixels`, and of the last one the view
+    /// was built with (the frame trace's `Shown`).
+    handed: Arc<AtomicU64>,
+    shown_frame: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -108,6 +113,8 @@ impl Screen {
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
+        let handed = Arc::new(AtomicU64::new(0));
+        let h = handed.clone();
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
@@ -133,6 +140,8 @@ impl Screen {
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
                     spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                    h.store(header.frame, Ordering::Relaxed);
+                    frame_trace::mark(header.frame, Stage::Handed);
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -152,6 +161,8 @@ impl Screen {
             max_width,
             shown: AtomicBool::new(true),
             read,
+            handed,
+            shown_frame: AtomicU64::new(0),
         })
     }
 
@@ -188,6 +199,18 @@ impl Screen {
         }
     }
 
+    /// The view is being built: the newest frame handed over is the one it will draw, so the
+    /// frame trace stamps it `Shown` once (the nearest the window sees to the draw). One load
+    /// when tracing is off.
+    pub fn mark_shown(&self) {
+        if frame_trace::enabled() {
+            let frame = self.handed.load(Ordering::Relaxed);
+            if self.shown_frame.swap(frame, Ordering::Relaxed) != frame {
+                frame_trace::mark(frame, Stage::Shown);
+            }
+        }
+    }
+
     /// Frames read from the emulator so far (the framerate HUD's `view` rate).
     pub fn frames_read(&self) -> u64 {
         self.read.load(Ordering::Relaxed)
@@ -219,6 +242,7 @@ impl Screen {
             && console.only_queries()
         {
             drop(tail);
+            crate::record::note_strokes(&self.udid, &strokes);
             keys.into_iter().for_each(|k| self.send(&Input::Key(k)));
             return;
         }
@@ -226,11 +250,13 @@ impl Screen {
             && let Some(waiting) = lock(queued).as_mut()
         {
             let room = STROKE_LIMIT.saturating_sub(waiting.len());
+            crate::record::note_strokes(&self.udid, &strokes[..room.min(strokes.len())]);
             waiting.extend(strokes.into_iter().take(room));
             return;
         }
         let mut strokes = strokes;
         strokes.truncate(STROKE_LIMIT);
+        crate::record::note_strokes(&self.udid, &strokes);
         let queued: QueuedStrokes = Arc::new(Mutex::new(Some(strokes)));
         let job = queued.clone();
         if console.run(move |find: &Lookup| {
@@ -282,6 +308,7 @@ impl Screen {
 
     /// Turns the rotary input.
     pub fn wheel(&self, ticks: i32) {
+        crate::record::note_rotary(&self.udid, ticks);
         self.send(&Input::Wheel(ticks));
     }
 }
@@ -841,6 +868,116 @@ mod tests {
 
         drop(screen);
         assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080", "hello 0", "hello 1080"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A display socket that accepts one client and keeps the lines it sends.
+    fn listening_display(name: &str) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
+        let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = lines.clone();
+        std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            BufReader::new(conn).lines().map_while(Result::ok).for_each(|l| lock(&seen).push(l));
+        });
+        (dir, lines)
+    }
+
+    /// The recorder owner of `device` as another process would be one (`simee serve` recording it):
+    /// it holds `owner.lock` in the test's private performance store, says where it answers in
+    /// `owner.json`, and answers `identity` and `record_feed` on its socket, keeping each line fed.
+    struct Owner {
+        fed: Arc<Mutex<Vec<serde_json::Value>>>,
+        _lock: std::fs::File,
+        socket: PathBuf,
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.socket);
+        }
+    }
+
+    fn owner(device: &str) -> Owner {
+        use std::os::unix::fs::PermissionsExt;
+        crate::state_dir::tests::isolate();
+        let dir = crate::state_dir::tests::api_dir().join("perf/recordings").join(device);
+        std::fs::create_dir_all(&dir).expect("device dir");
+        for d in [dir.parent().expect("recordings"), dir.as_path()] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).expect("0700");
+        }
+        let held = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("owner.lock")).expect("lock file");
+        held.lock().expect("owner lock");
+        let socket = PathBuf::from("/tmp").join(format!("rs-owner-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind owner");
+        let build = sim_api::identity()["build"].clone();
+        let info = serde_json::json!({"pid": std::process::id(), "started_unix_ms": 0, "socket": socket, "build": build});
+        std::fs::write(dir.join("owner.json"), info.to_string()).expect("owner.json");
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let keep = fed.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming().map_while(Result::ok) {
+                let (keep, build) = (keep.clone(), build.clone());
+                std::thread::spawn(move || {
+                    let mut out = conn.try_clone().expect("clone");
+                    for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                        let req: serde_json::Value = serde_json::from_str(&line).expect("a request");
+                        let result = match req["method"].as_str() {
+                            Some("identity") => serde_json::json!({"build": build}),
+                            Some("record_feed") => {
+                                lock(&keep).push(req["params"].clone());
+                                serde_json::json!({"fed": 1})
+                            }
+                            _ => serde_json::Value::Null,
+                        };
+                        let reply = serde_json::json!({"id": req["id"], "ok": true, "result": result});
+                        if writeln!(out, "{reply}").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        Owner { fed, _lock: held, socket }
+    }
+
+    /// A touch drawn on the stage reaches the device over its display socket and, the device being
+    /// recorded by another process, its recorder: one `input` event per phase, from the desktop.
+    #[test]
+    fn a_touch_on_a_recorded_device_is_one_input_event_per_phase_at_its_owner() {
+        let device = "pixel_recorded";
+        let owner = owner(device);
+        // What this process remembers of who records what lapses within a quarter second.
+        std::thread::sleep(Duration::from_millis(300));
+        let (dir, lines) = listening_display("recorded");
+        let console = counted_console(Outbox::default(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let screen = Screen::connect(device, dir.clone(), 1080, console).expect("connect");
+        screen.touch(10.0, 20.0, Phase::Down);
+        screen.touch(15.0, 25.0, Phase::Move);
+        screen.touch(15.0, 25.0, Phase::Up);
+        let start = Instant::now();
+        while lock(&owner.fed).len() < 3 || lock(&lines).iter().filter(|l| l.starts_with("touch")).count() < 3 {
+            assert!(start.elapsed() < Duration::from_secs(10), "fed {:?}, sent {:?}", lock(&owner.fed), lock(&lines));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fed = lock(&owner.fed).clone();
+        let phases: Vec<&str> = fed.iter().map(|f| f["line"]["args"]["phase"].as_str().expect("a phase")).collect();
+        assert_eq!(phases, ["down", "move", "up"]);
+        for f in &fed {
+            assert_eq!((f["device"].as_str(), f["track"].as_str()), (Some(device), Some("events")));
+            let line = &f["line"];
+            assert_eq!(
+                (line["track"].as_str(), line["type"].as_str(), line["src"].as_str()),
+                (Some("input"), Some("touch"), Some("desktop"))
+            );
+            assert!(f["mono_ns"].as_u64().is_some_and(|t| t > 0));
+        }
+        assert_eq!(fed[0]["line"]["args"], serde_json::json!({"x": 10.0, "y": 20.0, "phase": "down"}));
+        drop(screen);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

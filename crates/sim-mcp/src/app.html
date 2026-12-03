@@ -23,7 +23,8 @@
     border-radius: var(--border-radius-md, 8px); overflow: hidden;
     background: var(--color-background-secondary, light-dark(#f5f5f5, #262626));
   }
-  #frame { display: block; max-width: 100%; max-height: 520px; min-width: 160px; min-height: 160px; -webkit-user-drag: none; }
+  #frame, #canvas { display: block; max-width: 100%; max-height: 520px; min-width: 160px; min-height: 160px; -webkit-user-drag: none; }
+  [hidden] { display: none !important; }
   #dot {
     position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; pointer-events: none;
     background: var(--color-ring-primary, light-dark(#2563eb, #60a5fa)); opacity: 0; transition: opacity 0.4s;
@@ -42,7 +43,7 @@
 </head>
 <body>
 <header><span id="title">Device</span><span id="status">connecting…</span></header>
-<div id="screen"><img id="frame" alt="device screen" draggable="false"><div id="dot"></div></div>
+<div id="screen"><img id="frame" alt="device screen" draggable="false"><canvas id="canvas" hidden></canvas><div id="dot"></div></div>
 <div class="row">
   <button data-button="home">Home</button><button data-button="back">Back</button>
   <button data-button="recents">Recents</button><button data-button="lock">Lock</button>
@@ -52,9 +53,12 @@
 'use strict';
 // The page talks to its host over postMessage in JSON-RPC (the MCP Apps protocol), and drives the
 // device by calling the server's own tools through the host: screenshot, tap, swipe, type, button.
+// Over HTTP, `device_view`'s result also names a live stream (`structuredContent.stream.url`):
+// H.264 in envelopes the page decodes with WebCodecs onto a canvas. Without it, or when it fails,
+// the page polls `screenshot`.
 const host = window.parent;
 const el = (id) => document.getElementById(id);
-const state = { device: null, size: null, busy: false, stopped: false, nextId: 1, pending: new Map() };
+const state = { device: null, size: null, busy: false, stopped: false, nextId: 1, pending: new Map(), live: null, retries: 0 };
 
 function send(message) { host.postMessage({ jsonrpc: '2.0', ...message }, '*'); }
 function request(method, params) {
@@ -86,8 +90,151 @@ async function callTool(name, args) {
 
 function target() { return state.device ? { device: state.device } : {}; }
 
+// ---- The live stream (sim_core::avcc_stream): a 4-byte big-endian payload length, a tag, the payload.
+const TAG = { CONFIG: 1, KEY: 2, DELTA: 3, END: 4 };
+const MAX_PAYLOAD = 16 << 20;
+// Chunks waiting in the decoder past this, and the page reconnects: the server starts every
+// connection at an IDR, so it catches up at once instead of falling further behind.
+const MAX_QUEUE = 8;
+// No picture this long after connecting, and the page polls screenshots instead.
+const FIRST_FRAME_MS = 3000;
+// A stream that showed frames and then ended is tried again this many times in a row.
+const RETRIES = 3;
+
+function streaming() { return !!(state.live && state.live.frames > 0); }
+function mark(name, value) { document.body.dataset[name] = String(value); }
+function hex(b) { return b.toString(16).padStart(2, '0'); }
+
+function show(live) {
+  el('canvas').hidden = !live;
+  el('frame').hidden = live;
+  mark('mode', live ? 'stream' : 'poll');
+}
+
+function stopStream() {
+  const run = state.live;
+  state.live = null;
+  if (!run) return;
+  clearTimeout(run.timer);
+  run.abort.abort();
+  if (run.decoder && run.decoder.state !== 'closed') run.decoder.close();
+}
+
+// The stream failed: back to screenshots, and, if it had been showing frames, try it again.
+function fail(run, why) {
+  if (state.live !== run) return;
+  const hadFrames = run.frames > 0;
+  stopStream();
+  show(false);
+  mark('error', why);
+  pollStatus();
+  refresh();
+  if (hadFrames && state.retries++ < RETRIES && !state.stopped) setTimeout(() => { if (!state.live) startStream(run.url); }, 1000);
+}
+
+// The status line while the picture is screenshots: the size, and why there is no live stream
+// (on hover) when one failed.
+function pollStatus() {
+  const why = document.body.dataset.error;
+  say((state.size ? state.size.width + '×' + state.size.height + ' px' : 'connected') + (why ? ' · screenshots' : ''));
+  el('status').title = why ? 'No live stream: ' + why : '';
+}
+
+function draw(run, frame) {
+  if (state.live !== run) { frame.close(); return; }
+  const canvas = el('canvas');
+  if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+    canvas.width = frame.displayWidth;
+    canvas.height = frame.displayHeight;
+  }
+  canvas.getContext('2d').drawImage(frame, 0, 0);
+  frame.close();
+  run.frames++;
+  mark('frames', Number(document.body.dataset.frames || 0) + 1);
+  if (run.frames === 1) {
+    clearTimeout(run.timer);
+    state.retries = 0;
+    show(true);
+    mark('firstFrameMs', Math.round(performance.now() - run.opened));
+    mark('error', '');
+    el('status').title = '';
+    say('live · ' + canvas.width + '×' + canvas.height);
+  }
+}
+
+function envelope(run, tag, payload) {
+  if (tag === TAG.CONFIG) {
+    if (payload.length < 4) throw new Error('a stream config too short to read');
+    // RFC 6381: avc1.PPCCLL from the avcC record's profile, compatibility and level bytes.
+    const codec = 'avc1.' + hex(payload[1]) + hex(payload[2]) + hex(payload[3]);
+    if (!run.decoder) {
+      run.decoder = new VideoDecoder({ output: (frame) => draw(run, frame), error: (e) => fail(run, 'decoder: ' + e.message) });
+    }
+    // With a description the chunks are "avc" format: length-prefixed NAL units.
+    run.decoder.configure({ codec, description: payload.slice(), optimizeForLatency: true });
+    run.key = false;
+    mark('codec', codec);
+  } else if (tag === TAG.KEY || tag === TAG.DELTA) {
+    const key = tag === TAG.KEY;
+    // After configure the decoder takes nothing but a key chunk first.
+    if (!run.decoder || run.decoder.state !== 'configured' || (!key && !run.key) || payload.length < 8) return;
+    if (run.decoder.decodeQueueSize > MAX_QUEUE) {
+      mark('restarts', Number(document.body.dataset.restarts || 0) + 1);
+      stopStream();
+      startStream(run.url);
+      return;
+    }
+    const timestamp = Number(new DataView(payload.buffer, payload.byteOffset, 8).getBigUint64(0));
+    run.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data: payload.subarray(8) }));
+    run.key = true;
+  } else if (tag === TAG.END) {
+    throw new Error(new TextDecoder().decode(payload) || 'the stream ended');
+  }
+}
+
+async function startStream(url) {
+  if (!url || state.stopped) return;
+  if (typeof VideoDecoder === 'undefined' || !window.isSecureContext) {
+    mark('error', 'this browser has no WebCodecs here');
+    return;
+  }
+  stopStream();
+  const run = { url, abort: new AbortController(), decoder: null, frames: 0, key: false, opened: performance.now(), timer: 0 };
+  state.live = run;
+  run.timer = setTimeout(() => { if (run.frames === 0) fail(run, 'no live picture within ' + FIRST_FRAME_MS / 1000 + ' s'); }, FIRST_FRAME_MS);
+  try {
+    const response = await fetch(url, { signal: run.abort.signal, cache: 'no-store' });
+    if (!response.ok || !response.body) throw new Error('the stream was refused (HTTP ' + response.status + ')');
+    const reader = response.body.getReader();
+    let buf = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('the stream ended');
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf);
+      joined.set(value, buf.length);
+      buf = joined;
+      let at = 0;
+      while (buf.length - at >= 5) {
+        const length = new DataView(buf.buffer, buf.byteOffset + at, 4).getUint32(0);
+        if (length > MAX_PAYLOAD) throw new Error('a stream envelope over ' + MAX_PAYLOAD + ' bytes');
+        if (buf.length - at - 5 < length) break;
+        const tag = buf[at + 4];
+        const payload = buf.subarray(at + 5, at + 5 + length);
+        at += 5 + length;
+        if (state.live !== run) return;
+        envelope(run, tag, payload);
+        if (state.live !== run) return;
+      }
+      buf = buf.slice(at);
+    }
+  } catch (e) {
+    fail(run, e.message);
+  }
+}
+
 async function refresh() {
-  if (state.busy || state.stopped) return;
+  if (state.busy || state.stopped || streaming()) return;
   state.busy = true;
   try {
     const result = await callTool('screenshot', target());
@@ -95,7 +242,7 @@ async function refresh() {
     if (image) el('frame').src = 'data:' + image.mimeType + ';base64,' + image.data;
     const shape = result.structuredContent;
     if (shape && shape.width) state.size = { width: shape.width, height: shape.height };
-    say(state.size ? state.size.width + '×' + state.size.height + ' px' : 'connected');
+    if (!streaming()) pollStatus();
   } catch (e) {
     say(e.message, true);
   } finally {
@@ -115,8 +262,9 @@ async function act(name, args) {
 
 // A point on the picture, in the device's pixels.
 function devicePoint(event) {
-  const box = el('frame').getBoundingClientRect();
-  const size = state.size || { width: el('frame').naturalWidth, height: el('frame').naturalHeight };
+  const shown = streaming() ? el('canvas') : el('frame');
+  const box = shown.getBoundingClientRect();
+  const size = state.size || { width: shown.naturalWidth || shown.width, height: shown.naturalHeight || shown.height };
   return {
     x: Math.round(((event.clientX - box.left) / box.width) * size.width),
     y: Math.round(((event.clientY - box.top) / box.height) * size.height),
@@ -177,7 +325,12 @@ function fromHost(message) {
       const data = message.params && message.params.structuredContent;
       if (data && data.device) useDevice(data.device);
       if (data && data.screen) state.size = { width: data.screen.width, height: data.screen.height };
+      // A screenshot shows at once; the stream takes over with its first frame.
       refresh();
+      if (data && data.stream && data.stream.url && (!state.live || state.live.url !== data.stream.url)) {
+        state.retries = 0;
+        startStream(data.stream.url);
+      }
       break;
     }
     case 'ui/notifications/host-context-changed':
@@ -185,6 +338,7 @@ function fromHost(message) {
       break;
     case 'ui/resource-teardown':
       state.stopped = true;
+      stopStream();
       send({ id: message.id, result: {} });
       break;
     case 'ping':
@@ -224,8 +378,9 @@ async function start() {
   } catch (e) {
     say(e.message, true);
   }
-  // The loop keeps the screen current while the view is on screen.
-  setInterval(() => { if (!document.hidden && state.device) refresh(); }, 1000);
+  // Without a live stream, the loop keeps the screen current while the view is on screen.
+  mark('mode', 'poll');
+  setInterval(() => { if (!document.hidden && state.device && !streaming()) refresh(); }, 1000);
 }
 start();
 </script>

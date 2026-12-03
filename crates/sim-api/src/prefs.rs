@@ -5,7 +5,8 @@
 //!
 //! Each platform implements [`Backend`]; the methods here parse and check every parameter (types,
 //! what a store can hold, a batch's keys) before a backend sees it. iOS devices are answered by
-//! [`ios::Ios`] on a macOS host (docs/ios.md "App preferences"); until a platform's backend lands,
+//! [`ios::Ios`] on a macOS host (docs/ios.md "App preferences"), Android devices by
+//! [`android::AndroidPrefs`] over adb; where a platform has no backend on this host,
 //! [`Unavailable`] answers its devices with a clear error.
 //!
 //! - A **batch** (`prefs_batch`) is all or nothing: every op is checked first, and the backend
@@ -31,6 +32,7 @@
 //!   service has them now, where a plain read may see a file the service hasn't written yet (iOS:
 //!   cfprefsd keeps a write in memory for up to about 10 s).
 
+pub mod android;
 pub mod ios;
 pub(crate) mod plist;
 mod value;
@@ -408,7 +410,7 @@ impl Default for Session {
         let ios: Box<dyn Backend> = Box::new(Unavailable(Platform::Ios));
         Session {
             ios,
-            android: Box::new(Unavailable(Platform::Android)),
+            android: Box::new(android::AndroidPrefs::default()),
             #[cfg(target_os = "macos")]
             sets: crate::ios::PerSet::default(),
         }

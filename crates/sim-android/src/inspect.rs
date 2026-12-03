@@ -361,6 +361,49 @@ impl Adb {
     }
 }
 
+/// HTTPS inspection's CA through emu's system image (#713), for an AVD emu runs: no root, so a
+/// Play Store image takes it, and every boot while it is declared has it (a guest reboot
+/// included), until [`distrust_through_image`]. emu lays it over its in-memory copy of the system
+/// partition at boot (`emu_avd::system_ca`), so the guest trusts it from its next boot on; the
+/// stock emulator never reads the declaration. What the guest gets per API level is
+/// [`sim_core::ca_image`]'s: the system store, and from API 34 the init script that has Conscrypt
+/// read it. (Chrome reads only the user store, which this doesn't reach.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageTrust {
+    /// The CA's SHA-256: what [`distrust_through_image`] takes back.
+    pub sha256: String,
+    /// Whether this call declared it (false: it already was).
+    pub declared: bool,
+}
+
+/// What the answer says of a CA declared through the image: when the guest trusts it.
+pub const IMAGE_TRUST_NOTE: &str = "the simee CA is added to the image's system store at each boot of emu, without root: \
+    the guest trusts it from its next boot (reboot it to start now) until inspection is turned off";
+
+/// Declares HTTPS inspection's CA `pem` for the AVD in `avd_dir` ([`ImageTrust`]).
+pub fn trust_through_image(avd_dir: &std::path::Path, pem: &str) -> Result<ImageTrust, String> {
+    if !valid_pem(pem) {
+        return Err("not a CA certificate simee can install".into());
+    }
+    let (sha256, declared) = emu_avd::system_ca::declare(avd_dir, pem)?;
+    Ok(ImageTrust { sha256, declared })
+}
+
+/// Takes back the declarations of the CAs whose SHA-256s are `shas`: whether one went. The guest
+/// stops trusting it at its next boot.
+pub fn distrust_through_image(avd_dir: &std::path::Path, shas: &[String]) -> Result<bool, String> {
+    let mut removed = false;
+    for sha in shas {
+        removed |= emu_avd::system_ca::withdraw(avd_dir, &sha.to_ascii_lowercase())?;
+    }
+    Ok(removed)
+}
+
+/// Whether the AVD in `avd_dir` has one of the CAs `shas` declared for its image.
+pub fn image_trusts(avd_dir: &std::path::Path, shas: &[String]) -> bool {
+    emu_avd::system_ca::declared(avd_dir).0.iter().any(|c| shas.iter().any(|s| s.eq_ignore_ascii_case(&c.sha256)))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use sim_core::ca_trust::{AndroidPlan, android_plan};
@@ -585,6 +628,25 @@ mod tests {
         assert!(adb.distrust_inspection_ca(&[], &["0297e8ef.0".into(), "0297e8ef.1".into()], &[sha()], &boot(&adb), false).expect("off"));
         assert_eq!(rig.fake.ca_names("ca.user"), [NAME], "only inspection's file went");
         assert_eq!(rig.fake.ca_names("ca.ovl"), [NAME], "cert_install's system CA stays");
+    }
+
+    /// Through the image (#713): declared once, listed while declared, taken back by SHA-256 in
+    /// any case; a PEM a shell could read as more than text, or a non-CA, is refused.
+    #[test]
+    fn the_image_path_declares_and_takes_back_the_ca() {
+        let avd = std::env::temp_dir().join(format!("sim-android-image-ca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&avd);
+        let t = super::trust_through_image(&avd, ROOT).expect("declare");
+        assert_eq!(t, super::ImageTrust { sha256: sha(), declared: true });
+        assert!(!super::trust_through_image(&avd, ROOT).expect("again").declared);
+        assert!(super::image_trusts(&avd, &[sha().to_uppercase()]));
+        assert!(avd.join("simee/system-ca").join(format!("{}.pem", sha())).is_file());
+        assert!(super::trust_through_image(&avd, "-----BEGIN CERTIFICATE-----\n'; reboot; '").is_err());
+        assert!(super::trust_through_image(&avd, PEM).is_err(), "not a certificate");
+        assert!(super::distrust_through_image(&avd, &[sha().to_uppercase()]).expect("withdraw"));
+        assert!(!super::distrust_through_image(&avd, &[sha()]).expect("gone"));
+        assert!(!super::image_trusts(&avd, &[sha()]));
+        let _ = std::fs::remove_dir_all(avd);
     }
 
     /// `trust: "manual"` on an image with a root shell is refused: simee would install the CA

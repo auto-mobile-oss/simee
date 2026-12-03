@@ -17,6 +17,36 @@ pub trait Backend: Send + Sync + 'static {
     fn permits(&self, _method: &str, _params: &Value) -> Result<(), String> {
         Ok(())
     }
+
+    /// `device`'s live video, for the view's stream (`crate::viewer`). None by default: a backend
+    /// with no encoder says why, and the view polls `screenshot` instead.
+    fn video(&self, _device: &str) -> Result<Box<dyn Video>, String> {
+        Err("this server has no live video".to_owned())
+    }
+}
+
+/// A device's live video: `sim_api::video::Feed`, or a fake in tests.
+pub trait Video: Send {
+    /// The next unit, waiting at most `wait`.
+    fn next(&mut self, wait: std::time::Duration) -> sim_api::video::Next;
+    /// Whether units were dropped for this viewer since the last time it was asked.
+    fn lost(&mut self) -> bool;
+    /// Asks the encoder for an IDR.
+    fn request_keyframe(&self);
+}
+
+impl Video for sim_api::video::Feed {
+    fn next(&mut self, wait: std::time::Duration) -> sim_api::video::Next {
+        sim_api::video::Feed::next(self, wait)
+    }
+
+    fn lost(&mut self) -> bool {
+        sim_api::video::Feed::lost(self)
+    }
+
+    fn request_keyframe(&self) {
+        sim_api::video::Feed::request_keyframe(self);
+    }
 }
 
 thread_local! {
@@ -58,6 +88,14 @@ impl Backend for ApiBackend {
             let mut slot = slot.borrow_mut();
             let session = slot.get_or_insert_with(|| (self.make)());
             sim_api::as_source("mcp", || sim_api::call_method(session, method, params))
+        })
+    }
+
+    fn video(&self, device: &str) -> Result<Box<dyn Video>, String> {
+        SESSION.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let session = slot.get_or_insert_with(|| (self.make)());
+            sim_api::video::subscribe(session, device).map(|feed| Box::new(feed) as Box<dyn Video>)
         })
     }
 }
@@ -179,6 +217,9 @@ pub mod fake {
         /// Each call's method once it took its answer, under the answers' lock, so no later
         /// [`Fake::answer`] can be what that call returned.
         pub answered: Mutex<Vec<String>>,
+        /// What [`Backend::video`] opens; none: the default refusal.
+        #[allow(clippy::type_complexity)]
+        pub video: Mutex<Option<Box<dyn Fn(&str) -> Result<Box<dyn super::Video>, String> + Send>>>,
     }
 
     impl Fake {
@@ -239,6 +280,13 @@ pub mod fake {
             self.answered.lock().expect("answered").push(method.to_owned());
             let by_param = params.as_object().and_then(|o| o.keys().find_map(|k| answers.get(&format!("{method}#{k}"))));
             by_param.or_else(|| answers.get(method)).cloned().unwrap_or(Ok(Value::Null))
+        }
+
+        fn video(&self, device: &str) -> Result<Box<dyn super::Video>, String> {
+            match self.video.lock().expect("video").as_ref() {
+                Some(open) => open(device),
+                None => Err("this server has no live video".to_owned()),
+            }
         }
     }
 }

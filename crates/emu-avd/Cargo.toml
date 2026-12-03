@@ -31,5 +31,9 @@ rustix.workspace = true
 emu-hvf.workspace = true
 sim-winpipe.workspace = true
 
+[features]
+# Fixture system images for other crates' tests (`testing`).
+testing = []
+
 [lints]
 workspace = true

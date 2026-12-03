@@ -25,6 +25,9 @@ mod decoder;
 mod decoder_tests;
 pub(crate) mod events;
 mod export;
+mod export_bundle;
+#[cfg(test)]
+mod export_bundle_tests;
 #[cfg(test)]
 mod export_plan_tests;
 #[cfg(test)]
@@ -353,6 +356,9 @@ pub(crate) struct Recorders {
     /// Tests: this process is a one-shot caller.
     #[cfg(test)]
     short_lived: std::sync::atomic::AtomicBool,
+    /// Tests: the time the owner caches expire by, held still (0: the host's monotonic clock).
+    #[cfg(test)]
+    cache_clock: std::sync::atomic::AtomicU64,
     /// Whether a recorder exists, remembered for a moment, with its epoch: see `any_recorder`.
     seen: std::sync::atomic::AtomicU64,
 }
@@ -436,6 +442,8 @@ impl Recorders {
             long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
             #[cfg(test)]
             short_lived: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            cache_clock: std::sync::atomic::AtomicU64::new(0),
             seen: Default::default(),
         })
     }
@@ -449,6 +457,16 @@ impl Recorders {
     /// Starts a device's log sources from now on (tests: fakes).
     pub(crate) fn set_log_sources(&self, sources: Arc<logs::LogSources>) {
         *self.log_sources.write().unwrap_or_else(|p| p.into_inner()) = sources;
+    }
+
+    /// Now, as the owner caches (`any_recorder`'s and `owners`) count it: the host's monotonic
+    /// clock, or the time a test holds them at.
+    fn cache_now(&self) -> u64 {
+        #[cfg(test)]
+        if let held @ 1.. = self.cache_clock.load(std::sync::atomic::Ordering::SeqCst) {
+            return held;
+        }
+        (self.mono)()
     }
 
     /// Whether this process outlives the call, so may hold a ring.
@@ -1030,7 +1048,7 @@ impl Recorders {
             }
             return Fed::Local(self.feed_local(device, track, mono_ns, &body, 0).unwrap_or(0));
         }
-        let Some(_) = self.owners.route(&self.store, device, Instant::now()) else { return Fed::NoRecorder };
+        let Some(_) = self.owners.route(&self.store, device, self.cache_now()) else { return Fed::NoRecorder };
         self.queue(device, track, false, mono_ns, body);
         Fed::Queued
     }
@@ -1053,7 +1071,7 @@ impl Recorders {
                         if local {
                             return rec.feed_local(&device, &track, fed.line.mono_ns, &fed.line.body, fed.dropped).map(drop);
                         }
-                        let info = rec.owners.route(&rec.store, &device, Instant::now()).ok_or("the device has no recorder owner")?;
+                        let info = rec.owners.route(&rec.store, &device, rec.cache_now()).ok_or("the device has no recorder owner")?;
                         let params = json!({"device": device, "track": track, "mono_ns": fed.line.mono_ns, "line": fed.line.body, "dropped": fed.dropped});
                         owner::call(&info, FEED, &params).map(drop).inspect_err(|_| rec.owners.forget(&device))
                     }),
@@ -1067,7 +1085,7 @@ impl Recorders {
     /// Whether anything records `device`: this process's recorders, or an owner in another
     /// process. Cheap (an owner lookup is cached), so a tap asks before it builds a line.
     pub(crate) fn records(&self, device: &str) -> bool {
-        self.owned().contains_key(device) || self.owners.route(&self.store, device, Instant::now()).is_some()
+        self.owned().contains_key(device) || self.owners.route(&self.store, device, self.cache_now()).is_some()
     }
 
     /// Appends a line to this process's recordings of `device`; how many it reached. `dropped`

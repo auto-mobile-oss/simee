@@ -431,7 +431,9 @@ pub(crate) fn refuse_existing(path: &std::path::Path, replace: bool) -> Result<(
     Ok(())
 }
 
-fn write_file_owner_only(
+/// Writes `path` (readable by its owner only) through `fill`, beside it first and renamed over it
+/// when whole: an error leaves nothing at `path`. Its size.
+pub(crate) fn write_file_owner_only(
     path: &std::path::Path,
     replace: bool,
     fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,

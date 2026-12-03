@@ -16,6 +16,12 @@
 //!   long-lived process a ring needs. It is a palette entry and a Tools pane entry; the dot is
 //!   where it shows.
 //!
+//! - **Quitting** with a ring this window armed (it lives in this process, and its last seconds go
+//!   with it) asks first, on the confirmation sheet ([`may_quit`], [`quit_sheet`]): Save and quit
+//!   (`record_save` for each, then the quit once every save answered; a failure keeps the window
+//!   and says why), Quit without saving, or Cancel. A ring the window read as holding nothing isn't
+//!   asked about.
+//!
 //! Both overlays read `record_status` on a thread of their own (the window never waits for the
 //! API) when they appear and after each call, and once a [`POLL`] while a take runs or the ring is
 //! kept, which is when something on screen changes by itself. An idle button leaves a still
@@ -160,6 +166,9 @@ pub struct Rec {
     ring_failed: BTreeSet<String>,
     /// What to say on the status line, taken by the window's poll.
     note: Option<String>,
+    /// The devices whose save, asked for on the way out, hasn't answered yet, and the saves that failed.
+    quit_saves: BTreeSet<String>,
+    quit_failed: Vec<(String, String)>,
 }
 
 /// A headless scene's recorder.
@@ -328,6 +337,11 @@ impl Rec {
                 }
                 Done::Saved(r) => {
                     self.saving = false;
+                    if self.quit_saves.remove(&device)
+                        && let Err(e) = &r
+                    {
+                        self.quit_failed.push((device.clone(), reason(e)));
+                    }
                     self.note = Some(match r {
                         Ok(v) => format!("Saved the last {KEEP_S} s as {}", v["id"].as_str().unwrap_or("a recording")),
                         Err(e) => format!("Can't save the ring: {}", reason(&e)),
@@ -417,6 +431,210 @@ impl Rec {
     pub fn armed(&self) -> &BTreeSet<String> {
         &self.armed
     }
+
+    /// The rings a quit would lose: those this window armed, less one it read as holding nothing.
+    pub fn rings_to_save(&self) -> Vec<String> {
+        let empty = |d: &String| self.device.as_ref() == Some(d) && self.status.ring.is_some_and(|r| r.fill == 0);
+        self.armed.iter().filter(|d| !empty(d)).cloned().collect()
+    }
+
+    /// Saves `devices`' rings on the way out; whether every save was asked for.
+    pub fn save_for_quit(&mut self, devices: &[String]) -> bool {
+        self.quit_failed.clear();
+        let mut all = true;
+        for d in devices {
+            if self.submit("save", "record_save", d, json!({"label": "desktop quit"})) {
+                self.quit_saves.insert(d.clone());
+            } else {
+                all = false;
+            }
+        }
+        all
+    }
+
+    /// The saves asked for on the way out that are still out; the ones that failed, with why.
+    pub fn quit_saves(&mut self) -> (usize, &[(String, String)]) {
+        self.drain();
+        (self.quit_saves.len(), &self.quit_failed)
+    }
+}
+
+/// A quit waiting on its question ([`may_quit`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Quit {
+    /// The rings it would lose, `(udid, name)`; empty while nothing is asked.
+    pub rings: Vec<(String, String)>,
+    /// Their saves are out: the window quits when they have answered.
+    pub saving: bool,
+    /// The saves that failed, `(name, why)`: the window stays.
+    pub failed: Vec<(String, String)>,
+    /// The person answered: the quit goes ahead without asking again.
+    pub answered: bool,
+}
+
+impl Quit {
+    pub fn asking(&self) -> bool {
+        !self.rings.is_empty()
+    }
+}
+
+/// What a press on the quit sheet answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitChoice {
+    Save,
+    Quit,
+    Cancel,
+}
+
+/// Whether the app may quit now. With rings this window armed (and so loses), not yet: the
+/// question goes up and the quit waits on its answer ([`answer_quit`]).
+pub fn may_quit(s: &mut State) -> bool {
+    if s.quit.answered || s.quit.saving {
+        return s.quit.answered;
+    }
+    let rings: Vec<(String, String)> = s
+        .rec
+        .rings_to_save()
+        .into_iter()
+        .map(|u| {
+            let name = s.devices.iter().find(|d| d.udid == u).map_or_else(|| u.clone(), |d| d.name.clone());
+            (u, name)
+        })
+        .collect();
+    if rings.is_empty() {
+        return true;
+    }
+    s.quit = Quit { rings, ..Quit::default() };
+    false
+}
+
+/// `App::on_quit_request` (macOS: ⌘Q, the Dock, logout): asks first when rings would go.
+pub fn on_quit_request(s: &mut State, tx: &mut Tx) -> rune::QuitResponse {
+    if may_quit(s) {
+        return rune::QuitResponse::Quit;
+    }
+    tx.request_poll();
+    rune::QuitResponse::Defer
+}
+
+/// `App::on_close_request` (the main window's close button, which ends the app): the same.
+pub fn on_close_request(s: &mut State, tx: &mut Tx) -> rune::CloseResponse {
+    if may_quit(s) {
+        return rune::CloseResponse::Close;
+    }
+    tx.request_poll();
+    rune::CloseResponse::Defer
+}
+
+/// The person's answer: save the rings then quit, quit, or stay.
+pub fn answer_quit(s: &mut State, choice: QuitChoice, tx: &mut Tx) {
+    match choice {
+        QuitChoice::Cancel => s.quit = Quit::default(),
+        QuitChoice::Quit => {
+            s.quit = Quit { answered: true, ..Quit::default() };
+            tx.quit();
+        }
+        QuitChoice::Save => {
+            let devices: Vec<String> = s.quit.rings.iter().map(|(u, _)| u.clone()).collect();
+            if s.rec.save_for_quit(&devices) {
+                (s.quit.saving, s.quit.failed) = (true, Vec::new());
+                tx.request_poll();
+            } else {
+                s.quit.failed = vec![(String::new(), "the recorder isn't running".into())];
+            }
+        }
+    }
+}
+
+/// The window's poll while saves made on the way out are out: quits once they all answered, or
+/// keeps the window and says which failed.
+pub fn poll_quit(s: &mut State, tx: &mut Tx) -> bool {
+    if !s.quit.saving {
+        return false;
+    }
+    let (left, failed) = s.rec.quit_saves();
+    if left > 0 {
+        return false;
+    }
+    let names: std::collections::HashMap<&str, &str> = s.quit.rings.iter().map(|(u, n)| (u.as_str(), n.as_str())).collect();
+    let failed: Vec<(String, String)> =
+        failed.iter().map(|(u, why)| (names.get(u.as_str()).map_or_else(|| u.clone(), |n| (*n).to_owned()), why.clone())).collect();
+    s.quit.saving = false;
+    if failed.is_empty() {
+        s.quit = Quit { answered: true, ..Quit::default() };
+        tx.quit();
+    } else {
+        s.quit.failed = failed;
+    }
+    true
+}
+
+/// The names in a sentence: `a`, `a and b`, `a, b and c`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The quit question over the main window, while one is up.
+pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
+    if !s.quit.asking() {
+        return None;
+    }
+    let names: Vec<&str> = s.quit.rings.iter().map(|(_, n)| n.as_str()).collect();
+    let title = if names.len() == 1 { "Save the ring before quitting?".to_owned() } else { "Save the rings before quitting?".to_owned() };
+    let mut body = vec![
+        text(format!("simee keeps the last {KEEP_S} s of {} in memory, and quitting drops it.", listed(&names)))
+            .key("quit-save-body")
+            .font(type_::BODY)
+            .color(t.text_secondary)
+            .wrap(),
+    ];
+    for (name, why) in &s.quit.failed {
+        let line = if name.is_empty() { format!("Can't save: {why}") } else { format!("Can't save {name}: {why}") };
+        body.push(text(line).key("quit-save-error").font(type_::BODY).color(rune::tok::accent(2, s.dark)).wrap());
+    }
+    let buttons = if s.quit.saving {
+        vec![text("Saving…").key("quit-save-saving").font(type_::LABEL).color(t.text_secondary)]
+    } else {
+        let accent = rune::tok::accent(0, s.dark);
+        vec![
+            crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
+                .autofocus()
+                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
+            crate::palette::sheet_button("quit-save-quit", "Quit without saving", t.control_off, t.text)
+                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Quit, tx)),
+            crate::palette::sheet_button("quit-save-yes", "Save and quit", accent, Color::WHITE)
+                .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Save, tx)),
+        ]
+    };
+    let dismiss: fn(&mut State) = |s| {
+        if !s.quit.saving {
+            s.quit = Quit::default();
+        }
+    };
+    Some(crate::palette::alert::<State>("quit-save", title, body, buttons, dismiss, t))
+}
+
+/// `quit-save`: the demo's booted Pixel and iPhone keeping their last 60 s, and a quit asking first.
+pub fn quit_scene(s: &mut State) {
+    crate::demo(s);
+    s.rec.armed.extend(["pixel_9".to_owned(), "A1".to_owned()]);
+    may_quit(s);
+}
+
+/// `quit-save-light`: the same in the light theme.
+pub fn quit_light_scene(s: &mut State) {
+    quit_scene(s);
+    s.dark = false;
+}
+
+/// `quit-save-failed`: a save on the way out that failed keeps the window and says why.
+pub fn quit_failed_scene(s: &mut State) {
+    quit_scene(s);
+    s.quit.failed = vec![("pixel_9".into(), "quota: 2.1 GiB of 2.0 GiB; delete a recording or raise SIMEE_RECORDINGS_QUOTA".into())];
 }
 
 /// An API error's first line, for the status line.
@@ -679,6 +897,48 @@ pub fn note_touch(device: &str, x: f32, y: f32, phase: sim_core::gesture::Phase)
 /// Tells the recorder of `device` of a key or button the window sent by itself.
 pub fn note_key(device: &str, name: &str) {
     sim_api::note_input(device, "key", json!({"key": name}), sim_hostclock::mono_ns(), 0);
+}
+
+/// A CarPlay touch's arguments: a touch's, on the `carplay` display (as the API's `touch` names it).
+#[cfg(any(target_os = "macos", test))]
+pub fn carplay_touch_args(x: f32, y: f32, phase: sim_core::gesture::Phase) -> Value {
+    let mut args = touch_args(x, y, phase);
+    args["display"] = json!("carplay");
+    args
+}
+
+/// Tells the recorder of `device` of one touch phase on its CarPlay display, sent by the window.
+#[cfg(any(target_os = "macos", test))]
+pub fn note_carplay_touch(device: &str, x: f32, y: f32, phase: sim_core::gesture::Phase) {
+    sim_api::note_input(device, "touch", carplay_touch_args(x, y, phase), sim_hostclock::mono_ns(), 0);
+}
+
+/// A rotary turn's arguments (an Apple Watch's Digital Crown, a Wear OS device's wheel), as the
+/// API's `rotary` takes them.
+pub fn rotary_args(ticks: i32) -> Value {
+    json!({"ticks": ticks})
+}
+
+/// Tells the recorder of `device` of a rotary turn the window sent by itself.
+pub fn note_rotary(device: &str, ticks: i32) {
+    sim_api::note_input(device, "rotary", rotary_args(ticks), sim_hostclock::mono_ns(), 0);
+}
+
+/// A typed key stroke's arguments: its HID usage (which a recording's export masks, as it masks
+/// every `key` event's key), and `shift` when the stroke holds it.
+pub fn stroke_args(stroke: &sim_core::hid::KeyStroke) -> Value {
+    let mut args = json!({"usage": stroke.usage});
+    if stroke.shift {
+        args["shift"] = json!(true);
+    }
+    args
+}
+
+/// Tells the recorder of `device` of the key strokes the window typed by itself: one `key` event each.
+pub fn note_strokes(device: &str, strokes: &[sim_core::hid::KeyStroke]) {
+    for stroke in strokes {
+        sim_api::note_input(device, "key", stroke_args(stroke), sim_hostclock::mono_ns(), 0);
+    }
 }
 
 /// Tells the recorder of `device` of a hardware button the window sent by itself: once per press.
@@ -1221,11 +1481,109 @@ mod tests {
     }
 
     #[test]
+    fn a_carplay_touch_a_turn_of_the_crown_and_typed_strokes_say_what_the_api_would() {
+        use sim_core::gesture::Phase;
+        assert_eq!(carplay_touch_args(10.4, 20.6, Phase::Move), json!({"x": 10.0, "y": 21.0, "phase": "move", "display": "carplay"}));
+        assert_eq!(rotary_args(-3), json!({"ticks": -3}), "as `rotary {{ticks}}` takes it");
+        let a = sim_core::hid::keystroke('a').expect("a");
+        let upper = sim_core::hid::keystroke('A').expect("A");
+        assert_eq!(stroke_args(&a), json!({"usage": a.usage}));
+        assert_eq!(stroke_args(&upper), json!({"usage": upper.usage, "shift": true}));
+        // A key event's arguments leave a recording masked, the usage too: a PIN typed key by key.
+        let row = json!({"t": 0, "track": "input", "type": "key", "src": "desktop", "args": stroke_args(&a)});
+        assert_ne!(sim_core::redact::redact_event_row(&row)["args"]["usage"], json!(a.usage));
+        // With nothing recording the device, noting them is a no-op.
+        note_carplay_touch("A1", 1.0, 2.0, Phase::Down);
+        note_rotary("A1", 1);
+        note_strokes("A1", &[a, upper]);
+    }
+
+    #[test]
     fn a_button_is_reported_once_per_press_not_again_on_its_release() {
         use sim_core::hid::Direction;
         assert!(reports(Direction::Down));
         assert!(!reports(Direction::Up));
         note_button("A1", "home", Direction::Up);
+    }
+
+    // ----- quitting with a ring -----------------------------------------------------------------
+
+    fn name_of(s: &State, udid: &str) -> String {
+        s.devices.iter().find(|d| d.udid == udid).map(|d| d.name.clone()).expect("a demo device")
+    }
+
+    #[test]
+    fn quitting_with_a_kept_ring_asks_and_each_answer_does_what_it_says() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let mut tx = Tx::default();
+        assert!(may_quit(&mut s), "no ring this window armed: the quit goes at once");
+        assert!(quit_sheet(&s, rune::tok::theme(true)).is_none());
+        s.rec.armed.insert("pixel_9".into());
+        assert_eq!(on_close_request(&mut s, &mut tx), rune::CloseResponse::Defer, "closing the window asks first");
+        assert_eq!(s.quit.rings, [("pixel_9".to_owned(), name_of(&s, "pixel_9"))]);
+        assert!(quit_sheet(&s, rune::tok::theme(true)).is_some());
+        answer_quit(&mut s, QuitChoice::Cancel, &mut tx);
+        assert_eq!(s.quit, Quit::default(), "Cancel: the window stays, nothing asked");
+        assert_eq!(on_quit_request(&mut s, &mut tx), rune::QuitResponse::Defer, "⌘Q asks too");
+        answer_quit(&mut s, QuitChoice::Quit, &mut tx);
+        assert!(s.quit.answered && !s.quit.asking());
+        assert_eq!(on_close_request(&mut s, &mut tx), rune::CloseResponse::Close, "answered: the quit isn't asked about again");
+    }
+
+    #[test]
+    fn a_ring_read_as_holding_nothing_is_not_asked_about() {
+        let mut r = Rec::default();
+        r.armed.extend(["A1".to_owned(), "pixel_9".to_owned()]);
+        r.device = Some("A1".into());
+        r.status.ring = Some(RingState { seconds: 60, bytes: 100, fill: 0 });
+        assert_eq!(r.rings_to_save(), ["pixel_9"], "A1's ring holds nothing; pixel_9's wasn't read");
+        r.status.ring = Some(RingState { seconds: 60, bytes: 100, fill: 5 });
+        assert_eq!(r.rings_to_save(), ["A1", "pixel_9"]);
+        assert_eq!(listed(&["a"]), "a");
+        assert_eq!(listed(&["a", "b", "c"]), "a, b and c");
+    }
+
+    /// `record_save` that fails for `pixel_9` and saves anything else.
+    fn saves_but_pixel(_: &mut sim_api::Session, method: &str, p: &Value) -> Result<Value, String> {
+        match (method, p["device"].as_str()) {
+            ("record_save", Some("pixel_9")) => Err("quota: 2.1 GiB of 2.0 GiB\nmore".into()),
+            ("record_save", _) => Ok(json!({"id": "saved"})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn settle(s: &mut State, tx: &mut Tx) {
+        let start = std::time::Instant::now();
+        while s.quit.saving {
+            poll_quit(s, tx);
+            assert!(start.elapsed() < Duration::from_secs(10), "the saves answer");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn save_and_quit_saves_every_ring_then_quits_and_a_failed_save_keeps_the_window() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let mut tx = Tx::default();
+        s.rec.start_with(Arc::new(|| {}), saves_but_pixel);
+        s.rec.armed.extend(["A1".to_owned(), "pixel_9".to_owned()]);
+        assert!(!may_quit(&mut s));
+        answer_quit(&mut s, QuitChoice::Save, &mut tx);
+        assert!(s.quit.saving, "the saves are out");
+        assert!(!may_quit(&mut s), "a second quit while saving waits on them");
+        settle(&mut s, &mut tx);
+        assert!(!s.quit.answered, "a save failed: the window stays");
+        assert_eq!(s.quit.failed, [(name_of(&s, "pixel_9"), "quota: 2.1 GiB of 2.0 GiB".to_owned())]);
+        assert!(s.quit.asking(), "the question stays up, to quit without saving or cancel");
+        // Without the failing ring, Save and quit quits once its save answered.
+        s.rec.armed.remove("pixel_9");
+        s.quit = Quit::default();
+        assert!(!may_quit(&mut s));
+        answer_quit(&mut s, QuitChoice::Save, &mut tx);
+        settle(&mut s, &mut tx);
+        assert!(s.quit.answered && s.quit.failed.is_empty());
     }
 
     #[test]

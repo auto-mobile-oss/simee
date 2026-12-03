@@ -1,0 +1,88 @@
+# The simee CA through emu's system image (#713)
+
+HTTPS inspection on Android puts simee's CA in the guest's system store at runtime, as root
+(`docs/research/ca-trust.md`, `crates/sim-android/src/inspect.rs`). That fails twice: Play Store
+images (`google_play`, user builds) have no `su`, and a guest reboot drops the tmpfs and bind
+mounts. emu owns the guest's disks, kernel arguments and ramdisk, so it can give the image the CA
+itself. This note compares the ways to do that and records the one built.
+
+## What Android requires
+
+- **File naming and contents.** Each file in `/system/etc/security/cacerts` is
+  `<subject_hash_old>.<n>`: OpenSSL's old subject hash (the first four bytes, little-endian, of
+  the MD5 of the subject Name's DER) and a counter for collisions. Conscrypt finds an issuer by
+  that name. AOSP's `system/ca-certificates/files/*.0` hold the PEM and then the text of
+  `openssl x509 -text -fingerprint`. Conscrypt reads the first PEM block. Files are root-owned,
+  mode 0644, labeled `u:object_r:system_security_cacerts_file:s0`. Every domain may read that
+  label (`domain.te`: `allow domain system_security_cacerts_file:file r_file_perms`).
+- **API 34+.** Conscrypt's `TrustedCertificateStore` reads `/apex/com.android.conscrypt/cacerts`
+  when the SDK level is 34 or above and the directory isn't empty, unless the Java system property
+  `system.certs.enabled` is `true`. Then it reads `$ANDROID_ROOT/etc/security/cacerts` again
+  (`shouldUseApex` in [TrustedCertificateStore.java][tcs]; the same switch is described by
+  [NVISO][nviso]). The APEX payload is signed and verified by apexd. A file can't be added to it.
+- **Verified boot.** Emulator images are GPT disks holding `vbmeta` and `super`. First-stage init
+  sets up dm-verity on each logical partition from the vbmeta hashtree descriptors, so a changed
+  block of `system` fails to read. In `fs_mgr`'s [`AvbHandle::Open`][fs_avb]:
+  - `IsAvbPermissive()` is true when `androidboot.verifiedbootstate` is `orange` (an unlocked
+    device). It decides whether verification errors are allowed: a vbmeta whose signature no
+    longer matches after an edit, and a digest that differs from `androidboot.vbmeta.digest`.
+  - With the top-level vbmeta's `AVB_VBMETA_IMAGE_FLAGS_HASHTREE_DISABLED` set, the handle's
+    status is `kHashtreeDisabled`, and `SetUpAvbHashtree` returns `kDisabled` for every partition:
+    no dm-verity.
+  - libavb has no rule of its own against flags on a locked device ([avb_slot_verify.c][avb]).
+    `fs_mgr` refuses a changed vbmeta through the signature check unless permissive.
+- **init and SELinux.** init's policy lets it `mounton` `system_file` and a few other labels,
+  not `system_security_cacerts_file` or the APEX's directories (`init.te`). An init script can set
+  properties before zygote starts (`on early-init`), and zygote passes `dalvik.vm.extra-opts` to
+  the runtime, whose `-D` options become Java system properties in every app.
+
+## Options
+
+| | How | Root | Survives reboot | Play images | Cost |
+| --- | --- | --- | --- | --- | --- |
+| A. Runtime tmpfs (today) | `su` mounts a tmpfs over the store, bind-mounts it over the APEX store in each app's namespace | yes | no | no | none on the host |
+| B. Debug ramdisk + `adb root` | `-debug-boot`'s ramdisk (`force_debuggable`, userdebug policy) on each boot, then A as root | adbd root | only if something re-runs A after each boot | yes | the device is debuggable (`ro.debuggable=1`), a second system image to download, a host process re-applying A after every reboot |
+| C. Ramdisk-only init hook | append files to the initramfs | no | — | — | doesn't work: first-stage init frees the ramdisk at `switch_root`; only `force_debuggable`'s two files and the ramdisk's `build.prop` are carried over |
+| D. Bind mount from an init script | an `.rc` that bind-mounts a CA directory over the APEX store | no | yes | yes | init may not `mounton` the store's label (SELinux); the `.rc` has to be on a verified partition anyway |
+| **E. Patch over the system image (built)** | emu adds the CA file (and on 34+ an `.rc` setting `system.certs.enabled`) to the `system` ext4 in its in-memory copy, sets `HASHTREE_DISABLED` and reports the boot `orange` | no | yes, every boot while declared | yes | the boot reads as unlocked (`ro.boot.verifiedbootstate=orange`) while a CA is declared; the ext4 edit must fit the image's free inodes, blocks and directory slack |
+
+E is the only option that works without root and survives a reboot. B gets root, but at the price of a
+debuggable device and a host-side watcher. C can't work. D still needs a verified partition
+changed, and init isn't allowed the mount.
+
+## What was built
+
+- `sim_core::ca_image`: the file name and contents (PEM, then the certificate's text), the init
+  script (`on early-init` → `setprop dalvik.vm.extra-opts "${dalvik.vm.extra-opts:-} -Dsystem.certs.enabled=true"`,
+  keeping any options the image sets), and which files an image of an API level gets.
+- `emu_ext4::edit`: adds a file (or directory) to an existing ext4 as whole-block writes. The image
+  file is only read. The new file's owner, mode and SELinux label are copied from a sibling. It
+  supports `metadata_csum`, `uninit_bg`, hashed directories and shared xattr blocks. Nothing
+  grows, and a filesystem without room is an error. Its e2fsprogs tests build images with
+  `mke2fs -d` in each feature set Android uses and check the result with `e2fsck -fn`.
+- `emu_avd::system_ca`: declarations in `<avd>/simee/system-ca/<sha256>.pem`, and the patch for an
+  image (the ext4 writes at the system partition's offset in super, plus the vbmeta flags).
+- emu: every boot plan (`BootPlan::new`, which runs again after a guest reset) reads the
+  declarations. When the image takes them, the system disk's patch is preloaded into its ephemeral
+  overlay (`Disk::preload`) and bootconfig gets `androidboot.verifiedbootstate=orange`. When it
+  can't, the boot goes on without the CA and prints why. Software mode (x86_64 under QEMU) takes no
+  patch: QEMU opens the image itself.
+- `sim_android::inspect::{trust_through_image, distrust_through_image, image_trusts}`: what the
+  inspect on/off path calls for an AVD emu runs. The CA is trusted from the guest's next boot.
+
+## Not yet verified on a device
+
+These need a Mac with an emu-booted `google_play` AVD:
+
+- A test app's HTTPS is decrypted with inspection on and no root.
+- The CA is still trusted after a guest reboot.
+- The CA is gone after inspection is turned off and the guest reboots.
+- On API 34+, the image's Conscrypt honors `system.certs.enabled`. If the shipped Conscrypt
+  predates the switch, apps keep reading the APEX store and the CA isn't trusted there. `certs`
+  and `network_state` would then report it untrusted.
+- Chrome reads only the user store, which this path doesn't write.
+
+[tcs]: https://github.com/google/conscrypt/blob/master/platform/src/main/java/org/conscrypt/TrustedCertificateStore.java
+[nviso]: https://blog.nviso.eu/2025/06/05/intercepting-traffic-on-android-with-mainline-and-conscrypt/
+[fs_avb]: https://android.googlesource.com/platform/system/core/+/refs/heads/main/fs_mgr/libfs_avb/fs_avb.cpp
+[avb]: https://android.googlesource.com/platform/external/avb/+/refs/heads/main/libavb/avb_slot_verify.c

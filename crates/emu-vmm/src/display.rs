@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use sim_core::frame_trace::{self, Stage};
 use sim_core::frames::{self, DEFAULT_VSYNC_HZ, FrameMonitor, Rollup};
 use sim_core::pixels::{PixelFormat, to_rgba_into};
 use sim_core::rotation::{Rotation, rotate_rgba_into};
@@ -291,8 +292,9 @@ impl FrameStore {
         lock(&self.monitor).rollup(frames::now_ns(), window_s)
     }
 
-    /// Stamps a new frame for the monitor.
-    fn stamp(&self) {
+    /// Stamps new frame number `frame` for the monitor and the frame trace.
+    fn stamp(&self, frame: u64) {
+        frame_trace::mark(frame, Stage::Post);
         lock(&self.monitor).record(frames::now_ns());
     }
 
@@ -468,7 +470,9 @@ impl FrameStore {
         if kept.0 != frame {
             // The last frame's surface goes back first: a pool with one free surface still serves.
             *kept = (frame, None);
+            frame_trace::mark(frame, Stage::ReadStart);
             kept.1 = copy(width, height).filter(|s| s.size() == (width, height));
+            frame_trace::mark(frame, Stage::ReadEnd);
         }
         kept.1.clone().map(|s| (frame, s))
     }
@@ -507,6 +511,7 @@ impl FrameStore {
             let len = width as usize * height as usize * 4;
             // A posted frame is the renderer's; a presented one is only in the store (the renderer
             // would answer with whatever it posted last, maybe before a guest reboot).
+            frame_trace::mark(frame, Stage::ReadStart);
             let read = if posted {
                 self.readback.get().is_some_and(|r| {
                     cap.rgba.resize(len, 0);
@@ -515,6 +520,7 @@ impl FrameStore {
             } else {
                 self.presented_rgba(width, height, &mut cap.rgba)
             };
+            frame_trace::mark(frame, Stage::ReadEnd);
             if !read {
                 cap.frame = 0;
                 return None;
@@ -581,7 +587,10 @@ impl FrameStore {
         // A view is cut from the whole frame, which the capture reads.
         let viewed = clip_view(*lock(&self.view), full_w, full_h).is_some();
         if posted && !viewed && !shared {
-            return self.readback.get().is_some_and(|r| r(width, height, dst));
+            frame_trace::mark(frame, Stage::ReadStart);
+            let read = self.readback.get().is_some_and(|r| r(width, height, dst));
+            frame_trace::mark(frame, Stage::ReadEnd);
+            return read;
         }
         let copied = self.latest(|c| {
             let same = (c.width, c.height) == (width, height);
@@ -617,8 +626,9 @@ impl FrameStore {
         }
         (s.width, s.height, s.stride, s.format, s.posted) = (width, height, stride, format, posted);
         s.frames += 1;
+        let frame = s.frames;
         drop(s);
-        self.stamp();
+        self.stamp(frame);
         self.posted.notify_all();
         self.release_if_idle();
     }
@@ -641,7 +651,7 @@ impl FrameStore {
             s.pixels = buf;
             (s.width, s.height, s.stride, s.format, s.posted) = (width, height, stride, format, false);
             s.frames += 1;
-            self.stamp();
+            self.stamp(s.frames);
         } else if !s.posted {
             // Torn by the failed fill: nothing to show until the next frame. (A post that landed
             // during the fill doesn't need the pixels.)

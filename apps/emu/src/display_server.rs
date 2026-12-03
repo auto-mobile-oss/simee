@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use emu_hvf::SharedMap;
 use emu_vmm::display::{FrameStore, SharedSurface};
+use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
 use sim_core::rotation::Rotation;
@@ -307,6 +308,14 @@ enum Out {
     Surface { header: FrameHeader, seq: u32 },
 }
 
+impl Out {
+    fn header(&self) -> &FrameHeader {
+        match self {
+            Out::Socket(header) | Out::Shared { header, .. } | Out::Surface { header, .. } => header,
+        }
+    }
+}
+
 /// How a stream's frames are turned: as the panel lies for a client that turns them itself, else
 /// upright.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,11 +363,13 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
         if mw == 0 || (n == sent && mw == sent_mw) {
             continue;
         }
+        frame_trace::mark(n, Stage::Woken);
         let interval = wants.interval();
         if let Some(left) = tat.and_then(|t| t.checked_sub(interval / 2)).and_then(|t| t.checked_duration_since(Instant::now())) {
             std::thread::sleep(left);
         }
         let n = display.frames().max(n);
+        frame_trace::mark(n, Stage::Paced);
         let started = Instant::now();
         let turn = if wants.rotates.load(Ordering::Relaxed) { Turn::Panel } else { Turn::Upright };
         let frame = if let Some(surface) = surface_frame(display, wants, mw, turn) {
@@ -379,6 +390,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
             continue;
         };
         sent_mw = mw;
+        frame_trace::mark(frame.header().frame, Stage::RingWrite);
         let captured = started.elapsed();
         // Read after the frame: a turn counts the frame again once it's set, so a frame taken
         // before a turn is followed by one that carries it.
@@ -415,6 +427,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
         if result.is_err() {
             break;
         }
+        frame_trace::mark(frame.header().frame, Stage::Sent);
         if tell.is_some() {
             told = Some(rotation);
         }

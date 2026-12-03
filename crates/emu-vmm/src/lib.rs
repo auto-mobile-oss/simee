@@ -11,6 +11,7 @@ pub mod board;
 pub mod boot;
 pub mod bt;
 pub mod bus;
+pub mod clock;
 pub mod devices;
 pub mod disk;
 pub mod display;
@@ -24,6 +25,7 @@ mod machine;
 pub mod modem;
 pub mod net;
 pub mod pipe;
+pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod soft;
 pub mod telephony;
@@ -36,7 +38,7 @@ pub mod virtio;
 pub mod wake;
 pub mod x86;
 
-pub use disk::{DiskMode, DiskSpec};
+pub use disk::{DiskMode, DiskPatch, DiskSpec};
 #[cfg(hv)]
 pub use machine::*;
 pub use virtio::input::Inputs;

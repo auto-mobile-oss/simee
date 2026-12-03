@@ -303,6 +303,8 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
 
 fn real_main() -> Result<ExitCode> {
     let launched = std::time::Instant::now();
+    // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
+    sim_core::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
     // Internal: `emu __die-with-parent <pid> -- <command…>` runs QEMU in software mode, dying
     // with its parent (`emu_vmm::soft::die_with_parent`).
     #[cfg(soft)]
@@ -625,6 +627,7 @@ fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: false,
             rotation_unknown: instance::rotation_unknown(&avd),
+            clock: inst.clock.clone(),
         },
     )?;
     let _advert_guard = AdvertGuard(&held);

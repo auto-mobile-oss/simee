@@ -256,13 +256,13 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{BS, INODE_SIZE, dirent, format, inode, put16, put32};
 
-    const SIZE: u64 = 32 << 20;
+    pub(crate) const SIZE: u64 = 32 << 20;
 
-    fn image(tag: &str) -> (std::path::PathBuf, File) {
+    pub(crate) fn image(tag: &str) -> (std::path::PathBuf, File) {
         let path = std::env::temp_dir().join(format!("emu-ext4-read-{tag}-{}", std::process::id()));
         let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).expect("image");
         format(&file, SIZE, "test", [7; 16]).expect("format");
@@ -279,7 +279,7 @@ mod tests {
 
     /// Adds `etc/` (inode 12) to the root and `etc/plat.cil` (inode 13) with `data` across two
     /// extents, in the image's last blocks (nothing a fresh image uses).
-    fn add_file(file: &File, data: &[u8], tree: bool) {
+    pub(crate) fn add_file(file: &File, data: &[u8], tree: bool) {
         let last = SIZE / BS - 1;
         let (dir_block, leaf_block) = (last - 10, last - 9);
         let half = (data.len() as u64).div_ceil(BS).div_ceil(2);

@@ -617,6 +617,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "network_paused"
         | "network_release"
         | "network_inspect"
+        | "port_reverse"
         | "connections"
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),

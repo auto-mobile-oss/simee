@@ -96,6 +96,7 @@ pub fn about(pane: PaneId) -> &'static str {
              Xcode: simulator runtimes, SDK mismatches and a simulator cleanup plan"
         }
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
+        PaneId::Events => "The playing recording's input, device, app and marker events, following its playhead",
         PaneId::Performance => "The device's recorded frame rate, jank and CPU, with its budget's breaches marked and a pass/fail line",
         PaneId::CameraSources => "The host's cameras and patterns with live previews, the camera permission, and which devices use each",
     }
@@ -160,7 +161,7 @@ pub static SECTIONS: &[SectionSpec] = &[
 /// Where tools come from: each gives the tools it has for a device. A tool listed twice (same id)
 /// keeps its first.
 pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] =
-    &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools, crate::record::tools];
+    &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools, crate::record::tools, crate::share::tools];
 
 /// A section as the pane lists it, in the user's order.
 #[derive(Clone)]

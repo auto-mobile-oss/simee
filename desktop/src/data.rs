@@ -5,9 +5,10 @@
 //!   (`prefs_write`), and follow changes live: while the pane shows, it asks `prefs_watch` for what
 //!   changed every [`crate::requests::INTERVAL`] and reads again when something did. A failing
 //!   watch backs off ([`Prefs::backoff`]) until Reload; the feed is released
-//!   (`prefs_watch {stop: true}`) when the pane hides or its app or device changes. Android's
-//!   shared preferences and DataStore wait for the API's Android backend (#179): the pane shows an
-//!   empty state there and asks for nothing.
+//!   (`prefs_watch {stop: true}`) when the pane hides or its app or device changes. The API
+//!   answers Android's shared preferences and DataStore (#179), and [`preferences`] says what an
+//!   Android edit does to a running app; until the sidebar and the debug panel route Android
+//!   devices to it, the pane shows an empty state there and asks for nothing.
 //! - **Memory:** iOS runs the host's memory tools on a process (`mem_leaks`, `mem_heap`,
 //!   `mem_vmmap`) and shows their summary. Android's tools are #415; keeping the dumps and reports
 //!   as artifacts is #686.
@@ -285,14 +286,18 @@ fn store_key(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The Preferences pane on iOS: the app picker, then the chosen app's stores and their keys, with
+/// The Preferences pane: the app picker, then the chosen app's stores and their keys, with
 /// what the live feed has seen.
 pub fn preferences(d: &Debug, t: Theme) -> El {
     let p = &d.prefs;
     let mut c = col().key("panel-preferences").w_full().gap(6.0);
-    c = c.child(
-        text("User defaults and app-group suites, live. Pick an app:").key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap(),
-    );
+    let about = if d.android {
+        "Shared preferences and DataStore, live. An edit stops the app if it runs (it would write its old values back) and \
+         launches it again. Pick an app:"
+    } else {
+        "User defaults and app-group suites, live. Pick an app:"
+    };
+    c = c.child(text(about).key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap());
     let mut chips = row().key("prefs-apps").w_full().gap(4.0).flex_wrap();
     let apps = picker_order(&p.apps);
     for app in apps.iter().take(60) {
@@ -556,7 +561,7 @@ pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
     match pane {
         PaneId::Preferences if android => Some(Placeholder {
             what: "An app's shared preferences and DataStore, live, with edits in place, as iOS has",
-            why: "simee can't read or write Android app preferences yet: the API's Android backend for them isn't built.",
+            why: "The API reads, writes and watches Android app preferences (simee prefs-read); this pane shows them next.",
             issue: ANDROID_PREFS_ISSUE,
         }),
         PaneId::Memory if android => Some(Placeholder {

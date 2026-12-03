@@ -44,6 +44,7 @@ use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MOD
 use crate::server::{Server, Timing};
 use crate::tasks::Sink;
 use crate::tools::Toolsets;
+use crate::viewer::{self, Viewer};
 
 mod conn;
 mod oauth;
@@ -234,8 +235,11 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind(config.addr)?;
     let addr = listener.local_addr()?;
     let router = Arc::new(Router::default());
-    let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone());
+    let viewer = Arc::new(Viewer::new(stream_origin(addr, tls.is_some())));
+    let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
+        .with_viewer(viewer.clone());
     let shared = Arc::new(Shared {
+        viewer,
         backend,
         loopback: addr.ip().is_loopback(),
         config,
@@ -644,6 +648,19 @@ fn origin_allowed(origin: &str) -> bool {
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && loopback_host(host_of(authority))
 }
 
+/// Where the device view fetches its stream: this server's scheme and bound address. A wildcard
+/// bind is named by its loopback address (what a view on this host reaches), so a view on another
+/// host polls screenshots instead.
+fn stream_origin(addr: SocketAddr, tls: bool) -> String {
+    let scheme = if tls { "https" } else { "http" };
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("{scheme}://{}", SocketAddr::new(ip, addr.port()))
+}
+
 // ---- Routing what servers say back to the requests that asked ----
 
 #[derive(Debug, PartialEq, Eq)]
@@ -954,6 +971,8 @@ impl Drop for InFlight {
 }
 
 struct Shared {
+    /// The device view's live video and its tickets.
+    viewer: Arc<Viewer>,
     backend: Arc<dyn Backend>,
     config: Config,
     /// Whether the bind is loopback, so `Host` must be too.
@@ -1031,7 +1050,8 @@ impl Shared {
             sink(self.router.clone(), Some(standalone.clone())),
             self.config.timing,
             self.config.toolsets.clone(),
-        );
+        )
+        .with_viewer(self.viewer.clone());
         let session = Arc::new(Session {
             server,
             standalone,
@@ -1139,6 +1159,8 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
 struct Head {
     method: String,
     path: String,
+    /// What follows the path's `?`, if anything.
+    query: String,
     http11: bool,
     /// Names lowercased, in order.
     headers: Vec<(String, String)>,
@@ -1267,8 +1289,8 @@ fn read_head(reader: &mut BufReader<Conn>, when: HeadDeadline, limits: &Limits) 
             return Err(HeadError::TooLarge);
         }
     }
-    let path = target.split('?').next().unwrap_or(target).to_owned();
-    Ok(Head { method: method.to_owned(), path, http11, headers })
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    Ok(Head { method: method.to_owned(), path: path.to_owned(), query: query.to_owned(), http11, headers })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -1564,6 +1586,9 @@ impl Exchange<'_> {
             // A body no method here reads: never let it be taken for the next request.
             return self.fail(400, INVALID_REQUEST, &format!("a {} request carries no body here", head.method), &[]);
         }
+        if head.path == viewer::PATH {
+            return self.video();
+        }
         let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
         if head.path != ENDPOINT && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
@@ -1613,6 +1638,59 @@ impl Exchange<'_> {
             "DELETE" => self.delete(),
             _ => self.fail(405, INVALID_REQUEST, "the MCP endpoint takes POST, GET and DELETE", &[("Allow", "GET, POST, DELETE".into())]),
         }
+    }
+
+    /// `GET /stream.avcc?t=<ticket>`: a device's live video for the device view (`crate::viewer`).
+    /// The ticket is the credential, not a bearer token: the view runs in the host's sandboxed
+    /// frame, from the host's origin, so any `Origin` is served (the ticket is what it can't
+    /// guess), and the answer says so to the browser (`Access-Control-Allow-Origin: *`). `Host`
+    /// is checked as for the MCP endpoint. The body is envelopes until the connection closes.
+    fn video(self) -> bool {
+        let head = self.head;
+        let cors = [("Access-Control-Allow-Origin", "*".to_owned())];
+        if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
+            return self.fail(403, INVALID_REQUEST, "this server is bound to loopback and answers only loopback host names", &cors);
+        }
+        match head.method.as_str() {
+            "GET" => {}
+            // A browser's preflight before it lets a page reach a local address.
+            "OPTIONS" => {
+                let mut headers = cors.to_vec();
+                headers.push(("Access-Control-Allow-Methods", "GET".into()));
+                headers.push(("Access-Control-Allow-Private-Network", "true".into()));
+                headers.push(("Access-Control-Max-Age", "600".into()));
+                let _ = write_response(self.stream(), 204, &headers, b"", true);
+                return false;
+            }
+            _ => return self.fail(405, INVALID_REQUEST, "the stream takes GET", &[("Allow", "GET, OPTIONS".into())]),
+        }
+        let viewer = self.shared.viewer.clone();
+        let now = self.shared.config.clock.now();
+        let Some((device, backend)) = viewer::ticket_of(&head.query).and_then(|t| viewer.claim(t, now)) else {
+            return self.fail(403, INVALID_REQUEST, "this stream ticket is unknown or expired: `device_view` gives a new one", &cors);
+        };
+        self.slot.release_peer();
+        let Some(_admitted) = viewer.admit() else {
+            let busy = format!("{} streams are running, the most this server serves at once", viewer::MAX_VIEWERS);
+            return self.fail(503, INVALID_REQUEST, &busy, &cors);
+        };
+        let mut video = match backend.video(&device) {
+            Ok(video) => video,
+            Err(why) => return self.fail(503, INVALID_REQUEST, &why, &cors),
+        };
+        let conn = self.stream();
+        let start = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            sim_core::avcc_stream::CONTENT_TYPE
+        );
+        let mut out = conn;
+        if conn.set_write_timeout(viewer::STALL).is_err() || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err() {
+            return false;
+        }
+        let stopping = || self.shared.stopping.load(Ordering::SeqCst);
+        let mut closed = || conn.peer_state() != Peer::Open;
+        viewer::pump(&mut *video, &mut out, &stopping, &mut closed);
+        false
     }
 
     /// Reads the body, within the size and time limits. `Err` once the error is answered (the

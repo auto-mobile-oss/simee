@@ -71,6 +71,7 @@ pub mod prefs;
 mod procgroup;
 mod progress;
 mod record;
+mod route;
 pub mod scene;
 mod scene_view;
 mod schema;
@@ -89,6 +90,7 @@ mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
 mod usage;
+pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod xctrace;
@@ -112,7 +114,7 @@ pub use ios::{flush_input, track_input};
 pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
-pub use perf::StoreSink;
+pub use perf::{StoreSink, use_perf_dir};
 pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
