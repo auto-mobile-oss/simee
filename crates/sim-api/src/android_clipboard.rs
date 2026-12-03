@@ -55,7 +55,8 @@ fn get(d: &Device) -> Result<String, String> {
     clip::android_decode(&console(d, clip::ANDROID_GET)?)
 }
 
-/// Puts `text` on the guest clipboard and waits up to `wait` for the guest to take it.
+/// Puts `text` on the guest clipboard and waits up to `wait` for the guest to take it. With no
+/// clipboard agent connected (a booting device) it fails at once: nothing would take the text.
 fn set(d: &Device, text: &str, wait: Duration) -> Result<(), String> {
     console(d, &clip::android_set(text))?;
     let deadline = Instant::now() + wait;
@@ -64,7 +65,7 @@ fn set(d: &Device, text: &str, wait: Duration) -> Result<(), String> {
         if now == Delivery::Delivered {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        if now == Delivery::NoGuest || Instant::now() >= deadline {
             return Err(clip::not_delivered(&d.info.name, wait.as_millis(), now));
         }
         std::thread::sleep(POLL);
@@ -132,6 +133,17 @@ mod tests {
         let err = super::get(&d).expect_err("no guest");
         assert!(err.contains("isn't connected"), "{err}");
         assert_eq!(emulator.console.lock().expect("log").last().map(String::as_str), Some("clipboard status"), "nothing read");
+    }
+
+    #[test]
+    fn a_set_with_no_agent_fails_after_one_status_without_waiting() {
+        let (mut s, emulator) = session("noguest", fake_emulator);
+        *emulator.clipboard_status.lock().expect("status") = "no-guest".into();
+        // The full 2 s wait: the old poll asked for status about 100 times before failing.
+        let err = run(&mut s, "clipboard_set", json!({ "text": "hi" })).expect_err("no guest");
+        assert!(err.contains("isn't connected"), "{err}");
+        let log = emulator.console.lock().expect("log").clone();
+        assert_eq!(log, ["clipboard set-hex 6869", "clipboard status"], "one status, then the error");
     }
 
     #[test]

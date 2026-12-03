@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 3;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -42,7 +42,8 @@ const MAX_STRING: usize = 256;
 /// their text (a password typed into a device is still a password).
 fn content_fields(tool: &str) -> &'static [&'static str] {
     match tool {
-        "type" => &["text"],
+        // Clipboard text is often a password or a one-time code, like what `type` types.
+        "type" | "clipboard_set" => &["text"],
         "write" => &["text", "base64"],
         "defaults_write" | "prefs_write" => &["value"],
         "prefs_batch" => &["ops"],

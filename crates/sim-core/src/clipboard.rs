@@ -99,21 +99,21 @@ pub fn stock_refusal(device: &str, udid: &str) -> String {
 }
 
 /// Checks that the clipboard reads `sent` back after a set (iOS's `pbcopy` decodes in the
-/// locale's encoding, so a wrong locale changes the text).
+/// locale's encoding, so a wrong locale changes the text). The error says the lengths and where
+/// the texts first differ, never either text: clipboard text is often a secret, and errors are
+/// logged.
 pub fn check_readback(sent: &str, now: &str) -> Result<(), String> {
-    if now == sent { Ok(()) } else { Err(format!("the pasteboard holds {} after setting it to {}", preview(now), preview(sent))) }
-}
-
-/// `s` for an error message: quoted, and cut to its first 40 characters with the total count.
-fn preview(s: &str) -> String {
-    const SHOWN: usize = 40;
-    let n = s.chars().count();
-    if n <= SHOWN {
-        format!("{s:?}")
-    } else {
-        let head: String = s.chars().take(SHOWN).collect();
-        format!("{head:?}... ({n} characters)")
+    if now == sent {
+        return Ok(());
     }
+    let at = sent.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
+    Err(format!(
+        "the pasteboard holds {} characters ({} bytes) after setting it to {} characters ({} bytes); they first differ at character {at}",
+        now.chars().count(),
+        now.len(),
+        sent.chars().count(),
+        sent.len(),
+    ))
 }
 
 #[cfg(test)]
@@ -175,11 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn a_readback_that_differs_shows_both_texts_shortened() {
+    fn a_readback_that_differs_says_lengths_and_where_never_the_text() {
         assert_eq!(check_readback("\u{e9}", "\u{e9}"), Ok(()));
         let err = check_readback("\u{e9}", "\u{c3}\u{a9}").expect_err("mojibake");
-        assert!(err.contains("\"\u{c3}\u{a9}\"") && err.contains("\"\u{e9}\""), "{err}");
+        assert_eq!(
+            err,
+            "the pasteboard holds 2 characters (4 bytes) after setting it to 1 characters (2 bytes); they first differ at character 0"
+        );
+        let err = check_readback("hunter2", "hunter").expect_err("cut");
+        assert!(err.contains("differ at character 6") && !err.contains("hunter"), "{err}");
         let long = check_readback(&"x".repeat(1000), "").expect_err("long");
-        assert!(long.contains("(1000 characters)"), "{long}");
+        assert!(long.contains("1000 characters") && !long.contains("xx"), "{long}");
     }
 }
