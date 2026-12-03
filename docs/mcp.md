@@ -331,8 +331,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/network` | The requests the device's proxy has logged, as `network_flows` lists them by default: no bodies, credential headers redacted (a booted device; iOS and Android; needs the `network_flows` tool's toolset) |
 | `simee://devices/{device}/apps` | Installed bundle ids (iOS) |
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
-| `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh) |
-| `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`) |
+| `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
+| `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
 A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
@@ -372,7 +372,8 @@ state at that moment:
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
-| Everything else (`info`, `apps`, `prefs`, the catalogues) | 2 s | The bytes differ |
+| `prefs` (an app's stores, or one) | 1 s, a poll of the app's change feed (`prefs_watch`, which reads nothing on the device); 2 s re-reads when there is no feed | A key changed (the feed lists a change, or dropped some, or restarted); with no feed, the bytes differ |
+| Everything else (`info`, `apps`, the catalogues) | 2 s | The bytes differ |
 
 **Proxy restarts.** `network` is read by request number, and the numbers begin again when the
 proxy restarts. Each flow `network_flows` lists carries a `proxy_id`, one value per proxy start,
@@ -385,6 +386,17 @@ holds of the feed and reads it again from the start. An ordinary new request has
 cursor whose request merely aged out of the proxy's bounded log, or a long request that ended
 after a later one began, is not a restart (the `proxy_id` is the same): it is an ordinary update.
 A proxy that predates `proxy_id` is judged by the numbers alone.
+
+**Preference feeds.** A subscribed `prefs` resource doesn't re-read the store: its first read
+starts the app's change feed (`prefs_watch`, the feed the tool of that name polls, shared by every
+reader in the server's process) and reads the store once, as the baseline, and after that each
+second asks the feed, without waiting, whether a key changed since. A feed that dropped changes
+before they were read, or started again (its cursor is gone), sends the update with
+`"_meta": {"simee/reset": true}`: re-read the store. A feed that ended (the device stopped) is
+started again at the next read, which re-reads the store and announces it if it differs. A store
+whose feed can't be had (its platform has no feed yet, or the server runs its most feeds) is
+re-read every 2 s instead. Unsubscribing leaves the feed to end after 5 minutes nobody reads it,
+as a feed a tool started does, since another reader may share it.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

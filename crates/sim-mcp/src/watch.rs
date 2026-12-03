@@ -4,6 +4,10 @@
 //! often it can be announced: a screen once a second by default (up to 30 with `SIMEE_MCP_SCREEN_FPS`), logs and requests once a second, a process list
 //! every couple of seconds, so a burst of changes is one notification with the latest state.
 //!
+//! App preferences are the exception: the API keeps a feed of their changes (`prefs_watch`), so a
+//! subscribed store is watched through it, polled once a second without waiting (the thread is
+//! shared), and re-read only when the feed can't be had or has to start again.
+//!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
 //! thread and makes no reads), sleeps until its next read is due, and stops when dropped.
 
@@ -30,7 +34,8 @@ pub struct Pace {
     pub logs: Duration,
     /// The device list, and so `list_changed`.
     pub state: Duration,
-    /// Everything else: a device's info, apps, processes and preferences.
+    /// Everything else: a device's info, apps, processes, and preferences whose feed can't be had.
+    /// (Preferences with a feed are polled at the `logs` pace: a poll reads no device.)
     pub slow: Duration,
 }
 
@@ -113,6 +118,9 @@ struct Item {
     seen: Option<Option<u64>>,
     /// A network feed's newest `seq` seen; `None` until read, and again while it can't be.
     cursor: Option<crate::resources::Cursor>,
+    /// A preferences resource's `prefs_watch` cursor; `None` until its feed starts, and again
+    /// once it ends or can't be polled (each read then re-reads the store and tries again).
+    feed: Option<String>,
 }
 
 /// What is watched and when each is next read, apart from any thread or clock: the schedule is
@@ -151,7 +159,7 @@ impl Schedule {
                 continue;
             }
             let period = key.as_deref().map_or(self.pace.state, |u| self.pace.of(u));
-            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None });
+            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None, feed: None });
         }
     }
 
@@ -164,13 +172,15 @@ impl Schedule {
     /// measured from its end, so a slow read lowers the rate instead of piling up.
     pub fn step(&mut self, clock: &dyn Fn() -> Instant, backend: &dyn Backend, emit: &mut dyn FnMut(&str, Value)) {
         let now = clock();
+        let pace = self.pace;
         for item in self.items.iter_mut().filter(|item| item.due <= now) {
-            let feed = item.uri.as_deref().and_then(|uri| match resources::parse(uri) {
-                Some(Target::Network(device)) => Some(device),
-                _ => None,
-            });
+            let target = item.uri.as_deref().and_then(resources::parse);
             let mut reset = false;
-            let changed = if let Some(device) = feed {
+            let changed = if let Some(Target::Prefs { device, bundle_id, store }) = &target {
+                let (changed, was_reset) = prefs_step(item, backend, device, bundle_id, store.as_deref());
+                reset = was_reset;
+                changed
+            } else if let Some(Target::Network(device)) = target {
                 // Only a request logged after the last one seen is a change: inspection turning on
                 // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
                 // log read when it comes back is a new baseline.
@@ -196,9 +206,29 @@ impl Schedule {
                     emit("notifications/resources/updated", params);
                 }
             }
-            item.due = clock() + item.period;
+            let period = if item.feed.is_some() { pace.logs } else { item.period };
+            item.due = clock() + period;
         }
     }
+}
+
+/// One read of a preferences resource: `(changed, reset)`. With a feed, a poll of it, which reads
+/// nothing on the device. Without one (the first read, or the feed ended or can't be had) it starts
+/// one and then re-reads the store, so a change lands in the read or in the feed and is never lost
+/// in between; the read is compared with the last, so a feed that can't be had (a platform with
+/// none, the feeds' limit) falls back to re-reading at the slow pace.
+fn prefs_step(item: &mut Item, backend: &dyn Backend, device: &str, bundle_id: &str, store: Option<&str>) -> (bool, bool) {
+    if let Some(cursor) = item.feed.take()
+        && let Some(polled) = resources::prefs_poll(backend, device, bundle_id, store, Some(&cursor))
+    {
+        item.feed = polled.cursor;
+        return (polled.changed, polled.reset);
+    }
+    item.feed = resources::prefs_poll(backend, device, bundle_id, store, None).and_then(|polled| polled.cursor);
+    let print = item.uri.as_deref().and_then(|uri| resources::fingerprint(backend, uri));
+    let changed = item.seen.is_some_and(|before| before != print);
+    item.seen = Some(print);
+    (changed, false)
 }
 
 struct Control {
@@ -440,6 +470,100 @@ mod tests {
         run.run(&fake, 3000, |_| {});
         assert_eq!(run.updates(NETWORK), [2000, 3000], "still announced as new requests");
         assert_eq!(resets(&run), 1, "but not as a reset");
+    }
+
+    const PREFS: &str = "simee://devices/phone/prefs/com.example.app/settings";
+
+    fn prefs_resets(run: &Stepped) -> usize {
+        run.sent.iter().filter(|(_, m, p)| m == "notifications/resources/updated" && p["_meta"]["simee/reset"] == true).count()
+    }
+
+    #[test]
+    fn a_prefs_store_is_watched_through_its_feed_and_read_once() {
+        let fake = Fake::with_devices();
+        fake.answer("prefs_read", Ok(json!({"values": {"theme": {"type": "string", "value": "light"}}})));
+        fake.answer("prefs_watch", Ok(json!({"cursor": "1:0", "events": []})));
+        fake.answer_with_param("prefs_watch", "cursor", Ok(json!({"cursor": "1:0", "events": []})));
+        let mut run = Stepped::new(Pace::default(), spec(&[PREFS], false));
+        run.run(&fake, 3000, |t| {
+            // The app writes a key at 1.5 s; the next poll has it, the one after has nothing new.
+            let answer = match t {
+                1500 => json!({"cursor": "1:1", "events": [{"store": "settings", "key": "theme", "old": null, "new": null}]}),
+                2500 => json!({"cursor": "1:1", "events": []}),
+                _ => return,
+            };
+            fake.answer_with_param("prefs_watch", "cursor", Ok(answer));
+        });
+        assert_eq!(run.updates(PREFS), [2000]);
+        assert_eq!(prefs_resets(&run), 0);
+        // The store is read once, as the baseline; after that only the feed is polled, once a second.
+        assert_eq!(fake.called("prefs_read").len(), 1);
+        let polls = fake.called("prefs_watch");
+        assert_eq!(polls.len(), 4, "{polls:?}");
+        assert!(polls[0].get("cursor").is_none());
+        assert_eq!((polls[0]["store"].clone(), polls[0]["bundle_id"].clone()), (json!("settings"), json!("com.example.app")));
+        assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
+        assert_eq!((polls[1]["cursor"].clone(), polls[3]["cursor"].clone()), (json!("1:0"), json!("1:1")));
+    }
+
+    #[test]
+    fn a_prefs_feed_that_dropped_or_restarted_says_reset() {
+        let fake = Fake::with_devices();
+        fake.answer("prefs_read", Ok(json!({"values": {}})));
+        fake.answer("prefs_watch", Ok(json!({"cursor": "1:0", "events": []})));
+        fake.answer_with_param("prefs_watch", "cursor", Ok(json!({"cursor": "1:0", "events": []})));
+        let mut run = Stepped::new(Pace::default(), spec(&[PREFS], false));
+        run.run(&fake, 4000, |t| {
+            let answer = match t {
+                1500 => json!({"cursor": "1:9", "events": [{"key": "a"}], "missed": 3}),
+                2500 => json!({"cursor": "2:0", "events": [], "reset": true}),
+                3500 => json!({"cursor": "2:0", "events": []}),
+                _ => return,
+            };
+            fake.answer_with_param("prefs_watch", "cursor", Ok(answer));
+        });
+        assert_eq!(run.updates(PREFS), [2000, 3000]);
+        assert_eq!(prefs_resets(&run), 2);
+    }
+
+    #[test]
+    fn a_prefs_feed_that_ends_starts_again_and_the_store_is_read_for_the_gap() {
+        let fake = Fake::with_devices();
+        fake.answer("prefs_read", Ok(json!({"values": {"n": {"type": "int", "value": 1}}})));
+        fake.answer("prefs_watch", Ok(json!({"cursor": "1:0", "events": []})));
+        fake.answer_with_param("prefs_watch", "cursor", Ok(json!({"cursor": "1:0", "events": [], "ended": true})));
+        let mut run = Stepped::new(Pace::default(), spec(&[PREFS], false));
+        // The feed ends at the first poll (the device stopped); a key changed meanwhile.
+        run.run(&fake, 1000, |t| {
+            if t == 500 {
+                fake.answer("prefs_read", Ok(json!({"values": {"n": {"type": "int", "value": 2}}})));
+            }
+        });
+        assert!(run.updates(PREFS).is_empty());
+        // The next read, at the slow pace, starts a new feed and re-reads: the change is announced.
+        fake.answer("prefs_watch", Ok(json!({"cursor": "2:0", "events": []})));
+        fake.answer_with_param("prefs_watch", "cursor", Ok(json!({"cursor": "2:0", "events": []})));
+        run.run(&fake, 4000, |_| {});
+        assert_eq!(run.updates(PREFS), [3000]);
+        assert_eq!(fake.called("prefs_read").len(), 2);
+        assert_eq!(fake.called("prefs_watch").last().expect("a poll")["cursor"], "2:0");
+    }
+
+    #[test]
+    fn a_prefs_store_with_no_feed_is_re_read_at_the_slow_pace() {
+        let fake = Fake::with_devices();
+        fake.answer("prefs_watch", Err("app preferences (`prefs_*`) are not yet available on Android devices".into()));
+        fake.answer("prefs_read", Ok(json!({"values": {"a": {"type": "bool", "value": true}}})));
+        let all = "simee://devices/phone/prefs/com.example.app";
+        let mut run = Stepped::new(Pace::default(), spec(&[all], false));
+        run.run(&fake, 5000, |t| {
+            if t == 2500 {
+                fake.answer("prefs_read", Ok(json!({"values": {"a": {"type": "bool", "value": false}}})));
+            }
+        });
+        assert_eq!(run.updates(all), [4000]);
+        assert_eq!(fake.called("prefs_read").len(), 3, "read at 0, 2 s and 4 s");
+        assert!(fake.called("prefs_watch").iter().all(|p| p.get("store").is_none() && p.get("cursor").is_none()));
     }
 
     #[test]
