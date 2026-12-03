@@ -223,6 +223,8 @@ fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<e
     // get no frame thread.
     let mut writer = conn.try_clone().ok();
     let mut finger_down = false;
+    // How many fingers a `touches` gesture has down (0: none), so a stray move or lift is dropped.
+    let mut fingers_down = 0;
     for line in BufReader::new(conn).lines() {
         let Ok(line) = line else { break };
         if let Some(fps) = parse_fps(&line) {
@@ -267,6 +269,35 @@ fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<e
                             touch.touch(x, y, false);
                         }
                         finger_down = false;
+                    }
+                }
+            }
+            // Several fingers at once (#1176), each turned onto the scanout as a single touch is.
+            (Input::Touches { points, phase }, Some(emu_vmm::Inputs { touch: Some(touch), .. })) => {
+                let at: Vec<(i32, i32)> = points.iter().map(|&(x, y)| display.to_scanout(f64::from(x), f64::from(y))).collect();
+                // Lifts every slot the gesture has down, whatever this line's finger count, so
+                // none stays tracking (the lift's positions aren't sent).
+                let lift_all = |down: usize| {
+                    if down > 0 {
+                        touch.touches(&vec![(0, 0); down], Phase::Up);
+                    }
+                };
+                match phase {
+                    Phase::Down => {
+                        lift_all(fingers_down);
+                        touch.touches(&at, Phase::Down);
+                        fingers_down = at.len();
+                    }
+                    // A move with the same fingers down; a move with none down puts them down.
+                    Phase::Move if fingers_down == at.len() => touch.touches(&at, Phase::Move),
+                    Phase::Move if fingers_down == 0 => {
+                        touch.touches(&at, Phase::Down);
+                        fingers_down = at.len();
+                    }
+                    Phase::Move => {}
+                    Phase::Up => {
+                        lift_all(fingers_down);
+                        fingers_down = 0;
                     }
                 }
             }
@@ -1392,6 +1423,83 @@ mod tests {
         rig.store.posted(4, 4);
         assert!(std::io::Read::read(&mut r, &mut [0u8; 1]).is_err());
         assert_eq!(rig.reads.load(Ordering::Relaxed), 0);
+    }
+
+    /// #1176: a `touches` gesture reaches the screen as one report a frame, both fingers down,
+    /// moved and lifted in order; a move with another finger count and a lift with none down are
+    /// dropped.
+    #[test]
+    fn touches_lines_put_several_fingers_down_and_up_in_order() {
+        use emu_vmm::virtio::input::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS};
+        let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
+        let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
+        let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
+        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let rig = Rig::with("touches", Some(inputs), None);
+        let mut d = Display::connect(&rig.dir).expect("connect");
+        let two = |a: f32, b: f32, phase| Input::Touches { points: vec![(a, 640.0), (b, 640.0)], phase };
+        for input in [
+            two(1.0, 2.0, Phase::Up), // none down: dropped
+            two(180.0, 540.0, Phase::Down),
+            two(170.0, 550.0, Phase::Move),
+            Input::Touches { points: vec![(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)], phase: Phase::Move }, // three: dropped
+            two(170.0, 550.0, Phase::Up),
+            Input::Wheel(1),
+        ] {
+            d.send(&input).expect("send");
+        }
+        let start = Instant::now();
+        while rotary.take_queued().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no wheel");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got = touch.take_queued();
+        assert_eq!(got.len(), 3, "down, move, up: {got:?}");
+        let ids = |batch: &[InputEvent]| -> Vec<i32> {
+            batch.iter().filter(|e| e.typ == EV_ABS && e.code == ABS_MT_TRACKING_ID).map(|e| e.value).collect()
+        };
+        assert_eq!(ids(&got[0]), [0, 1], "both fingers go down in one report");
+        assert_eq!(got[1].iter().filter(|e| e.typ == EV_ABS && e.code == ABS_MT_SLOT).count(), 2, "both move");
+        assert_eq!(ids(&got[2]), [-1, -1], "both lift in one report");
+    }
+
+    /// A lift or a new down with another finger count lifts every slot the gesture had down: a
+    /// 3-finger down then a 2-finger up leaves no slot tracking.
+    #[test]
+    fn a_lift_with_fewer_fingers_lifts_every_slot_down() {
+        use emu_vmm::virtio::input::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS};
+        let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
+        let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
+        let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
+        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let rig = Rig::with("touches-lift", Some(inputs), None);
+        let mut d = Display::connect(&rig.dir).expect("connect");
+        let fingers = |n: usize, phase| Input::Touches { points: (0..n).map(|i| (100.0 + 100.0 * i as f32, 640.0)).collect(), phase };
+        for input in [fingers(3, Phase::Down), fingers(2, Phase::Up), fingers(2, Phase::Down), fingers(3, Phase::Down), Input::Wheel(1)] {
+            d.send(&input).expect("send");
+        }
+        let start = Instant::now();
+        while rotary.take_queued().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no wheel");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got = touch.take_queued();
+        let slots_with = |batch: &[InputEvent], id: Option<i32>| -> Vec<i32> {
+            let mut slot = -1;
+            let mut out = Vec::new();
+            for e in batch.iter().filter(|e| e.typ == EV_ABS) {
+                if e.code == ABS_MT_SLOT {
+                    slot = e.value;
+                } else if e.code == ABS_MT_TRACKING_ID && id.is_none_or(|id| (id == -1) == (e.value == -1)) {
+                    out.push(slot);
+                }
+            }
+            out
+        };
+        assert_eq!(got.len(), 5, "down 3, lift 3, down 2, lift 2, down 3: {got:?}");
+        assert_eq!(slots_with(&got[1], Some(-1)), [0, 1, 2], "the 2-finger up lifts all three");
+        assert_eq!(slots_with(&got[3], Some(-1)), [0, 1], "a new down first lifts the two down");
+        assert_eq!(slots_with(&got[4], Some(0)), [0, 1, 2]);
     }
 
     /// `pixels(w, h, n)` turned clockwise by `r`.

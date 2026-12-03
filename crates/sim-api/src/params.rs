@@ -232,6 +232,92 @@ pub fn scroll_params(p: &Value) -> Result<(Point, f64, f64), String> {
     Ok((Point::new(need_f64(p, "x")?, need_f64(p, "y")?), need_f64(p, "dx")?, need_f64(p, "dy")?))
 }
 
+/// An optional number: absent is `None`, anything but a number is refused.
+fn opt_number(p: &Value, key: &str) -> Result<Option<f64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("`{key}` must be a number")),
+    }
+}
+
+/// An optional whole number (a count, milliseconds): absent is `None`, anything else is refused.
+fn opt_whole(p: &Value, key: &str) -> Result<Option<u64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`{key}` must be a whole number")),
+    }
+}
+
+/// An optional point from `x` and `y`: both or neither.
+fn opt_point(p: &Value) -> Result<Option<Point>, String> {
+    match (opt_number(p, "x")?, opt_number(p, "y")?) {
+        (Some(x), Some(y)) => Ok(Some(Point::new(x, y))),
+        (None, None) => Ok(None),
+        _ => Err("give both `x` and `y`, or neither for the screen's center".into()),
+    }
+}
+
+/// `pinch` (#1176): what [`sim_core::multitouch::plan_pinch`] takes.
+pub fn pinch_request(p: &Value) -> Result<sim_core::multitouch::PinchRequest, String> {
+    use sim_core::multitouch::{PinchDirection, PinchRequest};
+    Ok(PinchRequest {
+        center: opt_point(p)?,
+        direction: str_param(p, "direction").map(PinchDirection::parse).transpose()?,
+        distance_start: opt_number(p, "distance_start")?,
+        distance_end: opt_number(p, "distance_end")?,
+        scale: opt_number(p, "scale")?,
+        rotation_degrees: opt_number(p, "rotation_degrees")?,
+        duration_ms: opt_whole(p, "duration_ms")?,
+    })
+}
+
+/// `multi_touch` (#1176): what [`sim_core::multitouch::plan_multi_touch`] takes.
+pub fn multi_touch_request(p: &Value) -> Result<sim_core::multitouch::MultiTouchRequest, String> {
+    use sim_core::multitouch::{MultiAction, MultiTouchRequest, SwipeDirection};
+    let fingers = opt_whole(p, "fingers")?.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    Ok(MultiTouchRequest {
+        center: opt_point(p)?,
+        action: MultiAction::parse(need_str(p, "action")?)?,
+        fingers,
+        direction: str_param(p, "direction").map(SwipeDirection::parse).transpose()?,
+        distance: opt_number(p, "distance")?,
+        finger_spacing: opt_number(p, "finger_spacing")?,
+        duration_ms: opt_whole(p, "duration_ms")?,
+    })
+}
+
+/// `drag_path` (#1176): its points (`[{x, y, duration_ms?}]`), `hold_ms` and `release_hold_ms`.
+pub fn drag_path_request(p: &Value) -> Result<(Vec<sim_core::multitouch::DragPoint>, u64, u64), String> {
+    let list = p.get("points").and_then(Value::as_array).ok_or("missing array parameter `points` ([{x, y, duration_ms?}])")?;
+    let points = list
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let num = |k: &str| v.get(k).and_then(Value::as_f64).ok_or_else(|| format!("points[{i}] needs a number `{k}`"));
+            let duration_ms = match v.get("duration_ms") {
+                None | Some(Value::Null) => None,
+                Some(d) => Some(d.as_u64().ok_or_else(|| format!("points[{i}].duration_ms must be a whole number"))?),
+            };
+            Ok(sim_core::multitouch::DragPoint { at: Point::new(num("x")?, num("y")?), duration_ms })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((points, opt_whole(p, "hold_ms")?.unwrap_or(0), opt_whole(p, "release_hold_ms")?.unwrap_or(0)))
+}
+
+/// `pinch`'s answer: the distances and turn it played, after the planner's defaults and limits.
+pub fn pinch_answer(p: &sim_core::multitouch::Pinch) -> Value {
+    json!({"distance_start": p.distance_start, "distance_end": p.distance_end, "scale": p.scale(), "rotation_degrees": p.rotation_degrees})
+}
+
+/// `multi_touch`'s answer: the fingers and spacing it played, and why a swipe went shorter.
+pub fn multi_touch_answer(m: &sim_core::multitouch::MultiTouch) -> Value {
+    let mut v = json!({"fingers": m.points.len(), "finger_spacing": m.finger_spacing});
+    if let Some(w) = &m.warning {
+        v["warning"] = json!(w);
+    }
+    v
+}
+
 /// `touch`: one sample's point and phase.
 pub fn touch_sample(p: &Value) -> Result<(Point, Phase), String> {
     let phase = match need_str(p, "phase")? {
@@ -592,6 +678,54 @@ fn bytes_field(bytes: Cow<'_, [u8]>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1176: the gesture methods' parameters, read strictly: a wrong type is refused by name
+    /// before any planning, and what the planner refuses comes back as it says it.
+    #[test]
+    fn multi_finger_parameters_are_read_and_bad_ones_refused() {
+        use sim_core::geometry::Size;
+        use sim_core::multitouch::{PinchDirection, plan_multi_touch, plan_pinch};
+        let screen = Size::new(1080.0, 2400.0);
+        let r = pinch_request(&json!({"x": 500, "y": 900, "direction": "in", "rotation_degrees": 45, "duration_ms": 400})).expect("pinch");
+        assert_eq!(
+            (r.center, r.direction, r.rotation_degrees, r.duration_ms),
+            (Some(Point::new(500.0, 900.0)), Some(PinchDirection::In), Some(45.0), Some(400))
+        );
+        let refused = |r: Result<(), String>, want: &str| {
+            let e = r.expect_err(want);
+            assert!(e.contains(want), "{e} / {want}");
+        };
+        let pinch = |p: Value| pinch_request(&p).and_then(|r| plan_pinch(&r, screen)).map(drop);
+        refused(pinch(json!({"x": 5})), "give both `x` and `y`");
+        refused(pinch(json!({"direction": "sideways"})), "unknown pinch direction `sideways`");
+        refused(pinch(json!({"scale": "2"})), "`scale` must be a number");
+        refused(pinch(json!({"scale": 2, "duration_ms": -1})), "`duration_ms` must be a whole number");
+        refused(pinch(json!({"scale": 2, "duration_ms": 20000})), "from 1 to 10000 ms");
+        refused(pinch(json!({"scale": 2, "rotation_degrees": 400})), "from -360 to 360");
+        refused(pinch(json!({})), "needs direction (in|out), scale, or both");
+        let multi = |p: Value| multi_touch_request(&p).and_then(|r| plan_multi_touch(&r, screen)).map(drop);
+        refused(multi(json!({})), "missing string parameter `action`");
+        refused(multi(json!({"action": "pinch"})), "unknown multi_touch action `pinch`");
+        refused(multi(json!({"action": "tap", "fingers": 6})), "fingers must be an integer from 2 to 5");
+        refused(multi(json!({"action": "tap", "fingers": 2.5})), "`fingers` must be a whole number");
+        refused(multi(json!({"action": "swipe"})), "direction is required for action swipe");
+        refused(multi(json!({"action": "swipe", "direction": "north"})), "unknown direction `north`");
+        assert!(multi(json!({"action": "longPress", "fingers": 3})).is_ok(), "AutoMobile's spelling");
+        let drag = |p: Value| {
+            drag_path_request(&p)
+                .and_then(|(points, hold, release)| sim_core::multitouch::plan_drag_path(&points, hold, release, screen))
+                .map(drop)
+        };
+        refused(drag(json!({})), "missing array parameter `points`");
+        refused(drag(json!({"points": [{"x": 1, "y": 1}, {"x": 2}]})), "points[1] needs a number `y`");
+        refused(
+            drag(json!({"points": [{"x": 1, "y": 1}, {"x": 2, "y": 2, "duration_ms": "fast"}]})),
+            "points[1].duration_ms must be a whole number",
+        );
+        refused(drag(json!({"points": [{"x": 1, "y": 1}, {"x": 2, "y": 2}], "hold_ms": 4000})), "hold_ms must be from 0 to 3000 ms");
+        refused(drag(json!({"points": [{"x": 1, "y": 1}]})), "needs 2 to 100 points, got 1");
+        assert!(drag(json!({"points": [{"x": 1, "y": 1}, {"x": 200, "y": 300, "duration_ms": 100}], "release_hold_ms": 300})).is_ok());
+    }
 
     /// `network_shape`'s profile, as iOS has always read it (#416 moved it here for Android to
     /// share): a preset replaces the base, each field then overrides it, loss is capped at 100.

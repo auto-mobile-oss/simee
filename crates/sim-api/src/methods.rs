@@ -755,6 +755,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes}",
     ),
     (
+        "pinch",
+        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
+         direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
+    ),
+    (
+        "multi_touch",
+        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "2-5 fingers (default 2; iOS 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+    ),
+    (
+        "drag_path",
+        "device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+    ),
+    (
         "touch",
         "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
@@ -1778,6 +1794,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "tap",
     "swipe",
     "scroll",
+    "pinch",
+    "multi_touch",
+    "drag_path",
     "touch",
     "button",
     "type",
@@ -5690,6 +5709,9 @@ pub(crate) mod tests {
             ("tap", json!({"device": d, "x": 1, "y": 2})),
             ("swipe", json!({"device": d, "x1": 1, "y1": 2, "x2": 3, "y2": 4, "duration_ms": 1})),
             ("scroll", json!({"device": d, "x": 100, "y": 200, "dx": 0, "dy": 50})),
+            ("pinch", json!({"device": d, "direction": "out", "duration_ms": 20})),
+            ("multi_touch", json!({"device": d, "action": "tap"})),
+            ("drag_path", json!({"device": d, "points": [{"x": 10, "y": 10}, {"x": 20, "y": 30, "duration_ms": 20}]})),
             ("type", json!({"device": d, "text": "a"})),
             ("button", json!({"device": d, "button": "back"})),
             ("location", json!({"device": d, "latitude": 1.0, "longitude": 2.0})),
@@ -5993,6 +6015,8 @@ pub(crate) mod tests {
             "tooling_inventory" | "tooling_check" | "storage" => vec![("platform", json!("android"))],
             // A plan (the default dry run) over Android's stubs: it deletes nothing.
             "reclaim" => vec![("platform", json!("android")), ("broken", json!(true))],
+            // A pinch needs one of direction, scale or both distances; none is required alone.
+            "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             _ => Vec::new(),
         }
     }

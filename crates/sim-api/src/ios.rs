@@ -968,6 +968,9 @@ const INPUT_METHODS: &[&str] = &[
     "tap",
     "swipe",
     "scroll",
+    "pinch",
+    "multi_touch",
+    "drag_path",
     "touch",
     "rotary",
     "watch_gesture",
@@ -1904,6 +1907,13 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
     // for SpringBoard (#1177).
     // A scroll's strokes aren't parameters: allow the longest plan.
     let scrolled = if method == "scroll" { sim_core::scroll::LONGEST.as_millis() as u64 } else { 0 };
+    // A multi-finger long press's default hold and a drag path's segment times (#1176) aren't
+    // top-level `_ms` parameters: allow the longest each can be.
+    let scrolled = scrolled.saturating_add(match method {
+        "multi_touch" => sim_core::multitouch::MULTI_TOUCH_DURATION_MAX_MS,
+        "drag_path" => sim_core::multitouch::DRAG_PATH_MAX_TOTAL_MS,
+        _ => 0,
+    });
     let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
     let repair = if repairs { (sim_core::dtuhidd::REPAIR_TIMEOUT + Duration::from_secs(15)).as_millis() as u64 } else { 0 };
     Duration::from_millis(ms.saturating_add(typed).saturating_add(settled).saturating_add(repair).saturating_add(scrolled))
@@ -1917,6 +1927,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
         "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
         "scroll" => scroll_on(input, udid, p),
+        "pinch" | "multi_touch" | "drag_path" => gesture_on(input, udid, method, p),
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?)
@@ -2259,6 +2270,58 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         play(hid, screen, &sim_core::scroll::samples(&plan), None)
     })?;
     Ok(json!({"strokes": strokes}))
+}
+
+/// `pinch`, `multi_touch` and `drag_path` (#1176), planned on the screen in use as `scroll` is
+/// ([`sim_core::multitouch`]): the plan needs that screen's size, so the parameters are read on
+/// the input worker, and anything refused is refused before any input. Two fingers go through the
+/// HID builder's second point ([`Hid::touch_pair`]); the builder takes two points, so three or
+/// more are refused (AutoMobile sends those through XCTest).
+fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
+    use sim_core::multitouch::{Frame, pace_frames, plan_drag_path, plan_multi_touch, plan_pinch};
+    let (which, panel) = (display(p)?, opt_panel(p)?);
+    if which == duo::Display::CarPlay {
+        return Err(format!("`{method}` is for the device's own screen, not CarPlay's"));
+    }
+    let two = |hid: &Hid, screen: Touched, frames: &[Frame]| {
+        let started = Instant::now();
+        pace_frames(
+            frames,
+            || started.elapsed(),
+            sleep,
+            |f| {
+                let (a, _) = screen.on_panel(f.points[0], None);
+                let (b, _) = screen.on_panel(f.points[1], None);
+                hid.touch_pair(screen.id, a, b, f.phase).map_err(err)
+            },
+        )
+    };
+    let mut answer = Value::Null;
+    input.run_on(udid, Some(which), |hid, screen| {
+        let screen = screen.ok_or("no screen size")?.facing(panel);
+        match method {
+            "pinch" => {
+                let pinch = plan_pinch(&crate::params::pinch_request(p)?, screen.size())?;
+                answer = crate::params::pinch_answer(&pinch);
+                two(hid, screen, &pinch.frames())
+            }
+            "multi_touch" => {
+                let plan = plan_multi_touch(&crate::params::multi_touch_request(p)?, screen.size())?;
+                if plan.points.len() > 2 {
+                    return Err(
+                        "iOS sends at most 2 fingers at once (the simulator's HID message builder takes two points); use fingers 2".into(),
+                    );
+                }
+                answer = crate::params::multi_touch_answer(&plan);
+                two(hid, screen, &plan.frames())
+            }
+            _ => {
+                let (points, hold, release) = crate::params::drag_path_request(p)?;
+                play(hid, screen, &plan_drag_path(&points, hold, release, screen.size())?, None)
+            }
+        }
+    })?;
+    Ok(answer)
 }
 
 /// `vision`'s state per device (by device set and UDID) in this process: the head the camera
