@@ -114,7 +114,7 @@ pub fn plan(screen: Size, at: Point, dx: f64, dy: f64) -> Result<Vec<Stroke>, St
 }
 
 /// The strokes as touch samples: each a [`gesture::swipe`] held still before its lift (no fling),
-/// the next one touching down [`GAP`] after it.
+/// the next one touching down 40 ms after it.
 pub fn samples(strokes: &[Stroke]) -> Vec<Sample> {
     let mut out = Vec::new();
     for stroke in strokes {
