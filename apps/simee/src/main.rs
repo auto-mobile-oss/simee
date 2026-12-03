@@ -601,6 +601,10 @@ enum Cmd {
         /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
         #[arg(long)]
         ui_trace: bool,
+        /// Record allocation stacks, so the `mem_leaks` method reports each leak's stack
+        /// (Android: a userdebug image, root).
+        #[arg(long)]
+        malloc_stack_logging: bool,
     },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
@@ -1933,7 +1937,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display } => {
             let gesture = MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display };
-            let r = call("multi_touch", multi_touch_params(&device, gesture))?;
+            let r = call("multi_touch", multi_touch_params(&device, gesture)?)?;
             writeln!(out, "{} fingers, {} px apart", r["fingers"], number(&r["finger_spacing"]))?;
             if let Some(w) = r["warning"].as_str() {
                 writeln!(err, "simee: {w}")?;
@@ -1959,12 +1963,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace } => {
-            let mut params = json!({"device": device, "bundle_id": bundle_id});
-            if ui_trace {
-                params["ui_trace"] = json!(true);
-            }
-            writeln!(out, "{}", call("launch", params)?["pid"])?
+        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging } => {
+            writeln!(out, "{}", call("launch", launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging))?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::Apps { device, all } => {
@@ -2905,10 +2905,31 @@ fn pinch_line(r: &Value) -> String {
     line
 }
 
-/// `simee multi-touch`'s parameters for the `multi_touch` method (`long-press` is the API's
-/// `long_press`).
-fn multi_touch_params(device: &str, a: MultiTouchArgs) -> Value {
-    let mut params = json!({"device": device, "action": a.action.replace('-', "_"), "display": a.display});
+/// `simee launch`'s parameters for the `launch` method: only the flags given.
+fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
+    let mut params = json!({"device": device, "bundle_id": bundle_id});
+    for (key, on) in [("ui_trace", ui_trace), ("malloc_stack_logging", malloc_stack_logging)] {
+        if on {
+            params[key] = json!(true);
+        }
+    }
+    params
+}
+
+/// `simee multi-touch`'s action as the `multi_touch` method's (`long-press` is the API's
+/// `long_press`); an unknown one is refused here, naming the CLI's spellings.
+fn multi_touch_action(action: &str) -> Result<&'static str> {
+    Ok(match action {
+        "tap" => "tap",
+        "long-press" | "long_press" => "long_press",
+        "swipe" => "swipe",
+        other => anyhow::bail!("unknown multi-touch action `{other}` (tap, long-press, swipe)"),
+    })
+}
+
+/// `simee multi-touch`'s parameters for the `multi_touch` method.
+fn multi_touch_params(device: &str, a: MultiTouchArgs) -> Result<Value> {
+    let mut params = json!({"device": device, "action": multi_touch_action(&a.action)?, "display": a.display});
     put_at(&mut params, a.at.as_deref());
     put(
         &mut params,
@@ -2920,7 +2941,7 @@ fn multi_touch_params(device: &str, a: MultiTouchArgs) -> Value {
             ("duration_ms", json!(a.duration_ms)),
         ],
     );
-    params
+    Ok(params)
 }
 
 /// `simee drag-path`'s parameters for the `drag_path` method: X Y pairs as points, each segment
@@ -3189,7 +3210,8 @@ mod tests {
             panic!("multi-touch didn't parse");
         };
         let params =
-            multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display });
+            multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display })
+                .expect("a known action");
         assert_eq!(
             params,
             json!({"device": "Pixel", "action": "long_press", "display": "main", "fingers": 3, "finger_spacing": 120.0, "duration_ms": 1500})
@@ -3199,6 +3221,46 @@ mod tests {
             Ok(Cmd::MultiTouch { ref direction, distance: Some(400.0), .. }) if direction.as_deref() == Some("up")
         ));
         assert!(parse(&["multi-touch", "Pixel"]).is_err(), "an action is required");
+    }
+
+    /// #1807: an unknown multi-touch action is refused before any call, naming the CLI's
+    /// spellings (`long-press`), not the API's.
+    #[test]
+    fn multi_touch_refuses_an_unknown_action_in_the_cli_spelling() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::MultiTouch { device, action, fingers, at, direction, distance, spacing, duration_ms, display }) =
+            parse(&["multi-touch", "Pixel", "pinch"])
+        else {
+            panic!("multi-touch didn't parse");
+        };
+        let err = multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display })
+            .expect_err("pinch isn't a multi-touch action")
+            .to_string();
+        assert!(err.contains("`pinch`") && err.contains("long-press"), "{err}");
+        assert!(!err.contains("long_press"), "names the API's spelling: {err}");
+        assert_eq!(multi_touch_action("long_press").expect("the API's spelling still works"), "long_press");
+    }
+
+    /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
+    #[test]
+    fn launch_sends_malloc_stack_logging_only_when_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) =
+            parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
+        else {
+            panic!("launch --malloc-stack-logging didn't parse");
+        };
+        assert_eq!(
+            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
+        );
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) = parse(&["launch", "Pixel", "com.example"]) else {
+            panic!("launch didn't parse");
+        };
+        assert_eq!(
+            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            json!({"device": "Pixel", "bundle_id": "com.example"})
+        );
     }
 
     /// #1802: `simee drag-path` takes X Y pairs, at least two points, and gives every segment
@@ -3249,7 +3311,8 @@ mod tests {
             panic!("multi-touch --display didn't parse");
         };
         let params =
-            multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display });
+            multi_touch_params(&device, MultiTouchArgs { action, fingers, at, direction, distance, spacing, duration_ms, display })
+                .expect("a known action");
         assert_eq!(params["display"], "outer");
 
         let Ok(Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display }) =
