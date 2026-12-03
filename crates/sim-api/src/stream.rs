@@ -1300,6 +1300,12 @@ fn spawn_input(
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
                 params["set"] = device["set"].clone();
+                // A wheel that moved nowhere (a flick up then down merged while a scroll waited,
+                // or a lone 0/0 event) is no scroll; `scroll` refuses one, and the viewer did
+                // nothing wrong (#1804).
+                if method == "scroll" && is_zero_scroll(&params) {
+                    continue;
+                }
                 if matches!(method, "touch" | "swipe" | "scroll") {
                     panel_points(target_platform, &mut params);
                 }
@@ -1343,6 +1349,11 @@ fn spawn_input(
         })
         .ok()?;
     Some((handle, done_rx))
+}
+
+/// Whether a queued `scroll` moves by nothing on both axes.
+fn is_zero_scroll(params: &Value) -> bool {
+    ["dx", "dy"].iter().all(|axis| params[axis].as_f64().unwrap_or(0.0) == 0.0)
 }
 
 /// What became of a turn handed to [`send_turn`].
@@ -1874,6 +1885,10 @@ pub(crate) mod tests {
                 return Ok(json!({"width": w, "height": h}));
             }
             std::thread::sleep(ms(self.slow.load(Ordering::Relaxed)));
+            // As `scroll` does: nothing to scroll is refused.
+            if method == "scroll" && params["dx"].as_f64().unwrap_or(0.0) == 0.0 && params["dy"].as_f64().unwrap_or(0.0) == 0.0 {
+                return Err("nothing to scroll: dx and dy are both 0".to_owned());
+            }
             if matches!(method, "rotate" | "fold") {
                 std::thread::sleep(ms(self.slow_turns.load(Ordering::Relaxed)));
             }
@@ -2548,6 +2563,30 @@ pub(crate) mod tests {
         assert!((second["dy"].as_f64().expect("dy") - 2.0 * per).abs() < 1e-9, "{second}");
         assert_eq!(queue.pop(&stopping).expect("the key").0, "key");
         assert_eq!(queue.pop(&stopping).expect("the last scroll").0, "scroll");
+    }
+
+    #[test]
+    fn wheel_events_that_cancel_out_are_dropped_not_input_errors() {
+        let f = fixture();
+        f.start(json!({"whip_url": URL, "input": true})).expect("start");
+        let session = f.whip.session(0);
+        let t = Instant::now();
+        let wheel = |dy: i32| format!(r#"{{"v":1,"kind":"wheel","x":0.5,"y":0.5,"w":590,"h":1280,"dx":0,"dy":{dy}}}"#);
+        // The device is busy with a key, so the two wheels queue behind it and merge to 0/0.
+        f.slow.store(300, Ordering::Relaxed);
+        assert_eq!(session.viewer(t, r#"{"v":1,"kind":"key","phase":"down","usage":4}"#), []);
+        assert_eq!(f.device_calls(1), [("key".to_owned(), json!({"usage": 4}))]);
+        assert_eq!(session.viewer(t + ms(20), &wheel(40)), []);
+        assert_eq!(session.viewer(t + ms(40), &wheel(-40)), []);
+        // A lone 0/0 wheel too.
+        assert_eq!(session.viewer(t + ms(60), &wheel(0)), []);
+        f.slow.store(0, Ordering::Relaxed);
+        assert_eq!(session.viewer(t + ms(80), r#"{"v":1,"kind":"key","phase":"down","usage":5}"#), []);
+        assert_eq!(f.device_calls(1), [("key".to_owned(), json!({"usage": 5}))], "no scroll reached the device");
+        let s = f.wait_for("stream-1", |s| s["stats"]["input_events"].as_u64() >= Some(2));
+        assert_eq!(s["stats"]["input_errors"], 0, "{s}");
+        assert!(s["stats"]["last_input_error"].is_null(), "{s}");
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
     }
 
     #[test]
