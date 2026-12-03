@@ -335,24 +335,30 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
     let mut m = header(t);
     let listed: u64 = report.leaks.iter().map(|l| 1 + l.similar_count).sum();
-    let groups: Vec<Value> = report
-        .leaks
-        .iter()
-        .map(|l| {
-            let mut g = json!({
-                "count": 1,
-                "bytes": l.size,
-                "instances": [{"address": format!("0x{}", l.address), "size": l.size}],
-                "stack": [],
+    let groups: Vec<Value> = unreachable::group_by_stack(report)
+        .into_iter()
+        .map(|g| {
+            let sum = |f: fn(&unreachable::Leak) -> u64| g.leaks.iter().map(|l| f(l)).sum::<u64>();
+            let mut v = json!({
+                "count": g.leaks.len(),
+                "bytes": g.bytes(),
+                "instances": g.leaks.iter().map(|l| json!({"address": format!("0x{}", l.address), "size": l.size})).collect::<Vec<_>>(),
+                "stack": g.stack.iter().map(|f| {
+                    let mut frame = json!({"address": f.address, "symbol": f.symbol});
+                    if let Some(image) = &f.image {
+                        frame["image"] = image.clone().into();
+                    }
+                    frame
+                }).collect::<Vec<_>>(),
             });
-            if l.similar_count > 0 {
-                g["similar_count"] = l.similar_count.into();
-                g["similar_bytes"] = l.similar_bytes.into();
+            if sum(|l| l.similar_count) > 0 {
+                v["similar_count"] = sum(|l| l.similar_count).into();
+                v["similar_bytes"] = sum(|l| l.similar_bytes).into();
             }
-            if l.referenced_count > 0 {
-                g["referenced_bytes"] = l.referenced_bytes.into();
+            if sum(|l| l.referenced_count) > 0 {
+                v["referenced_bytes"] = sum(|l| l.referenced_bytes).into();
             }
-            g
+            v
         })
         .collect();
     let truncated = report.leak_count > listed;
@@ -360,7 +366,7 @@ fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
     m.insert("leaked_bytes".into(), report.leak_bytes.into());
     m.insert("listed_count".into(), listed.into());
     m.insert("truncated".into(), truncated.into());
-    m.insert("stacks".into(), false.into());
+    m.insert("stacks".into(), report.has_backtraces.into());
     m.insert("leaks".into(), groups.into());
     if let Some(abi) = &report.abi {
         m.insert("abi".into(), abi.clone().into());
@@ -373,11 +379,15 @@ fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
         ));
     }
     if report.has_backtraces {
-        notes.push("the report has backtrace frames, which are not parsed: pass raw to read them".to_owned());
+        notes.push(
+            "leaks are grouped by allocation stack; a frame's `symbol` is empty where the report names no function, and its \
+             address and `image` still say where it is"
+                .to_owned(),
+        );
     } else if report.leak_count > 0 {
         notes.push(
-            "no allocation stacks: Android records them only for an app started with malloc_debug backtraces on, which `launch` can't \
-             set yet"
+            "no allocation stacks: Android records them only for an app started with malloc_debug backtraces on: launch the app with \
+             `malloc_stack_logging` (needs a userdebug image) and run `mem_leaks` again"
                 .to_owned(),
         );
     }

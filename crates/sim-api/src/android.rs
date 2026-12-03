@@ -59,7 +59,6 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("args", "an Android app starts from an intent, not a command line"),
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
-    ("malloc_stack_logging", "MallocStackLogging is a simulator process's environment"),
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
 ];
 
@@ -104,7 +103,31 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let package = need_str(p, "bundle_id")?;
             reject_ios_params(method, p, IOS_LAUNCH_PARAMS)?;
             let restart = opt_bool(p, "restart")?.unwrap_or(true);
-            d.adb(android)?.launch(package, restart).map(|l| json!({"pid": l.pid, "activity": l.activity}))
+            if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
+                if !restart {
+                    return Err(
+                        "`malloc_stack_logging` starts the app with malloc_debug backtraces on, which only a new process gets: leave \
+                         `restart` at its default (true)"
+                            .into(),
+                    );
+                }
+                let b = d.adb(android)?.launch_with_backtraces(package)?;
+                let mut answer = json!({"pid": b.launched.pid, "activity": b.launched.activity, "malloc_stack_logging": b.verified});
+                if !b.verified {
+                    answer["warnings"] =
+                        json!(["`malloc debug enabled` isn't in logcat for the app's process, so `mem_leaks` may have no stacks: check \
+                         `adb logcat -d -s malloc_debug` and that the app started (the property is cleared either way)"]);
+                }
+                return Ok(answer);
+            }
+            // A wrap property a dead malloc_stack_logging launch left behind would slow this start too.
+            let warning = d.adb(android)?.clear_stale_wrap(package)?;
+            let l = d.adb(android)?.launch(package, restart)?;
+            let mut answer = json!({"pid": l.pid, "activity": l.activity});
+            if let Some(w) = warning {
+                answer["warnings"] = json!([w]);
+            }
+            Ok(answer)
         }
         "terminate" => {
             let package = need_str(p, "bundle_id")?;
@@ -807,12 +830,13 @@ mod tests {
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let calls = adb.calls();
         assert_eq!(calls[0], format!("install -r {}", apk.display()));
+        assert_eq!(calls[1], "shell getprop wrap.com.example.app", "a stale wrap property is looked for first");
         assert_eq!(
-            calls[2],
+            calls[3],
             "shell am start -W -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n 'com.example.app/.MainActivity'"
         );
         assert_eq!(
-            calls[3..],
+            calls[4..],
             [
                 "shell pidof -s com.example.app",
                 "shell pm list packages -3",
@@ -936,19 +960,31 @@ mod tests {
     #[test]
     fn launch_refuses_what_only_ios_has() {
         let (mut s, root, adb, _emulator) = session("iosonly");
-        for (key, value) in [
-            ("args", json!(["-x"])),
-            ("env", json!({"A": "b"})),
-            ("shaped", json!(true)),
-            ("malloc_stack_logging", json!(true)),
-            ("ui_trace", json!(true)),
-        ] {
+        for (key, value) in [("args", json!(["-x"])), ("env", json!({"A": "b"})), ("shaped", json!(true)), ("ui_trace", json!(true))] {
             let err = run(&mut s, "launch", json!({"bundle_id": "com.example.app", key: value})).expect_err(key);
             assert!(err.starts_with(&format!("`launch` takes `{key}` for iOS devices only")), "{err}");
         }
         // Asking for nothing is fine.
         run(&mut s, "launch", json!({"bundle_id": "com.example.app", "args": [], "env": {}, "shaped": false})).expect("empty");
-        assert_eq!(adb.calls().len(), 3, "only the last call ran adb");
+        assert_eq!(adb.calls().len(), 4, "only the last call ran adb (its stale-wrap look, then the launch)");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn launch_with_malloc_stack_logging_sets_wrap_and_reports_whether_it_took() {
+        let (mut s, root, adb, _emulator) = session("mallocstacks");
+        let answer = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "malloc_stack_logging": true})).expect("launch");
+        assert_eq!((&answer["pid"], &answer["malloc_stack_logging"]), (&json!(4321), &json!(false)));
+        assert!(answer["warnings"][0].as_str().is_some_and(|w| w.contains("malloc debug enabled")), "{answer}");
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c.contains("setprop wrap.com.example.app \"LIBC_DEBUG_MALLOC_OPTIONS=backtrace logwrapper\"")));
+        assert!(calls.iter().any(|c| c.contains("am start -W -S ")), "{calls:?}");
+        let err = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "malloc_stack_logging": true, "restart": false}))
+            .expect_err("needs a new process");
+        assert!(err.contains("restart"), "{err}");
+        adb.no_root();
+        let err = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "malloc_stack_logging": true})).expect_err("no root");
+        assert!(err.contains("needs root"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -1327,6 +1327,16 @@ shell)
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.leaky")
       printf 'com.example.leaky/.MainActivity\ncom.example.leaky/leakcanary.internal.activity.LeakLauncherActivity\n';;
     "cmd package query-activities"*) echo "No activities found";;
+    # sim_android::malloc_debug: `setprop wrap.<pkg>` as root (`noroot` beside the script: no `su`),
+    # the Android 12 fix's property (`zygote-loop`), `pidof` of every process, and the malloc_debug lines
+    # of the log (`malloc.logcat`).
+    *"setprop wrap."*)
+      if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      case "$2" in *'""'*) rm -f "$d/wrap.stale";; esac;;
+    "getprop wrap."*) cat "$d/wrap.stale" 2>/dev/null; true;;
+    "getprop dalvik.vm.force-java-zygote-fork-loop") if [ -e "$d/zygote-loop" ]; then echo true; fi;;
+    "pidof com.example.app") echo 4321;;
+    "logcat -d -v threadtime -s malloc_debug:I") cat "$d/malloc.logcat" 2>/dev/null; true;;
     "am start"*"com.example.crash/.Gone"*)
       printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.crash/.Gone }\nError type 3\nError: Activity class {com.example.crash/com.example.crash.Gone} does not exist.\n';;
     "am start"*"android.intent.action.VIEW"*"nowhere://"*)
