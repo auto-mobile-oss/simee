@@ -227,9 +227,16 @@ pub fn swipe_samples(p: &Value) -> Result<Vec<Sample>, String> {
     Ok(gesture::swipe(from, to, duration, Duration::from_millis(17), settle))
 }
 
-/// `scroll`: the point under the finger and how far the content moves, in pixels.
+/// `scroll`: the point under the finger and how far the content moves, in pixels. `dx` and `dy`
+/// default to 0, so a vertical scroll names only `dy` (#1794); a call that moves neither is
+/// refused rather than answered with no strokes.
 pub fn scroll_params(p: &Value) -> Result<(Point, f64, f64), String> {
-    Ok((Point::new(need_f64(p, "x")?, need_f64(p, "y")?), need_f64(p, "dx")?, need_f64(p, "dy")?))
+    let at = Point::new(need_f64(p, "x")?, need_f64(p, "y")?);
+    let (dx, dy) = (opt_number(p, "dx")?.unwrap_or(0.0), opt_number(p, "dy")?.unwrap_or(0.0));
+    if dx == 0.0 && dy == 0.0 {
+        return Err("scroll: give dx or dy, the pixels to scroll by (dy > 0 scrolls down, dx > 0 right); both are 0".into());
+    }
+    Ok((at, dx, dy))
 }
 
 /// An optional number: absent is `None`, anything but a number is refused.
@@ -678,6 +685,21 @@ fn bytes_field(bytes: Cow<'_, [u8]>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1794: `scroll`'s `dx` and `dy` default to 0, so one axis is enough; moving neither is
+    /// refused by name instead of answering no strokes.
+    #[test]
+    fn scroll_takes_one_axis_and_refuses_neither() {
+        let (at, dx, dy) = scroll_params(&json!({"x": 100, "y": 200, "dy": 300})).expect("dy alone");
+        assert_eq!((at, dx, dy), (Point::new(100.0, 200.0), 0.0, 300.0));
+        assert_eq!(scroll_params(&json!({"x": 1, "y": 2, "dx": -40})).expect("dx alone").1, -40.0);
+        for p in [json!({"x": 1, "y": 2}), json!({"x": 1, "y": 2, "dx": 0, "dy": 0}), json!({"x": 1, "y": 2, "dx": null})] {
+            let e = scroll_params(&p).expect_err("nothing to scroll");
+            assert!(e.contains("give dx or dy") && e.contains("both are 0"), "{e}");
+        }
+        assert_eq!(scroll_params(&json!({"x": 1, "y": 2, "dy": "3"})).expect_err("a string"), "`dy` must be a number");
+        assert!(scroll_params(&json!({"y": 2, "dy": 3})).expect_err("no x").contains("`x`"));
+    }
 
     /// #1176: the gesture methods' parameters, read strictly: a wrong type is refused by name
     /// before any planning, and what the planner refuses comes back as it says it.
