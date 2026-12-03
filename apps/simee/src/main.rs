@@ -11,6 +11,7 @@ mod doctor;
 mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
+mod prefs_cli;
 mod record_cli;
 mod storage_cli;
 mod stream_cli;
@@ -756,6 +757,11 @@ enum Cmd {
     /// take on disk: a table, largest first, with last use, what each is used by or why it is
     /// kept, totals by kind and one-command suggestions. Changes nothing (docs/storage.md)
     Storage(storage_cli::StorageArgs),
+    /// An app's preferences (Android SharedPreferences and DataStore, iOS user defaults and
+    /// app-group suites): print every key, typed, or one store's; `--stores` lists the store ids;
+    /// `--write key=value:type` and `--delete key` change a store; `--follow` prints each change
+    /// as the app makes it
+    Prefs(prefs_cli::PrefsArgs),
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -1990,6 +1996,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
         Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
+        Cmd::Prefs(a) => prefs_cli::run(a, &mut call, out, err)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
