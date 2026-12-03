@@ -1407,6 +1407,10 @@ time goes, §2 reproduces it) and [research/netshape-overhead.md](research/netsh
 Measured in a pull request and not carried into the docs; none is quoted anywhere. Each is the
 PR's own before/after, with no script unless named:
 
+- [#1689](https://github.com/kaeawc/simee/pull/1689): an iOS kept log stream's 16 MiB ring full of
+  120-byte lines held 31.5 MB of heap (1.88x its budget) before and 16.4 MB (0.98x) after, counted
+  by `allocation-counter` on a Linux VM (2026-12-02). `cargo test -p simee-core --lib log_stream
+  -- --nocapture a_full_ring` prints the after.
 - [#143](https://github.com/kaeawc/simee/pull/143): a screenshot through the socket as base64,
   binary and a `path` the server writes (8.8, 3.9, 1.5 ms). `scripts/ios-step-bench.py` times the
   base64 and `path` forms.
@@ -1500,6 +1504,12 @@ comes from it.
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
+
+- An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
+  in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
+  CoreSimulatorService) with the stream unfiltered against filtered, on a settled device and during
+  a boot, under the quiet-host protocol, median of 3. The issue's own reading (unfiltered, idle:
+  about 0.8% of a core) is from one run; written on a Linux VM with no simulator, so nothing was run.
 
 - The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
   writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
