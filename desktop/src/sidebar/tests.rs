@@ -168,8 +168,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],
             (PaneId::Storage, _) => &["panel-storage", "container-0"],
             (PaneId::Processes, _) => &["panel-processes", "process-0"],
-            (PaneId::Preferences, false) => &["panel-preferences", "prefs-live", "prefs-apps"],
-            (PaneId::Preferences, true) => &["pane-empty-preferences", "pane-empty"],
+            (PaneId::Preferences, _) => &["panel-preferences", "prefs-live", "prefs-apps", "prefs-stores", "prefs-recent-0"],
             (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
             (PaneId::Certificates, false) => &["panel-certificates", "certs-inspection", "certs-install", "cert-0-remove", "certs-system"],
             (PaneId::Certificates, true) => {
@@ -233,7 +232,7 @@ fn every_pane_builds_on_both_platforms() {
     assert_eq!(issue(PaneId::Certificates, true), None, "the certificates API exists (#685)");
     assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
     assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");
-    assert_eq!(issue(PaneId::Preferences, true).as_deref(), Some("Coming in #179"), "no made-up Android stores");
+    assert_eq!(issue(PaneId::Preferences, true), None, "Android's shared preferences and DataStore (#180)");
     assert_eq!(issue(PaneId::Preferences, false), None, "iOS has user defaults");
 }
 

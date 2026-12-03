@@ -627,6 +627,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "port_reverse"
         | "connections"
         | "traffic" => crate::android_net::call(&android, &d, method, p),
+        "fault" => crate::android_fault::call(&android, &d, method, p),
+        "fault_state" => crate::android_fault::call(&android, &d, method, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),

@@ -252,10 +252,13 @@ pub fn templates(toolsets: &Toolsets) -> Value {
                          state derived now (the `links` method with `device`). A subscription says when a link goes active, pending or broken."},
         {"uriTemplate": "simee://devices/{device}/prefs/{bundle_id}", "name": "prefs", "title": "App preferences", "mimeType": "application/json",
          "description": "Every key of an app's preference stores, typed (the `prefs_read` method, read fresh). `bundle_id` is the app's \
-                         bundle id or package name."},
+                         bundle id or package name. A subscription says when a key of any of them changes, within a second, from \
+                         the app's change feed (`prefs_watch`)."},
         {"uriTemplate": "simee://devices/{device}/prefs/{bundle_id}/{store}", "name": "prefs-store", "title": "App preference store",
          "mimeType": "application/json",
-         "description": "One preference store of an app (a `store` id from `prefs_stores`). A subscription says when a key changes."},
+         "description": "One preference store of an app (a `store` id from `prefs_stores`). A subscription says when a key changes, \
+                         within a second, from the app's change feed (`prefs_watch`); with `_meta` `simee/reset` when changes may \
+                         have been lost, so re-read it."},
     ]);
     let served = |t: &Value| {
         let sample = t["uriTemplate"].as_str().unwrap_or("").replace("{device}", "d").replace("{bundle_id}", "b").replace("{store}", "s");
@@ -498,6 +501,41 @@ pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<Cursor>)
         (Some(seen), _) => Some((seen, Change::None)),
         (None, n) => Some((n.unwrap_or_default(), Change::None)),
     }
+}
+
+/// What one `prefs_watch` poll of a preferences feed said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrefsPoll {
+    /// The cursor to poll with next; `None` once the feed has ended (the device stopped), when the
+    /// next poll starts a new one.
+    pub cursor: Option<String>,
+    /// A key changed since the cursor polled (or changes were dropped unread, or the feed restarted).
+    pub changed: bool,
+    /// What a subscriber holds may be stale beyond the changes the feed lists: the feed restarted,
+    /// or it dropped changes unread. The client re-reads the store.
+    pub reset: bool,
+}
+
+/// One `prefs_watch` call for a preferences resource, never waiting: with no `cursor` it starts
+/// (or joins) the app's feed for `store` (every store when `None`) and nothing counts as changed;
+/// with one it answers whether a key changed since. `None` when the feed can't be had (the device
+/// isn't running, its platform has no feed, too many feeds run), and the caller re-reads instead.
+pub fn prefs_poll(backend: &dyn Backend, device: &str, bundle_id: &str, store: Option<&str>, cursor: Option<&str>) -> Option<PrefsPoll> {
+    let mut params = json!({"device": device, "bundle_id": bundle_id, "wait_ms": 0});
+    if let Some(store) = store {
+        params["store"] = store.into();
+    }
+    if let Some(cursor) = cursor {
+        params["cursor"] = cursor.into();
+    }
+    let answer = passive_call(backend, "prefs_watch", params).ok()?;
+    let next = answer["cursor"].as_str()?.to_owned();
+    let events = answer["events"].as_array().is_some_and(|e| !e.is_empty());
+    let missed = answer["missed"].as_u64().is_some_and(|n| n > 0);
+    // A cursor of a feed that has gone: changes in between may be lost.
+    let reset = cursor.is_some() && (answer["reset"] == true || missed);
+    let ended = answer["ended"] == true;
+    Some(PrefsPoll { cursor: (!ended).then_some(next), changed: cursor.is_some() && (events || reset), reset })
 }
 
 /// A resource's contents as a number that changes when what a subscriber cares about does

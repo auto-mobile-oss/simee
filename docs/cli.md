@@ -156,6 +156,34 @@ for a stroke, `--eraser` for the eraser end); on an iPad it is the Apple Pencil,
 screen has none). Using one
 on the other platform's device fails with the platforms it works on.
 
+## Preferences
+
+```bash
+simee prefs <device> com.example.app --stores                  # the app's stores and their ids
+simee prefs <device> com.example.app                           # every key of every store, typed
+simee prefs <device> com.example.app shared_prefs/settings.xml # one store (iOS: --fresh reads through cfprefsd)
+simee prefs <device> com.example.app <store> --follow          # then each change as the app makes it: <at> <store> <key>: old -> new
+simee prefs <device> com.example.app <store> --write theme=dark:string --write launches=3:int
+simee prefs <device> com.example.app <store> --delete onboarding_done
+```
+
+`simee prefs <device> <app> [store] [--follow] [--write key=value:type] [--delete key]` is a front
+over the `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch` and
+`prefs_watch` methods ([api.md](api.md)). A store is an id `--stores` lists: Android's
+`shared_prefs/<name>.xml` and `datastore/<name>.preferences_pb`, iOS's app domain (its bundle id)
+and app-group suites. A write is `key=value:type`: the key ends at the first `=` and the type
+starts after the last `:`, so a value may hold either; the types are `string`, `int`, `long`,
+`float`, `double`, `bool`, `string_set`, `date` (ISO 8601), `data` (base64), `array` and
+`dictionary`, the last three as JSON (array and dictionary elements typed, `{"type", "value"}`).
+One `--write` or `--delete` is `prefs_write` or `prefs_delete`; several in one command are one
+`prefs_batch`, all written or none. Each says when the app sees the change (now, or after a
+relaunch) and what was done to the app for it (a running Android app is stopped, or it writes its
+old values back). The flag is `--write`, not `--set`, since `--set` is the iOS device set.
+`--follow` starts the store's change feed before it reads, so no change between the two is lost,
+and runs until the feed ends (the device stops) or Ctrl+C; a feed that restarted or dropped
+changes says so on stderr. `--json` prints each answer as the method gives it, and with
+`--follow` one change per line.
+
 
 ## Streams
 

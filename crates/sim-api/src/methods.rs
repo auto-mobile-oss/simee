@@ -1199,6 +1199,32 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          another tool's `adb reverse`) and active (whether the device holds it now; null while stopped). Not on iOS: a \
          simulator shares the Mac's network, so a server on the Mac is already at localhost in it",
     ),
+    // Android fault injection over adb's shell (#165).
+    (
+        "fault",
+        "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|reset), \
+         on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), \
+         status?(none|light|moderate|severe|critical|emergency|shutdown), \
+         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?",
+        "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
+         force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket; off puts back the one it \
+         had, and leaves an app simee never set alone), inactive (`am set-inactive`), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
+         restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
+         always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
+         /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze and battery saver \
+         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails. trim_memory \
+         (`am send-trim-memory` to bundle_id or pid at trim_level) and kill (`am kill`: a background app's processes) act \
+         once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
+         Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+    ),
+    (
+        "fault_state",
+        "device",
+        "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
+         (deep idle forced) and idle_state, battery_saver, data_saver, thermal_override and thermal_status, \
+         always_finish_activities, storage (/data's total_bytes and free_bytes), ballast_bytes (null without a ballast) \
+         and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before and inactive",
+    ),
     // The host's half of inspection (#1372): its CA and every device given it, no device named.
     (
         "inspect_ca",
@@ -1766,6 +1792,8 @@ const ANDROID_ONLY: &[&str] = &[
     "battery",
     "cellular",
     "port_reverse",
+    "fault",
+    "fault_state",
     "phone_call",
     "sms",
     "sensor",

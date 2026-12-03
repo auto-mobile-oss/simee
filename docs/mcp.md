@@ -176,7 +176,7 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `export`,
+  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `fault`, `export`,
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
@@ -287,6 +287,7 @@ reverse):
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
 | `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
 | `port_reverse` | Android (`adb reverse` mappings from a device port to a host port, kept per AVD in its `simee/` directory so a boot through simee makes them again; iOS has none: a simulator shares the Mac's network) |
+| `fault`, `fault_state` | Android (fault injection over adb's shell: Doze, an app's standby bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled `/data`, `am send-trim-memory` and `am kill`, and a reset that clears every condition; what simee set per app is kept in the AVD's `simee/fault.json`; iOS has none) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
@@ -331,8 +332,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/network` | The requests the device's proxy has logged, as `network_flows` lists them by default: no bodies, credential headers redacted (a booted device; iOS and Android; needs the `network_flows` tool's toolset) |
 | `simee://devices/{device}/apps` | Installed bundle ids (iOS) |
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
-| `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh) |
-| `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`) |
+| `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
+| `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
 A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
@@ -372,7 +373,8 @@ state at that moment:
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
-| Everything else (`info`, `apps`, `prefs`, the catalogues) | 2 s | The bytes differ |
+| `prefs` (an app's stores, or one) | 1 s, a poll of the app's change feed (`prefs_watch`, which reads nothing on the device); 2 s re-reads when there is no feed | A key changed (the feed lists a change, or dropped some, or restarted); with no feed, the bytes differ |
+| Everything else (`info`, `apps`, the catalogues) | 2 s | The bytes differ |
 
 **Proxy restarts.** `network` is read by request number, and the numbers begin again when the
 proxy restarts. Each flow `network_flows` lists carries a `proxy_id`, one value per proxy start,
@@ -385,6 +387,17 @@ holds of the feed and reads it again from the start. An ordinary new request has
 cursor whose request merely aged out of the proxy's bounded log, or a long request that ended
 after a later one began, is not a restart (the `proxy_id` is the same): it is an ordinary update.
 A proxy that predates `proxy_id` is judged by the numbers alone.
+
+**Preference feeds.** A subscribed `prefs` resource doesn't re-read the store: its first read
+starts the app's change feed (`prefs_watch`, the feed the tool of that name polls, shared by every
+reader in the server's process) and reads the store once, as the baseline, and after that each
+second asks the feed, without waiting, whether a key changed since. A feed that dropped changes
+before they were read, or started again (its cursor is gone), sends the update with
+`"_meta": {"simee/reset": true}`: re-read the store. A feed that ended (the device stopped) is
+started again at the next read, which re-reads the store and announces it if it differs. A store
+whose feed can't be had (its platform has no feed yet, or the server runs its most feeds) is
+re-read every 2 s instead. Unsubscribing leaves the feed to end after 5 minutes nobody reads it,
+as a feed a tool started does, since another reader may share it.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

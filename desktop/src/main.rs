@@ -31,7 +31,8 @@
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed, hud, hud-android, hud-3d, overlays,
 //! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
-//! playback, playback-foldable, playback-watch and their -light); a release
+//! playback, playback-foldable, playback-watch and their -light, preferences-edit, preferences-add,
+//! preferences-delete, preferences-relaunch); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -79,6 +80,7 @@ mod perf_pane;
 mod placement;
 mod player;
 mod popout;
+mod prefs_pane;
 mod record;
 mod recordings;
 mod registry;
@@ -3016,6 +3018,7 @@ fn main() {
                 &look::SCENES[..],
                 &logs::SCENES[..],
                 &settings_window::SCENES[..],
+                &prefs_pane::SCENES[..],
             ]
             .concat()
             .into_boxed_slice(),
