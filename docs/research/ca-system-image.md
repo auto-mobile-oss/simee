@@ -77,11 +77,14 @@ changed, and init isn't allowed the mount.
   than adding to it. On `google_play` images Play system updates keep the APEX store current, so
   while a CA is declared, CAs Google has since distrusted are trusted again and newer ones are
   missing (#1732).
-- Whether API 34's Conscrypt honors `system.certs.enabled` is still unverified on a device. With
-  the property set by hand on an API 34 `google_apis` image (security patch 2023-09-05) and the
-  framework restarted, the CA wasn't listed under Settings > Trusted credentials > System, though
-  that Conscrypt contains the `system.certs.enabled` string (#1787). An app's HTTPS request to a
-  server signed by the CA is the check that settles it.
+- API 34's Conscrypt honors `system.certs.enabled` (#1787, verified on an emu-booted API 34
+  `google_apis` arm64 AVD). With a CA declared and the guest rebooted, `simee-ca.rc` ran at
+  early-init with no error and `dalvik.vm.extra-opts` read `  -Dsystem.certs.enabled=true`. An
+  `HttpsURLConnection` probe started through `app_process` (the runtime start path that reads
+  `dalvik.vm.extra-opts`) got 200 from a host server whose certificate the CA signed. With the
+  property cleared, the same probe failed with `Trust anchor for certification path not found`.
+  An installed app's request hasn't been tried, and Settings > Trusted credentials > System
+  doesn't list the CA.
 
 ## Not yet verified on a device
 
@@ -90,9 +93,8 @@ These need a Mac with an emu-booted `google_play` AVD:
 - A test app's HTTPS is decrypted with inspection on and no root.
 - The CA is still trusted after a guest reboot.
 - The CA is gone after inspection is turned off and the guest reboots.
-- On API 34+, the image's Conscrypt honors `system.certs.enabled`. If the shipped Conscrypt
-  predates the switch, apps keep reading the APEX store and the CA isn't trusted there. `certs`
-  and `network_state` would then report it untrusted.
+- On API 34+, an installed app trusts the CA (an `app_process` probe does; see above), and on
+  a `google_play` image's Conscrypt as well as `google_apis`'.
 - Chrome reads only the user store, which this path doesn't write.
 
 [tcs]: https://github.com/google/conscrypt/blob/master/platform/src/main/java/org/conscrypt/TrustedCertificateStore.java
