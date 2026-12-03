@@ -1,0 +1,723 @@
+//! Android fault injection (#165): `fault` puts a device in a condition (Doze, an app's standby
+//! bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled
+//! `/data`) or takes it out, acts once (`trim_memory`, `kill`), or clears every condition
+//! (`reset`); `fault_state` reads what is active. Everything goes over adb's shell; the commands
+//! and the reading of their output are `sim_core::fault`'s.
+//!
+//! What simee set per app is kept in the AVD's `simee/fault.json`, so `fault_state` names those
+//! apps and a reset puts each back in the bucket it had (deleting the AVD clears it with its
+//! directory). Device-wide conditions are read from the device itself. iOS has none of these: the
+//! methods are Android-only, and the dispatcher says so.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{Value, json};
+use sim_android::{Android, Device, apps::Adb, procs::ExecLimits};
+use sim_core::fault::{self, Argv, Fault, Kind, Record, Target};
+
+use crate::params::{need_str, opt_bool, str_param};
+
+const RECORD_FILE: &str = "fault.json";
+
+/// Runs one command in the guest: its output (stdout then stderr) and exit status.
+pub(crate) trait Shell {
+    fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String>;
+}
+
+impl Shell for Adb {
+    fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+        let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let limits = ExecLimits { timeout: std::time::Duration::from_secs(30), max_bytes: 1 << 20 };
+        let ran = self.exec(program, args, &[], limits)?;
+        Ok((format!("{}{}", ran.stdout, ran.stderr), ran.exit_code))
+    }
+}
+
+/// Dispatches `fault` and `fault_state`.
+pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    let record = d.state_dir().map(|dir| dir.join(RECORD_FILE));
+    // Parameters are checked before adb is looked for: a bad call says so on a stopped device too.
+    let plan = match method {
+        "fault" => Some(parse(p)?),
+        "fault_state" => None,
+        other => return Err(format!("`{other}` isn't a fault method")),
+    };
+    let adb = d.adb(android)?;
+    match plan {
+        Some(plan) => apply(&adb, record.as_deref(), &plan),
+        None => state(&adb, record.as_deref()),
+    }
+}
+
+/// One `fault` call's request, its parameters checked.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Plan {
+    Doze(bool),
+    StandbyBucket { package: String, bucket: Option<u32> },
+    Inactive { package: String, on: bool },
+    BatterySaver(bool),
+    DataSaver(bool),
+    Thermal(Option<u8>),
+    AlwaysFinish(bool),
+    Trim { target: Target, level: &'static str },
+    Kill { package: String },
+    Fill { free_bytes: Option<u64> },
+    Reset,
+}
+
+impl Plan {
+    fn kind(&self) -> Kind {
+        match self {
+            Plan::Doze(_) => Kind::Doze,
+            Plan::StandbyBucket { .. } => Kind::StandbyBucket,
+            Plan::Inactive { .. } => Kind::Inactive,
+            Plan::BatterySaver(_) => Kind::BatterySaver,
+            Plan::DataSaver(_) => Kind::DataSaver,
+            Plan::Thermal(_) => Kind::Thermal,
+            Plan::AlwaysFinish(_) => Kind::AlwaysFinishActivities,
+            Plan::Trim { .. } => Kind::TrimMemory,
+            Plan::Kill { .. } => Kind::Kill,
+            Plan::Fill { .. } => Kind::StorageFill,
+            Plan::Reset => Kind::Reset,
+        }
+    }
+}
+
+fn given(p: &Value, key: &str) -> bool {
+    p.get(key).is_some_and(|v| !v.is_null())
+}
+
+/// `fault`'s parameters as a [`Plan`]: a parameter another kind reads is refused, as is `on: false`
+/// for a kind that acts once.
+pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
+    let kind = Kind::parse(need_str(p, "kind")?)?;
+    let name = kind.name();
+    for key in fault::PARAMS {
+        if given(p, key) && !kind.params().contains(key) {
+            return Err(format!("`fault` {name} doesn't take `{key}`"));
+        }
+    }
+    let on = opt_bool(p, "on")?.unwrap_or(true);
+    let package = || need_str(p, "bundle_id").map(str::to_owned).map_err(|_| format!("`fault` {name} needs `bundle_id` (or `package`)"));
+    let when_on = |key: &str| -> Result<Option<&str>, String> {
+        match (on, str_param(p, key)) {
+            (true, None) => Err(format!("`fault` {name} needs `{key}`")),
+            (true, v) => Ok(v),
+            (false, None) => Ok(None),
+            (false, Some(_)) => Err(format!("`fault` {name} with on: false takes no `{key}`")),
+        }
+    };
+    Ok(match kind {
+        Kind::Doze => Plan::Doze(on),
+        Kind::StandbyBucket => {
+            let bucket = when_on("bucket")?.map(fault::bucket).transpose()?;
+            Plan::StandbyBucket { package: package()?, bucket }
+        }
+        Kind::Inactive => Plan::Inactive { package: package()?, on },
+        Kind::BatterySaver => Plan::BatterySaver(on),
+        Kind::DataSaver => Plan::DataSaver(on),
+        Kind::Thermal => Plan::Thermal(when_on("status")?.map(fault::thermal_status).transpose()?),
+        Kind::AlwaysFinishActivities => Plan::AlwaysFinish(on),
+        Kind::StorageFill => {
+            let free = match (on, p.get("free_mib").filter(|v| !v.is_null())) {
+                (true, None) => return Err("`fault` storage_fill needs `free_mib`: the space to leave free on /data".into()),
+                (true, Some(v)) => Some(
+                    v.as_u64()
+                        .ok_or_else(|| format!("`free_mib` must be a whole number of MiB, not {v}"))?
+                        .checked_mul(1 << 20)
+                        .ok_or_else(|| format!("`free_mib` {v} is more bytes than a disk can hold"))?,
+                ),
+                (false, None) => None,
+                (false, Some(_)) => return Err("`fault` storage_fill with on: false takes no `free_mib`".into()),
+            };
+            Plan::Fill { free_bytes: free }
+        }
+        Kind::TrimMemory | Kind::Kill | Kind::Reset if !on => {
+            return Err(format!("`fault` {name} acts once: there is nothing to turn off (`reset` clears every fault)"));
+        }
+        Kind::TrimMemory => {
+            let level = fault::trim_level(need_str(p, "trim_level").map_err(|_| {
+                let names: Vec<String> = fault::TRIM_LEVELS.iter().map(|l| l.to_ascii_lowercase()).collect();
+                format!("`fault` trim_memory needs `trim_level` ({})", names.join(", "))
+            })?)?;
+            let target = match (str_param(p, "bundle_id"), p.get("pid").filter(|v| !v.is_null())) {
+                (Some(b), None) => Target::Package(b.to_owned()),
+                (None, Some(v)) => Target::Pid(
+                    v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`pid` must be a process id, not {v}"))?,
+                ),
+                _ => return Err("`fault` trim_memory needs `bundle_id` (or `package`) or `pid`, not both".into()),
+            };
+            Plan::Trim { target, level }
+        }
+        Kind::Kill => Plan::Kill { package: package()? },
+        Kind::Reset => Plan::Reset,
+    })
+}
+
+/// Runs one command; output that exited non-zero or reads as a refusal is an error naming it.
+fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
+    let line = argv.join(" ");
+    let (out, code) = sh.run(argv)?;
+    ran.push(line.clone());
+    check(&line, out, code)
+}
+
+/// What `line` printed and exited with, as its output or why it failed.
+fn check(line: &str, out: String, code: Option<i32>) -> Result<String, String> {
+    if let Some(why) = fault::refusal(&out) {
+        return Err(format!("`{line}` failed: {why}"));
+    }
+    match code {
+        Some(0) => Ok(out),
+        Some(n) => Err(format!("`{line}` failed (exit {n}): {}", out.trim())),
+        None => Err(format!("`{line}` printed too much and was stopped")),
+    }
+}
+
+fn run_all(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+    for argv in fault.commands()? {
+        run(sh, &argv, ran)?;
+    }
+    Ok(())
+}
+
+/// The record, or an empty one; one that can't be read is an error, never taken for empty (a
+/// write would lose the buckets to put back).
+fn read_record(path: Option<&Path>) -> Result<Record, String> {
+    let Some(path) = path else { return Ok(Record::default()) };
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} can't be read: {e}; remove it to start over", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Record::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Writes the record whole (a temporary file renamed over it); an empty one removes the file.
+fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
+    let Some(path) = path else {
+        return match record.is_empty() {
+            true => Ok(()),
+            false => Err("this device has no AVD directory to keep what simee set on its apps in".into()),
+        };
+    };
+    if record.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    let dir = path.parent().ok_or("a fault record needs a directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Unique per call, so two writers never share a temporary file (the lock keeps this
+    // process's in order; another process's has its own pid).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp: PathBuf = dir.join(format!("{RECORD_FILE}.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let text = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// What the device has now, for the apps in `record`.
+fn read_state(sh: &impl Shell, record: &Record) -> Result<fault::State, String> {
+    let script = fault::state_script(record);
+    let (out, _) = sh.run(&["sh".to_owned(), "-c".to_owned(), script])?;
+    Ok(fault::parse_state(&out, record))
+}
+
+/// `fault_state`.
+pub(crate) fn state(sh: &impl Shell, record: Option<&Path>) -> Result<Value, String> {
+    let record = read_record(record)?;
+    serde_json::to_value(read_state(sh, &record)?).map_err(|e| e.to_string())
+}
+
+/// The lock one device's record is read, changed and written under: two `fault` calls on one
+/// device at once take turns, so neither writes over the other's entry.
+fn record_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<Option<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    locks.get_or_insert_with(Default::default).entry(path.to_owned()).or_default().clone()
+}
+
+/// `fault`: the plan's commands, then the state they left.
+pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) -> Result<Value, String> {
+    let lock = record_path.map(record_lock);
+    let _held = lock.as_ref().map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut record = read_record(record_path)?;
+    let mut ran = Vec::new();
+    let mut out = json!({"kind": plan.kind().name()});
+    match plan {
+        Plan::Reset => return reset(sh, record_path, record),
+        Plan::Doze(on) => unplugged(sh, &Fault::Doze(*on), &mut ran)?,
+        Plan::BatterySaver(on) => unplugged(sh, &Fault::BatterySaver(*on), &mut ran)?,
+        Plan::DataSaver(on) => run_all(sh, &Fault::DataSaver(*on), &mut ran)?,
+        Plan::Thermal(status) => run_all(sh, &Fault::Thermal(*status), &mut ran)?,
+        Plan::AlwaysFinish(on) => run_all(sh, &Fault::AlwaysFinishActivities(*on), &mut ran)?,
+        Plan::Trim { target, level } => run_all(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran)?,
+        Plan::Kill { package } => run_all(sh, &Fault::Kill { package: package.clone() }, &mut ran)?,
+        Plan::Inactive { package, on } => {
+            run_all(sh, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
+            record.note_inactive(package, *on);
+            write_record(record_path, &record)?;
+        }
+        Plan::StandbyBucket { package, bucket: Some(bucket) } => {
+            // The bucket it had, read only the first time: a later set keeps the first one to put back.
+            let before = match record.bucket_set(package) {
+                true => None,
+                false => {
+                    let text = run(sh, &fault::get_bucket(package)?, &mut ran)?;
+                    text.lines().find_map(|l| l.trim().parse::<u32>().ok())
+                }
+            };
+            run_all(sh, &Fault::StandbyBucket { package: package.clone(), bucket: *bucket }, &mut ran)?;
+            record.note_bucket(package, before);
+            write_record(record_path, &record)?;
+        }
+        // An app simee never set a bucket on is left in the one it has: there is nothing to put back.
+        Plan::StandbyBucket { package, bucket: None } if !record.bucket_set(package) => out["bucket"] = Value::Null,
+        Plan::StandbyBucket { package, bucket: None } => {
+            let back = record.clone().take_bucket(package);
+            run_all(sh, &Fault::StandbyBucket { package: package.clone(), bucket: back }, &mut ran)?;
+            record.take_bucket(package);
+            write_record(record_path, &record)?;
+            out["bucket"] = json!(fault::bucket_name(back));
+        }
+        Plan::Fill { free_bytes: Some(target) } => {
+            // Sized first, from df's free space plus the old ballast's size (the space a new one
+            // is cut from): a target that is refused leaves an earlier fill in place.
+            let now = read_state(sh, &Record::default())?;
+            let storage = now.storage.ok_or_else(|| format!("`df` of {} printed nothing readable", fault::STORAGE))?;
+            let free = storage.free_bytes.saturating_add(now.ballast_bytes.unwrap_or(0));
+            let bytes = fault::ballast_size(free, *target)?;
+            run(sh, &fault::remove_ballast(), &mut ran)?;
+            run_all(sh, &Fault::Fill { bytes }, &mut ran)?;
+            out["ballast_bytes"] = json!(bytes);
+        }
+        Plan::Fill { free_bytes: None } => run_all(sh, &Fault::Unfill, &mut ran)?,
+    }
+    let mut st = read_state(sh, &record)?;
+    // The device back on its own battery once neither Doze nor battery saver needs it unplugged.
+    if matches!(plan, Plan::Doze(false) | Plan::BatterySaver(false))
+        && let Some(argv) = fault::replug(&st)
+    {
+        run(sh, &argv, &mut ran)?;
+        st = read_state(sh, &record)?;
+    }
+    out["commands"] = json!(ran);
+    out["state"] = serde_json::to_value(st).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Doze or battery saver: on, they unplug the battery first, so a later step that fails plugs it
+/// back in (when the other doesn't need it unplugged) rather than leave the device on battery with
+/// nothing on that `fault_state` would show.
+fn unplugged(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+    let Err(e) = run_all(sh, fault, ran) else { return Ok(()) };
+    if !matches!(fault, Fault::Doze(true) | Fault::BatterySaver(true)) {
+        return Err(e);
+    }
+    match read_state(sh, &Record::default()) {
+        Ok(st) => match fault::replug(&st) {
+            Some(argv) => match run(sh, &argv, ran) {
+                Ok(_) => Err(e),
+                Err(r) => Err(format!("{e}; the battery may still be unplugged ({r}): `fault {{kind: reset}}` plugs it back in")),
+            },
+            None => Err(e),
+        },
+        Err(r) => Err(format!("{e}; the battery may still be unplugged ({r}): `fault {{kind: reset}}` plugs it back in")),
+    }
+}
+
+/// `fault {kind: reset}`: every step runs even when one fails, so one missing service never leaves
+/// the rest on; the failures are reported after. An app whose steps failed stays in the record.
+fn reset(sh: &impl Shell, record_path: Option<&Path>, mut record: Record) -> Result<Value, String> {
+    let mut ran = Vec::new();
+    let mut failures = Vec::new();
+    let mut failed_apps: Vec<String> = Vec::new();
+    for step in fault::reset_plan(&record) {
+        let line = step.argv.join(" ");
+        ran.push(line.clone());
+        let result = match sh.run(&step.argv) {
+            Ok((out, _)) if step.optional_service && fault::missing_service(&out) => Ok(()),
+            Ok((out, code)) => check(&line, out, code).map(drop),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            failures.push(e);
+            failed_apps.extend(step.package);
+        }
+    }
+    record.packages.retain(|p| failed_apps.contains(&p.package));
+    failures.extend(write_record(record_path, &record).err());
+    if !failures.is_empty() {
+        return Err(format!("fault reset: {}", failures.join("; ")));
+    }
+    let st = read_state(sh, &record)?;
+    Ok(json!({"kind": "reset", "commands": ran, "state": st}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A guest that logs each command and answers from `answer`, a function of its words.
+    struct Fake<F: Fn(&str) -> (String, i32)> {
+        log: RefCell<Vec<String>>,
+        answer: F,
+    }
+
+    impl<F: Fn(&str) -> (String, i32)> Shell for Fake<F> {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            let line = argv.join(" ");
+            let (out, code) = (self.answer)(&line);
+            self.log.borrow_mut().push(line);
+            Ok((out, Some(code)))
+        }
+    }
+
+    fn fake<F: Fn(&str) -> (String, i32)>(answer: F) -> Fake<F> {
+        Fake { log: RefCell::new(Vec::new()), answer }
+    }
+
+    fn quiet(line: &str) -> (String, i32) {
+        if line.starts_with("sh -c") {
+            return ("@simee:doze\n  mForceIdle=false\n@simee:low_power\n0\n".into(), 0);
+        }
+        (String::new(), 0)
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sa-fault-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("simee").join(RECORD_FILE)
+    }
+
+    /// iOS has no fault methods: the dispatcher answers that they work on Android devices only.
+    #[test]
+    fn the_fault_methods_are_android_only() {
+        for m in ["fault", "fault_state"] {
+            assert_eq!(crate::platforms(m), [sim_core::platform::Platform::Android], "{m}");
+        }
+    }
+
+    #[test]
+    fn parameters_are_checked_per_kind() {
+        assert_eq!(parse(&json!({"kind": "doze"})), Ok(Plan::Doze(true)));
+        assert_eq!(parse(&json!({"kind": "thermal", "status": "critical"})), Ok(Plan::Thermal(Some(4))));
+        assert_eq!(parse(&json!({"kind": "thermal", "on": false})), Ok(Plan::Thermal(None)));
+        assert_eq!(
+            parse(&json!({"kind": "standby_bucket", "bundle_id": "com.example.app", "bucket": "rare"})),
+            Ok(Plan::StandbyBucket { package: "com.example.app".into(), bucket: Some(40) })
+        );
+        assert_eq!(parse(&json!({"kind": "storage_fill", "free_mib": 512})), Ok(Plan::Fill { free_bytes: Some(512 << 20) }));
+        assert_eq!(
+            parse(&json!({"kind": "trim_memory", "pid": 4321, "trim_level": "complete"})),
+            Ok(Plan::Trim { target: Target::Pid(4321), level: "COMPLETE" })
+        );
+        let refused = [
+            (json!({}), "missing string parameter `kind`"),
+            (json!({"kind": "doze", "bucket": "rare"}), "`fault` doze doesn't take `bucket`"),
+            (json!({"kind": "kill", "on": false, "bundle_id": "a.b"}), "`fault` kill doesn't take `on`"),
+            (json!({"kind": "reset", "free_mib": 1}), "`fault` reset doesn't take `free_mib`"),
+            (json!({"kind": "standby_bucket", "bundle_id": "a.b"}), "`fault` standby_bucket needs `bucket`"),
+            (json!({"kind": "standby_bucket", "bucket": "rare"}), "`fault` standby_bucket needs `bundle_id` (or `package`)"),
+            (json!({"kind": "thermal", "on": false, "status": "light"}), "`fault` thermal with on: false takes no `status`"),
+            (json!({"kind": "storage_fill"}), "`fault` storage_fill needs `free_mib`: the space to leave free on /data"),
+            (json!({"kind": "storage_fill", "free_mib": -1}), "`free_mib` must be a whole number of MiB, not -1"),
+            (
+                json!({"kind": "trim_memory", "bundle_id": "a.b"}),
+                "`fault` trim_memory needs `trim_level` (hidden, running_moderate, background, running_low, moderate, running_critical, complete)",
+            ),
+            (
+                json!({"kind": "trim_memory", "trim_level": "complete"}),
+                "`fault` trim_memory needs `bundle_id` (or `package`) or `pid`, not both",
+            ),
+            (json!({"kind": "doze", "on": "yes"}), "`on` must be true or false, not \"yes\""),
+        ];
+        for (p, want) in refused {
+            let got = parse(&p).expect_err(&p.to_string());
+            assert!(got == want || got.contains(want), "{p}: {got}");
+        }
+    }
+
+    #[test]
+    fn doze_unplugs_then_its_off_replugs_once_nothing_needs_battery() {
+        let sh = fake(|line| match line {
+            l if l.starts_with("dumpsys deviceidle force-idle") => ("Now forced in to deep idle mode\n".into(), 0),
+            l => quiet(l),
+        });
+        let on = apply(&sh, None, &Plan::Doze(true)).expect("on");
+        assert_eq!(on["commands"], json!(["dumpsys battery unplug", "dumpsys deviceidle force-idle deep"]));
+        assert_eq!(on["state"]["doze"], json!(false), "the fake device reads as quiet");
+        let off = apply(&sh, None, &Plan::Doze(false)).expect("off");
+        assert_eq!(off["commands"], json!(["dumpsys deviceidle unforce", "dumpsys battery reset"]));
+        // With battery saver still on, the battery stays unplugged.
+        let saver = fake(|line| match line {
+            l if l.starts_with("sh -c") => ("@simee:low_power\n1\n".into(), 0),
+            _ => (String::new(), 0),
+        });
+        let off = apply(&saver, None, &Plan::Doze(false)).expect("off");
+        assert_eq!(off["commands"], json!(["dumpsys deviceidle unforce"]));
+        assert_eq!(off["state"]["active"], json!(["battery_saver"]));
+    }
+
+    #[test]
+    fn a_refusal_printed_with_exit_zero_is_an_error() {
+        let sh = fake(|line| match line {
+            l if l.starts_with("dumpsys deviceidle force-idle") => ("Unable to go deep idle; not enabled\n".into(), 0),
+            l => quiet(l),
+        });
+        let e = apply(&sh, None, &Plan::Doze(true)).expect_err("refused");
+        assert_eq!(e, "`dumpsys deviceidle force-idle deep` failed: Unable to go deep idle; not enabled");
+        let sh = fake(|_| ("".into(), 255));
+        assert_eq!(
+            apply(&sh, None, &Plan::DataSaver(true)).expect_err("exit"),
+            "`cmd netpolicy set restrict-background true` failed (exit 255): "
+        );
+    }
+
+    #[test]
+    fn a_bucket_is_recorded_with_the_one_it_replaced_and_put_back() {
+        let path = temp("bucket");
+        let sh = fake(|line| match line {
+            "am get-standby-bucket com.example.app" => ("30\n".into(), 0),
+            l => quiet(l),
+        });
+        let set = |b| apply(&sh, Some(&path), &Plan::StandbyBucket { package: "com.example.app".into(), bucket: b });
+        let first = set(Some(40)).expect("rare");
+        assert_eq!(first["commands"], json!(["am get-standby-bucket com.example.app", "am set-standby-bucket com.example.app rare"]));
+        // A second set keeps the first bucket to put back, and doesn't read it again.
+        let second = set(Some(45)).expect("restricted");
+        assert_eq!(second["commands"], json!(["am set-standby-bucket com.example.app restricted"]));
+        let rec: Record = serde_json::from_slice(&std::fs::read(&path).expect("record")).expect("json");
+        assert_eq!((rec.packages[0].bucket_set, rec.packages[0].bucket_before), (true, Some(30)));
+        assert!(sh.log.borrow().iter().any(|l| l.starts_with("sh -c") && l.contains("am get-standby-bucket com.example.app 2>&1")));
+        let off = set(None).expect("off");
+        assert_eq!(off["commands"], json!(["am set-standby-bucket com.example.app frequent"]));
+        assert_eq!(off["bucket"], "frequent");
+        assert!(!path.exists(), "an empty record goes");
+    }
+
+    /// A guest whose `/data` has 4 GiB free beside a ballast of `ballast` bytes, if any.
+    fn disk(ballast: Option<u64>) -> impl Fn(&str) -> (String, i32) {
+        move |line| match line {
+            l if l.starts_with("sh -c") => {
+                let mut out = String::from(
+                    "@simee:df\nFilesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-5 6082144 1503232 4194304 25% /data\n@simee:ballast\n",
+                );
+                if let Some(b) = ballast {
+                    out.push_str(&format!("{b}\n"));
+                }
+                (out, 0)
+            }
+            l => quiet(l),
+        }
+    }
+
+    #[test]
+    fn storage_fill_cuts_a_ballast_from_dfs_free_space() {
+        let sh = fake(disk(None));
+        let out = apply(&sh, None, &Plan::Fill { free_bytes: Some(1 << 30) }).expect("fill");
+        assert_eq!(
+            out["commands"],
+            json!(["rm -f /data/local/tmp/simee-ballast", "fallocate -l 3221225472 /data/local/tmp/simee-ballast"])
+        );
+        assert_eq!(out["ballast_bytes"], json!(3u64 << 30));
+        let off = apply(&sh, None, &Plan::Fill { free_bytes: None }).expect("off");
+        assert_eq!(off["commands"], json!(["rm -f /data/local/tmp/simee-ballast"]));
+        // An earlier ballast's space counts as free: the new one replaces it.
+        let sh = fake(disk(Some(1 << 30)));
+        let out = apply(&sh, None, &Plan::Fill { free_bytes: Some(1 << 30) }).expect("refill");
+        assert_eq!(out["ballast_bytes"], json!(4u64 << 30));
+    }
+
+    /// A target the disk can't meet is refused before anything runs, so an earlier fill stays.
+    #[test]
+    fn a_refused_storage_fill_keeps_the_earlier_ballast() {
+        let sh = fake(disk(Some(1 << 30)));
+        let e = apply(&sh, None, &Plan::Fill { free_bytes: Some(8 << 30) }).expect_err("too little");
+        assert!(e.contains("nothing to fill"), "{e}");
+        assert!(sh.log.borrow().iter().all(|l| l.starts_with("sh -c")), "nothing but the reading ran: {:?}", sh.log.borrow());
+    }
+
+    #[test]
+    fn a_free_mib_too_large_for_bytes_is_refused() {
+        let e = parse(&json!({"kind": "storage_fill", "free_mib": u64::MAX})).expect_err("overflow");
+        assert!(e.contains("more bytes than a disk can hold"), "{e}");
+        assert_eq!(
+            parse(&json!({"kind": "storage_fill", "free_mib": (u64::MAX >> 20)})),
+            Ok(Plan::Fill { free_bytes: Some((u64::MAX >> 20) << 20) })
+        );
+    }
+
+    /// Doze or battery saver that fails after the battery was unplugged plugs it back in.
+    #[test]
+    fn a_failed_doze_or_battery_saver_replugs_the_battery() {
+        let sh = fake(|line| match line {
+            l if l.starts_with("dumpsys deviceidle force-idle") => ("Unable to go deep idle; not enabled\n".into(), 0),
+            l => quiet(l),
+        });
+        let e = apply(&sh, None, &Plan::Doze(true)).expect_err("refused");
+        assert!(e.starts_with("`dumpsys deviceidle force-idle deep` failed"), "{e}");
+        assert_eq!(sh.log.borrow().last().map(String::as_str), Some("dumpsys battery reset"), "{:?}", sh.log.borrow());
+        let sh = fake(|line| match line {
+            "settings put global low_power 1" => (String::new(), 1),
+            l => quiet(l),
+        });
+        apply(&sh, None, &Plan::BatterySaver(true)).expect_err("refused");
+        assert_eq!(sh.log.borrow().last().map(String::as_str), Some("dumpsys battery reset"));
+        // Doze still on from before: the battery stays unplugged for it.
+        let sh = fake(|line| match line {
+            l if l.starts_with("sh -c") => ("@simee:doze\n  mForceIdle=true\n".into(), 0),
+            "settings put global low_power 1" => (String::new(), 1),
+            _ => (String::new(), 0),
+        });
+        apply(&sh, None, &Plan::BatterySaver(true)).expect_err("refused");
+        assert!(!sh.log.borrow().iter().any(|l| l == "dumpsys battery reset"), "{:?}", sh.log.borrow());
+    }
+
+    /// Turning a bucket off for an app simee never set one on changes nothing.
+    #[test]
+    fn a_bucket_off_without_a_record_leaves_the_app_alone() {
+        let path = temp("nobucket");
+        let sh = fake(quiet);
+        let off = apply(&sh, Some(&path), &Plan::StandbyBucket { package: "com.example.app".into(), bucket: None }).expect("off");
+        assert_eq!(off["commands"], json!([]));
+        assert_eq!(off["bucket"], Value::Null);
+        assert!(!sh.log.borrow().iter().any(|l| l.contains("set-standby-bucket")), "{:?}", sh.log.borrow());
+        assert!(!path.exists());
+    }
+
+    /// Two `fault` calls on one device at once both land in its record.
+    #[test]
+    fn concurrent_faults_on_one_device_keep_every_entry() {
+        let path = temp("concurrent");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    let sh = fake(quiet);
+                    apply(&sh, Some(path), &Plan::Inactive { package: format!("com.example.app{i}"), on: true }).expect("inactive");
+                });
+            }
+        });
+        assert_eq!(read_record(Some(&path)).expect("record").packages.len(), 8);
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().expect("dir")).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(leftovers, [std::ffi::OsString::from(RECORD_FILE)]);
+        std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir")).ok();
+    }
+
+    #[test]
+    fn reset_runs_every_step_tolerates_a_missing_thermal_service_and_clears_the_record() {
+        let path = temp("reset");
+        let mut rec = Record::default();
+        rec.note_bucket("com.example.app", Some(20));
+        rec.note_inactive("com.example.app", true);
+        write_record(Some(&path), &rec).expect("write");
+        let sh = fake(|line| match line {
+            "cmd thermalservice reset" => ("cmd: Can't find service: thermalservice\n".into(), 20),
+            l => quiet(l),
+        });
+        let out = apply(&sh, Some(&path), &Plan::Reset).expect("reset");
+        assert_eq!(
+            out["commands"],
+            json!([
+                "dumpsys deviceidle unforce",
+                "settings put global low_power 0",
+                "cmd netpolicy set restrict-background false",
+                "cmd thermalservice reset",
+                "settings put global always_finish_activities 0",
+                "am set-inactive com.example.app false",
+                "am set-standby-bucket com.example.app working_set",
+                "rm -f /data/local/tmp/simee-ballast",
+                "dumpsys battery reset",
+            ])
+        );
+        assert!(!path.exists());
+        // A failing step is reported after the rest ran; the app whose step failed stays recorded.
+        write_record(Some(&path), &rec).expect("write");
+        let sh = fake(|line| match line {
+            "am set-inactive com.example.app false" => ("Error: no such package\n".into(), 0),
+            l => quiet(l),
+        });
+        let e = apply(&sh, Some(&path), &Plan::Reset).expect_err("fails");
+        assert!(e.starts_with("fault reset: `am set-inactive com.example.app false` failed: Error: no such package"), "{e}");
+        assert!(sh.log.borrow().iter().any(|l| l == "dumpsys battery reset"), "the steps after it still ran");
+        assert_eq!(read_record(Some(&path)).expect("record").packages.len(), 1);
+        std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir")).ok();
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_never_overwritten() {
+        let path = temp("corrupt");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, b"{not json").expect("write");
+        let sh = fake(quiet);
+        let e = apply(&sh, Some(&path), &Plan::Inactive { package: "a.b".into(), on: true }).expect_err("corrupt");
+        assert!(e.contains("can't be read") && e.contains("remove it to start over"), "{e}");
+        assert!(sh.log.borrow().is_empty(), "nothing ran");
+        assert_eq!(std::fs::read(&path).expect("kept"), b"{not json");
+        std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir")).ok();
+    }
+
+    /// The real adb path: `Adb::exec` against a fake adb that runs exec's line on the host's sh,
+    /// with fake guest tools first on its PATH (as adbd hands the line to the guest's shell).
+    #[cfg(unix)]
+    #[test]
+    fn faults_reach_the_guest_through_adb_exec() {
+        use sim_android::testing::write_script;
+        let root = std::env::temp_dir().join(format!("sa-fault-adb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let guest = root.join("guest");
+        std::fs::create_dir_all(&guest).expect("guest dir");
+        write_script(
+            &root.join("adb"),
+            r#"here="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = "-s" ] && shift 2
+[ "$1" = "shell" ] || { echo "fake adb: $*" >&2; exit 2; }
+PATH="$here/guest:$PATH" /bin/sh -c "$2""#,
+        );
+        // Each guest tool logs its words and keeps the settings it is given beside the log.
+        let tool = r#"here="$(cd "$(dirname "$0")/.." && pwd)"
+echo "$(basename "$0") $*" >> "$here/guest.log"
+case "$(basename "$0") $*" in
+  "settings put global low_power "*) echo "$4" > "$here/low_power";;
+  "settings get global low_power") cat "$here/low_power" 2>/dev/null || echo null;;
+  "settings get global "*) echo null;;
+  "dumpsys deviceidle") printf '  mForceIdle=false\n  mState=ACTIVE mLightState=ACTIVE\n';;
+  "dumpsys "*) ;;
+  "cmd netpolicy get restrict-background") echo "Restrict background status: disabled";;
+  "cmd "*) ;;
+  "df "*) echo "Filesystem 1K-blocks Used Available Use% Mounted on"; echo "/dev/block/dm-5 6082144 1503232 4194304 25% /data";;
+  *) ;;
+esac"#;
+        for name in ["settings", "dumpsys", "cmd", "am", "df", "stat", "fallocate", "rm"] {
+            write_script(&guest.join(name), tool);
+        }
+        let adb = Adb {
+            adb: root.join("adb"),
+            serial: "emulator-5554".into(),
+            bundletool: None,
+            pid_wait: std::time::Duration::ZERO,
+            deadlines: sim_android::apps::Deadlines::default(),
+        };
+        let on = apply(&adb, None, &Plan::BatterySaver(true)).expect("battery saver");
+        assert_eq!(on["commands"], json!(["dumpsys battery unplug", "settings put global low_power 1"]));
+        assert_eq!(on["state"]["battery_saver"], json!(true), "{on}");
+        assert_eq!(on["state"]["active"], json!(["battery_saver"]));
+        assert_eq!(on["state"]["storage"]["free_bytes"], json!(4_194_304u64 * 1024));
+        let off = apply(&adb, None, &Plan::BatterySaver(false)).expect("off");
+        assert_eq!(off["commands"], json!(["settings put global low_power 0", "dumpsys battery reset"]));
+        assert_eq!(off["state"]["active"], json!([]));
+        let fill = apply(&adb, None, &Plan::Fill { free_bytes: Some(1 << 30) }).expect("fill");
+        assert_eq!(fill["ballast_bytes"], json!(3u64 << 30));
+        let log = std::fs::read_to_string(root.join("guest.log")).expect("guest log");
+        assert!(log.contains("fallocate -l 3221225472 /data/local/tmp/simee-ballast\n"), "{log}");
+        assert!(log.contains("stat -c %s /data/local/tmp/simee-ballast\n"), "{log}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

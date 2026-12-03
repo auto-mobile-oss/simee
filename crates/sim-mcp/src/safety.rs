@@ -78,8 +78,11 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
-/// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads).
+/// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
+/// `fault` with `kind: kill` (an app's processes end, as `kill` does) or `kind: storage_fill`
+/// filling `/data` (the device's apps lose their free space; `on: false` only frees it).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
+    "fault",
     "prefs_batch",
     "console",
     "network_flows",
@@ -127,6 +130,9 @@ pub fn confirm_sentence(tool: &str) -> String {
             "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected; the default plan only reads)"
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
+        "fault" => {
+            "for `kind: kill` (the app's processes are killed) and `kind: storage_fill` filling `/data` (apps lose their free space)"
+        }
         _ => "every time",
     };
     format!(
@@ -843,6 +849,13 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "fault" if args.get("kind").and_then(Value::as_str) == Some("kill") => {
+            format!("kill every process of `{}` on {on}: its unsaved state is lost", app())
+        }
+        "fault" => format!(
+            "fill `/data` on {on} until {} MiB stay free: apps can no longer save, and any earlier fill is replaced",
+            text("free_mib")
+        ),
         "reclaim" => reclaim_what(args, None),
         "tooling_cleanup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
             let only = match args.get("only").and_then(Value::as_array) {
@@ -1026,6 +1039,8 @@ enum Destructive {
     Loosens,
     /// A `tooling_cleanup` that runs a plan: it deletes.
     Cleans,
+    /// A `fault` that kills an app's processes or fills the device's storage.
+    Fault,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -1063,10 +1078,22 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             (if tool == "reclaim" { sim_api::reclaim_executes(args) } else { sim_api::cleanup_executes(args) })
                 .then_some(Destructive::Cleans)
         }
+        "fault" => fault_destroys(args).then_some(Destructive::Fault),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)
         _ => sim_api::reveals_secrets(tool, args).then_some(Destructive::Reveals),
+    }
+}
+
+/// Whether a `fault` call kills an app (`kind: kill`) or fills `/data` (`kind: storage_fill`
+/// unless `on: false`, which only removes the fill). A `kind` written another way is the method's
+/// to refuse, so it runs nothing.
+fn fault_destroys(args: &Value) -> bool {
+    match args.get("kind").and_then(Value::as_str) {
+        Some("kill") => true,
+        Some("storage_fill") => args.get("on") != Some(&Value::Bool(false)),
+        _ => false,
     }
 }
 
