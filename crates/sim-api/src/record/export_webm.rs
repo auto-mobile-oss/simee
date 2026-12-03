@@ -375,14 +375,13 @@ mod tests {
     /// An ffmpeg that records its arguments and copies the input it was given to the output.
     #[cfg(unix)]
     fn fake_ffmpeg(rig: &Rig, exit: i32) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt as _;
         let (bin, log) = (rig.root.join("ffmpeg"), rig.root.join("ffmpeg.args"));
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nprintf '%s\\n' \"$*\" >> '{}'\nif [ {exit} -ne 0 ]; then echo 'Invalid data' >&2; exit {exit}; fi\nprintf trimmed > \"$last\"\n",
+            "for a in \"$@\"; do last=\"$a\"; done\nprintf '%s\\n' \"$*\" >> '{}'\nif [ {exit} -ne 0 ]; then echo 'Invalid data' >&2; exit {exit}; fi\nprintf trimmed > \"$last\"\n",
             log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written so that no fork can hold it open for writing when it runs (ETXTBSY, #1694).
+        sim_android::testing::write_script(&bin, &script);
         (bin, log)
     }
 
@@ -449,13 +448,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_ffmpeg_that_hangs_is_killed_at_the_timeout_with_its_children() {
-        use std::os::unix::fs::PermissionsExt as _;
         let rig = Rig::new();
         let id = with_video(&rig, VideoState::Webm);
         let (bin, pid) = (rig.root.join("ffmpeg"), rig.root.join("grandchild.pid"));
         // A child that outlives the script's own shell unless the whole group is killed.
-        std::fs::write(&bin, format!("#!/bin/sh\nsleep 300 &\necho $! > '{}'\nwait\n", pid.display())).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sim_android::testing::write_script(&bin, &format!("sleep 300 &\necho $! > '{}'\nwait\n", pid.display()));
         use_ffmpeg(&bin);
         TEST_TIMEOUT.with(|t| t.set(Some(Duration::from_millis(300))));
         let path = out(&rig, "hang.webm");

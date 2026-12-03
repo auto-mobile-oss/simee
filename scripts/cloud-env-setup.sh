@@ -71,8 +71,9 @@ rustup toolchain install "$CHANNEL" --profile minimal \
   warn "rust $CHANNEL install failed"
 rustup default "$CHANNEL" >/dev/null 2>&1 || true
 # Other-platform std targets: check.sh type-checks macOS code from Linux with clippy when the
-# aarch64-apple-darwin std is installed; the Linux targets cover both container architectures.
-for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+# aarch64-apple-darwin std is installed; the Linux targets cover both container architectures;
+# wasm32-unknown-unknown is the website's, which check.sh checks sim-core for (#1604).
+for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-unknown-unknown; do
   rustup target add --toolchain "$CHANNEL" "$t" >/dev/null 2>&1 || warn "rustup target $t failed"
 done
 rustc --version && cargo --version

@@ -40,6 +40,7 @@ pub mod fmp4_read;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
+pub mod frame_trace;
 pub mod framebuffer;
 pub mod frames;
 pub mod fuzzy;

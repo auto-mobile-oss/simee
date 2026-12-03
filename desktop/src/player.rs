@@ -271,6 +271,8 @@ pub struct PlaybackSession {
     pub frame_times: Vec<Duration>,
     /// The recording's timeline under the transport (#1066): its lanes move this session's cursor.
     pub timeline: Option<crate::timeline::Timeline>,
+    /// Its events, log lines and flows as the Events, Logs and Network panes list them (#1056).
+    pub recorded: Option<crate::events::Recorded>,
 }
 
 impl PlaybackSession {
@@ -293,6 +295,7 @@ impl PlaybackSession {
             played_at: None,
             frame_times: Vec::new(),
             timeline: None,
+            recorded: None,
         }
     }
 
@@ -476,6 +479,7 @@ pub fn open(s: &mut State, id: &str) {
         && p.timeline.is_none()
     {
         p.timeline = Some(crate::timeline::Timeline::open(id, 0, s.api, s.waker.clone()));
+        p.recorded = Some(crate::events::Recorded::open(id, s.api, s.waker.clone()));
     }
 }
 

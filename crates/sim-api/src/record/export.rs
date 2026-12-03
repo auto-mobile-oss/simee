@@ -4,7 +4,8 @@
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
 //! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); `perfetto` (#1068) is the
 //! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
-//! transcoded video trimmed to the range; the other format the design lists (`bundle`) is an issue of its own that adds a row.
+//! transcoded video trimmed to the range; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
+//! the whole recording as one tar archive.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
 //! (credential headers and secret query values `[redacted]`, [`super::read::redact_flow_row`]).
@@ -22,6 +23,7 @@ use sim_core::recording::plan_export;
 use sim_core::recording::track::TrackReader;
 use sim_core::redact;
 
+use super::export_bundle::write_bundle;
 use super::export_webm::write_webm;
 use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
@@ -60,7 +62,7 @@ thread_local! {
 }
 
 /// [`MAX_ROWS`], or the calling test's cap.
-fn max_rows() -> usize {
+pub(super) fn max_rows() -> usize {
     #[cfg(test)]
     if let Some(n) = TEST_MAX_ROWS.with(std::cell::Cell::get) {
         return n;
@@ -69,8 +71,13 @@ fn max_rows() -> usize {
 }
 
 /// The formats `recording_export` writes, by `format` name.
-const FORMATS: &[(&str, Writer)] =
-    &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan), ("webm", write_webm)];
+const FORMATS: &[(&str, Writer)] = &[
+    ("har", write_har),
+    ("perfetto", write_perfetto),
+    ("automobile_plan", write_automobile_plan),
+    ("webm", write_webm),
+    ("bundle", write_bundle),
+];
 
 fn known() -> String {
     FORMATS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
@@ -164,7 +171,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
 
 /// Which rows overlap `range` by [`sim_core::recording::events::overlaps`], the rule HAR uses: a row
 /// spans from `t` to its `end` (a flow) or `t + d` (an event), else it is the instant `t`.
-fn overlapping(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
+pub(super) fn overlapping(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
     let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
     move |row| {
         let Some(t) = row["t"].as_i64() else { return false };
