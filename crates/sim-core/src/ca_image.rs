@@ -95,8 +95,9 @@ pub struct ImageFile {
 
 /// The files an image of API level `api` gets for `certs`, given the system store's files as
 /// (name, SHA-256): each CA under the first `<subject_hash_old>.<n>` free there (none for one the
-/// image already has), and on API 34+ the init script, when any CA is added. The same CA twice
-/// is added once.
+/// image already has), and on API 34+ the init script whenever a CA is declared, even one the
+/// store holds already: without it Conscrypt reads the APEX store and the CA isn't trusted. The
+/// same CA twice is added once.
 pub fn image_files(certs: &[Cert], api: u32, store: &[(String, String)]) -> Vec<ImageFile> {
     let mut taken: Vec<(String, String)> = store.to_vec();
     let mut out = Vec::new();
@@ -108,7 +109,7 @@ pub fn image_files(certs: &[Cert], api: u32, store: &[(String, String)]) -> Vec<
         taken.push((name.clone(), cert.sha256.clone()));
         out.push(ImageFile { dir: SYSTEM_STORE, name, data: store_file(cert).into_bytes() });
     }
-    if !out.is_empty() && api >= APEX_STORE_SINCE {
+    if !certs.is_empty() && api >= APEX_STORE_SINCE {
         out.push(ImageFile { dir: INIT_DIR, name: RC_NAME.into(), data: rc_file().into_bytes() });
     }
     out
@@ -162,7 +163,11 @@ mod tests {
 
     #[test]
     fn a_ca_the_image_has_or_given_twice_is_added_once_and_nothing_means_no_script() {
-        assert!(image_files(&[root()], 36, &[("0297e8ef.0".into(), ROOT_SHA256.to_uppercase())]).is_empty());
+        let held = [("0297e8ef.0".to_owned(), ROOT_SHA256.to_uppercase())];
+        assert!(image_files(&[root()], 33, &held).is_empty());
+        // API 34+: the store has the CA, but Conscrypt reads it only with the script.
+        let files = image_files(&[root()], 36, &held);
+        assert_eq!(files.iter().map(|f| (f.dir, f.name.as_str())).collect::<Vec<_>>(), [(INIT_DIR, RC_NAME)]);
         assert!(image_files(&[], 36, &[]).is_empty());
         let leaf = Cert::parse(LEAF.as_bytes()).expect("leaf");
         let files = image_files(&[root(), root(), leaf.clone()], 30, &[]);

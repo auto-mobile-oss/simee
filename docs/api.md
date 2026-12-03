@@ -783,7 +783,9 @@ its Network page (docs/desktop.md "Settings window").
   declares the CA in `<avd>/simee/system-ca/<sha256>.pem`. At each boot, a guest reboot included,
   emu adds it to the system store of its in-memory copy of the system partition. On API 34 and
   later it also adds an init script that sets `-Dsystem.certs.enabled=true`, so Conscrypt reads
-  that store instead of the APEX store. It turns dm-verity off in that copy's vbmeta and reports
+  that store instead of the APEX store. That replaces the device's trust store, it doesn't add to
+  it: on `google_play` images Play system updates keep the APEX store current, so while the CA is
+  declared, CAs Google has since distrusted are trusted again and newer ones are missing. It turns dm-verity off in that copy's vbmeta and reports
   the boot as unlocked (`verifiedbootstate orange`). Nothing on disk changes, neither the SDK's
   image nor the stock emulator's files. Taking the declaration back makes the next boot the
   image's own. The CA is trusted from the guest's next boot. Chrome, which reads only the user

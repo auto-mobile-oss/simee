@@ -69,6 +69,11 @@ changed, and init isn't allowed the mount.
   patch: QEMU opens the image itself.
 - `sim_android::inspect::{trust_through_image, distrust_through_image, image_trusts}`: what the
   inspect on/off path calls for an AVD emu runs. The CA is trusted from the guest's next boot.
+- On API 34+ the init script comes whenever a CA is declared, even one the image's system store
+  holds already: without it Conscrypt reads the APEX store. It replaces the trust store rather
+  than adding to it. On `google_play` images Play system updates keep the APEX store current, so
+  while a CA is declared, CAs Google has since distrusted are trusted again and newer ones are
+  missing (#1732).
 
 ## Not yet verified on a device
 

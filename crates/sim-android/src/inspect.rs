@@ -376,9 +376,13 @@ pub struct ImageTrust {
     pub declared: bool,
 }
 
-/// What the answer says of a CA declared through the image: when the guest trusts it.
+/// What the answer says of a CA declared through the image: when the guest trusts it, and what
+/// else the boot changes while it is declared.
 pub const IMAGE_TRUST_NOTE: &str = "the simee CA is added to the image's system store at each boot of emu, without root: \
-    the guest trusts it from its next boot (reboot it to start now) until inspection is turned off";
+    the guest trusts it from its next boot (reboot it to start now) until inspection is turned off. \
+    While it is declared, dm-verity is off and the device reports an unlocked boot \
+    (ro.boot.verifiedbootstate=orange), which attestation and Play Integrity see; \
+    on API 34 and later apps read the image's own system store instead of the updatable APEX store";
 
 /// Declares HTTPS inspection's CA `pem` for the AVD in `avd_dir` ([`ImageTrust`]).
 pub fn trust_through_image(avd_dir: &std::path::Path, pem: &str) -> Result<ImageTrust, String> {
@@ -390,8 +394,12 @@ pub fn trust_through_image(avd_dir: &std::path::Path, pem: &str) -> Result<Image
 }
 
 /// Takes back the declarations of the CAs whose SHA-256s are `shas`: whether one went. The guest
-/// stops trusting it at its next boot.
+/// stops trusting it at its next boot. Each must be a SHA-256 (64 hex digits, either case), checked
+/// before any declaration goes, so a bad one refuses the call and takes nothing back.
 pub fn distrust_through_image(avd_dir: &std::path::Path, shas: &[String]) -> Result<bool, String> {
+    if shas.iter().any(|s| sim_core::ca_image::declared_sha(&sim_core::ca_image::declared_name(s)).is_none()) {
+        return Err("not a CA's SHA-256 (64 hex digits)".into());
+    }
     let mut removed = false;
     for sha in shas {
         removed |= emu_avd::system_ca::withdraw(avd_dir, &sha.to_ascii_lowercase())?;
@@ -646,6 +654,24 @@ mod tests {
         assert!(super::distrust_through_image(&avd, &[sha().to_uppercase()]).expect("withdraw"));
         assert!(!super::distrust_through_image(&avd, &[sha()]).expect("gone"));
         assert!(!super::image_trusts(&avd, &[sha()]));
+        let _ = std::fs::remove_dir_all(avd);
+    }
+
+    /// A string that isn't a SHA-256 (a path climbing out of `system-ca`) is refused before any
+    /// declaration goes, even after a valid one in the same call.
+    #[test]
+    fn the_image_path_takes_back_only_by_sha256() {
+        let avd = std::env::temp_dir().join(format!("sim-android-image-ca-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&avd);
+        super::trust_through_image(&avd, ROOT).expect("declare");
+        std::fs::write(avd.join("x.pem"), "keep").expect("outside");
+        for bad in ["../../x", "x", ""] {
+            let err = super::distrust_through_image(&avd, &[sha(), bad.into()]).expect_err(bad);
+            assert!(err.contains("SHA-256"), "{bad}: {err}");
+        }
+        assert!(avd.join("x.pem").is_file(), "nothing outside the directory is touched");
+        assert!(super::image_trusts(&avd, &[sha()]), "the valid one in the refused call stays");
+        assert!(super::distrust_through_image(&avd, &[sha()]).expect("valid"));
         let _ = std::fs::remove_dir_all(avd);
     }
 

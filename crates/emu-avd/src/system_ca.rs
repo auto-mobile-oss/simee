@@ -65,10 +65,16 @@ pub fn declare(avd_dir: &Path, pem: &str) -> Result<(String, bool), String> {
     Ok((cert.sha256, true))
 }
 
-/// Takes back the declaration of the CA whose SHA-256 is `sha256`: whether there was one. The
-/// image trusts it until the guest next boots.
+/// Takes back the declaration of the CA whose SHA-256 is `sha256` (64 hex digits, either case):
+/// whether there was one. Anything else is refused before it names a path, so a caller's string
+/// can't reach outside the declarations' directory. The image trusts the CA until the guest next
+/// boots.
 pub fn withdraw(avd_dir: &Path, sha256: &str) -> Result<bool, String> {
-    let path = dir(avd_dir).join(ca_image::declared_name(sha256));
+    let name = ca_image::declared_name(sha256);
+    if ca_image::declared_sha(&name).is_none() {
+        return Err("not a CA's SHA-256 (64 hex digits)".into());
+    }
+    let path = dir(avd_dir).join(name);
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -109,14 +115,15 @@ pub struct Patch {
 }
 
 impl Patch {
-    /// Whether the boot changes nothing (every CA is already in the image, or none is declared).
+    /// Whether the boot changes nothing: none is declared, or, through API 33, the image has every
+    /// CA already (from API 34 a declaration always brings the init script).
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty()
     }
 }
 
 /// The patch that makes `system_img` (a GPT disk with `vbmeta` and `super`, an SDK image of API
-/// level `api`) trust `certs`. Empty when the image has each already. An error says why the
+/// level `api`) trust `certs`. Empty when the image has each already, through API 33. An error says why the
 /// image can't take them: no vbmeta to turn verity off in, no system store, no room.
 pub fn patch(system_img: &Path, api: u32, certs: &[Cert]) -> Result<Patch, String> {
     let file = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
@@ -251,6 +258,35 @@ wpI3ow==
         let _ = std::fs::remove_dir_all(avd);
     }
 
+    /// A SHA-256 is the only thing `withdraw` joins into a path: one that climbs out, or isn't 64
+    /// hex digits, is refused and nothing is removed.
+    #[test]
+    fn withdraw_refuses_anything_but_a_sha256() {
+        let avd = scratch("withdraw-shape");
+        assert_eq!(declare(&avd, ROOT), Ok((ROOT_SHA256.into(), true)));
+        // What `../../x` would have reached: `<avd>/x.pem`, beside the declarations' directory.
+        let outside = avd.join("x.pem");
+        std::fs::write(&outside, "keep").expect("outside");
+        let traversal = format!("../../{}", &ROOT_SHA256[6..]);
+        for bad in [
+            "../../x",
+            "../x",
+            "/etc/x",
+            traversal.as_str(),
+            "",
+            &ROOT_SHA256[1..],
+            &format!("{ROOT_SHA256}0"),
+            &format!("{}g", &ROOT_SHA256[1..]),
+        ] {
+            let err = withdraw(&avd, bad).expect_err(bad);
+            assert!(err.contains("SHA-256"), "{bad}: {err}");
+        }
+        assert!(outside.is_file(), "nothing outside the directory is touched");
+        assert_eq!(declared(&avd).0.len(), 1, "nor the declaration");
+        assert_eq!(withdraw(&avd, &ROOT_SHA256.to_uppercase()), Ok(true), "a real SHA-256, in either case");
+        let _ = std::fs::remove_dir_all(avd);
+    }
+
     /// API 33: the CA in the store, verity off in vbmeta, and the image file never written.
     #[test]
     fn the_patch_adds_the_ca_to_the_store_and_turns_verity_off() {
@@ -293,6 +329,22 @@ wpI3ow==
         let (img, _) = system_img(&scratch("api34-noinit"), false);
         let err = patch(&img, 34, &[Cert::parse(ROOT.as_bytes()).expect("root")]).expect_err("no init dir");
         assert!(err.contains(INIT_DIR), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// API 34+, the CA already in the image's system store: Conscrypt reads the APEX store unless
+    /// the init script says otherwise, so the script still comes, and the patch isn't empty.
+    #[test]
+    fn from_api_34_a_ca_the_store_has_already_still_gets_the_init_script() {
+        let dir = scratch("api34-has");
+        let (img, _) = system_img(&dir, true);
+        let root = Cert::parse(ROOT.as_bytes()).expect("root");
+        // An image whose system store holds the CA already (laid in as API 33 lays it: no script).
+        let has = patched(&img, &patch(&img, 33, std::slice::from_ref(&root)).expect("store only"));
+        assert!(patch(&has, 33, std::slice::from_ref(&root)).expect("33").is_empty(), "through API 33 the store is the trust");
+        let p = patch(&has, 35, &[root]).expect("35");
+        assert!(!p.is_empty(), "the CA isn't trusted on API 34+ without the script");
+        assert_eq!(p.added, [format!("{INIT_DIR}/{RC_NAME}")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
