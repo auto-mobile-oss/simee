@@ -1,14 +1,6 @@
 //! The sidebar's app-data panes (#662): Preferences, Memory, Database and Certificates.
 //!
-//! - **Preferences:** an app's user defaults (iOS), through the API's prefs methods: pick an app
-//!   (`apps`), read every store (`prefs_read`), edit a string, number or switch in place
-//!   (`prefs_write`), and follow changes live: while the pane shows, it asks `prefs_watch` for what
-//!   changed every [`crate::requests::INTERVAL`] and reads again when something did. A failing
-//!   watch backs off ([`Prefs::backoff`]) until Reload; the feed is released
-//!   (`prefs_watch {stop: true}`) when the pane hides or its app or device changes. The API
-//!   answers Android's shared preferences and DataStore (#179), and [`preferences`] says what an
-//!   Android edit does to a running app; until the sidebar and the debug panel route Android
-//!   devices to it, the pane shows an empty state there and asks for nothing.
+//! - **Preferences** lives in [`crate::prefs_pane`] (#180).
 //! - **Memory:** iOS runs the host's memory tools on a process (`mem_leaks`, `mem_heap`,
 //!   `mem_vmmap`) and shows their summary. Android's tools are #415; keeping the dumps and reports
 //!   as artifacts is #686.
@@ -32,173 +24,6 @@ use crate::sidebar::{PaneId, empty_state};
 pub const DATABASE_ISSUE: u32 = 185;
 pub const ANDROID_MEMORY_ISSUE: u32 = 415;
 pub const ARTIFACTS_ISSUE: u32 = 686;
-pub const ANDROID_PREFS_ISSUE: u32 = 179;
-
-// ----- Preferences ------------------------------------------------------------------------------
-
-/// One key of a store, as `prefs_read` types it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub key: String,
-    /// `string`, `int`, `long`, `float`, `double`, `bool`, `string_set`, `date`, `data`, `array`,
-    /// `dictionary` or `unsupported`.
-    pub ty: String,
-    pub value: Value,
-}
-
-impl Entry {
-    /// Whether the pane edits it in place: a string, a number or a switch. The rest (sets,
-    /// dates, data, arrays, dictionaries) are read-only here; `simee prefs-write` writes them.
-    pub fn editable(&self) -> bool {
-        matches!(self.ty.as_str(), "string" | "int" | "long" | "float" | "double" | "bool")
-    }
-
-    /// Its value as the pane shows it.
-    pub fn shown(&self) -> String {
-        match &self.value {
-            Value::String(s) => s.clone(),
-            Value::Null => "null".into(),
-            v => v.to_string(),
-        }
-    }
-}
-
-/// One store and its keys (or why it couldn't be read).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Store {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub entries: Vec<Entry>,
-    pub error: Option<String>,
-}
-
-/// A `prefs_read` answer: each store with its keys, sorted by key.
-pub fn stores(v: &Value) -> Vec<Store> {
-    let Some(list) = v.as_array() else { return Vec::new() };
-    list.iter()
-        .map(|s| {
-            let store = &s["store"];
-            let mut entries: Vec<Entry> = s["values"]
-                .as_object()
-                .map(|o| {
-                    o.iter()
-                        .map(|(k, v)| Entry {
-                            key: k.clone(),
-                            ty: v["type"].as_str().unwrap_or("unsupported").to_owned(),
-                            value: v.get("value").cloned().unwrap_or(Value::Null),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| a.key.cmp(&b.key));
-            Store {
-                id: store["id"].as_str().unwrap_or_default().to_owned(),
-                name: store["name"].as_str().or(store["id"].as_str()).unwrap_or_default().to_owned(),
-                kind: store["kind"].as_str().unwrap_or_default().to_owned(),
-                entries,
-                error: s["error"].as_str().map(str::to_owned),
-            }
-        })
-        .collect()
-}
-
-/// `text` as a `ty` value for `prefs_write`, or why it isn't one.
-pub fn typed(ty: &str, text: &str) -> Result<Value, String> {
-    let t = text.trim();
-    match ty {
-        "string" => Ok(json!(text)),
-        "int" | "long" => t.parse::<i64>().map(|n| json!(n)).map_err(|_| format!("{t:?} isn't a whole number")),
-        "float" | "double" => {
-            t.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| json!(f)).ok_or_else(|| format!("{t:?} isn't a number"))
-        }
-        "bool" => match t {
-            "true" => Ok(json!(true)),
-            "false" => Ok(json!(false)),
-            _ => Err(format!("{t:?} isn't true or false")),
-        },
-        other => Err(format!("{other} values are read-only here: use simee prefs-write")),
-    }
-}
-
-/// The key being edited.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Editing {
-    pub store: String,
-    pub key: String,
-    pub ty: String,
-}
-
-/// The Preferences pane's state, for the device the window shows.
-#[derive(Default)]
-pub struct Prefs {
-    /// The device's apps (`apps`), the pane's picker.
-    pub apps: Vec<String>,
-    /// The app whose stores show.
-    pub app: Option<String>,
-    pub stores: Vec<Store>,
-    /// `prefs_watch`'s cursor while a feed runs.
-    pub cursor: Option<String>,
-    /// Changes the feed has reported since the app was picked.
-    pub changes: usize,
-    /// The watch call out, by its submission number (its generation): the next waits for it, and
-    /// only its answer applies. Releasing the feed (the pane hid, the window did, the app or device
-    /// changed) clears it, so a late answer from before (hide and show, or app A, B, then A again
-    /// while a watch is out) is dropped instead of seeding the new feed with an old cursor.
-    pub watch: Option<u64>,
-    /// When the last watch was asked for, in the window's clock; none: the next is due now.
-    pub last_watch: Option<f64>,
-    /// Watches that failed in a row: the next waits longer ([`Prefs::backoff`]).
-    pub failures: u32,
-    pub editing: Option<Editing>,
-    pub edit: TextEdit,
-    pub error: Option<String>,
-}
-
-impl Prefs {
-    pub fn clear(&mut self) {
-        *self = Prefs::default();
-    }
-
-    /// Picks `app`: its stores read afresh, its feed started anew.
-    pub fn pick(&mut self, app: String) {
-        let apps = std::mem::take(&mut self.apps);
-        *self = Prefs { apps, app: Some(app), ..Prefs::default() };
-    }
-
-    /// The seconds from one watch to the next: [`crate::requests::INTERVAL`] while the feed
-    /// answers, doubling with each failure in a row up to [`MAX_BACKOFF`].
-    pub fn backoff(&self) -> f64 {
-        (crate::requests::INTERVAL * f64::from(1u32 << self.failures.min(6))).min(MAX_BACKOFF)
-    }
-
-    /// Applies a `prefs_watch` answer; returns whether the stores should be read again.
-    pub fn watched(&mut self, v: &Value) -> bool {
-        self.watch = None;
-        self.failures = 0;
-        let events = v["events"].as_array().map_or(0, Vec::len);
-        self.changes += events;
-        if v["ended"] == true {
-            self.cursor = None;
-        } else if let Some(c) = v["cursor"].as_str() {
-            self.cursor = Some(c.to_owned());
-        }
-        events > 0 || v["reset"] == true
-    }
-}
-
-/// The longest a failing feed waits before it tries again on its own.
-pub const MAX_BACKOFF: f64 = 60.0;
-
-/// The apps the picker lists: the device's own first (not `com.apple.*`, `com.android.*` or
-/// `com.google.android.*`), then the system's, each alphabetically.
-pub fn picker_order(apps: &[String]) -> Vec<String> {
-    let system = |a: &str| a.starts_with("com.apple.") || a.starts_with("com.android.") || a.starts_with("com.google.android.");
-    let mut out = apps.to_vec();
-    out.sort_by(|a, b| (system(a), a).cmp(&(system(b), b)));
-    out.dedup();
-    out
-}
 
 fn section(title: &str, t: Theme) -> El {
     text(title.to_owned()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
@@ -206,173 +31,6 @@ fn section(title: &str, t: Theme) -> El {
 
 fn note(key: &str, line: &str, t: Theme) -> El {
     text(line.to_owned()).key(key.to_owned()).font(type_::BODY).color(t.text_secondary).wrap()
-}
-
-fn edit_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
-    match k.key {
-        Key::Enter => s.actions.push(crate::Action::Debug(DebugAction::PrefsCommit)),
-        Key::Escape => s.debug.prefs.editing = None,
-        _ => return false,
-    }
-    true
-}
-
-/// One key's row: its name and type, and its value (a field while editing it, a switch for a
-/// bool, read-only for what the pane doesn't edit).
-fn entry_row(store: &Store, e: &Entry, i: usize, p: &Prefs, t: Theme) -> El {
-    let key = format!("pref-{}-{i}", store_key(&store.id));
-    let editing = p.editing.as_ref().is_some_and(|ed| ed.store == store.id && ed.key == e.key);
-    let name = text(e.key.clone()).font(type_::MONO_CAPTION).color(t.text).truncate().w_frac(0.42).min_w(0.0);
-    let ty = text(e.ty.clone()).font(type_::MONO_CAPTION).color(t.text_secondary).w(56.0).min_w(56.0).truncate();
-    let value = if editing {
-        rune::text_input(&p.edit, type_::MONO_CAPTION)
-            .key("pref-edit")
-            .label(format!("{} value", e.key))
-            .single_line()
-            .color(t.text)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(4.0)
-            .radius(radius::SM)
-            .fill(t.control_off)
-            .border(1.0, tok::accent(0, true))
-            .on_edit(|s: &mut State| &mut s.debug.prefs.edit)
-            .on_input_key(edit_key)
-    } else if e.ty == "bool" {
-        let on = e.value == true;
-        let (store_id, k) = (store.id.clone(), e.key.clone());
-        row()
-            .key(format!("{key}-value"))
-            .role("switch")
-            .label(format!("{} {}", e.key, if on { "on" } else { "off" }))
-            .checked(on)
-            .grow(1.0)
-            .min_w(0.0)
-            .child(switch(on, t))
-            .on_press(move |s: &mut State| {
-                s.actions.push(crate::Action::Debug(DebugAction::PrefsWrite {
-                    store: store_id.clone(),
-                    key: k.clone(),
-                    ty: "bool".into(),
-                    value: json!(!on),
-                }))
-            })
-    } else {
-        let v = text(e.shown()).key(format!("{key}-value")).font(type_::MONO_CAPTION).color(t.text).truncate().grow(1.0).min_w(0.0);
-        if e.editable() {
-            let ed = Editing { store: store.id.clone(), key: e.key.clone(), ty: e.ty.clone() };
-            let shown = e.shown();
-            v.role("button").help("Edit").hover(t.hover).radius(radius::SM).on_press(move |s: &mut State| {
-                s.debug.prefs.edit = TextEdit::new(shown.clone());
-                s.debug.prefs.editing = Some(ed.clone());
-            })
-        } else {
-            v.color(t.text_secondary).help(format!("{} values are read-only here: simee prefs-write writes them", e.ty))
-        }
-    };
-    row().key(key).w_full().h(24.0).gap(6.0).center_y().child(name).child(ty).child(value)
-}
-
-fn switch(on: bool, t: Theme) -> El {
-    let knob = el().size(12.0, 12.0).radius(6.0).fill(rune::Color::WHITE);
-    let mut track = row().w(26.0).h(16.0).padding(2.0).radius(8.0).fill(if on { tok::accent(0, true) } else { t.control_off });
-    if on {
-        track = track.child(el().grow(1.0));
-    }
-    track.child(knob)
-}
-
-fn store_key(id: &str) -> String {
-    id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
-/// The Preferences pane: the app picker, then the chosen app's stores and their keys, with
-/// what the live feed has seen.
-pub fn preferences(d: &Debug, t: Theme) -> El {
-    let p = &d.prefs;
-    let mut c = col().key("panel-preferences").w_full().gap(6.0);
-    let about = if d.android {
-        "Shared preferences and DataStore, live. An edit stops the app if it runs (it would write its old values back) and \
-         launches it again. Pick an app:"
-    } else {
-        "User defaults and app-group suites, live. Pick an app:"
-    };
-    c = c.child(text(about).key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap());
-    let mut chips = row().key("prefs-apps").w_full().gap(4.0).flex_wrap();
-    let apps = picker_order(&p.apps);
-    for app in apps.iter().take(60) {
-        let on = p.app.as_deref() == Some(app.as_str());
-        let id = app.clone();
-        chips = chips.child(
-            row()
-                .key(format!("prefs-app-{app}"))
-                .role("button")
-                .label(app.clone())
-                .checked(on)
-                .h(22.0)
-                .px(6.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if on { tok::accent(0, true) } else { t.control_off })
-                .hover(t.hover)
-                .on_press(act::<State>(DebugAction::PrefsApp(id)))
-                .child(text(app.clone()).font(type_::MONO_CAPTION).color(t.text)),
-        );
-    }
-    if apps.is_empty() {
-        chips = chips.child(note("prefs-no-apps", "No apps listed yet", t));
-    }
-    c = c.child(chips);
-    let Some(app) = &p.app else { return c };
-    let live = match (&p.cursor, p.changes) {
-        (None, _) => "Starting the live feed…".to_owned(),
-        (Some(_), 0) => "Live: no changes yet".to_owned(),
-        (Some(_), 1) => "Live: 1 change".to_owned(),
-        (Some(_), n) => format!("Live: {n} changes"),
-    };
-    c = c.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(section(&app.to_uppercase(), t).grow(1.0).truncate().min_w(0.0))
-            .child(el().size(7.0, 7.0).radius(3.5).fill(if p.cursor.is_some() {
-                tok::accent(4, true)
-            } else {
-                t.text_secondary.alpha(0.5)
-            }))
-            .child(text(live).key("prefs-live").font(type_::MONO_CAPTION).color(t.text_secondary)),
-    );
-    if let Some(e) = &p.error {
-        let line = if p.failures > 0 { format!("{e} (trying again in {:.0} s, or press Reload)", p.backoff()) } else { e.clone() };
-        c = c.child(text(line).key("prefs-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
-    }
-    if p.stores.is_empty() {
-        return c.child(note("prefs-empty", "No preference stores for this app yet", t));
-    }
-    for store in &p.stores {
-        c = c.child(
-            row()
-                .key(format!("prefs-store-{}", store_key(&store.id)))
-                .w_full()
-                .gap(6.0)
-                .pt(6.0)
-                .center_y()
-                .child(text(store.name.clone()).font(type_::LABEL).color(t.text).grow(1.0).truncate().min_w(0.0))
-                .child(text(store.kind.clone()).font(type_::MONO_CAPTION).color(t.text_secondary)),
-        );
-        if let Some(e) = &store.error {
-            c = c.child(note(&format!("prefs-store-error-{}", store_key(&store.id)), e, t));
-            continue;
-        }
-        if store.entries.is_empty() {
-            c = c.child(note(&format!("prefs-store-empty-{}", store_key(&store.id)), "No keys", t));
-        }
-        for (i, e) in store.entries.iter().enumerate() {
-            c = c.child(entry_row(store, e, i, p, t));
-        }
-    }
-    c
 }
 
 // ----- Memory -----------------------------------------------------------------------------------
@@ -559,11 +217,6 @@ pub struct Placeholder {
 pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
     let android = platform == Platform::Android;
     match pane {
-        PaneId::Preferences if android => Some(Placeholder {
-            what: "An app's shared preferences and DataStore, live, with edits in place, as iOS has",
-            why: "The API reads, writes and watches Android app preferences (simee prefs-read); this pane shows them next.",
-            issue: ANDROID_PREFS_ISSUE,
-        }),
         PaneId::Memory if android => Some(Placeholder {
             what: "Leaks, heap and memory regions for an app, as iOS has",
             why: "Android's memory tools aren't built yet: dumpsys meminfo, heap dumps and their artifacts come with them.",
@@ -581,11 +234,6 @@ pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
 fn placeholder_state(pane: PaneId, platform: Platform, t: Theme) -> El {
     let p = placeholder(pane, platform).expect("a placeholder pane");
     empty_state(pane, p.what, p.why, p.issue, t)
-}
-
-/// The Preferences pane on Android: the API's Android backend is #179.
-pub fn preferences_android(t: Theme) -> El {
-    placeholder_state(PaneId::Preferences, Platform::Android, t)
 }
 
 /// The Memory pane on Android: its tools are #415.
@@ -986,23 +634,7 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
                 },
             }));
         }
-        // Android's shows its empty state (#179): no made-up stores.
-        PaneId::Preferences if !android => {
-            d.prefs.apps = vec![app.into(), "com.example.notes".into(), "com.apple.Preferences".into()];
-            d.prefs.app = Some(app.into());
-            d.prefs.cursor = Some("1:3".into());
-            d.prefs.changes = 2;
-            d.prefs.stores = stores(&json!([{
-                "store": {"id": app, "kind": "domain", "name": app},
-                "values": {
-                    "onboarding_done": {"type": "bool", "value": true},
-                    "api_base": {"type": "string", "value": "https://api.example.com"},
-                    "launch_count": {"type": "long", "value": 42},
-                    "recent_ids": {"type": "array", "value": ["a1", "b2"]},
-                    "zoom": {"type": "double", "value": 1.25}
-                }
-            }]));
-        }
+        PaneId::Preferences => crate::prefs_pane::demo(d, android),
         PaneId::Camera | PaneId::CameraSources => crate::camera_tool::demo(&mut d.camera),
         _ => {}
     }
@@ -1026,51 +658,6 @@ CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
 AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 -----END CERTIFICATE-----
 ";
-
-    #[test]
-    fn typed_values_for_prefs_write() {
-        assert_eq!(typed("string", " hi "), Ok(json!(" hi ")), "a string is kept as typed");
-        assert_eq!(typed("int", " 42 "), Ok(json!(42)));
-        assert_eq!(typed("long", "-7"), Ok(json!(-7)));
-        assert_eq!(typed("double", "1.5"), Ok(json!(1.5)));
-        assert_eq!(typed("bool", "true"), Ok(json!(true)));
-        assert!(typed("int", "4.2").is_err() && typed("float", "nan").is_err() && typed("bool", "yes").is_err());
-        assert!(typed("string_set", "a").is_err_and(|e| e.contains("read-only")));
-    }
-
-    #[test]
-    fn stores_read_sorted_with_errors_kept() {
-        let v = json!([
-            {"store": {"id": "shared_prefs/a.xml", "kind": "shared_prefs", "name": "a.xml"}, "values": {"z": {"type": "bool", "value": false}, "b": {"type": "string_set", "value": ["x"]}}},
-            {"store": {"id": "group.x", "kind": "suite"}, "error": "unreadable"}
-        ]);
-        let s = stores(&v);
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["b", "z"]);
-        assert!(!s[0].entries[0].editable() && s[0].entries[1].editable());
-        assert_eq!(s[0].entries[0].shown(), r#"["x"]"#);
-        assert_eq!((s[1].name.as_str(), s[1].error.as_deref()), ("group.x", Some("unreadable")));
-        assert!(stores(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn the_feed_counts_changes_and_asks_for_a_read() {
-        let mut p = Prefs::default();
-        p.pick("com.example".into());
-        assert!(!p.watched(&json!({"cursor": "1:0", "events": []})));
-        assert_eq!(p.cursor.as_deref(), Some("1:0"));
-        assert!(p.watched(&json!({"cursor": "1:2", "events": [{}, {}]})));
-        assert_eq!(p.changes, 2);
-        assert!(p.watched(&json!({"cursor": "2:0", "events": [], "reset": true})), "a reset reads again");
-        assert!(!p.watched(&json!({"events": [], "ended": true})));
-        assert_eq!(p.cursor, None, "an ended feed starts anew");
-    }
-
-    #[test]
-    fn the_picker_lists_the_devices_own_apps_first() {
-        let apps = ["com.apple.Preferences", "com.zeta.app", "com.android.settings", "com.alpha.app"].map(String::from);
-        assert_eq!(picker_order(&apps), ["com.alpha.app", "com.zeta.app", "com.android.settings", "com.apple.Preferences"]);
-    }
 
     #[test]
     fn cert_listings_and_install_params() {

@@ -628,8 +628,7 @@ mod tests {
         };
         let mut android = crate::init();
         crate::android_scene(&mut android);
-        let why = detail(&android, PaneId::Preferences);
-        assert!(why.starts_with("Empty for now:") && why.contains("(#179)") && why.contains("Android"), "{why}");
+        assert_eq!(detail(&android, PaneId::Preferences), registry::about(PaneId::Preferences), "Android's prefs are live (#180)");
         assert!(detail(&android, PaneId::Memory).contains("(#415)"));
         assert!(detail(&android, PaneId::Database).contains("(#185)"));
         assert_eq!(detail(&android, PaneId::Certificates), registry::about(PaneId::Certificates), "the certificates API exists (#685)");
