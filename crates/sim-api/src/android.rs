@@ -114,9 +114,10 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
                 let b = d.adb(android)?.launch_with_backtraces(package)?;
                 let mut answer = json!({"pid": b.launched.pid, "activity": b.launched.activity, "malloc_stack_logging": b.verified});
                 if !b.verified {
-                    answer["warnings"] =
-                        json!(["`malloc debug enabled` isn't in logcat for the app's process, so `mem_leaks` may have no stacks: check \
-                         `adb logcat -d -s malloc_debug` and that the app started (the property is cleared either way)"]);
+                    answer["warnings"] = json!([
+                        "the app's process doesn't map `libc_malloc_debug.so`, so `mem_leaks` may have no stacks: check that the app \
+                         started and `adb shell su 0 cat /proc/<pid>/maps` (the property is cleared either way)"
+                    ]);
                 }
                 return Ok(answer);
             }
@@ -975,7 +976,7 @@ mod tests {
         let (mut s, root, adb, _emulator) = session("mallocstacks");
         let answer = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "malloc_stack_logging": true})).expect("launch");
         assert_eq!((&answer["pid"], &answer["malloc_stack_logging"]), (&json!(4321), &json!(false)));
-        assert!(answer["warnings"][0].as_str().is_some_and(|w| w.contains("malloc debug enabled")), "{answer}");
+        assert!(answer["warnings"][0].as_str().is_some_and(|w| w.contains("libc_malloc_debug.so")), "{answer}");
         let calls = adb.calls();
         assert!(calls.iter().any(|c| c.contains("setprop wrap.com.example.app \"LIBC_DEBUG_MALLOC_OPTIONS=backtrace logwrapper\"")));
         assert!(calls.iter().any(|c| c.contains("am start -W -S ")), "{calls:?}");

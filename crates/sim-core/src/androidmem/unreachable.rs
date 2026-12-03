@@ -335,6 +335,12 @@ Applications Memory Usage (in Kilobytes):
     #[test]
     fn frames_without_a_symbol_or_an_image_keep_what_they_have() {
         let f = |l: &str| frame(l).expect(l);
+        // As an API 36 device printed it.
+        let real = f("          #00  pc 00000000000596e4  /apex/com.android.runtime/lib64/bionic/libc.so (malloc+80)");
+        assert_eq!(
+            (real.address.as_str(), real.symbol.as_str(), real.image.as_deref()),
+            ("0x00000000000596e4", "malloc", Some("/apex/com.android.runtime/lib64/bionic/libc.so"))
+        );
         assert_eq!(f("#02 pc 00001000").image, None);
         assert_eq!(f("#02 pc 00001000  /x/libc.so").symbol, "");
         assert_eq!(f("#02 pc 00001000  /x/libc.so (offset 0x2000)").image.as_deref(), Some("/x/libc.so"));

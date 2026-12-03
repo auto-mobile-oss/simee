@@ -1295,9 +1295,10 @@ alone.
   `mem_leaks` still works without stacks. Android 12 and 12L (API 31, 32) can ignore `wrap.<package>`
   unless `dalvik.vm.force-java-zygote-fork-loop` is true, so there it fails saying to set it and restart the framework
   (`adb shell stop; adb shell start`: every app restarts, which simee doesn't do for you), and below Android 8 it
-  isn't possible. The answer's `malloc_stack_logging` is whether logcat has `malloc debug enabled` from the app's
-  process (a `warnings` row says so when not). malloc_debug slows allocation; the report may name fewer leaks than
-  a scan without it (#697). The frame format `sim_core::androidmem` parses (`#00 pc <address> <image> (<symbol>)`) is written from AOSP's source, not from a device capture: it still needs one.
+  isn't possible. The answer's `malloc_stack_logging` is whether one of the app's processes maps `libc_malloc_debug.so`
+  (read from `/proc/<pid>/maps` as root; a pid whose maps can't be read is judged by logcat's `malloc debug enabled`,
+  which bionic logs only with its `verbose` option), and a `warnings` row says so when not. malloc_debug slows allocation; the report may name fewer leaks than
+  a scan without it (#697). The frame format `sim_core::androidmem` parses (`#00 pc <address> <image> (<symbol>)`) was confirmed on a device (API 36); the `+offset` after a symbol is dropped.
 - **`mem_heap`**: a heap dump (`am dumpheap [-g]`, `gc_first` by default), pulled to the host, read in
   one pass without an object graph: `classes` (`class`, `count`, `bytes`, `avg_bytes`; most
   instances first, `limit` of them, 500 by default, with `class_count` the number in the dump),

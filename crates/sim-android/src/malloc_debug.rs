@@ -17,14 +17,14 @@
 //! framework restarted: every app restarts, so the caller does it, not simee).
 
 use crate::apps::{Adb, Launched, failure, package_name};
-use sim_core::androidmem::malloc_debug::{WRAP_VALUE, malloc_debug_enabled, wrap_refusal};
+use sim_core::androidmem::malloc_debug::{WRAP_VALUE, pids_with_malloc_debug, wrap_refusal};
 
 /// What `launch` started and whether malloc_debug came up in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BacktraceLaunch {
     pub launched: Launched,
-    /// Whether logcat has `malloc debug enabled` from one of the app's processes. `false` means the
-    /// property was set but nothing confirmed it took (the app may have crashed or its process
+    /// Whether one of the app's processes maps `libc_malloc_debug.so` (or, for one whose maps can't
+    /// be read, logs `malloc debug enabled`). `false` means the property was set but nothing confirmed it took (the app may have crashed or its process
     /// was not the one that logged it): the report will not have stacks.
     pub verified: bool,
 }
@@ -107,17 +107,26 @@ impl Adb {
         Err(failure(&format!("setprop {property}"), &text))
     }
 
-    /// Whether `malloc debug enabled` is in the log for one of `package`'s processes.
+    /// Whether malloc_debug is on in one of `package`'s processes: its `/proc/<pid>/maps` (read as root,
+    /// which the launch needs anyway) maps `libc_malloc_debug.so`. A pid whose maps can't be read is
+    /// judged by logcat's `malloc debug enabled`, which bionic logs only with the `verbose` option.
     fn backtraces_enabled(&self, package: &str) -> bool {
         let pids: Vec<u32> = self
             .shell(&format!("pidof {package}"), self.deadlines.query)
             .map(|t| t.split_whitespace().filter_map(|p| p.parse().ok()).collect())
             .unwrap_or_default();
-        if pids.is_empty() {
-            return false;
-        }
-        let log = self.shell("logcat -d -v threadtime -s malloc_debug:I", self.deadlines.query).unwrap_or_default();
-        malloc_debug_enabled(&log, &pids)
+        let reads: Vec<(u32, Option<String>)> = pids
+            .into_iter()
+            .map(|pid| {
+                let command = format!("if [ \"$(id -u)\" = 0 ]; then s=; else s='su 0'; fi; $s cat /proc/{pid}/maps");
+                let maps = self.run(&["shell", &command], self.deadlines.query).ok().filter(|(ok, _)| *ok).map(|(_, text)| text);
+                (pid, maps)
+            })
+            .collect();
+        !pids_with_malloc_debug(&reads, || {
+            self.shell("logcat -d -v threadtime -s malloc_debug:I", self.deadlines.query).unwrap_or_default()
+        })
+        .is_empty()
     }
 }
 
@@ -132,7 +141,7 @@ mod tests {
     #[test]
     fn launch_sets_wrap_before_the_start_and_clears_it_after() {
         let rig = AdbRig::new("mallocwrap");
-        rig.fake.put("malloc.logcat", b"08-16 15:54:16.060 4321 4321 I malloc_debug: /system/bin/app_process64: malloc debug enabled\n");
+        rig.fake.put("malloc.maps", b"7a1d-7a1e r--p 0 fd:05 1  /apex/com.android.runtime/lib64/bionic/libc_malloc_debug.so\n");
         let adb = rig.adb("emulator-5554");
         let l = adb.launch_with_backtraces("com.example.app").expect("launch");
         assert_eq!((l.launched.pid, l.verified), (Some(4321), true));
@@ -142,6 +151,16 @@ mod tests {
         assert!(set < start && start < clear, "{calls:?}");
         assert!(calls[set].contains("setprop wrap.com.example.app \"LIBC_DEBUG_MALLOC_OPTIONS=backtrace logwrapper\""), "{}", calls[set]);
         assert!(!calls.iter().any(|c| c.contains("libc.debug.malloc")), "never the every-process property: {calls:?}");
+    }
+
+    #[test]
+    fn logcat_confirms_a_pid_whose_maps_cant_be_read() {
+        let rig = AdbRig::new("mallocfallback");
+        rig.fake.put("maps.unreadable", b"");
+        let adb = rig.adb("emulator-5554");
+        assert!(!adb.launch_with_backtraces("com.example.app").expect("launch").verified, "no maps, no log line");
+        rig.fake.put("malloc.logcat", b"08-16 15:54:16.060 4321 4321 I malloc_debug: /system/bin/app_process64: malloc debug enabled\n");
+        assert!(adb.launch_with_backtraces("com.example.app").expect("launch").verified);
     }
 
     #[test]
