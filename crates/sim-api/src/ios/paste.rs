@@ -9,8 +9,9 @@
 
 use std::time::Duration;
 
+use sim_core::clipboard::check_readback;
 use sim_core::hid::{Direction, KEY_LEFT_GUI, KeyEvent, key_events};
-use sim_core::paste::{Run, readback_mismatch, split_runs_by_word};
+use sim_core::paste::{Run, split_runs_by_word};
 pub(super) use sim_core::pasteboard::Restore;
 
 /// The wait after a Cmd+V before the next key or pasteboard change (the next paste, or putting
@@ -156,10 +157,7 @@ fn paste_runs(
             Run::Typed(s) => keys(&key_events(s).map_err(|c| format!("no key for {c:?} on the US layout"))?),
             Run::Pasted(s) => {
                 board.set(s)?;
-                let now = board.get()?;
-                if now != *s {
-                    return Err(format!("{}; the text wasn't pasted", readback_mismatch(s, &now)));
-                }
+                check_readback(s, &board.get()?).map_err(|e| format!("{e}; the text wasn't pasted"))?;
                 // Count the paste as sent before the keys go: a failed report may still have landed.
                 pending = true;
                 keys(&PASTE_KEYS)
