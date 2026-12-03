@@ -228,7 +228,7 @@ fn make_part(src: &Path, dir: &Path, link: bool) -> Result<PathBuf, String> {
 }
 
 /// How deep a directory attachment may nest: a bundle is a few levels, a loop is none.
-const MAX_DEPTH: usize = 16;
+pub(super) const MAX_DEPTH: usize = 16;
 
 /// Opens `src` for reading when it is a regular file that the path names itself, not through a
 /// link: `lstat` refuses anything else before the open (a FIFO would block it for ever), the open
