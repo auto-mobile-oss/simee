@@ -6,7 +6,7 @@
         "readOnlyHint": true,
         "title": "devices"
       },
-      "description": "List devices with their platform, form factor and sub-platform, and the links each is in. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices with platform, form factor, sub-platform and links. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {
@@ -131,7 +131,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots its linked devices (kept links, iOS watch pairs), phone first, each as `boot` with the same timeout; refuse and wait admit the group as one (all or none), a canceled boot shuts its device down; `companions` lists each with `booted` or `error` (a failed companion doesn't fail the boot; none boots after a failed device). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless admitted, wait waits. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -457,7 +457,7 @@
         "readOnlyHint": true,
         "title": "screen"
       },
-      "description": "Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is Android Auto's head unit (car_start). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -641,11 +641,11 @@
             "type": "string"
           },
           "x": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           },
           "y": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           }
         },
@@ -676,7 +676,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -729,19 +729,19 @@
             "type": "boolean"
           },
           "x1": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           },
           "x2": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           },
           "y1": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           },
           "y2": {
-            "description": "device pixels, not points",
+            "description": "device pixels",
             "type": "number"
           }
         },
@@ -774,7 +774,7 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "button": {
@@ -849,7 +849,7 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "clear": {
@@ -890,7 +890,7 @@
             "type": "string"
           },
           "text": {
-            "description": "at most 5000 characters per call; send longer text in several calls",
+            "description": "at most 5000 characters per call",
             "maxLength": 5000,
             "type": "string"
           }
@@ -1021,7 +1021,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool when it is on the PATH). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path; iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1125,7 +1125,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app (iOS: args, env, shaped, ui_trace); malloc_stack_logging: mem_leaks stacks (Android: root); restart (default true) first terminates a running app, false fronts it; returns pid (Android: and the activity). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?. Toolsets: core, apps.",
+      "description": "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "args": {
@@ -1263,7 +1263,7 @@
         "readOnlyHint": true,
         "title": "apps"
       },
-      "description": "Installed bundle ids (Android: the third-party packages, with all the system's too). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (Android: third-party packages; all adds the system's). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
@@ -1406,7 +1406,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console, logcat (info+), up to lines (1000), by bundle_id (running if API<30), tag, min_level (V..F; <I needs adb). stream: one kept stream. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream. Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1750,7 +1750,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate the device 90° clockwise, or to an orientation (iOS). Without one, iOS turns one step from the orientation the device reports now (so a turn made elsewhere counts), from simee's last turn only when that can't be read. An iPhone Duo's orientation goes with a sweep to where the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle and orientation pair first parses SpringBoard's settings (about 4 s, once). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
