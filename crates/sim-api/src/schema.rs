@@ -522,13 +522,13 @@ const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
     if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
-        return Some("device pixels, not points");
+        return Some("device pixels");
     }
     if method == "scroll" && matches!(name, "dx" | "dy") {
-        return Some("device pixels, not points");
+        return Some("device pixels");
     }
     if matches!(method, "pinch" | "multi_touch") && matches!(name, "distance_start" | "distance_end" | "distance" | "finger_spacing") {
-        return Some("device pixels, not points");
+        return Some("device pixels");
     }
     if matches!(method, "scene_locate" | "scene_tap") && matches!(name, "x" | "y") {
         return Some("pixels of the scene's slot (scene_render's picture), from its top-left");
@@ -588,7 +588,7 @@ fn property(method: &str, param: &Param) -> Value {
     if method == "type" && param.name == "text" {
         // A longer text is refused (#1420); a number in the schema lets a client check first.
         prop.insert("maxLength".into(), sim_core::paste::MAX_TYPE_CHARS.into());
-        notes.push(format!("at most {} characters per call; send longer text in several calls", sim_core::paste::MAX_TYPE_CHARS));
+        notes.push(format!("at most {} characters per call", sim_core::paste::MAX_TYPE_CHARS));
     }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());

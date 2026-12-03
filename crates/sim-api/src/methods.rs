@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with their platform, form factor and sub-platform, and the links each is in",
+        "List devices with platform, form factor, sub-platform and links",
     ),
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
@@ -256,7 +256,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots its linked devices (kept links, iOS watch pairs), phone first, each as `boot` with the same timeout; refuse and wait admit the group as one (all or none), a canceled boot shuts its device down; `companions` lists each with `booted` or `error` (a failed companion doesn't fail the boot; none boots after a failed device). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to \
+         settle), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
+         companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless \
+         admitted, wait waits",
     ),
     (
         "boot_many",
@@ -551,8 +554,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "screen",
         "device, display?(main|outer|inner|carplay|car); iOS: set?, panel?",
-        "Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is \
-         Android Auto's head unit (car_start)",
+        "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
     ),
     (
         "screenshot",
@@ -746,7 +748,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "swipe",
         "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
-        "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
+        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (
         "scroll",
@@ -778,12 +780,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?",
-        "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80)",
+        "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
+         held hold_ms (default 80; home and lock on an iPhone or iPad 10)",
     ),
     (
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
-        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace)",
+        "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode \
+         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field",
     ),
     ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     (
@@ -799,16 +803,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "install",
         "device, path; iOS: set?",
-        "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool when it is on the PATH)",
+        "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH)",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?",
-        "Launch an app (iOS: args, env, shaped, ui_trace); malloc_stack_logging: mem_leaks stacks (Android: root); restart (default true) first terminates a running app, false fronts it; returns pid (Android: and the activity)",
+        "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false \
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
-    ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
+    ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
     ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
@@ -972,7 +977,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?",
-        "Log lines (default 1m): iOS's unified log; Android's console, logcat (info+), up to lines (1000), by bundle_id (running if API<30), tag, min_level (V..F; <I needs adb). stream: one kept stream",
+        "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
+         min_level (V..F). stream: one kept stream",
     ),
     (
         "processes",
@@ -1567,11 +1573,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS). Without one, iOS turns one step from the orientation the device reports now (so a turn made elsewhere counts), from simee's last turn only when that can't be read. An iPhone Duo's orientation goes with a sweep to where \
-         the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit \
-         screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole \
-         log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle \
-         and orientation pair first parses SpringBoard's settings (about 4 s, once)",
+        "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
+         (can take seconds)",
     ),
     (
         "fold",
