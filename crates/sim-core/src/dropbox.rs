@@ -409,7 +409,7 @@ Abort message: 'boom'
     }
 
     #[test]
-    fn every_tag_is_a_crashs() {
+    fn every_tag_is_a_crash_tag() {
         assert_eq!(TAGS.iter().filter_map(|t| Kind::of(t)).count(), TAGS.len(), "every tag is a crash's");
     }
 }
