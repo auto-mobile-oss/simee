@@ -120,6 +120,40 @@ fn tcp_state(state: i32) -> String {
     usize::try_from(state).ok().and_then(|i| NAMES.get(i)).map_or_else(|| format!("UNKNOWN_TCP_STATE_{state}"), |n| (*n).to_owned())
 }
 
+/// The process that owns a flow's connection to the proxy (#650).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub pid: i32,
+    pub process: String,
+}
+
+/// The port of an endpoint as [`Connection`] prints it (`127.0.0.1:51000`, `[::1]:80`); `None`
+/// for `*` or no endpoint.
+fn port_of(endpoint: &str) -> Option<u16> {
+    endpoint.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
+}
+
+/// Names the process behind each proxied flow, given the flow's client port (its end of the
+/// connection to the proxy) and the device's `connections`: the open TCP socket whose local port
+/// is that port and whose remote port is the proxy's (`proxy_port`). A socket that is closed or
+/// waiting out its close (`CLOSED`, `TIME_WAIT`) no longer owns its port, which the kernel may
+/// have handed to a later connection, so it never matches. Several live sockets with that
+/// port (an IPv4 and an IPv6 one) name the process only when they all belong to one. The result
+/// has one entry per port, in order: `None` where no live socket (or no single process) matched.
+pub fn owners(client_ports: &[u16], proxy_port: u16, connections: &[Connection]) -> Vec<Option<Owner>> {
+    let live = |c: &&Connection| {
+        c.protocol == "TCP" && !matches!(c.state.as_str(), "" | "CLOSED" | "TIME_WAIT" | "LISTEN") && port_of(&c.remote) == Some(proxy_port)
+    };
+    client_ports
+        .iter()
+        .map(|&port| {
+            let mut found = connections.iter().filter(live).filter(|c| port_of(&c.local) == Some(port));
+            let first = found.next()?;
+            found.all(|c| c.pid == first.pid).then(|| Owner { pid: first.pid, process: first.process.clone() })
+        })
+        .collect()
+}
+
 /// Parses `lsof -nP -a -i -p <pids> -F pcPnT` field output (what [`connections`] is checked
 /// against).
 #[cfg(test)]
@@ -365,6 +399,58 @@ pub fn traffic(pids: &[i32]) -> Result<Vec<Traffic>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conn(pid: i32, process: &str, local: &str, remote: &str, state: &str) -> Connection {
+        Connection {
+            pid,
+            process: process.into(),
+            protocol: "TCP".into(),
+            local: local.into(),
+            remote: remote.into(),
+            state: state.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn owners_match_a_flow_to_the_socket_with_its_client_port() {
+        let sockets = [
+            conn(7, "Playground", "127.0.0.1:51000", "127.0.0.1:8888", "ESTABLISHED"),
+            conn(9, "nsurlsessiond", "127.0.0.1:51001", "127.0.0.1:8888", "ESTABLISHED"),
+        ];
+        let got = owners(&[51001, 51000], 8888, &sockets);
+        assert_eq!(got[0], Some(Owner { pid: 9, process: "nsurlsessiond".into() }));
+        assert_eq!(got[1], Some(Owner { pid: 7, process: "Playground".into() }));
+    }
+
+    #[test]
+    fn owners_leave_a_flow_without_a_socket_unnamed() {
+        let sockets = [
+            conn(7, "Playground", "127.0.0.1:51000", "127.0.0.1:8888", "ESTABLISHED"),
+            // Same local port, another peer: not a connection to the proxy.
+            conn(8, "other", "127.0.0.1:52000", "17.1.2.3:443", "ESTABLISHED"),
+            conn(1, "launchd", "*:8888", "", "LISTEN"),
+        ];
+        assert_eq!(owners(&[52000, 40000], 8888, &sockets), vec![None, None]);
+        assert!(owners(&[], 8888, &sockets).is_empty());
+    }
+
+    #[test]
+    fn owners_ignore_a_closed_socket_that_had_the_port() {
+        let closed = conn(5, "old", "127.0.0.1:51000", "127.0.0.1:8888", "TIME_WAIT");
+        let reused = conn(7, "Playground", "127.0.0.1:51000", "127.0.0.1:8888", "ESTABLISHED");
+        assert_eq!(owners(&[51000], 8888, std::slice::from_ref(&closed)), vec![None], "only a closed socket: no owner");
+        assert_eq!(owners(&[51000], 8888, &[closed, reused]), vec![Some(Owner { pid: 7, process: "Playground".into() })]);
+    }
+
+    #[test]
+    fn owners_need_one_process_when_several_sockets_share_a_port() {
+        let one = |pid, local: &str| conn(pid, "p", local, "[::1]:8888", "ESTABLISHED");
+        let same = [one(3, "127.0.0.1:51000"), one(3, "[::1]:51000")];
+        assert_eq!(owners(&[51000], 8888, &same), vec![Some(Owner { pid: 3, process: "p".into() })]);
+        let split = [one(3, "127.0.0.1:51000"), one(4, "[::1]:51000")];
+        assert_eq!(owners(&[51000], 8888, &split), vec![None], "two processes: not guessed");
+    }
 
     #[test]
     fn parses_lsof_fields() {

@@ -134,6 +134,21 @@ pub struct Flow {
     /// it let go (edited, released as it was, or timed out and released as it was).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<String>,
+    /// The client's own (device-side) port on its connection to this proxy (#650): what a
+    /// `connections` socket's local port is joined on to name the process behind the flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_port: Option<u16>,
+    /// The process that opened the connection, once the API joined it to the device's sockets
+    /// (`network_flows`, #650). Absent when no live socket matched (the connection had closed
+    /// before the first listing, or the proxy isn't the device's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    /// The proxy's id for the connection this flow came over (0: none, or another process's
+    /// proxy): where [`Shared::record_at`] copies the owner from. Not serialized.
+    #[serde(skip)]
+    pub conn: u64,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -175,6 +190,10 @@ impl Flow {
             inspect_note: None,
             mocked: None,
             breakpoint: None,
+            client_port: None,
+            pid: None,
+            process: None,
+            conn: 0,
         }
     }
 
@@ -257,6 +276,33 @@ pub struct LogStats {
     pub headers_dropped: u64,
 }
 
+/// One open connection's entry in the table of [`Shared::conns`].
+#[derive(Default)]
+struct ConnEntry {
+    client_port: u16,
+    owner: Option<(i32, String)>,
+    /// How many listings tried to join it and found no socket: it is given up on after a few (a
+    /// client that isn't the device's, such as a replay from the host, never matches).
+    tries: u8,
+}
+
+/// How many listings try to join a connection before giving up.
+const OWNER_TRIES: u8 = 3;
+
+/// A connection's place in the table of open connections: removed when it ends.
+pub(crate) struct OpenConn<'a> {
+    shared: &'a Shared,
+    pub id: u64,
+}
+
+impl Drop for OpenConn<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.shared.conns.lock() {
+            c.remove(&self.id);
+        }
+    }
+}
+
 pub(crate) struct Shared {
     profile_path: std::path::PathBuf,
     profile: Mutex<(Arc<Profile>, Option<SystemTime>, Instant)>,
@@ -268,6 +314,10 @@ pub(crate) struct Shared {
     /// This instance's [`Flow::proxy_id`].
     id: u64,
     flow_seq: AtomicU64,
+    /// The connections open now (#650), by id: each one's client port and, once a listing joined
+    /// it to a device socket, its owner. Entries leave when their connection ends ([`OpenConn`]).
+    conns: Mutex<std::collections::HashMap<u64, ConnEntry>>,
+    conn_seq: AtomicU64,
     /// Body and header bytes held: the log's and those in flight.
     pub(crate) budget: Arc<crate::capture::Budget>,
     /// The inspector, and how many times it has been set: a connection that started under an
@@ -341,6 +391,15 @@ impl Shared {
         std::thread::sleep(wait);
     }
 
+    /// Enters a connection from `client_port` in the table of open ones: no scan, one lock.
+    pub(crate) fn open_conn(&self, client_port: Option<u16>) -> OpenConn<'_> {
+        let id = self.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        if let (Some(port), Ok(mut c)) = (client_port, self.conns.lock()) {
+            c.insert(id, ConnEntry { client_port: port, ..ConnEntry::default() });
+        }
+        OpenConn { shared: self, id }
+    }
+
     pub(crate) fn record(&self, flow: Flow) {
         self.record_at(flow, None);
     }
@@ -349,6 +408,15 @@ impl Shared {
     /// the check is under the log's lock, so a flow can't land after turning inspection off
     /// has purged the log.
     pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
+        // The owner is copied from the connection before the observer and the log see the flow,
+        // so a recording and an export carry it.
+        if flow.pid.is_none()
+            && flow.conn != 0
+            && let Ok(c) = self.conns.lock()
+            && let Some((pid, process)) = c.get(&flow.conn).and_then(|e| e.owner.clone())
+        {
+            (flow.pid, flow.process) = (Some(pid), Some(process));
+        }
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
         flow.proxy_id = self.id;
         // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
@@ -537,6 +605,8 @@ impl Proxy {
             connections: AtomicU64::new(0),
             id: instance_id(),
             flow_seq: AtomicU64::new(0),
+            conns: Mutex::default(),
+            conn_seq: AtomicU64::new(0),
             budget: crate::capture::Budget::new(MAX_HELD),
             #[cfg(feature = "inspect")]
             inspector: Mutex::new((None, 0)),
@@ -572,6 +642,40 @@ impl Proxy {
     pub fn set_observer(&self, observer: Option<Arc<dyn FlowObserver>>) {
         if let Ok(mut o) = self.shared.observer.lock() {
             *o = observer;
+        }
+    }
+
+    /// The open connections not yet joined to a process (#650), as `(connection id, client port)`.
+    /// A connection is offered a few times: its socket is open now, which is the moment it can
+    /// match. Call [`Proxy::set_owners`] with what matched.
+    pub fn pending_owners(&self) -> Vec<(u64, u16)> {
+        let Ok(mut conns) = self.shared.conns.lock() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (id, e) in conns.iter_mut().filter(|(_, e)| e.owner.is_none() && e.tries < OWNER_TRIES) {
+            e.tries += 1;
+            out.push((*id, e.client_port));
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Records the process behind each `(connection id, pid, process)` that is still open, on the
+    /// connection and on the flows it already logged. A connection that has ended is left alone: its
+    /// port may belong to someone else by now.
+    pub fn set_owners(&self, owners: &[(u64, i32, String)]) {
+        let Ok(mut conns) = self.shared.conns.lock() else { return };
+        let open: Vec<&(u64, i32, String)> = owners.iter().filter(|(id, ..)| conns.contains_key(id)).collect();
+        for (id, pid, process) in &open {
+            if let Some(e) = conns.get_mut(id) {
+                e.owner = Some((*pid, process.clone()));
+            }
+        }
+        // The lock order is the table's, then the log's (the log's holders never take the table's).
+        let Ok(mut log) = self.shared.log.lock() else { return };
+        for f in log.flows.iter_mut().filter(|f| f.pid.is_none() && f.conn != 0) {
+            if let Some((_, pid, process)) = open.iter().find(|(id, ..)| *id == f.conn) {
+                (f.pid, f.process) = (Some(*pid), Some(process.clone()));
+            }
         }
     }
 
@@ -885,6 +989,11 @@ fn connect_and_tunnel(
 ) {
     let socks = method == "SOCKS";
     let mut flow = Flow::connection(&method, &host, port);
+    flow.client_port = client.peer_addr().ok().map(|a| a.port());
+    // In the table of open connections until this function ends, which is after its flows are
+    // logged (#650).
+    let open = s.open_conn(flow.client_port);
+    flow.conn = open.id;
     let profile = s.profile().for_host(&host);
     let refused = profile.offline || (profile.loss_pct > 0 && (fastrand_percent() < profile.loss_pct));
     if refused {
@@ -953,7 +1062,7 @@ fn connect_and_tunnel(
             let Some(_live) = s.live(generation, &[&client, &upstream]) else { return };
             let mut w = crate::h1::H1::new("http", limit).with_budget(s.budget.clone());
             let _ = w.client(&seen, started);
-            let watch = Watch::new(Box::new(w), &host, port, "plain", generation);
+            let watch = Watch::new(Box::new(w), &host, port, "plain", generation).with_origin(&flow);
             let (up, down) = if mocking {
                 let m = Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(crate::breakpoint::Source::Live(
                     s.breakpoints.clone(),
@@ -984,11 +1093,32 @@ pub(crate) struct Watch {
     pub logged: AtomicU64,
     /// The inspector's generation it watches under: after a change it logs nothing more.
     pub generation: u64,
+    /// The client's port and the proxy's id for this connection (#650), put on every flow it logs.
+    pub client_port: Option<u16>,
+    pub conn: u64,
 }
 
 impl Watch {
     pub fn new(watcher: Box<dyn Watcher>, host: &str, port: u16, inspect: &'static str, generation: u64) -> Self {
-        Watch { watcher: Mutex::new(watcher), host: host.to_owned(), port, inspect, logged: AtomicU64::new(0), generation }
+        Watch {
+            watcher: Mutex::new(watcher),
+            host: host.to_owned(),
+            port,
+            inspect,
+            logged: AtomicU64::new(0),
+            generation,
+            client_port: None,
+            conn: 0,
+        }
+    }
+
+    pub fn with_origin(mut self, flow: &Flow) -> Self {
+        (self.client_port, self.conn) = (flow.client_port, flow.conn);
+        self
+    }
+
+    fn flow_of(&self, x: crate::capture::Exchange, now: Instant) -> Flow {
+        Flow { client_port: self.client_port, conn: self.conn, ..x.into_flow(&self.host, self.port, self.inspect, now) }
     }
 
     /// Whether inspection changed since it started (off, or another inspector).
@@ -1007,7 +1137,7 @@ impl Watch {
         let n = done.len();
         self.logged.fetch_add(n as u64, Ordering::Relaxed);
         for x in done {
-            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
+            s.record_at(self.flow_of(x, now), Some(self.generation));
         }
         n
     }
@@ -1032,7 +1162,7 @@ impl Watch {
         }
         let n = done.len();
         for x in done {
-            s.record_at(x.into_flow(&self.host, self.port, self.inspect, now), Some(self.generation));
+            s.record_at(self.flow_of(x, now), Some(self.generation));
         }
         n + self.logged.load(Ordering::Relaxed) as usize
     }
@@ -2010,6 +2140,123 @@ mod tests {
         assert_eq!(flows.last().map(|f| f.method.as_str()), Some("SOCKS"));
         assert!(flows[0].bytes_down >= 20_000);
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A local origin that holds each connection open until told, and a proxy to tunnel through.
+    fn tunnel_rig(tag: &str) -> (Proxy, u16, std::path::PathBuf, Arc<AtomicBool>) {
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        let release = Arc::new(AtomicBool::new(false));
+        let r = release.clone();
+        std::thread::spawn(move || {
+            for s in origin.incoming().flatten() {
+                let r = r.clone();
+                std::thread::spawn(move || {
+                    while !r.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    drop(s);
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sim-netshape-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        (Proxy::start(dir.join("p.conf")).expect("proxy"), origin_port, dir, release)
+    }
+
+    fn open_tunnel(proxy: &Proxy, origin_port: u16) -> (TcpStream, u16) {
+        let mut c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
+        let port = c.local_addr().expect("addr").port();
+        c.write_all(format!("CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\n\r\n").as_bytes()).expect("connect line");
+        let mut head = [0u8; 39];
+        c.read_exact(&mut head).expect("established");
+        (c, port)
+    }
+
+    /// A tunnel listed while it is open gets its owner, and its flow, logged when it closes,
+    /// keeps it (#650). Nothing but the open connection's port is known to the proxy.
+    #[test]
+    fn an_open_tunnel_is_named_and_its_flow_keeps_the_owner() {
+        let (proxy, origin_port, dir, release) = tunnel_rig("owner");
+        let (c, port) = open_tunnel(&proxy, origin_port);
+        assert_eq!(proxy.pending_owners().iter().map(|(_, p)| *p).collect::<Vec<_>>(), vec![port]);
+        let (id, _) = proxy.pending_owners()[0];
+        proxy.set_owners(&[(id, 41, "Playground".into())]);
+        assert!(proxy.pending_owners().is_empty(), "named: not offered again");
+        release.store(true, Ordering::Relaxed);
+        drop(c);
+        std::thread::sleep(Duration::from_millis(300));
+        let flows = proxy.flows();
+        assert_eq!(flows.len(), 1);
+        assert_eq!((flows[0].client_port, flows[0].pid, flows[0].process.as_deref()), (Some(port), Some(41), Some("Playground")));
+        assert!(proxy.shared.conns.lock().expect("conns").is_empty(), "the entry left with its connection");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A flow logged before any listing named it stays unnamed, and an answer that arrives after
+    /// its connection closed (the port may be someone else's by now) names nothing.
+    #[test]
+    fn a_reused_port_after_close_never_names_the_old_flow() {
+        let (proxy, origin_port, dir, release) = tunnel_rig("reuse");
+        release.store(true, Ordering::Relaxed);
+        let (c, _) = open_tunnel(&proxy, origin_port);
+        let (id, _) = proxy.pending_owners()[0];
+        drop(c);
+        std::thread::sleep(Duration::from_millis(300));
+        proxy.set_owners(&[(id, 99, "Reused".into())]);
+        let flows = proxy.flows();
+        assert_eq!((flows.len(), flows[0].pid, flows[0].process.clone()), (1, None, None));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Several connections at once are all offered, none skipped, each with its own port.
+    #[test]
+    fn concurrent_connections_are_all_offered() {
+        let (proxy, origin_port, dir, release) = tunnel_rig("many");
+        let tunnels: Vec<(TcpStream, u16)> = (0..8).map(|_| open_tunnel(&proxy, origin_port)).collect();
+        let mut want: Vec<u16> = tunnels.iter().map(|(_, p)| *p).collect();
+        let mut got: Vec<u16> = proxy.pending_owners().iter().map(|(_, p)| *p).collect();
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want);
+        let owners: Vec<(u64, i32, String)> = proxy
+            .shared
+            .conns
+            .lock()
+            .expect("conns")
+            .iter()
+            .map(|(id, e)| (*id, i32::from(e.client_port % 1000), format!("p{}", e.client_port)))
+            .collect();
+        proxy.set_owners(&owners);
+        release.store(true, Ordering::Relaxed);
+        drop(tunnels);
+        std::thread::sleep(Duration::from_millis(400));
+        let flows = proxy.flows();
+        assert_eq!(flows.len(), 8);
+        assert!(flows.iter().all(|f| f.process.as_deref() == Some(&format!("p{}", f.client_port.expect("port")))), "{flows:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The owner is on the flow before the observer sees it, so a recording and a HAR carry it.
+    #[test]
+    fn a_recorded_flow_carries_the_process() {
+        let (proxy, origin_port, dir, release) = tunnel_rig("rec");
+        let seen = Arc::new(Seen { want: AtomicBool::new(true), flows: Mutex::default() });
+        proxy.set_observer(Some(seen.clone()));
+        let (c, _) = open_tunnel(&proxy, origin_port);
+        let (id, _) = proxy.pending_owners()[0];
+        proxy.set_owners(&[(id, 41, "Safari".into())]);
+        release.store(true, Ordering::Relaxed);
+        drop(c);
+        std::thread::sleep(Duration::from_millis(300));
+        let got = seen.flows.lock().expect("flows");
+        assert_eq!((got.len(), got[0].process.as_deref(), got[0].pid), (1, Some("Safari"), Some(41)));
+        // A HAR holds requests, not tunnels: the same flow as a decrypted request.
+        let (mut flows, stats) = proxy.export(false);
+        flows[0].url = Some("https://api.test/".into());
+        let har = crate::har::build(&flows, &stats, "dev", "t", crate::har::Options::default());
+        assert_eq!(serde_json::to_value(&har).expect("json")["log"]["entries"][0]["_simee"]["process"], "Safari");
         std::fs::remove_dir_all(dir).ok();
     }
 }
