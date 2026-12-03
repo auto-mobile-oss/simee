@@ -23,6 +23,25 @@ const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
 /// How often the configuration is asked for while the framework restarts.
 const RESTART_POLL: Duration = Duration::from_millis(500);
 
+/// The time the framework restart's deadline is measured on, and the wait between its reads: the
+/// host's own in production, a fake in tests (whose shell can take time too, as adb does).
+pub(crate) trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, d: Duration);
+}
+
+/// The host's monotonic clock and a real sleep.
+pub(crate) struct HostClock;
+
+impl Clock for HostClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
 /// The request in `p`, checked before adb is looked for, so a bad call says so on a stopped device too.
 pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     let bundle = str_param(p, "bundle_id").or_else(|| str_param(p, "package"));
@@ -38,7 +57,7 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
     let adb = d.adb(android)?;
-    apply(&adb, api, &req, &std::thread::sleep)
+    apply(&adb, api, &req, &HostClock)
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
@@ -101,8 +120,8 @@ fn as_root(root: Root, argv: Argv) -> Option<Argv> {
 }
 
 /// Carries out `req` and reads back what it set: {setting, value, bundle_id?, commands,
-/// restarted, restart_ms?, note}. `sleep` waits between reads while the framework restarts.
-pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, sleep: &dyn Fn(Duration)) -> Result<Value, String> {
+/// restarted, restart_ms?, note}. `clock` times the framework restart and waits between its reads.
+pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
     // Reading needs no particular level; a change needs the command for it.
     if req.change != Change::Read && matches!(req.setting, Setting::AppLanguage | Setting::TimeZone) {
         locale::android_gate(req.setting, api_level(sh, api)?)?;
@@ -110,7 +129,7 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, sleep: &dy
     let mut ran = Vec::new();
     let mut out = json!({"setting": req.setting.name(), "restarted": false, "note": locale::android_note(req.setting)});
     let value = match req.setting {
-        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, sleep)?,
+        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, clock)?,
         Setting::AppLanguage => {
             let package = req.bundle_id.as_deref().ok_or("`app_language` needs `bundle_id`")?;
             let wanted = match &req.change {
@@ -195,13 +214,7 @@ fn boot_zone(sh: &impl Shell) -> Result<String, String> {
 
 /// `language` and `locale`: the stored system locales, then a framework restart when the
 /// configuration in force isn't what was asked for. Returns the locales in force.
-fn system_locales(
-    sh: &impl Shell,
-    req: &Request,
-    ran: &mut Vec<String>,
-    out: &mut Value,
-    sleep: &dyn Fn(Duration),
-) -> Result<Value, String> {
+fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<Value, String> {
     let wanted = match &req.change {
         Change::Read => None,
         Change::Set(Wanted::Tags(tags)) => {
@@ -228,17 +241,18 @@ fn system_locales(
         && !want.is_empty()
         && !locale::config_has(config.as_ref(), want)
     {
-        let started = Instant::now();
+        let started = clock.now();
         restart(sh, ran)?;
-        let mut tries = RESTART_TIMEOUT.as_millis() / RESTART_POLL.as_millis();
+        // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
+        // loaded host or a restarting framework can make slow.
+        let deadline = started + RESTART_TIMEOUT;
         loop {
-            sleep(RESTART_POLL);
+            clock.sleep(RESTART_POLL);
             config = locale::parse_config(&read(sh, &cmd::get_config())?);
             if locale::config_has(config.as_ref(), want) {
                 break;
             }
-            tries -= 1;
-            if tries == 0 {
+            if clock.now() >= deadline {
                 let now = config.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
                 return Err(format!(
                     "the framework restarted but its locales read {now} after {}s, not {}",
@@ -247,7 +261,7 @@ fn system_locales(
                 ));
             }
         }
-        let ms = started.elapsed().as_millis();
+        let ms = clock.now().saturating_duration_since(started).as_millis();
         out["restarted"] = json!(true);
         out["restart_ms"] = json!(ms);
         out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
@@ -403,8 +417,32 @@ mod tests {
         }
     }
 
+    /// A clock that moves only when the code sleeps or a test's shell takes time.
+    struct Fake(Cell<Instant>);
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake(Cell::new(Instant::now()))
+        }
+    }
+
+    impl Fake {
+        fn advance(&self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
+    impl Clock for Fake {
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+        fn sleep(&self, d: Duration) {
+            self.advance(d);
+        }
+    }
+
     fn go(g: &Guest, api: u32, p: Value) -> Result<Value, String> {
-        apply(g, Some(api), &parse(&p)?, &|_| {})
+        apply(g, Some(api), &parse(&p)?, &Fake::default())
     }
 
     #[test]
@@ -477,8 +515,42 @@ mod tests {
             }
         }
         let g = Stuck(Guest::default());
-        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &|_| {});
+        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &Fake::default());
         assert_eq!(e, Err("the framework restarted but its locales read nothing (the framework isn't back) after 90s, not ja-JP".into()));
+    }
+
+    /// The restart's limit is 90 s of time, not a number of reads: with each `am get-config` an
+    /// adb round trip of a second, it gives up after 90 s, not after 180 reads (270 s).
+    #[test]
+    fn the_restart_limit_is_time_with_slow_reads() {
+        struct Slow<'a> {
+            guest: Guest,
+            clock: &'a Fake,
+            reads: Cell<u32>,
+        }
+        impl Shell for Slow<'_> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = self.guest.run(argv);
+                match argv.join(" ").as_str() {
+                    "am restart" => self.guest.down.set(u32::MAX),
+                    "am get-config" => {
+                        self.clock.advance(Duration::from_secs(1));
+                        self.reads.set(self.reads.get() + 1);
+                    }
+                    _ => {}
+                }
+                out
+            }
+        }
+        let clock = Fake::default();
+        let start = clock.now();
+        let g = Slow { guest: Guest::default(), clock: &clock, reads: Cell::new(0) };
+        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock);
+        assert!(e.expect_err("stuck").contains("after 90s"));
+        let took = clock.now() - start;
+        assert!(took >= RESTART_TIMEOUT && took < RESTART_TIMEOUT + Duration::from_secs(3), "{took:?}");
+        // One read before the restart, then one per 1.5 s (a 0.5 s wait and a 1 s read).
+        assert_eq!(g.reads.get(), 1 + 60);
     }
 
     #[test]
@@ -538,7 +610,7 @@ mod tests {
         let g = Guest::default();
         g.set("ro.build.version.sdk", Some("32"));
         let req = parse(&json!({"setting": "app_language", "value": "ar", "bundle_id": "com.example.app"})).expect("req");
-        assert!(apply(&g, None, &req, &|_| {}).expect_err("32").contains("this device is API 32"));
+        assert!(apply(&g, None, &req, &Fake::default()).expect_err("32").contains("this device is API 32"));
     }
 
     /// The real adb path: `Adb::exec` against a fake adb whose guest `settings` keeps debug.force_rtl.
@@ -575,7 +647,7 @@ esac"#,
             deadlines: sim_android::apps::Deadlines::default(),
         };
         let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
-        let r = apply(&adb, Some(34), &req, &|_| {}).expect("rtl");
+        let r = apply(&adb, Some(34), &req, &Fake::default()).expect("rtl");
         assert_eq!(r["value"], true);
         assert_eq!(std::fs::read_to_string(root.join("rtl")).expect("rtl").trim(), "1");
         assert_eq!(std::fs::read_to_string(root.join("prop")).expect("prop").trim(), "1");

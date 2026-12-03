@@ -170,8 +170,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
-        // Language, locale, time zone and right-to-left (#164): reads back what it set; reset puts the device's own back.
-        "locale" => Set,
+        // Language, locale, time zone and right-to-left (#164): an Android language or locale change
+        // can `am restart` the framework, which stops every app, as `terminate` stops one.
+        "locale" => Danger,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -490,6 +491,7 @@ mod tests {
             "export",
             "stream_start",
             "stream_stop",
+            "locale",
         ] {
             let e = effect(m).expect(m);
             assert!(e.destructive() && !e.read_only(), "{m}");

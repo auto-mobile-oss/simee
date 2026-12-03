@@ -2002,7 +2002,7 @@ fn locale_saved_path(d: &Device) -> std::path::PathBuf {
 /// right-to-left, through the device's own `defaults` and `launchctl`, each read back
 /// (`sim_core::locale::ios_apply`). Apps pick each up when they launch.
 fn locale(d: &Device, p: &Value) -> Result<Value, String> {
-    use sim_core::locale::{Change, Request, Saved, Wanted};
+    use sim_core::locale::{Change, Request, Wanted};
     let reset = opt_bool(p, "reset")?.unwrap_or(false);
     let req = Request::new(sim_core::platform::Platform::Ios, need_str(p, "setting")?, p.get("value"), reset, str_param(p, "bundle_id"))?;
     if let Change::Set(Wanted::Zone(zone)) = &req.change {
@@ -2017,19 +2017,12 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
         return Err("boot the device first: `locale` runs the device's own defaults and launchctl".into());
     }
     let path = locale_saved_path(d);
-    let mut saved: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut run = |program: &str, args: &[String]| {
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
-    let out = sim_core::locale::ios_apply(&mut run, &req, &mut saved);
-    // Kept even when the call failed after a set recorded what the device held.
-    let kept = if saved.is_empty() {
-        std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
-    } else {
-        path.parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, serde_json::to_vec(&saved).unwrap_or_default()))
-    };
+    // Held across the read, the device's defaults and the write, so a concurrent call can't drop
+    // an original this one saved (or the reverse).
+    let (out, kept) = sim_core::locale::update_saved(&path, |saved| sim_core::locale::ios_apply(&mut run, &req, saved));
     let out = out?;
     kept.map_err(|e| format!("keeping what the device's languages were ({}): {e}", path.display()))?;
     Ok(out)

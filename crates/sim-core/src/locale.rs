@@ -245,8 +245,29 @@ pub fn time_zone(name: &str) -> Result<String, String> {
     if ok { Ok(name.to_owned()) } else { Err(format!("`{name}` isn't a time zone name (an IANA name like America/New_York or UTC)")) }
 }
 
+/// The modern language code for one Android still prints by its legacy code
+/// (`java.util.Locale.getLanguage`: iw, in and ji for he, id and yi), else the code as it is.
+fn modern_language(lang: &str) -> &str {
+    match lang.to_ascii_lowercase().as_str() {
+        "iw" => "he",
+        "in" => "id",
+        "ji" => "yi",
+        _ => lang,
+    }
+}
+
+/// Two tags are the same with case ignored and a legacy language code read as its modern one.
+fn same_tag(x: &str, y: &str) -> bool {
+    let split = |t: &str| {
+        let (lang, rest) = t.split_once(['-', '_']).unwrap_or((t, ""));
+        (modern_language(lang).to_owned(), rest.replace('_', "-"))
+    };
+    let ((xl, xr), (yl, yr)) = (split(x), split(y));
+    xl.eq_ignore_ascii_case(&yl) && xr.eq_ignore_ascii_case(&yr)
+}
+
 fn same_tags(a: &[String], b: &[String]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_tag(x, y))
 }
 
 /// Tags separated by commas, as Android stores and prints them; none for an empty or `null` text.
@@ -463,6 +484,43 @@ pub const TZ: &str = "TZ";
 /// that wasn't there. A reset writes it back and forgets it. The caller keeps it in the device's
 /// data directory.
 pub type Saved = BTreeMap<String, Option<Vec<String>>>;
+
+/// `path`'s in-process lock, one per file: the half of [`update_saved`] that serializes threads.
+fn saved_lock(path: &std::path::Path) -> &'static std::sync::Mutex<()> {
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    static LOCKS: OnceLock<Mutex<BTreeMap<std::path::PathBuf, &'static Mutex<()>>>> = OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
+    // One small allocation per file this process ever keeps.
+    locks.entry(path.to_owned()).or_insert_with(|| Box::leak(Box::default()))
+}
+
+/// Reads the [`Saved`] kept at `path` (none when it is missing or unreadable), lets `f` change it,
+/// and writes it back (removes the file once it is empty), holding the file's lock across the whole
+/// read-modify-write: a per-file mutex for this process's threads and an `flock` on `<path>.lock`
+/// for other simee processes, so two `locale` calls on one device can't lose a saved original.
+/// `f`'s answer, and whether keeping the result worked (it is kept even when `f` failed, after a
+/// set recorded what the device held).
+pub fn update_saved<R>(path: &std::path::Path, f: impl FnOnce(&mut Saved) -> R) -> (R, std::io::Result<()>) {
+    let _threads = saved_lock(path).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = (|| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"))?;
+        file.lock()?;
+        Ok::<_, std::io::Error>(file)
+    })();
+    let mut saved: Saved = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let out = f(&mut saved);
+    let kept = file.and_then(|_file| {
+        if saved.is_empty() {
+            std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        } else {
+            std::fs::write(path, serde_json::to_vec(&saved).unwrap_or_default())
+        }
+    });
+    (out, kept)
+}
 
 /// Runs one of the device's programs (`defaults`, `launchctl`) with its arguments: stdout, stderr.
 pub type Run<'a> = dyn FnMut(&str, &[String]) -> Result<(String, String), String> + 'a;
@@ -782,6 +840,53 @@ mod tests {
         assert!(config_has(Some(&c), &["sr-latn-rs".into(), "FR".into()]));
         assert!(!config_has(Some(&c), &["fr".into()]));
         assert!(!config_has(None, &[]));
+    }
+
+    /// Two calls keeping originals in one file at once both keep theirs: the read-modify-write is
+    /// held under the file's lock, so neither writes back a map without the other's key.
+    #[test]
+    fn concurrent_updates_of_the_saved_originals_keep_both() {
+        let dir = std::env::temp_dir().join(format!("simee-locale-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("simee").join("locale-saved.json");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for key in [APPLE_LANGUAGES, APPLE_LOCALE] {
+                let (path, barrier) = (&path, &barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    let ((), kept) = update_saved(path, |saved| {
+                        // Widens the window between the read and the write.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        saved.entry(key.to_owned()).or_insert(None);
+                    });
+                    kept.expect("kept");
+                });
+            }
+        });
+        let saved: Saved = serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("json");
+        assert_eq!(saved.keys().map(String::as_str).collect::<Vec<_>>(), [APPLE_LANGUAGES, APPLE_LOCALE]);
+        let ((), kept) = update_saved(&path, Saved::clear);
+        kept.expect("removed");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Android's configuration prints Hebrew, Indonesian and Yiddish by their legacy codes
+    /// (`Locale.getLanguage`: iw, in, ji); a tag asked for in either form is in force.
+    #[test]
+    fn legacy_language_codes_match_their_modern_tags() {
+        let c = parse_config("config: mcc310-mnc260-iw-rIL,in-rID,ji-ldltr-sw411dp-v34\n").expect("config");
+        assert!(config_has(Some(&c), &["he-IL".into(), "id-ID".into(), "yi".into()]));
+        assert!(config_has(Some(&c), &["iw-IL".into(), "in-ID".into(), "ji".into()]));
+        let c = parse_config("config: he-rIL,id-rID,yi-ldrtl-sw411dp-v34\n").expect("modern");
+        assert!(config_has(Some(&c), &["iw-IL".into(), "in-ID".into(), "ji".into()]));
+        assert!(config_has(Some(&c), &["he-IL".into(), "id-ID".into(), "yi".into()]));
+        // Only the language changes: the region still has to match, and other codes stay apart.
+        assert!(!config_has(Some(&c), &["he".into(), "id-ID".into(), "yi".into()]));
+        assert!(!config_has(Some(&c), &["in".into()]));
+        let c = parse_config("config: in-rIN-ldltr").expect("in");
+        assert!(!config_has(Some(&c), &["hi-IN".into()]));
     }
 
     #[test]
