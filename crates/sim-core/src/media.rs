@@ -340,10 +340,14 @@ pub fn parse_row_id(out: &str) -> Option<u64> {
 
 /// Whether a scan command's output says it was taken: `content call` prints `Result: ...`, a
 /// broadcast (below API 30, addressed to the provider) `Broadcast completed`; an exception, an
-/// error or `Unknown` is a refusal.
+/// error or `Unknown` is a refusal. The broadcast's `Broadcasting: Intent { ... }` echo carries the
+/// file's path, so it is skipped before matching: a file `error.jpg` or an album `Errors` is no
+/// refusal.
 pub fn scan_taken(out: &str) -> bool {
-    let lower = out.to_ascii_lowercase();
-    let refused = ["exception", "error", "unknown", "not found", "denial", "permission"].iter().any(|w| lower.contains(w));
+    let refused = out.lines().filter(|l| !l.trim_start().starts_with("Broadcasting:")).any(|l| {
+        let lower = l.to_ascii_lowercase();
+        ["exception", "error", "unknown", "not found", "denial", "permission"].iter().any(|w| lower.contains(w))
+    });
     !refused && (out.contains("Result:") || out.contains("Broadcast completed"))
 }
 
@@ -484,6 +488,19 @@ mod tests {
         assert!(!scan_taken("Error while accessing provider:media\njava.lang.SecurityException: ...\n"));
         assert!(!scan_taken("Unknown method scan_file"));
         assert!(!scan_taken(""));
+    }
+
+    #[test]
+    fn a_path_in_the_broadcast_echo_is_no_refusal() {
+        let echo = "Broadcasting: Intent { act=android.intent.action.MEDIA_SCANNER_SCAN_FILE dat=file:///sdcard/DCIM/Errors/error.jpg flg=0x400000 pkg=com.android.providers.media }\n";
+        assert!(scan_taken(&format!("{echo}Broadcast completed: result=0\n")));
+        let unknown = "Broadcasting: Intent { act=android.intent.action.MEDIA_SCANNER_SCAN_FILE dat=file:///sdcard/DCIM/Camera/unknown-permission.png }\n";
+        assert!(scan_taken(&format!("{unknown}Broadcast completed: result=0\n")));
+        // A real refusal after the echo still reads as refused.
+        assert!(!scan_taken(&format!(
+            "{echo}Security exception: Permission Denial: not allowed to send broadcast\nBroadcast completed: result=0\n"
+        )));
+        assert!(!scan_taken(&format!("{echo}Error: Activity not started, unknown action\n")));
         assert_eq!(parse_row_id("Row: 0 _id=1234\n"), Some(1234));
         assert_eq!(parse_row_id("No result found.\n"), None);
         assert_eq!(android::uri(7), "content://media/external/file/7");
