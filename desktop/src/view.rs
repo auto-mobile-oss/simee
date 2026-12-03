@@ -88,7 +88,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
-    let root = root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t));
+    let root =
+        root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t)).children(crate::record::quit_sheet(s, t));
     // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
     root.children(crate::settings_window::overlay(s, t))
 }
