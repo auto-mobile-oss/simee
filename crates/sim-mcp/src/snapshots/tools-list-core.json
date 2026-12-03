@@ -1309,7 +1309,7 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI. Sets a value; repeating it changes nothing more.\n\nPlatforms: iOS. Parameters: device, mode(light|dark), set?. Toolsets: core, settings.",
+      "description": "Light or dark UI. Sets a value; repeating it changes nothing more.\n\nPlatforms: Android, iOS. Parameters: device, mode; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1317,10 +1317,6 @@
             "type": "string"
           },
           "mode": {
-            "enum": [
-              "light",
-              "dark"
-            ],
             "type": "string"
           },
           "platform": {
@@ -1331,6 +1327,7 @@
             "type": "string"
           },
           "set": {
+            "description": "iOS only",
             "type": "string"
           }
         },

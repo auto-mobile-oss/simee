@@ -1110,7 +1110,7 @@ mod tests {
         ] {
             assert!(listed.contains(&m), "{m}");
         }
-        for m in ["dynamic_island", "content_size", "boot", "devices", "host"] {
+        for m in ["dynamic_island", "keyboard_language", "boot", "devices", "host"] {
             assert!(!listed.contains(&m), "{m} isn't an Android device tool");
         }
         // Groups in order, each tool where #562 puts it.

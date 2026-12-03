@@ -520,11 +520,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             distance_m?: number, total_distance_m?: number, updates?: number, interval_ms?: number,
             fix?: {latitude: number, longitude: number, altitude: number|null, speed_mps: number, bearing_deg: number}, error?: string}"#,
     ),
-    ("privacy", "null"),
+    (
+        "privacy",
+        "null | {bundle_id: string, service: string, granted: boolean, target_sdk: number|null, permissions: {*: boolean|null}, \
+         app_ops: {*: string|null}, commands: [string]}",
+    ),
     ("push", "null"),
     ("status_bar", "null"),
     ("clear_status_bar", "null"),
-    ("content_size", "null"),
+    ("content_size", "null | {size: string|null, font_scale: number|null, commands: [string]}"),
+    (
+        "display_density",
+        "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
+         physical_resolution: string|null, override_resolution: string|null, commands: [string]}",
+    ),
     ("increase_contrast", "null"),
     ("dynamic_island", "null"),
     ("backlight", "null"),

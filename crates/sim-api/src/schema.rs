@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
-        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning"] {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning", "privacy"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
@@ -637,9 +637,7 @@ mod tests {
             assert!(!s["required"].as_array().is_some_and(|r| r.contains(&json!("package"))), "{method}");
         }
         // iOS-only methods keep `bundle_id` alone.
-        for method in ["privacy", "mem_history"] {
-            assert!(schema(method)["properties"].get("package").is_none(), "{method}");
-        }
+        assert!(schema("mem_history")["properties"].get("package").is_none());
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
