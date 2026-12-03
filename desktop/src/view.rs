@@ -1723,7 +1723,7 @@ mod tests {
         assert_eq!(rt.state.debug.pane, Some(crate::sidebar::PaneId::Processes), "its data loads");
         assert!(info(&rt, "panel-processes").is_some(), "in the sidebar");
         for (chip, shows) in
-            [("tool-connections", "net-lte"), ("tool-containers", "panel-storage"), ("tool-prefs_read", "pane-empty-preferences")]
+            [("tool-connections", "net-lte"), ("tool-containers", "panel-storage"), ("tool-prefs_read", "panel-preferences")]
         {
             press(&mut rt, "sidebar-tab-tools");
             press(&mut rt, chip);
