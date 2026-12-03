@@ -9,9 +9,9 @@
 //! ([`GopCache`]) so scrubbing within it is a copy and a step forward decodes one frame. What
 //! decodes is a [`Source`]: in the window [`ApiSource`], whose [`sim_api::RecordingDecoder`] keeps
 //! one decoder open for the session and feeds it a frame at a time; in tests a fake. The decoder
-//! is [`recording_codec`]'s: on macOS VideoToolbox ([`VtCodec`]: H.264, and VP9 where the host
+//! is [`recording_codec`]'s: on macOS VideoToolbox (`VtCodec`: H.264, and VP9 where the host
 //! registers its decoder), falling back to the host's codec (ffmpeg kept running, or OpenH264)
-//! for a stream it can't take ([`Preferred`]).
+//! for a stream it can't take (`Preferred`).
 //!
 //! A frame the decoder hasn't caught up with yet leaves the last one on screen, and the transport
 //! says which time is coming: the cursor is the truth, the picture follows.
