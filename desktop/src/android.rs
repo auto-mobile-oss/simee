@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::Pixels;
+use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::hid::{KeyStroke, linux_keycode};
 use sim_core::rotation::Rotation;
@@ -67,6 +68,10 @@ pub struct Screen {
     shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
+    /// The emulator's number of the frame last handed to `pixels`, and of the last one the view
+    /// was built with (the frame trace's `Shown`).
+    handed: Arc<AtomicU64>,
+    shown_frame: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -108,6 +113,8 @@ impl Screen {
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
+        let handed = Arc::new(AtomicU64::new(0));
+        let h = handed.clone();
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
@@ -133,6 +140,8 @@ impl Screen {
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
                     spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                    h.store(header.frame, Ordering::Relaxed);
+                    frame_trace::mark(header.frame, Stage::Handed);
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -152,6 +161,8 @@ impl Screen {
             max_width,
             shown: AtomicBool::new(true),
             read,
+            handed,
+            shown_frame: AtomicU64::new(0),
         })
     }
 
@@ -185,6 +196,18 @@ impl Screen {
     pub fn set_visible(&self, visible: bool) {
         if self.shown.swap(visible, Ordering::Relaxed) != visible {
             self.send(&Input::Hello { max_width: if visible { self.max_width } else { 0 } });
+        }
+    }
+
+    /// The view is being built: the newest frame handed over is the one it will draw, so the
+    /// frame trace stamps it `Shown` once (the nearest the window sees to the draw). One load
+    /// when tracing is off.
+    pub fn mark_shown(&self) {
+        if frame_trace::enabled() {
+            let frame = self.handed.load(Ordering::Relaxed);
+            if self.shown_frame.swap(frame, Ordering::Relaxed) != frame {
+                frame_trace::mark(frame, Stage::Shown);
+            }
         }
     }
 

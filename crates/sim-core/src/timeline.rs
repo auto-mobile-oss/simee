@@ -150,8 +150,15 @@ impl Cursor {
     /// The row a pane of `track` highlights: the anchored row while the cursor is still at its
     /// time, else the last row at or before the cursor.
     pub fn highlighted(&self, track: Track, rows: &[u64]) -> Option<usize> {
+        self.highlighted_among(&[track], rows)
+    }
+
+    /// [`Cursor::highlighted`] for a pane that lists several tracks' rows in one time-ordered
+    /// list (the Events pane: input, device, app and markers): the anchor holds when it is on any
+    /// of `tracks`, its line being the row's place in that list.
+    pub fn highlighted_among(&self, tracks: &[Track], rows: &[u64]) -> Option<usize> {
         match self.anchor {
-            Some(a) if a.track == track && rows.get(a.line) == Some(&self.t_ns) => Some(a.line),
+            Some(a) if tracks.contains(&a.track) && rows.get(a.line) == Some(&self.t_ns) => Some(a.line),
             _ => row_at(rows, self.t_ns),
         }
     }
@@ -237,9 +244,15 @@ impl Cursor {
     /// goes to the nearest row strictly before or after the cursor's time. Also the jump to a
     /// marker (`Track::Markers`).
     pub fn step_row(&mut self, track: Track, rows: &[u64], dir: Dir) -> bool {
+        self.step_among(&[track], |_| track, rows, dir)
+    }
+
+    /// [`Cursor::step_row`] over a list of several tracks' rows (see
+    /// [`Cursor::highlighted_among`]); `track_of` names each row's track, which the anchor takes.
+    pub fn step_among(&mut self, tracks: &[Track], track_of: impl Fn(usize) -> Track, rows: &[u64], dir: Dir) -> bool {
         self.playing = false;
         let line = match self.anchor {
-            Some(a) if a.track == track && rows.get(a.line) == Some(&self.t_ns) => match dir {
+            Some(a) if tracks.contains(&a.track) && rows.get(a.line) == Some(&self.t_ns) => match dir {
                 Dir::Forward => (a.line + 1 < rows.len()).then_some(a.line + 1),
                 Dir::Back => a.line.checked_sub(1),
             },
@@ -248,7 +261,7 @@ impl Cursor {
                 Dir::Back => prev_before(rows, self.t_ns),
             },
         };
-        line.is_some_and(|l| self.seek_row(track, rows, l))
+        line.is_some_and(|l| self.seek_row(track_of(l), rows, l))
     }
 }
 
@@ -303,6 +316,27 @@ mod tests {
         assert_eq!(Track::parse("nope"), None);
         // Event rows name the track "marker".
         assert_eq!(Track::parse("marker"), Some(Track::Markers));
+    }
+
+    #[test]
+    fn a_list_of_several_tracks_keeps_its_anchor_on_any_of_them() {
+        // The Events pane: a tap and a rotate at 20, a marker at 30.
+        let rows = [10, 20, 20, 30];
+        let tracks = [Track::Input, Track::Input, Track::Device, Track::Markers];
+        let events = [Track::Input, Track::Device, Track::App, Track::Markers];
+        let mut c = Cursor::new(100);
+        assert!(c.seek_row(Track::Input, &rows, 1));
+        assert_eq!(c.highlighted_among(&events, &rows), Some(1), "the first of the two at 20 stays");
+        assert_eq!(c.highlighted(Track::Logs, &rows), Some(2), "another track's pane takes the last at 20");
+        assert!(c.step_among(&events, |i| tracks[i], &rows, Dir::Forward));
+        assert_eq!(c.anchor, Some(Anchor { track: Track::Device, line: 2 }), "the step anchors the row's own track");
+        assert!(c.step_among(&events, |i| tracks[i], &rows, Dir::Forward));
+        assert_eq!((c.t_ns, c.anchor.map(|a| a.track)), (30, Some(Track::Markers)));
+        assert!(!c.step_among(&events, |i| tracks[i], &rows, Dir::Forward), "no row after the last");
+        c.seek(15);
+        assert_eq!(c.highlighted_among(&events, &rows), Some(0));
+        assert!(c.step_among(&events, |i| tracks[i], &rows, Dir::Back));
+        assert_eq!(c.t_ns, 10);
     }
 
     #[test]

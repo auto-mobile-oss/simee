@@ -158,6 +158,7 @@ jobs:
       - run: bash scripts/test-xcode-env.sh
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-golden-complete.sh
+      - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
@@ -173,7 +174,8 @@ jobs:
   # everything that isn't FFI without a macOS runner, and measures its coverage.
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # About 10 minutes of work, plus room for the apt step's mirror fallback (at most 10).
+    timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
@@ -213,8 +215,12 @@ jobs:
       # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
       #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
       # ffmpeg (VP9 and Opus included) is what `simee-api`'s WebM tests decode with; SIMEE_REQUIRE_FFMPEG
-      # makes them fail rather than print SKIP when it is missing.
-      - run: sudo apt-get install -y --no-install-recommends nasm ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ffmpeg)
+      # makes them fail rather than print SKIP when it is missing. The download (67 MB) usually takes
+      # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
+      # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
+      # before the job's.
+      - run: scripts/ci/apt-install.sh nasm ffmpeg
+        timeout-minutes: 10
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -299,7 +305,8 @@ jobs:
       # inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a skipped test into a failure,
       # as SIMEE_REQUIRE_MEDIAMTX does.
       - uses: ./.github/actions/chrome
-      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      - run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
@@ -346,7 +353,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - run: scripts/ci/apt-install.sh qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+        timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -604,9 +612,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The runner image's package index is usually fresh enough; refresh only when the install fails.
+      # The runner image's package index is usually fresh enough; the script refreshes it only when
+      # the download fails.
       # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
-      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers)
+      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
+        timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

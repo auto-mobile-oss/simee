@@ -179,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 19] = [
+pub const SHARED_LABELS: [&str; 21] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -190,8 +190,10 @@ pub const SHARED_LABELS: [&str; 19] = [
     "qemu-build test",
     "ios-safe-areas test",
     "golden-cache test",
+    "apt-install test",
     "fmt",
     "fmt (desktop)",
+    "sim-core (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
     "macOS test list",
@@ -203,6 +205,8 @@ pub const SHARED_LABELS: [&str; 19] = [
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+/// The target the website builds sim-core for (`website/`, CI's website `build` job).
+const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// What a cross-clippy prints when it runs without simee's default features (#714).
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
@@ -243,6 +247,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("qemu-build test", "bash not installed"));
         steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
+        steps.push(skip("apt-install test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
         // Needs jq, like scripts/check.sh's step: with none it says so and passes.
@@ -263,6 +268,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
+        steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -270,6 +276,16 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     steps.push(step("fmt", "cargo", &["fmt", "--all", "--check"]));
     steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
+    // The website builds sim-core for wasm (#1604): a module not gated off it breaks only that
+    // build. One crate, seconds warm, so before the workspace's clippy.
+    if mode != Mode::Quick {
+        let label = format!("sim-core ({WASM_TARGET})");
+        if have.targets.iter().any(|t| t == WASM_TARGET) {
+            steps.push(step(&label, "cargo", &["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"]));
+        } else {
+            steps.push(skip(&label, &format!("rustup target add {WASM_TARGET}")));
+        }
+    }
     steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
     if host.os == "windows" {
         steps.push(skip("rustdoc", "CI documents the workspace on Linux; Windows builds Android devices only"));
@@ -415,6 +431,18 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     steps
 }
 
+/// What to do when a step fails, where its own output doesn't say. `scripts/check.sh`'s
+/// `fix_hint` prints the same text (a test keeps them equal).
+pub fn fix_hint(label: &str) -> Option<&'static str> {
+    match label {
+        "sim-core (wasm32-unknown-unknown)" => Some(WASM_FIX),
+        _ => None,
+    }
+}
+
+/// [`fix_hint`] for sim-core's wasm check (#1604).
+const WASM_FIX: &str = "the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it";
+
 /// The labels in `plan`'s output, in order (for tests and for `--list`-style output).
 pub fn labels(steps: &[Planned]) -> Vec<&str> {
     steps
@@ -447,6 +475,7 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         Ok(s) if s.success() => println!("check: {:<40}ok  ({secs}s)", step.label),
                         Ok(_) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
+                            print_fix(step);
                             return Err(Failure::Check);
                         }
                         Err(e) => {
@@ -464,6 +493,7 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         println!("FAILED ({secs}s)\n");
                         println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
                         println!("\n  rerun: {}", rerun(step));
+                        print_fix(step);
                         return Err(Failure::Check);
                     }
                     Err(e) => {
@@ -476,6 +506,12 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
+}
+
+fn print_fix(step: &Step) {
+    if let Some(fix) = fix_hint(&step.label) {
+        println!("  fix: {fix}");
+    }
 }
 
 fn rerun(step: &Step) -> String {
@@ -540,7 +576,7 @@ mod tests {
             bash: true,
             python: true,
             nextest: true,
-            targets: vec!["aarch64-apple-darwin".into(), WINDOWS_TARGET.into()],
+            targets: vec!["aarch64-apple-darwin".into(), WINDOWS_TARGET.into(), WASM_TARGET.into()],
             xwin: true,
             clang: true,
         }
@@ -583,6 +619,7 @@ mod tests {
                 "qemu-build test",
                 "ios-safe-areas test",
                 "golden-cache test",
+                "apt-install test",
                 "build",
             ]
         );
@@ -745,6 +782,42 @@ mod tests {
         assert_eq!(skipped(&no_std, Mode::Changed), Some(format!("rustup target add {WINDOWS_TARGET}")));
         assert!(!runs(&all_tools(), Mode::Quick, &linux()) && skipped(&all_tools(), Mode::Quick).is_none(), "--quick skips it silently");
         assert!(!runs(&all_tools(), Mode::Changed, &windows()), "Windows' own clippy is the check there");
+    }
+
+    /// #1604: the website builds sim-core for wasm, and a module not gated off it broke that build
+    /// with every local step green (#1603, #1607). Checked right after fmt, the fastest build step,
+    /// from every host; without the target it says what to install.
+    #[test]
+    fn sim_core_is_checked_for_the_websites_wasm_target() {
+        let label = format!("sim-core ({WASM_TARGET})");
+        let planned = |mode, host: &Host, have: &Tools| plan(mode, host, have, &files(&["crates/sim-core/src/lib.rs"]));
+        for host in [linux(), windows(), Host { os: "macos".into() }] {
+            let steps = planned(Mode::Changed, &host, &all_tools());
+            assert!(
+                steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label
+                    && s.program == "cargo" && s.args == ["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"])),
+                "{:?}",
+                labels(&steps)
+            );
+            let order = labels(&steps);
+            let at = |l: &str| order.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l} in {order:?}"));
+            assert!(at("fmt (desktop)") < at(&label) && at(&label) < at("clippy"), "fastest first: {order:?}");
+        }
+        let skipped = planned(Mode::Changed, &linux(), &Tools { targets: vec![], ..all_tools() }).into_iter().find_map(|s| match s {
+            Planned::Skip { label: l, why } if l == label => Some(why),
+            _ => None,
+        });
+        assert_eq!(skipped, Some(format!("rustup target add {WASM_TARGET}")), "never skipped silently");
+        assert!(labels(&planned(Mode::All, &linux(), &all_tools())).contains(&label.as_str()));
+        let quick = planned(Mode::Quick, &linux(), &all_tools());
+        assert!(!labels(&quick).contains(&label.as_str()), "--quick leaves it out, with no skip line");
+        let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
+        assert!(!labels(&docs).contains(&label.as_str()), "a docs-only change builds nothing");
+        // Its failure says how to fix it, in both programs: rustc's own error names a missing module.
+        let fix = fix_hint(&label).expect("a fix for the wasm check");
+        assert!(fix.contains("cfg(not(target_family = \"wasm\")) on its mod line"), "{fix}");
+        let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+        assert!(script.contains(&format!("\"{label}\") echo '{fix}' ;;")), "scripts/check.sh's fix_hint says the same");
     }
 
     #[test]

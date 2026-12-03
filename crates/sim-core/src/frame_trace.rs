@@ -1,0 +1,630 @@
+//! The frame trace: when each stage of the Android rendering pipeline saw each frame, in
+//! nanoseconds of the host's monotonic clock, so a stage can be optimized with evidence instead
+//! of from the two ends (a frame reaching `display.sock`, the desktop HUD's fps).
+//!
+//! Off by default. [`enable`] (or [`enable_from_env`], `SIMEE_FRAME_TRACE=<prefix>`) turns it on
+//! for the process; until then [`mark`] is one acquire load and a branch. On, a mark is the
+//! clock read and three atomic stores into a fixed ring of [`CAPACITY`] frames (no allocation,
+//! lock or syscall besides the clock), so the pipeline's timing isn't what's measured.
+//!
+//! Each process traces the stages it sees and keys them by the frame's number (the
+//! `FrameHeader::frame` the emulator counts and the stream carries), so no wire change is
+//! needed: `emu` records [`Stage::Post`] to [`Stage::Sent`], the desktop [`Stage::Recv`] to
+//! [`Stage::Shown`], and [`analyze`] joins their files by frame number. The clock is injected
+//! (`sim_hostclock::mono_ns`, comparable across processes on macOS and Linux) so this crate
+//! stays free of FFI.
+//!
+//! A trace file is JSON lines: a header (`{"simee_frame_trace":1,"process":..,"pid":..}`), then
+//! one object per frame with its number and each stage it reached, by [`Stage::name`].
+//! [`analyze`] reads them back (`cargo run -p simee-core --example frame_trace -- <files>`).
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering, fence};
+
+/// Frames the ring keeps (about 68 s at 60 fps). A power of two.
+pub const CAPACITY: usize = 4096;
+/// A frame later than this since its post missed a 60 Hz vsync.
+pub const DEADLINE_NS: u64 = 16_666_667;
+/// The file format's version.
+pub const VERSION: u64 = 1;
+
+/// The stages, in the order a frame passes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Stage {
+    /// The guest's post was noticed (`FrameStore`'s stamp).
+    Post,
+    /// The display server's stream thread woke for the frame.
+    Woken,
+    /// Its pacing wait (GCRA) is over: the frame is being taken.
+    Paced,
+    /// A readback of the frame began.
+    ReadStart,
+    /// It ended.
+    ReadEnd,
+    /// The frame is in the ring slot (or the socket buffer), ready to announce.
+    RingWrite,
+    /// The announcement has been written to the client's socket.
+    Sent,
+    /// The client decoded the announcement.
+    Recv,
+    /// The client has the frame's pixels (copied out of the ring).
+    Ready,
+    /// The pixels were handed to the toolkit.
+    Handed,
+    /// The window's view was built with the frame (the nearest the desktop can see to the draw).
+    Shown,
+}
+
+/// Number of stages.
+pub const STAGES: usize = 11;
+
+const ALL: [Stage; STAGES] = [
+    Stage::Post,
+    Stage::Woken,
+    Stage::Paced,
+    Stage::ReadStart,
+    Stage::ReadEnd,
+    Stage::RingWrite,
+    Stage::Sent,
+    Stage::Recv,
+    Stage::Ready,
+    Stage::Handed,
+    Stage::Shown,
+];
+
+impl Stage {
+    /// The name in trace files and reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Post => "post",
+            Stage::Woken => "woken",
+            Stage::Paced => "paced",
+            Stage::ReadStart => "read_start",
+            Stage::ReadEnd => "read_end",
+            Stage::RingWrite => "ring_write",
+            Stage::Sent => "sent",
+            Stage::Recv => "recv",
+            Stage::Ready => "ready",
+            Stage::Handed => "handed",
+            Stage::Shown => "shown",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Stage> {
+        ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+struct Slot {
+    /// The frame number the stage times belong to; 0 for none.
+    frame: AtomicU64,
+    at: [AtomicU64; STAGES],
+}
+
+/// One frame's stage times, 0 for a stage not reached (or not seen by this process).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub frame: u64,
+    pub at: [u64; STAGES],
+}
+
+/// A ring of the last [`CAPACITY`] frames' stage times.
+pub struct FrameTrace {
+    clock: fn() -> u64,
+    slots: Box<[Slot]>,
+}
+
+impl FrameTrace {
+    pub fn new(clock: fn() -> u64) -> FrameTrace {
+        let slots = (0..CAPACITY).map(|_| Slot { frame: AtomicU64::new(0), at: std::array::from_fn(|_| AtomicU64::new(0)) }).collect();
+        FrameTrace { clock, slots }
+    }
+
+    /// Stamps `stage` of `frame` with the clock now. Frame 0 is no frame.
+    #[inline]
+    pub fn mark(&self, frame: u64, stage: Stage) {
+        self.mark_at(frame, stage, (self.clock)());
+    }
+
+    /// [`FrameTrace::mark`] with a time the caller already read.
+    #[inline]
+    pub fn mark_at(&self, frame: u64, stage: Stage, ns: u64) {
+        if frame == 0 {
+            return;
+        }
+        let slot = &self.slots[frame as usize & (CAPACITY - 1)];
+        if slot.frame.load(Ordering::Relaxed) != frame {
+            // A new frame takes the slot of the one CAPACITY before it. Cleared before the new
+            // number lands, so a reader that sees the number sees no older times.
+            slot.frame.store(0, Ordering::Relaxed);
+            fence(Ordering::Release);
+            for a in &slot.at {
+                a.store(0, Ordering::Relaxed);
+            }
+            slot.frame.store(frame, Ordering::Release);
+        }
+        slot.at[stage as usize].store(ns, Ordering::Relaxed);
+    }
+
+    /// The frames held, oldest first. A slot being rewritten as it is read is left out.
+    pub fn snapshot(&self) -> Vec<Record> {
+        let mut out: Vec<Record> = self
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let frame = s.frame.load(Ordering::Acquire);
+                if frame == 0 {
+                    return None;
+                }
+                let at = std::array::from_fn(|i| s.at[i].load(Ordering::Relaxed));
+                fence(Ordering::Acquire);
+                (s.frame.load(Ordering::Relaxed) == frame).then_some(Record { frame, at })
+            })
+            .collect();
+        out.sort_by_key(|r| r.frame);
+        out
+    }
+
+    /// The trace file's text for the frames held.
+    pub fn to_jsonl(&self, process: &str, pid: u32) -> String {
+        to_jsonl(process, pid, &self.snapshot())
+    }
+}
+
+/// A trace file's text: the header, then a line per record that reached any stage.
+pub fn to_jsonl(process: &str, pid: u32, records: &[Record]) -> String {
+    use std::fmt::Write;
+    let mut out = format!("{{\"simee_frame_trace\":{VERSION},\"process\":{},\"pid\":{pid}}}\n", serde_json::Value::from(process));
+    for r in records {
+        let _ = write!(out, "{{\"frame\":{}", r.frame);
+        for (s, &ns) in ALL.iter().zip(&r.at) {
+            if ns != 0 {
+                let _ = write!(out, ",\"{}\":{ns}", s.name());
+            }
+        }
+        out.push_str("}\n");
+    }
+    out
+}
+
+static TRACE: OnceLock<FrameTrace> = OnceLock::new();
+
+/// Turns the process's trace on, reading `clock` for each mark. A second call changes nothing.
+pub fn enable(clock: fn() -> u64) -> &'static FrameTrace {
+    TRACE.get_or_init(|| FrameTrace::new(clock))
+}
+
+/// The process's trace, when on.
+pub fn get() -> Option<&'static FrameTrace> {
+    TRACE.get()
+}
+
+/// Whether the process's trace is on.
+pub fn enabled() -> bool {
+    TRACE.get().is_some()
+}
+
+/// Stamps `stage` of `frame` in the process's trace: one load and a branch when it is off.
+#[inline]
+pub fn mark(frame: u64, stage: Stage) {
+    if let Some(t) = TRACE.get() {
+        t.mark(frame, stage);
+    }
+}
+
+/// The environment variable that turns the trace on: the path prefix of its files.
+pub const ENV: &str = "SIMEE_FRAME_TRACE";
+
+/// Where `process`'s trace goes for a prefix: `<prefix>-<process>-<pid>.jsonl`.
+pub fn file_for(prefix: &str, process: &str, pid: u32) -> String {
+    format!("{prefix}-{process}-{pid}.jsonl")
+}
+
+/// With [`ENV`] set, turns the trace on and keeps `<prefix>-<process>-<pid>.jsonl` current (see
+/// [`keep_written`]). Returns whether it is on.
+#[cfg(not(target_family = "wasm"))]
+pub fn enable_from_env(process: &'static str, clock: fn() -> u64) -> bool {
+    let Some(prefix) = std::env::var(ENV).ok().filter(|p| !p.is_empty()) else { return false };
+    let trace = enable(clock);
+    let pid = std::process::id();
+    keep_written(trace, process, pid, file_for(&prefix, process, pid), std::time::Duration::from_secs(1));
+    true
+}
+
+/// Writes `trace` to `path` every `period`, when it changed, through a rename so a reader never
+/// sees half a file. The file is current to within `period`: a process that ends loses at most
+/// that much.
+#[cfg(not(target_family = "wasm"))]
+pub fn keep_written(trace: &'static FrameTrace, process: &'static str, pid: u32, path: String, period: std::time::Duration) {
+    let spawned = std::thread::Builder::new().name("simee-frame-trace".into()).spawn(move || {
+        let mut last = String::new();
+        loop {
+            std::thread::sleep(period);
+            let text = trace.to_jsonl(process, pid);
+            if text != last {
+                let tmp = format!("{path}.tmp");
+                if std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
+                    eprintln!("simee: frame trace: can't write {path}");
+                }
+                last = text;
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("simee: frame trace: {e}");
+    }
+}
+
+/// A trace file read back.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Trace {
+    pub process: String,
+    pub records: Vec<Record>,
+}
+
+/// Reads a trace file's text.
+pub fn parse(text: &str) -> Result<Trace, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let head: serde_json::Value = serde_json::from_str(lines.next().ok_or("empty trace")?).map_err(|e| e.to_string())?;
+    match head.get("simee_frame_trace").and_then(|v| v.as_u64()) {
+        Some(VERSION) => {}
+        Some(v) => return Err(format!("frame trace version {v} (this reads {VERSION})")),
+        None => return Err("not a frame trace".into()),
+    }
+    let process = head.get("process").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let mut records = Vec::new();
+    for (n, line) in lines.enumerate() {
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", n + 2))?;
+        let frame = v.get("frame").and_then(|f| f.as_u64()).ok_or_else(|| format!("line {}: no frame", n + 2))?;
+        let at = std::array::from_fn(|i| v.get(ALL[i].name()).and_then(|t| t.as_u64()).unwrap_or(0));
+        records.push(Record { frame, at });
+    }
+    Ok(Trace { process, records })
+}
+
+/// Percentiles of a set of nanosecond values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dist {
+    pub n: usize,
+    pub p50: u64,
+    pub p90: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
+impl Dist {
+    fn of(mut v: Vec<u64>) -> Option<Dist> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_unstable();
+        let at = |p: usize| v[((v.len() * p).div_ceil(100)).clamp(1, v.len()) - 1];
+        Some(Dist { n: v.len(), p50: at(50), p90: at(90), p99: at(99), max: v[v.len() - 1] })
+    }
+}
+
+/// What a frame spent between two stages it reached one after the other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interval {
+    pub from: Stage,
+    pub to: Stage,
+    pub dist: Dist,
+    /// This interval's time over all frames' end-to-end time, in percent.
+    pub share: f64,
+    /// Frames whose time here alone was over [`DEADLINE_NS`].
+    pub over: usize,
+}
+
+/// How late frames were at a stage: time since their post.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cumulative {
+    pub stage: Stage,
+    pub dist: Dist,
+    /// Frames that reached this stage after [`DEADLINE_NS`].
+    pub missed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    /// Frames with at least two stages.
+    pub frames: usize,
+    pub intervals: Vec<Interval>,
+    pub cumulative: Vec<Cumulative>,
+    /// Post (or the first stage) to the last stage reached.
+    pub end_to_end: Option<Dist>,
+}
+
+/// Joins traces by frame number and measures each stage. A frame's stages are walked in order:
+/// the time between two that it reached one after the other is an interval (a stage a frame
+/// skipped, like a readback another reader already did, widens the interval over it). Times that
+/// go backwards (a stage another process stamped on a different clock) are left out.
+pub fn analyze(traces: &[Trace]) -> Report {
+    let mut joined: BTreeMap<u64, [u64; STAGES]> = BTreeMap::new();
+    for r in traces.iter().flat_map(|t| &t.records) {
+        let at = joined.entry(r.frame).or_insert([0; STAGES]);
+        for (a, &b) in at.iter_mut().zip(&r.at) {
+            if b != 0 {
+                *a = b;
+            }
+        }
+    }
+    let mut spans: BTreeMap<(Stage, Stage), Vec<u64>> = BTreeMap::new();
+    let mut since: BTreeMap<Stage, Vec<u64>> = BTreeMap::new();
+    let (mut total, mut e2e, mut frames) = (0u128, Vec::new(), 0);
+    for at in joined.values() {
+        let reached: Vec<(Stage, u64)> = ALL.iter().zip(at).filter(|(_, ns)| **ns != 0).map(|(s, ns)| (*s, *ns)).collect();
+        if reached.len() < 2 || reached.windows(2).any(|w| w[1].1 < w[0].1) {
+            continue;
+        }
+        frames += 1;
+        let (first_stage, first) = reached[0];
+        let last = reached[reached.len() - 1].1;
+        e2e.push(last - first);
+        total += u128::from(last - first);
+        for w in reached.windows(2) {
+            spans.entry((w[0].0, w[1].0)).or_default().push(w[1].1 - w[0].1);
+        }
+        for &(s, ns) in &reached[1..] {
+            // Only frames that start at the post are late against the post.
+            if first_stage == Stage::Post {
+                since.entry(s).or_default().push(ns - first);
+            }
+        }
+    }
+    let intervals = spans
+        .into_iter()
+        .filter_map(|((from, to), v)| {
+            let sum: u128 = v.iter().map(|&x| u128::from(x)).sum();
+            let over = v.iter().filter(|&&x| x > DEADLINE_NS).count();
+            Some(Interval { from, to, dist: Dist::of(v)?, share: if total == 0 { 0.0 } else { sum as f64 * 100.0 / total as f64 }, over })
+        })
+        .collect();
+    let cumulative = since
+        .into_iter()
+        .filter_map(|(stage, v)| {
+            let missed = v.iter().filter(|&&x| x > DEADLINE_NS).count();
+            Some(Cumulative { stage, dist: Dist::of(v)?, missed })
+        })
+        .collect();
+    Report { frames, intervals, cumulative, end_to_end: Dist::of(e2e) }
+}
+
+impl Report {
+    /// The report as the example prints it.
+    pub fn to_text(&self) -> String {
+        use std::fmt::Write;
+        let mut o = String::new();
+        let _ = writeln!(o, "{} frames with two or more stages; deadline {:.1} ms\n", self.frames, DEADLINE_NS as f64 / 1e6);
+        let _ = writeln!(
+            o,
+            "{:<22} {:>6} {:>12} {:>12} {:>12} {:>12} {:>7} {:>6}",
+            "interval", "n", "p50 ns", "p90 ns", "p99 ns", "max ns", "share", "over"
+        );
+        for i in &self.intervals {
+            let name = format!("{} -> {}", i.from.name(), i.to.name());
+            let d = i.dist;
+            let _ = writeln!(
+                o,
+                "{name:<22} {:>6} {:>12} {:>12} {:>12} {:>12} {:>6.1}% {:>6}",
+                d.n, d.p50, d.p90, d.p99, d.max, i.share, i.over
+            );
+        }
+        if let Some(d) = self.end_to_end {
+            let _ = writeln!(o, "{:<22} {:>6} {:>12} {:>12} {:>12} {:>12}", "end to end", d.n, d.p50, d.p90, d.p99, d.max);
+        }
+        let _ = writeln!(
+            o,
+            "\n{:<22} {:>6} {:>12} {:>12} {:>12} {:>12} {:>7}",
+            "since post, at", "n", "p50 ns", "p90 ns", "p99 ns", "max ns", "missed"
+        );
+        for c in &self.cumulative {
+            let d = c.dist;
+            let _ =
+                writeln!(o, "{:<22} {:>6} {:>12} {:>12} {:>12} {:>12} {:>7}", c.stage.name(), d.n, d.p50, d.p90, d.p99, d.max, c.missed);
+        }
+        o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    fn zero() -> u64 {
+        0
+    }
+
+    #[test]
+    fn marks_land_by_frame_and_stage() {
+        let t = FrameTrace::new(zero);
+        t.mark_at(7, Stage::Post, 100);
+        t.mark_at(7, Stage::Sent, 250);
+        t.mark_at(8, Stage::Post, 300);
+        t.mark_at(0, Stage::Post, 5);
+        let s = t.snapshot();
+        assert_eq!(s.len(), 2, "frame 0 is no frame");
+        assert_eq!((s[0].frame, s[0].at[Stage::Post as usize], s[0].at[Stage::Sent as usize]), (7, 100, 250));
+        assert_eq!((s[1].frame, s[1].at[Stage::Sent as usize]), (8, 0));
+    }
+
+    #[test]
+    fn the_ring_wraps_and_a_new_frame_inherits_nothing() {
+        let t = FrameTrace::new(zero);
+        let n = CAPACITY as u64;
+        t.mark_at(5, Stage::Post, 1);
+        t.mark_at(5, Stage::Shown, 9);
+        t.mark_at(5 + n, Stage::Post, 2);
+        let s = t.snapshot();
+        assert_eq!(s.len(), 1, "the new frame took the old one's slot");
+        assert_eq!((s[0].frame, s[0].at[Stage::Post as usize], s[0].at[Stage::Shown as usize]), (5 + n, 2, 0));
+        for f in 1..=3 * n {
+            t.mark_at(f, Stage::Post, f);
+        }
+        let s = t.snapshot();
+        assert_eq!(s.len(), CAPACITY);
+        assert_eq!((s[0].frame, s[CAPACITY - 1].frame), (2 * n + 1, 3 * n), "the newest CAPACITY frames, oldest first");
+    }
+
+    #[test]
+    fn concurrent_writers_lose_nothing_and_never_tear() {
+        let t = Arc::new(FrameTrace::new(zero));
+        let stages = [Stage::Post, Stage::Woken, Stage::Sent, Stage::Recv];
+        let writers: Vec<_> = stages
+            .iter()
+            .map(|&st| {
+                let t = t.clone();
+                std::thread::spawn(move || {
+                    for f in 1..=2000u64 {
+                        t.mark_at(f, st, f * 10 + st as u64);
+                    }
+                })
+            })
+            .collect();
+        // Reads while they write: a record is whole (each time is its frame's own) or absent.
+        for _ in 0..50 {
+            for r in t.snapshot() {
+                for (i, &ns) in r.at.iter().enumerate() {
+                    assert!(ns == 0 || ns == r.frame * 10 + i as u64, "torn record {r:?}");
+                }
+            }
+        }
+        for w in writers {
+            w.join().expect("writer");
+        }
+        // Writers raced to claim each slot, so a time may have been cleared by a claim; what
+        // is there is always right.
+        let s = t.snapshot();
+        assert_eq!(s.len(), 2000);
+        for r in &s {
+            for (i, &ns) in r.at.iter().enumerate() {
+                assert!(ns == 0 || ns == r.frame * 10 + i as u64);
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_in_order_keeps_every_stage_from_one_writer() {
+        // The pipeline's stages for a frame come one after another, so the claim by the first
+        // is never raced: every later one stays.
+        let t = FrameTrace::new(zero);
+        for (i, st) in ALL.iter().enumerate() {
+            t.mark_at(42, *st, 1000 + i as u64);
+        }
+        let r = t.snapshot()[0];
+        assert!(r.at.iter().enumerate().all(|(i, &ns)| ns == 1000 + i as u64));
+    }
+
+    #[test]
+    fn the_clock_is_read_by_mark() {
+        static NOW: AtomicU64 = AtomicU64::new(777);
+        let t = FrameTrace::new(|| NOW.load(Ordering::Relaxed));
+        t.mark(3, Stage::Post);
+        assert_eq!(t.snapshot()[0].at[0], 777);
+    }
+
+    #[test]
+    fn files_round_trip_and_are_checked() {
+        let t = FrameTrace::new(zero);
+        t.mark_at(1, Stage::Post, 10);
+        t.mark_at(1, Stage::Sent, 25);
+        t.mark_at(2, Stage::Recv, 40);
+        let text = t.to_jsonl("emu", 99);
+        assert!(text.starts_with("{\"simee_frame_trace\":1,\"process\":\"emu\",\"pid\":99}\n"));
+        assert!(text.contains("{\"frame\":1,\"post\":10,\"sent\":25}\n"));
+        let back = parse(&text).expect("parses");
+        assert_eq!((back.process.as_str(), back.records), ("emu", t.snapshot()));
+        assert_eq!(parse(""), Err("empty trace".into()));
+        assert_eq!(parse("{\"x\":1}"), Err("not a frame trace".into()));
+        assert!(parse("{\"simee_frame_trace\":2}").is_err_and(|e| e.contains("version 2")));
+        assert!(parse("{\"simee_frame_trace\":1}\n{\"post\":1}").is_err_and(|e| e.contains("line 2")));
+        assert_eq!(Stage::from_name("ring_write"), Some(Stage::RingWrite));
+        assert_eq!(Stage::from_name("nope"), None);
+        assert_eq!(file_for("/tmp/t", "emu", 5), "/tmp/t-emu-5.jsonl");
+    }
+
+    fn rec(frame: u64, stages: &[(Stage, u64)]) -> Record {
+        let mut at = [0; STAGES];
+        for (s, ns) in stages {
+            at[*s as usize] = *ns;
+        }
+        Record { frame, at }
+    }
+
+    #[test]
+    fn analysis_joins_the_two_processes_and_measures_each_interval() {
+        let ms = 1_000_000;
+        let emu = Trace {
+            process: "emu".into(),
+            records: (1..=10)
+                .map(|f| {
+                    rec(f, &[(Stage::Post, f * 100 * ms), (Stage::ReadStart, f * 100 * ms + ms), (Stage::Sent, f * 100 * ms + 3 * ms)])
+                })
+                .collect(),
+        };
+        // Frame 10's client side is slow: 20 ms from sent to recv.
+        let desktop = Trace {
+            process: "desktop".into(),
+            records: (1..=10)
+                .map(|f| {
+                    rec(
+                        f,
+                        &[
+                            (Stage::Recv, f * 100 * ms + 3 * ms + if f == 10 { 20 * ms } else { ms }),
+                            (Stage::Shown, f * 100 * ms + 10 * ms + if f == 10 { 20 * ms } else { 0 }),
+                        ],
+                    )
+                })
+                .collect(),
+        };
+        let r = analyze(&[emu, desktop]);
+        assert_eq!(r.frames, 10);
+        let get = |a, b| r.intervals.iter().find(|i| (i.from, i.to) == (a, b)).unwrap_or_else(|| panic!("{a:?}->{b:?}"));
+        let read = get(Stage::Post, Stage::ReadStart);
+        assert_eq!((read.dist.p50, read.dist.max, read.over), (ms, ms, 0));
+        let wire = get(Stage::Sent, Stage::Recv);
+        assert_eq!((wire.dist.p50, wire.dist.max, wire.over), (ms, 20 * ms, 1), "one frame's wire time missed a deadline by itself");
+        let e2e = r.end_to_end.expect("e2e");
+        assert_eq!((e2e.p50, e2e.max), (10 * ms, 30 * ms));
+        let shares: f64 = r.intervals.iter().map(|i| i.share).sum();
+        assert!((shares - 100.0).abs() < 1e-6, "the intervals add up to the end-to-end time: {shares}");
+        let shown = r.cumulative.iter().find(|c| c.stage == Stage::Shown).expect("shown");
+        assert_eq!((shown.dist.n, shown.missed), (10, 1), "frame 10 reached the screen 30 ms after its post");
+        assert_eq!(r.cumulative.iter().find(|c| c.stage == Stage::Sent).expect("sent").missed, 0);
+        let text = r.to_text();
+        assert!(text.contains("sent -> recv") && text.contains("end to end") && text.contains("since post, at"), "{text}");
+    }
+
+    #[test]
+    fn analysis_skips_what_cannot_be_measured() {
+        let r = analyze(&[]);
+        assert_eq!((r.frames, r.end_to_end, r.intervals.len()), (0, None, 0));
+        // One stage, and a clock that went backwards: neither is a measurement.
+        let t = Trace {
+            process: String::new(),
+            records: vec![
+                rec(1, &[(Stage::Post, 5)]),
+                rec(2, &[(Stage::Post, 50), (Stage::Sent, 40)]),
+                rec(3, &[(Stage::Post, 1), (Stage::Sent, 2)]),
+            ],
+        };
+        let r = analyze(&[t]);
+        assert_eq!(r.frames, 1);
+        assert_eq!(r.end_to_end.map(|d| d.max), Some(1));
+        // A frame that skipped a stage widens the interval over it.
+        let t = Trace { process: String::new(), records: vec![rec(1, &[(Stage::Post, 1), (Stage::Recv, 11)])] };
+        assert_eq!(analyze(&[t]).intervals[0].to, Stage::Recv);
+    }
+
+    #[test]
+    fn percentiles_are_nearest_rank() {
+        let d = Dist::of((1..=100).collect()).expect("dist");
+        assert_eq!((d.n, d.p50, d.p90, d.p99, d.max), (100, 50, 90, 99, 100));
+        let one = Dist::of(vec![7]).expect("dist");
+        assert_eq!((one.p50, one.p99), (7, 7));
+        assert_eq!(Dist::of(vec![]), None);
+    }
+}

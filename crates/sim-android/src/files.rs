@@ -43,13 +43,20 @@
 //!   symlink after the guard can't move what it reads, lists, sizes or changes. The last name
 //!   itself is looked up again when it is used: a read follows a symlink the app swaps in there
 //!   after the guard (the bytes go only to the caller, and must match the size read first).
+//! - **A data shell** ([`Adb::data_shell`]) is one `adb shell` that stays open in an app's data
+//!   dir, with the same access and guard, for callers that ask many small questions of it in a
+//!   row (a preferences feed polling checksums): each [`DataShell::run`] writes a script to its
+//!   input and reads up to a marker no file's content can forge, so a poll costs a round trip
+//!   to adbd, not a new adb process and `run-as`.
 //! - **Clearing** a container empties it in place; `pm clear --user <n>` runs instead only with
 //!   [`Allow::pm_clear`], as it also stops the app, wipes its external dir and resets its
 //!   runtime permissions.
 
-use std::io::Read;
-use std::process::Command;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -678,6 +685,203 @@ impl Adb {
     }
 }
 
+/// A file's CRC (POSIX `cksum`'s) and size: what changes when its bytes do, read without
+/// reading the file back to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sum {
+    pub crc: u32,
+    pub bytes: u64,
+}
+
+/// One `adb shell` kept open in an app's data dir ([`Adb::data_shell`]). Dropping it stops adb,
+/// which ends the shell on the device.
+pub struct DataShell {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    /// Random, so no file's content (base64, a checksum line) can end a script's output early.
+    token: String,
+    n: u64,
+    /// How long one script may take before the shell is stopped and the call fails.
+    limit: Duration,
+    /// What the shell printed before it ended, for the error that says so.
+    last: String,
+    dead: bool,
+}
+
+impl Adb {
+    /// A shell in `package`'s data dir (user 0's) that stays open: the access [`Adb::access`]
+    /// picks (`run-as` for a debuggable app), the container guarded as every call here is, and
+    /// the shell's working directory the container, so scripts name paths relative to it.
+    pub fn data_shell(&self, package: &str, allow: Allow) -> Result<DataShell, String> {
+        let loc = locate(&format!("data/data/{}", package_name(package)?))?;
+        let access = self.access(&loc, allow)?;
+        // Everything to stdout, so a guard that refuses says why before the shell ends.
+        let body = format!("exec 2>&1; {}; {}; exec sh", guard(&loc, &loc.path), enter(&shell_quote(&loc.root)));
+        let what = format!("adb -s {} shell", self.serial);
+        let mut child = Command::new(&self.adb)
+            .args(["-s", &self.serial, "shell", &access.wrap(&body)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{what}: {e}"))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{what}: no pipes"));
+        };
+        let (tx, lines) = std::sync::mpsc::channel();
+        let reader = std::thread::Builder::new().name("simee-data-shell".into()).spawn(move || {
+            let mut out = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match out.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {
+                        let text = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line)).into_owned();
+                        if tx.send(text).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        if let Err(e) = reader {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{what}: can't read it: {e}"));
+        }
+        let mut shell =
+            DataShell { child, stdin, lines, token: random_hex(), n: 0, limit: self.deadlines.query, last: String::new(), dead: false };
+        // The guard passed and the shell answers.
+        shell.run("pwd -P").map_err(|e| {
+            if e.contains(ESCAPE) { format!("path escapes the container: {}", loc.given) } else { format!("{package}'s data dir: {e}") }
+        })?;
+        Ok(shell)
+    }
+
+    /// Whether a process named `package` runs (`pidof`).
+    pub fn app_running(&self, package: &str) -> Result<bool, String> {
+        Ok(self.pid(package_name(package)?)?.is_some())
+    }
+}
+
+impl DataShell {
+    /// Runs `script` (one or more lines, which must not `exit`) in the shell, stderr with its
+    /// stdout: what it printed, or why it failed (its last line, when it exits non-zero).
+    pub fn run(&mut self, script: &str) -> Result<String, String> {
+        let (status, out) = self.run_status(script)?;
+        if status == 0 { Ok(out) } else { Err(last_line(&out).to_owned()) }
+    }
+
+    /// [`DataShell::run`]'s exit status and output, whatever the status.
+    fn run_status(&mut self, script: &str) -> Result<(i32, String), String> {
+        if self.dead {
+            return Err(self.ended());
+        }
+        self.n += 1;
+        let marker = format!("simee-done-{}-{}", self.token, self.n);
+        // The empty echo ends output that has no newline of its own, so the marker is a line;
+        // one newline is taken off again below.
+        let sent = writeln!(self.stdin, "{{ {script}\n}} 2>&1; s=$?; echo; echo \"{marker} $s\"").and_then(|()| self.stdin.flush());
+        if sent.is_err() {
+            self.dead = true;
+            return Err(self.ended());
+        }
+        let deadline = Instant::now() + self.limit;
+        let mut out = String::new();
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    if let Some(status) = line.strip_prefix(&marker) {
+                        out.pop();
+                        return Ok((status.trim().parse().unwrap_or(-1), out));
+                    }
+                    if !line.trim().is_empty() {
+                        self.last.clone_from(&line);
+                    }
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.dead = true;
+                    let _ = self.child.kill();
+                    return Err(format!("the device's shell didn't answer within {:?}; stopped it", self.limit));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.dead = true;
+                    return Err(self.ended());
+                }
+            }
+        }
+    }
+
+    fn ended(&self) -> String {
+        if self.last.is_empty() {
+            "the device's shell ended (did the device stop?)".to_owned()
+        } else {
+            format!("the device's shell ended: {}", self.last)
+        }
+    }
+
+    /// The `cksum` of every regular file directly in `dir` (relative to the data dir) whose name
+    /// ends with `suffix`, by its path relative to the data dir (`shared_prefs/a.xml`). A dir
+    /// that isn't there has none.
+    pub fn sums(&mut self, dir: &str, suffix: &str) -> Result<BTreeMap<String, Sum>, String> {
+        let script = format!(
+            "for f in {}/*{}; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then cksum \"$f\"; fi; done; true",
+            shell_quote(dir),
+            shell_quote(suffix)
+        );
+        let out = self.run(&script)?;
+        Ok(out
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ' ');
+                let crc = fields.next()?.parse().ok()?;
+                let bytes = fields.next()?.parse().ok()?;
+                Some((fields.next()?.to_owned(), Sum { crc, bytes }))
+            })
+            .collect())
+    }
+
+    /// The bytes of `path` (relative to the data dir), or `None` when it isn't a regular file
+    /// (gone, or never there). At most [`MAX_READ`].
+    pub fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let p = shell_quote(path);
+        let out = self
+            .run(&format!("if [ -f {p} ] && [ ! -L {p} ]; then n=$(wc -c < {p}) || n=x; echo \"F $n\"; base64 < {p}; else echo N; fi"))?;
+        let mut lines = out.lines();
+        match lines.next().map(str::trim) {
+            Some("N") => Ok(None),
+            Some(head) if head.starts_with("F ") => {
+                let want: usize = head[2..].trim().parse().map_err(|_| format!("{path}: no size in `{head}`"))?;
+                if want > MAX_READ {
+                    return Err(format!("{path}: {want} bytes, more than a read returns ({} MiB)", MAX_READ >> 20));
+                }
+                let text: String = lines.flat_map(|l| l.chars()).filter(|c| !c.is_ascii_whitespace()).collect();
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| format!("{path}: {e}"))?;
+                if bytes.len() == want {
+                    Ok(Some(bytes))
+                } else {
+                    Err(format!("{path}: read {} of its {want} bytes (did it change while it was read?)", bytes.len()))
+                }
+            }
+            _ => Err(format!("{path}: unexpected answer `{}`", last_line(&out))),
+        }
+    }
+}
+
+impl Drop for DataShell {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// `stat -c '%u:%g:%a'`'s answer as `uid:gid` and the mode (none when it printed none).
 fn owner_of(line: &str) -> (Option<String>, Option<String>) {
     let mut fields = line.split(':');
@@ -789,6 +993,51 @@ mod tests {
     const NONE: Allow = Allow { adb_root: false, pm_clear: false };
     const ADB_ROOT: Allow = Allow { adb_root: true, pm_clear: false };
     const PM_CLEAR: Allow = Allow { adb_root: false, pm_clear: true };
+
+    #[test]
+    fn a_data_shell_answers_many_scripts_over_one_adb_shell() {
+        let f = fixture("datashell", Root::None);
+        let mut shell = f.adb.data_shell("com.example.app", NONE).expect("shell");
+        let sums = shell.sums("shared_prefs", ".xml").expect("sums");
+        assert_eq!(sums.keys().collect::<Vec<_>>(), ["shared_prefs/a.xml"]);
+        assert_eq!(sums["shared_prefs/a.xml"].bytes, 7);
+        assert_eq!(shell.sums("files/datastore", ".preferences_pb").expect("no dir"), BTreeMap::new(), "a missing dir has none");
+        assert_eq!(shell.read("shared_prefs/a.xml").expect("read"), Some(b"<map />".to_vec()));
+        assert_eq!(shell.read("shared_prefs/gone.xml").expect("gone"), None);
+        // Binary bytes, a line with no newline of its own, and a name with a space in it.
+        let binary: Vec<u8> = (0..=255u8).chain(*b"no newline").collect();
+        std::fs::write(f.fake.on_device("data/user/0/com.example.app/shared_prefs/b c.xml"), &binary).expect("seed");
+        assert_eq!(shell.read("shared_prefs/b c.xml").expect("binary"), Some(binary.clone()));
+        let after = shell.sums("shared_prefs", ".xml").expect("sums");
+        assert_eq!(after["shared_prefs/b c.xml"].bytes, binary.len() as u64);
+        assert_eq!(after["shared_prefs/a.xml"], sums["shared_prefs/a.xml"], "an unchanged file keeps its sum");
+        std::fs::write(f.fake.on_device("data/user/0/com.example.app/shared_prefs/a.xml"), b"<map/>\n").expect("same size");
+        assert_ne!(
+            shell.sums("shared_prefs", ".xml").expect("sums")["shared_prefs/a.xml"],
+            sums["shared_prefs/a.xml"],
+            "new bytes, new sum"
+        );
+        assert_eq!(shell.run("printf 'x'"), Ok("x".into()));
+        assert_eq!(shell.run("echo nope; false"), Err("nope".into()));
+        assert_eq!(shell.run("echo still here"), Ok("still here\n".into()), "a failing script leaves the shell open");
+        let opened = f.fake.calls().iter().filter(|c| c.starts_with("shell run-as com.example.app sh -c ")).count();
+        assert_eq!(opened, 1, "one adb shell for every script: {:?}", f.fake.calls());
+        drop(shell);
+        assert!(f.adb.app_running("com.example.app").is_ok());
+    }
+
+    #[test]
+    fn a_data_shell_needs_a_way_in() {
+        let f = fixture("datashell-release", Root::None);
+        let err = f.adb.data_shell("com.example.release", NONE).err().expect("no way in");
+        assert!(err.contains("isn't debuggable"), "{err}");
+        let err = f.adb.data_shell("com.example.missing", NONE).err().expect("not installed");
+        assert!(err.contains("isn't installed"), "{err}");
+        assert!(f.adb.data_shell("com.x;reboot", NONE).is_err(), "a package name is checked before anything runs");
+        let rooted = fixture("datashell-su", Root::Su);
+        let mut shell = rooted.adb.data_shell("com.example.release", NONE).expect("su");
+        assert_eq!(shell.read("files/r.txt").expect("read"), Some(b"release".to_vec()));
+    }
 
     #[test]
     fn a_debuggable_app_is_reached_through_run_as() {

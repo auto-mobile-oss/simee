@@ -76,7 +76,7 @@ impl Recorders {
     /// here bumps the epoch, so a scan that began before it can't store its stale answer.
     pub(crate) fn any_recorder(&self) -> bool {
         loop {
-            let now = (self.mono)();
+            let now = self.cache_now();
             let word = self.seen.load(Ordering::Acquire);
             let (epoch, found, until) = unpack(word);
             if now < until {

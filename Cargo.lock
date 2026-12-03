@@ -2431,6 +2431,7 @@ dependencies = [
  "simee-emu-kvm",
  "simee-emu-sdk",
  "simee-emu-vmm",
+ "simee-hostclock",
 ]
 
 [[package]]

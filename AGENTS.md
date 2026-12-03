@@ -110,7 +110,8 @@ cd desktop && cargo test     # Rune headless view tests
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/check.sh` (CI's
 checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/development.md
-"Linters"), fmt, clippy for this host and for the other platform's target, the tests,
+"Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
+platform's target, the tests,
 the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` makes it the
 pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
@@ -165,6 +166,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `framebuffer.rs` (which framebuffer port is an Apple device's main display),
   - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101),
   - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More),
+  - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes"),
   - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154),
   - BGRA→RGBA conversion,
   - `Frame` and PNG encoding,
@@ -407,6 +409,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `placement.rs` (what each pane is about, #1348: device or host; host panes are pages of the left pane's bottom group, shown in the stage's place: Tooling, Recordings and Camera sources in every layout with a left pane (#1349, #1372), folded under a disclosure past five entries; scenes `placed-*`),
   - `player.rs` (playback mode, #1054: a `PlaybackSession` per open recording with its cursor, the transport's keys and buttons, a persistent decoder thread over a `Source` (the API's `recording_frame` in the window, a fake in tests) keeping the decoded GOP, the stage showing the recorded frame with the live controls dimmed and labeled; scenes `playback`, `playback-foldable`, `playback-watch` and their -light),
   - `timeline.rs` (the playing recording's timeline under the transport, #1066: the lanes over `sim_core::timeline::lanes`, hover, click to seek, drag to select, wheel zoom, hidden lanes in `registry.rs`' prefs, `perf_record_open` on an attachment; the `PlaybackSession` holds it beside its cursor, which it reaches through `Hooks`; scenes `timeline`, `timeline-light`),
+  - `events.rs` (the playing recording's rows, #1056: the Events pane (`PaneId::Events`) and the Logs and Network panes in playback, read through `recording_events` with the search as `q`, the session's cursor lighting a row in each, click and ↑/↓ to seek, Follow and its chip, a flow's detail; scenes `playback-events`, `playback-logs`, `playback-network`),
   - `recordings.rs` (the sidebar's Recordings pane, #1065: every recording on the host, open (emits `Action::OpenRecording`; the player handles it), keep, rename, export (`recording_export`: format, redacted unless a confirmed reveal) and attach a file (`recording_attach`, also by dropping one on a row) and delete (asks first), over the debug panel's API worker with no device named; the palette lists recordings by name; its list logic is `sim_core::recording::listing`; scenes `pane-recordings`, `pane-recordings-empty`, `recordings-delete`, `recordings-rename`, `recordings-export`, `recordings-attach`),
   - `logs.rs` (the Logs pane, #1468: monospaced virtualized rows, wrap, a sticky time and level gutter, level colors, a find box and saved highlight rules, kept per window; scenes `logs-*`; the parsing and matching are `sim-core`'s `logview.rs`),
   - `mocks.rs` (the Network pane's mock editor, #708: the device's rules, a form over `network_mock`, rules kept as JSON so an edit changes only the form's fields),
@@ -432,7 +435,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `xtask/` — `cargo xtask check [--quick|--all]`: `scripts/check.sh`'s steps as a Rust program that
   runs on every host, Windows included (no bash). `.github/workflows/windows.yml` runs it.
 - `scripts/` — `brand.sh` (redraws `assets/brand/` from `sim_core::mark`), `desktop-app.sh` (the
-  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` and `emu-desktop` to the owner's `simee-mac` runners or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `test-mac-pool.sh` tests both; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
+  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` and `emu-desktop` to the owner's `simee-mac` runners or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `test-mac-pool.sh` tests both; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"; `apt-install.sh`, every CI apt install with each download bounded and a slow Azure mirror dropped, #1716), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
   `docs/ios-versions.md` table), `automobile-harness.sh`, `automobile-farm.sh` (every device through
   one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the
   harnesses join it through `AM_DAEMON_ENV`), `pf-shape.sh` (pf/dummynet, needs sudo);

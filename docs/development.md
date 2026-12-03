@@ -70,6 +70,23 @@ in CI's `emu-desktop` job and on macOS hosts:
 | `camera_tool`'s movie decoding | Movies decode with AVFoundation; elsewhere the same test checks that a movie is refused. |
 | The live iOS device, IOSurface and capture (`ios.rs`, `surface.rs`) | CoreSimulator and IOSurface exist only on macOS. `device.rs`'s stub stands in, and its press-and-settle logic is compiled for tests everywhere. |
 
+## Checking sim-core for the website (wasm)
+
+The website (`website/`) builds `sim-core` for `wasm32-unknown-unknown`, where there are no threads,
+files, processes or OS entropy. A module that needs them is gated off that target in
+`crates/sim-core/src/lib.rs` (`#[cfg(not(target_family = "wasm"))]`, as `recording` is), and so is
+any module that uses one. A new module left ungated breaks only the website's build (#1604), so
+`scripts/check.sh` and `cargo xtask check` check the crate for that target right after rustfmt,
+before any other build (not with `--quick`):
+
+```bash
+rustup target add wasm32-unknown-unknown   # once
+cargo check -p simee-core --target wasm32-unknown-unknown
+```
+
+Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
+line naming the gate. CI's website `build` job builds the whole site.
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job

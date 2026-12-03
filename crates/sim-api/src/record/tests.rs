@@ -1947,11 +1947,24 @@ mod events_hook {
     }
 
     #[cfg(unix)]
-    /// The owner goes away while another process dispatches calls on its device: the calls keep
+    /// The owner shuts down while another process dispatches calls on its device: the calls keep
     /// returning, nothing panics, the lines sent before are in `events.jsonl` and those after are
     /// counted as dropped.
     #[test]
     fn an_owner_that_goes_away_mid_run_loses_later_lines_as_counted_drops_and_never_stops_a_call() {
+        owner_goes_away_mid_run(false);
+    }
+
+    #[cfg(unix)]
+    /// The same when the owner crashes: its `owner.json` and socket stay behind, and a send is
+    /// refused rather than finding no file.
+    #[test]
+    fn an_owner_that_crashes_mid_run_loses_later_lines_as_counted_drops_and_never_stops_a_call() {
+        owner_goes_away_mid_run(true);
+    }
+
+    #[cfg(unix)]
+    fn owner_goes_away_mid_run(crash: bool) {
         let a = Rig::new();
         let b = a.other();
         let id = id_of(&a.start(json!({})));
@@ -1966,13 +1979,27 @@ mod events_hook {
             tap(x);
         }
         wait_until("b's lines to reach a's events", || rows(&a, &id).len() == 3);
-        // a stops answering as a crashed owner would: its lock, `owner.json` and socket go, its take
-        // runs on. b still has a's address cached for a moment and keeps sending to it.
         assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({"type": "probe"})), Fed::Queued);
         wait_until("the probe to reach a's events", || rows(&a, &id).len() == 4);
-        // b's answers are remembered for a moment: asked now, they still name a when it goes.
+        // b remembers who owns the device for `OWNER_TTL`, so it keeps sending to a for a moment
+        // after a goes. Its caches' clock is held from here: however slow the host, that moment
+        // lasts until the test moves the clock on.
+        let held = sim_hostclock::mono_ns();
+        b.cache_clock.store(held, Ordering::SeqCst);
         assert!(b.any_recorder() && b.records("pixel"), "b sees a's recorder");
-        drop(a.rec.owned().remove("pixel").expect("a owned pixel"));
+        // a stops answering, its take running on. A clean shutdown (dropping `Owned`) releases the
+        // lock and deletes `owner.json` and the socket; a crash leaves both files behind, with
+        // nobody listening on the socket.
+        let owned = a.rec.owned().remove("pixel").expect("a owned pixel");
+        let info = owned._guard.info().clone();
+        drop(owned);
+        if crash {
+            let dir = a.rec.store.device_dir("pixel").expect("pixel's directory");
+            std::fs::write(dir.join("owner.json"), serde_json::to_vec(&info).unwrap()).unwrap();
+            drop(std::os::unix::net::UnixListener::bind(&info.socket).expect("a socket left behind"));
+            let refused = std::os::unix::net::UnixStream::connect(&info.socket).expect_err("nobody listens");
+            assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
         let feeder = b.feeders.lock().unwrap().get(&("pixel".to_owned(), "events".to_owned())).cloned().expect("b's events feeder");
         let mark = feeder.mark();
         for x in 10..13 {
@@ -1983,8 +2010,8 @@ mod events_hook {
         let lost = feeder.drain(mark + 3, settled + Duration::from_secs(10));
         assert!(settled.elapsed() < Duration::from_secs(9), "every send ended: none waits on a gone owner");
         assert_eq!(lost, 3, "the three lines sent after the owner left are counted as dropped");
-        // With no owner left, b's calls still return and feed nothing.
-        std::thread::sleep(OWNER_TTL + ms(50));
+        // The moment passes: with no owner left, b's calls still return and feed nothing.
+        b.cache_clock.store(held + u64::try_from(OWNER_TTL.as_nanos()).unwrap(), Ordering::SeqCst);
         assert_eq!(b.begin_call("tap"), None, "nobody records the device any more");
         assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({})), Fed::NoRecorder);
         a.rec.stop_all();

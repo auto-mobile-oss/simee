@@ -57,6 +57,7 @@ mod debug;
 mod device;
 mod device_menu;
 mod disk_use;
+mod events;
 mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -285,6 +286,8 @@ pub struct State {
     pub rec: record::Rec,
     /// The open recordings, and the one playing on the stage ([`player`], #1054).
     pub player: player::Player,
+    /// The Logs and Network searches while a recording plays ([`events`], #1056).
+    pub recorded_finds: events::Finds,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -845,6 +848,7 @@ fn init() -> State {
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
         player: player::Player::default(),
+        recorded_finds: events::Finds::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -1875,6 +1879,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= link_control::poll(s);
     changed |= thumbs::poll(s);
     changed |= timeline::poll(s);
+    changed |= events::poll(s, tx);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -2417,6 +2422,8 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || popout::on_key(s, k, tx)
         // The transport's keys while a recording plays (#1054), before the list's type-to-find.
         || player::on_key(s, k, tx)
+        // A recorded list's arrows after a press on one of its rows (#1056).
+        || events::on_key(s, k, tx)
         || list::on_key(s, k, tx)
         || palette::on_key(s, k, tx)
     {
@@ -2918,6 +2925,8 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
+    sim_core::frame_trace::enable_from_env("desktop", sim_hostclock::mono_ns);
     // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
     // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
     if std::env::args().any(|a| a == "--list-environments") {
@@ -2950,6 +2959,7 @@ fn main() {
                 SCENES,
                 record::SCENES,
                 player::SCENES,
+                &events::SCENES[..],
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
                 &tabs::SCENES[..],
