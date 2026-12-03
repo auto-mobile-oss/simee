@@ -795,13 +795,14 @@ fn processes_body(s: &State, t: Theme) -> El {
 }
 
 fn preferences_body(s: &State, t: Theme) -> El {
-    if android(s) {
-        return crate::data::preferences_android(t);
-    }
     if let Some(why) = why_empty(s, PaneId::Preferences) {
         return no_device(PaneId::Preferences, &why, t);
     }
-    col().w_full().gap(6.0).child(header(PaneId::Preferences, reload::<State>(&s.debug, t), t)).child(crate::data::preferences(&s.debug, t))
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Preferences, reload::<State>(&s.debug, t), t))
+        .child(crate::prefs_pane::preferences(&s.debug, t))
 }
 
 fn database_body(_: &State, t: Theme) -> El {

@@ -53,6 +53,10 @@ pub enum Tag {
     PrefsWatch,
     /// `prefs_watch {stop: true}`: a feed the pane is done with, released; its answer is ignored.
     PrefsStop,
+    /// `prefs_stores` of the chosen app.
+    PrefsStores,
+    /// `prefs_write` (false) or `prefs_delete` (true): its answer says what the app sees.
+    PrefsChange(bool),
     /// A memory tool's answer.
     Mem,
     /// `certs`: the device's trusted CAs.
@@ -117,8 +121,15 @@ pub enum DebugAction {
         ty: String,
         value: Value,
     },
-    /// Writes the key being edited, from its field.
+    /// Writes the key (or the leaf in its tree) being edited, from its field.
     PrefsCommit,
+    /// Removes one key (once the confirmation sheet said yes), then reads the stores again.
+    PrefsDelete {
+        store: String,
+        key: String,
+    },
+    /// Writes the add form's new key.
+    PrefsAdd,
     /// Runs a memory tool on a process (iOS).
     Mem(crate::data::Tool, i32),
     /// The Camera pane's controls ([`crate::camera_tool::Op`]).
@@ -159,8 +170,8 @@ pub struct Debug {
     /// at [`MAX_RETRIES`] the next such error is shown, so an adb that stays offline isn't
     /// retried forever. A reload by hand or a new device starts again at 0.
     retries: u32,
-    /// The Preferences pane ([`crate::data`]).
-    pub prefs: crate::data::Prefs,
+    /// The Preferences pane ([`crate::prefs_pane`]).
+    pub prefs: crate::prefs_pane::Prefs,
     /// The Memory pane's last tool run.
     pub mem: crate::data::Memory,
     /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
@@ -274,7 +285,7 @@ impl Tag {
             Tag::Har => "HAR export",
             Tag::Containers => "Storage",
             Tag::Logs | Tag::Tail => "Logs",
-            Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop => "Preferences",
+            Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
@@ -303,6 +314,7 @@ impl Tag {
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
+            | Tag::PrefsChange(_)
             | Tag::Bodies(_)
             | Tag::CameraLinks
             | Tag::CameraAllLinks
@@ -320,6 +332,7 @@ impl Tag {
             | Tag::Flows
             | Tag::Apps
             | Tag::Prefs
+            | Tag::PrefsStores
             | Tag::CameraSources
             | Tag::Certs => Lane::Slow,
         }
@@ -479,14 +492,12 @@ impl Debug {
             PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
             PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
             PaneId::Memory if !self.android => self.submit(udid, Tag::Processes, "processes", json!({})),
-            // Android's preferences backend isn't built yet (#179): its pane says so, and asks
-            // the API for nothing.
-            PaneId::Preferences if self.android => {}
             PaneId::Preferences => {
                 // A reload is the user's retry: the feed tries again at once.
                 self.prefs.failures = 0;
                 self.prefs.last_watch = None;
                 self.submit(udid, Tag::Apps, "apps", json!({}));
+                self.list_prefs(udid);
                 self.read_prefs(udid);
             }
             PaneId::Camera => self.reload_camera(udid),
@@ -650,11 +661,27 @@ impl Debug {
         self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
     }
 
+    /// Lists the chosen app's preference stores (`prefs_stores`), if one is chosen.
+    fn list_prefs(&mut self, udid: &str) {
+        if let Some(app) = self.prefs.app.clone() {
+            self.submit(udid, Tag::PrefsStores, "prefs_stores", json!({"bundle_id": app}));
+        }
+    }
+
     /// Reads the chosen app's preference stores, if one is chosen.
     fn read_prefs(&mut self, udid: &str) {
         if let Some(app) = self.prefs.app.clone() {
             self.submit(udid, Tag::Prefs, "prefs_read", json!({"bundle_id": app, "fresh": true}));
         }
+    }
+
+    /// Writes or deletes a key, then reads the stores again behind it on the same lane, so the
+    /// pane shows what the app has now; the answer says whether the app sees it yet.
+    fn prefs_change(&mut self, udid: &str, deleted: bool, method: &'static str, params: Value) {
+        self.prefs.change = None;
+        let app = params["bundle_id"].clone();
+        self.submit(udid, Tag::PrefsChange(deleted), method, params);
+        self.submit_on(Lane::Quick, udid, Tag::Prefs, "prefs_read", json!({"bundle_id": app, "fresh": true}));
     }
 
     /// Lets the chosen app's live feed go (`prefs_watch {stop: true}`), on the device the panes
@@ -781,7 +808,6 @@ impl Debug {
                 }
                 Some(self.camera.next_refresh_in(now))
             }
-            Some(PaneId::Preferences) if self.android => None,
             Some(PaneId::Preferences) => {
                 let app = self.prefs.app.clone()?;
                 // Every interval while it answers; after a failure, backing off (and Reload
@@ -900,6 +926,7 @@ impl Debug {
                     self.release_prefs();
                 }
                 self.prefs.pick(app);
+                self.list_prefs(udid);
                 self.read_prefs(udid);
             }
             DebugAction::PrefsWrite { store, key, ty, value } => {
@@ -907,18 +934,24 @@ impl Debug {
                 self.prefs.editing = None;
                 self.prefs.error = None;
                 let params = json!({"bundle_id": app, "store": store, "key": key, "type": ty, "value": value});
-                return self.perform(
-                    udid,
-                    DebugAction::Api { label: "preference written", method: "prefs_write", params, then: Some(Tag::Prefs) },
-                );
+                self.prefs_change(udid, false, "prefs_write", params);
             }
-            DebugAction::PrefsCommit => {
-                let ed = self.prefs.editing.clone()?;
-                match crate::data::typed(&ed.ty, &self.prefs.edit.text) {
-                    Ok(value) => return self.perform(udid, DebugAction::PrefsWrite { store: ed.store, key: ed.key, ty: ed.ty, value }),
-                    Err(e) => self.prefs.error = Some(e),
+            DebugAction::PrefsDelete { store, key } => {
+                let app = self.prefs.app.clone()?;
+                self.prefs.error = None;
+                self.prefs_change(udid, true, "prefs_delete", json!({"bundle_id": app, "store": store, "key": key}));
+            }
+            DebugAction::PrefsCommit => match self.prefs.commit() {
+                Ok(w) => return self.perform(udid, w.action()),
+                Err(e) => self.prefs.error = Some(e),
+            },
+            DebugAction::PrefsAdd => match self.prefs.add() {
+                Ok(w) => {
+                    self.prefs.adding = None;
+                    return self.perform(udid, w.action());
                 }
-            }
+                Err(e) => self.prefs.error = Some(e),
+            },
             DebugAction::Mem(tool, pid) => {
                 self.mem.running = Some((tool, pid));
                 self.mem.error = None;
@@ -972,7 +1005,7 @@ impl Debug {
             }
             // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
             // app or device changed) is never applied: its cursor would seed another feed. Only
-            // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
+            // the watch out now ([`crate::prefs_pane::Prefs::watch`], its generation) applies, so one
             // from before a hide and show, or before the app went A, B and back to A, is dropped
             // too. Its feed, if it started one, is released, unless the pane shows this device and
             // app: the server keeps one feed per (device, app, store), so the watch the pane
@@ -1003,6 +1036,11 @@ impl Debug {
             if !host && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
+            // A write's answer for another app (the pick moved while adb stopped the app) would
+            // show under this one, and its Launch would start this app: dropped.
+            if matches!(tag, Tag::PrefsChange(_)) && self.prefs.app != app {
+                continue;
+            }
             if !self.newest(tag, seq) {
                 continue;
             }
@@ -1027,7 +1065,7 @@ impl Debug {
                     continue;
                 }
                 // The Preferences and Memory panes say so themselves; a failed watch backs off.
-                Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps) => {
+                Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps | Tag::PrefsStores | Tag::PrefsChange(_)) => {
                     if tag == Tag::PrefsWatch {
                         self.prefs.watch = None;
                         self.prefs.failures = self.prefs.failures.saturating_add(1);
@@ -1161,8 +1199,12 @@ impl Debug {
                 }
                 Tag::Apps => self.prefs.apps = parse(value),
                 Tag::Prefs => {
-                    self.prefs.stores = crate::data::stores(&value);
+                    self.prefs.stores = crate::prefs_pane::stores(&value);
                     self.prefs.error = None;
+                }
+                Tag::PrefsStores => self.prefs.known = crate::prefs_pane::store_list(&value),
+                Tag::PrefsChange(deleted) => {
+                    self.prefs.change = app.map(|app| crate::prefs_pane::Change::of(&value, deleted, &app));
                 }
                 // Something changed: read the stores again, on this device (`drain` has checked
                 // it is the one the panes show).
@@ -2822,23 +2864,27 @@ mod tests {
         assert_eq!(Tag::Mem.lane(), Lane::Tools);
     }
 
-    /// Android's Preferences pane (#179) asks the API for nothing, and never polls.
+    /// Android's Preferences pane (#180) lists the apps and the picked app's stores, reads them and
+    /// follows the feed as iOS's does.
     #[test]
-    fn android_preferences_asks_for_nothing() {
+    fn android_preferences_list_read_and_watch() {
         static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
         fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
             ASKED.lock().map_err(|e| e.to_string())?.push(method.to_owned());
-            Ok(json!([]))
+            Ok(if method == "prefs_watch" { json!({"cursor": "1:0", "events": []}) } else { json!([]) })
         }
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), call);
         d.aim("P", true);
         d.perform("P", DebugAction::Showing(Some(PaneId::Preferences)));
-        d.prefs.app = Some("com.example".into());
-        assert_eq!(d.due("P", 0.0), None, "no feed, no wake");
-        d.perform("P", DebugAction::Reload);
+        d.perform("P", DebugAction::PrefsApp("com.example".into()));
         wait_idle(&mut d);
-        assert_eq!(*ASKED.lock().expect("calls"), Vec::<String>::new());
+        assert!(d.due("P", 0.0).is_some(), "the feed polls");
+        wait_idle(&mut d);
+        let mut asked = ASKED.lock().expect("calls").clone();
+        asked.sort();
+        assert_eq!(asked, ["apps", "prefs_read", "prefs_stores", "prefs_watch"]);
+        assert_eq!(d.prefs.cursor.as_deref(), Some("1:0"));
     }
 
     /// The live feed is released (`prefs_watch {stop: true}` with its cursor) when the pane hides,
@@ -3006,7 +3052,7 @@ mod tests {
         wait_idle(&mut d);
         assert_eq!(watched(), 3);
         d.prefs.failures = 20;
-        assert_eq!(d.prefs.backoff(), crate::data::MAX_BACKOFF);
+        assert_eq!(d.prefs.backoff(), crate::prefs_pane::MAX_BACKOFF);
         d.perform("A", DebugAction::Reload);
         assert_eq!(d.prefs.failures, 0, "Reload retries");
         d.due("A", 12.5);
@@ -3051,7 +3097,7 @@ mod tests {
         let calls: Vec<String> = methods().into_iter().map(|(m, _)| m).collect();
         assert_eq!(calls, ["prefs_watch", "prefs_watch", "prefs_read"], "a change reads the stores again");
         assert_eq!(d.prefs.changes, 1);
-        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.editing = Some(crate::prefs_pane::Editing { store: "s".into(), key: "k".into(), path: Vec::new(), ty: "long".into() });
         d.prefs.edit = rune::TextEdit::new("42");
         d.perform("A", DebugAction::PrefsCommit);
         wait_idle(&mut d);
@@ -3061,7 +3107,7 @@ mod tests {
         assert_eq!(write.1["type"], json!("long"));
         assert!(calls.iter().any(|(m, _)| m == "prefs_read"), "then a read");
         // A value that isn't its type says so, and writes nothing.
-        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.editing = Some(crate::prefs_pane::Editing { store: "s".into(), key: "k".into(), path: Vec::new(), ty: "long".into() });
         d.prefs.edit = rune::TextEdit::new("lots");
         d.perform("A", DebugAction::PrefsCommit);
         assert!(d.prefs.error.as_deref().is_some_and(|e| e.contains("whole number")));

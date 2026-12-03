@@ -86,7 +86,7 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Network => "Shaping, then one row per request or connection simee can see",
         PaneId::Storage => "App containers",
         PaneId::Processes => "Processes, with CPU and memory",
-        PaneId::Preferences => "Shared preferences and user defaults, live",
+        PaneId::Preferences => "Shared preferences, DataStore and user defaults, live: edit, add and delete keys",
         PaneId::Database => "Apps' SQLite databases",
         PaneId::Certificates => "Trusted CAs and simee's inspection CA",
         PaneId::Memory => "The memory tools",

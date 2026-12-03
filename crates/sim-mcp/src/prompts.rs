@@ -165,9 +165,7 @@ fn reproduce_bug(a: &Args) -> String {
     let mut text = format!("Reproduce this bug on {d}.\nSteps from the report:\n{}\n\n", a.req("steps"));
     text.push_str("1. `screen` {device} for its size in pixels, then `screenshot` {device} for where it starts.\n");
     if logs {
-        text.push_str(
-            "2. `logs` {device, stream: true, last: \"1s\"} starts the log stream before the first step (iOS; Android has no log tool).\n",
-        );
+        text.push_str("2. `logs` {device, stream: true, last: \"1s\"} starts the log stream before the first step.\n");
     }
     text.push_str("3. Do each step with `tap`, `swipe`, `type`, `key` and `button`, in device pixels from the latest screenshot");
     text.push_str(if shots {
@@ -179,7 +177,7 @@ fn reproduce_bug(a: &Args) -> String {
     if logs {
         text.push_str("`logs` {device, last: \"<seconds since step 1>s\"}, ");
     }
-    text.push_str("a `screenshot`, and `crash_reports` {device} if the app quit (iOS).\n");
+    text.push_str("a `screenshot`, and `crash_reports` {device} if the app quit (iOS: report file paths; Android: report text).\n");
     text.push_str("Done when: you report whether it reproduced, the steps as you ran them");
     if shots {
         text.push_str(", the screenshots in order");
