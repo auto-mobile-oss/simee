@@ -536,6 +536,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
+    (
+        "locale",
+        "{setting: string, value: [string]|string|boolean|null, bundle_id?: string, commands: [string], restarted: boolean, \
+         restart_ms?: number, note: string}",
+    ),
     ("increase_contrast", "null"),
     ("dynamic_island", "null"),
     ("backlight", "null"),

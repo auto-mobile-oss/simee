@@ -857,6 +857,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `clipboard set-hex` and `clipboard status`; not under the stock emulator)",
     ),
     (
+        "locale",
+        "device, setting(language|locale|app_language|time_zone|rtl), value?, reset?, bundle_id?; iOS: set?",
+        "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
+         between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
+         IANA name) or forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's), each \
+         read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and \
+         AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
+         launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
+         pick each up. Android over adb: language and locale both set the system locales (`settings put system \
+         system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
+         only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
+         puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
+    ),
+    (
         "increase_contrast",
         "device, on; iOS: set?",
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
@@ -1700,6 +1714,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
     "clipboard_get",
     "clipboard_set",
+    // Language, locale, an app's language, time zone and right-to-left (#164).
+    "locale",
     "hardware_keyboard",
     "memory_warning",
     "screen",

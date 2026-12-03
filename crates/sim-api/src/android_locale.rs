@@ -1,0 +1,656 @@
+//! `locale` on Android devices (#164): the system locales, one app's language, the time zone and
+//! forced right-to-left, each set, read back and reset over adb's shell. The device's locales take
+//! a framework restart to apply (every app stops): it runs only when the configuration in force
+//! isn't already what was asked for, and the result says what it cost. The commands and the
+//! reading of their output are `sim_core::locale`'s.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sim_android::{Android, Device};
+use sim_core::fault::refusal;
+use sim_core::locale::{self as locale, Argv, Change, Request, Setting, Wanted, android as cmd};
+use sim_core::platform::Platform;
+
+use crate::android_fault::Shell;
+use crate::params::{need_str, opt_bool, str_param};
+
+/// The methods this module serves.
+pub(crate) const METHODS: [&str; 1] = ["locale"];
+
+/// How long a framework restart may take to come back with the new locales.
+const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
+/// How often the configuration is asked for while the framework restarts.
+const RESTART_POLL: Duration = Duration::from_millis(500);
+
+/// The time the framework restart's deadline is measured on, and the wait between its reads: the
+/// host's own in production, a fake in tests (whose shell can take time too, as adb does).
+pub(crate) trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, d: Duration);
+}
+
+/// The host's monotonic clock and a real sleep.
+pub(crate) struct HostClock;
+
+impl Clock for HostClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// The request in `p`, checked before adb is looked for, so a bad call says so on a stopped device too.
+pub(crate) fn parse(p: &Value) -> Result<Request, String> {
+    let bundle = str_param(p, "bundle_id").or_else(|| str_param(p, "package"));
+    let req = Request::new(Platform::Android, need_str(p, "setting")?, p.get("value"), opt_bool(p, "reset")?.unwrap_or(false), bundle)?;
+    if let Some(b) = &req.bundle_id {
+        sim_android::apps::package_name(b)?;
+    }
+    Ok(req)
+}
+
+/// Dispatches [`METHODS`].
+pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
+    let req = parse(p)?;
+    let api = d.avd.as_ref().and_then(|a| a.api_level());
+    let adb = d.adb(android)?;
+    apply(&adb, api, &req, &HostClock)
+}
+
+/// Runs one command that changes something; output that exited non-zero or reads as a refusal is
+/// an error naming it.
+fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
+    let line = argv.join(" ");
+    let (out, code) = sh.run(argv)?;
+    ran.push(line.clone());
+    if let Some(why) = refusal(&out) {
+        return Err(format!("`{line}` failed: {why}"));
+    }
+    match code {
+        Some(0) => Ok(out),
+        Some(n) => Err(format!("`{line}` failed (exit {n}): {}", out.trim())),
+        None => Err(format!("`{line}` printed too much and was stopped")),
+    }
+}
+
+/// Runs one command that reads; its output whatever it exited with (the parser decides).
+fn read(sh: &impl Shell, argv: &Argv) -> Result<String, String> {
+    sh.run(argv).map(|(out, _)| out)
+}
+
+fn prop(sh: &impl Shell, name: &str) -> Result<Option<String>, String> {
+    read(sh, &cmd::getprop(name)).map(|out| locale::parse_prop(&out))
+}
+
+/// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
+fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
+    if let Some(api) = known {
+        return Ok(api);
+    }
+    let out = read(sh, &cmd::getprop("ro.build.version.sdk"))?;
+    out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
+}
+
+/// How the shell becomes root: adbd already is, `su 0` works, or neither (a Play Store image).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Root {
+    Adbd,
+    Su,
+    None,
+}
+
+fn root(sh: &impl Shell) -> Result<Root, String> {
+    if read(sh, &cmd::id())?.trim() == "0" {
+        return Ok(Root::Adbd);
+    }
+    let mut su = vec!["su".to_owned(), "0".to_owned()];
+    su.extend(cmd::id());
+    Ok(if read(sh, &su)?.trim() == "0" { Root::Su } else { Root::None })
+}
+
+fn as_root(root: Root, argv: Argv) -> Option<Argv> {
+    match root {
+        Root::Adbd => Some(argv),
+        Root::Su => Some(["su".to_owned(), "0".to_owned()].into_iter().chain(argv).collect()),
+        Root::None => None,
+    }
+}
+
+/// Carries out `req` and reads back what it set: {setting, value, bundle_id?, commands,
+/// restarted, restart_ms?, note}. `clock` times the framework restart and waits between its reads.
+pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
+    // Reading needs no particular level; a change needs the command for it.
+    if req.change != Change::Read && matches!(req.setting, Setting::AppLanguage | Setting::TimeZone) {
+        locale::android_gate(req.setting, api_level(sh, api)?)?;
+    }
+    let mut ran = Vec::new();
+    let mut out = json!({"setting": req.setting.name(), "restarted": false, "note": locale::android_note(req.setting)});
+    let value = match req.setting {
+        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, clock)?,
+        Setting::AppLanguage => {
+            let package = req.bundle_id.as_deref().ok_or("`app_language` needs `bundle_id`")?;
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Tags(tags)) => Some(tags.clone()),
+                Change::Reset => Some(Vec::new()),
+                Change::Set(other) => return Err(format!("an app's language isn't {other:?}")),
+            };
+            if let Some(tags) = &wanted {
+                run(sh, &cmd::app_locales_set(package, tags), &mut ran)?;
+            }
+            let now = locale::parse_app_locales(&read(sh, &cmd::app_locales_get(package))?)?;
+            if let Some(want) = wanted
+                && !same(&now, &want)
+            {
+                return Err(format!("{package}'s locales read [{}] after setting [{}]", now.join(","), want.join(",")));
+            }
+            out["bundle_id"] = json!(package);
+            if now.is_empty() { Value::Null } else { json!(now) }
+        }
+        Setting::TimeZone => {
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Zone(zone)) => Some(zone.clone()),
+                Change::Reset => Some(boot_zone(sh)?),
+                Change::Set(other) => return Err(format!("a time zone isn't {other:?}")),
+            };
+            if let Some(zone) = &wanted {
+                run(sh, &cmd::set_timezone(zone), &mut ran)?;
+            }
+            let now = prop(sh, cmd::TIMEZONE_PROP)?;
+            if let Some(want) = wanted
+                && now.as_deref() != Some(want.as_str())
+            {
+                return Err(format!("{} reads {} after setting {want}", cmd::TIMEZONE_PROP, now.as_deref().unwrap_or("nothing")));
+            }
+            json!(now)
+        }
+        Setting::Rtl => {
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Rtl(on)) => {
+                    run(sh, &cmd::rtl_put(*on), &mut ran)?;
+                    run(sh, &cmd::setprop(cmd::FORCE_RTL, if *on { "1" } else { "0" }), &mut ran)?;
+                    Some(Some(*on))
+                }
+                Change::Reset => {
+                    run(sh, &cmd::rtl_delete(), &mut ran)?;
+                    run(sh, &cmd::setprop(cmd::FORCE_RTL, "0"), &mut ran)?;
+                    Some(None)
+                }
+                Change::Set(other) => return Err(format!("rtl isn't {other:?}")),
+            };
+            let now = locale::parse_rtl(&read(sh, &cmd::rtl_get())?);
+            if let Some(want) = wanted
+                && now != want
+            {
+                let show = |v: Option<bool>| v.map_or("nothing", |on| if on { "1" } else { "0" });
+                return Err(format!("{} reads {} after setting {}", cmd::FORCE_RTL, show(now), show(want)));
+            }
+            json!(now)
+        }
+    };
+    out["value"] = value;
+    out["commands"] = json!(ran);
+    Ok(out)
+}
+
+fn same(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+/// The zone the emulator gave the guest at boot (the host's), which a reset puts back.
+fn boot_zone(sh: &impl Shell) -> Result<String, String> {
+    for name in cmd::BOOT_ZONE_PROPS {
+        if let Some(zone) = prop(sh, name)? {
+            return Ok(zone);
+        }
+    }
+    Err("the emulator gave this device no time zone at boot (qemu.timezone), so there is none to put back: set one with `value`".into())
+}
+
+/// `language` and `locale`: the stored system locales, then a framework restart when the
+/// configuration in force isn't what was asked for. Returns the locales in force.
+fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<Value, String> {
+    let wanted = match &req.change {
+        Change::Read => None,
+        Change::Set(Wanted::Tags(tags)) => {
+            run(sh, &cmd::system_locales_put(tags), ran)?;
+            // persist.sys.locale too, when the shell can be root: what native code and the next
+            // boot's early stages read (the framework rewrites it from the setting otherwise).
+            if let Some(set) = as_root(root(sh)?, cmd::setprop(cmd::LOCALE_PROP, &tags[0])) {
+                run(sh, &set, ran)?;
+            }
+            Some(tags.clone())
+        }
+        Change::Reset => {
+            run(sh, &cmd::system_locales_delete(), ran)?;
+            if let Some(clear) = as_root(root(sh)?, cmd::setprop(cmd::LOCALE_PROP, "")) {
+                run(sh, &clear, ran)?;
+            }
+            let (persist, product) = (prop(sh, cmd::LOCALE_PROP)?, prop(sh, cmd::PRODUCT_LOCALE_PROP)?);
+            Some(locale::default_locales(persist.as_deref(), product.as_deref()))
+        }
+        Change::Set(other) => return Err(format!("the system locales aren't {other:?}")),
+    };
+    let mut config = locale::parse_config(&read(sh, &cmd::get_config())?);
+    if let Some(want) = &wanted
+        && !want.is_empty()
+        && !locale::config_has(config.as_ref(), want)
+    {
+        let started = clock.now();
+        restart(sh, ran)?;
+        // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
+        // loaded host or a restarting framework can make slow.
+        let deadline = started + RESTART_TIMEOUT;
+        loop {
+            clock.sleep(RESTART_POLL);
+            config = locale::parse_config(&read(sh, &cmd::get_config())?);
+            if locale::config_has(config.as_ref(), want) {
+                break;
+            }
+            if clock.now() >= deadline {
+                let now = config.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
+                return Err(format!(
+                    "the framework restarted but its locales read {now} after {}s, not {}",
+                    RESTART_TIMEOUT.as_secs(),
+                    want.join(",")
+                ));
+            }
+        }
+        let ms = clock.now().saturating_duration_since(started).as_millis();
+        out["restarted"] = json!(true);
+        out["restart_ms"] = json!(ms);
+        out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
+    }
+    let config = config.ok_or("`am get-config` printed no configuration")?;
+    Ok(match req.setting {
+        Setting::Locale => config.locales.first().map_or(Value::Null, |t| json!(t)),
+        _ => json!(config.locales),
+    })
+}
+
+/// Restarts the framework: `am restart`, or as root `setprop ctl.restart zygote` when it is refused.
+fn restart(sh: &impl Shell, ran: &mut Vec<String>) -> Result<(), String> {
+    let refused = match run(sh, &cmd::restart(), ran) {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
+    match as_root(root(sh)?, cmd::restart_as_root()) {
+        Some(argv) => run(sh, &argv, ran).map(drop),
+        None => Err(format!("{refused}, and the shell can't be root to restart the framework another way")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    /// A guest that keeps what each command changes and answers reads the way the real tools print.
+    struct Guest {
+        log: RefCell<Vec<String>>,
+        state: RefCell<BTreeMap<String, String>>,
+        /// The locales in force: the stored ones are taken on a restart.
+        running: RefCell<String>,
+        /// Reads of the configuration that fail after a restart, as while system_server is down.
+        down: Cell<u32>,
+        root: bool,
+        refuse_restart: bool,
+    }
+
+    impl Default for Guest {
+        fn default() -> Guest {
+            let state = [("ro.product.locale", "en-US"), ("ro.boot.qemu.timezone", "America/Los_Angeles")];
+            Guest {
+                log: RefCell::default(),
+                state: RefCell::new(state.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()),
+                running: RefCell::new("en-rUS".into()),
+                down: Cell::new(0),
+                root: false,
+                refuse_restart: false,
+            }
+        }
+    }
+
+    impl Guest {
+        fn get(&self, key: &str) -> Option<String> {
+            self.state.borrow().get(key).cloned()
+        }
+        fn set(&self, key: &str, value: Option<&str>) {
+            let mut s = self.state.borrow_mut();
+            match value {
+                Some(v) if !v.is_empty() => s.insert(key.to_owned(), v.to_owned()),
+                _ => s.remove(key),
+            };
+        }
+        fn restarted(&self) {
+            let tags = self.get("system_locales").or_else(|| self.get("persist.sys.locale")).or_else(|| self.get("ro.product.locale"));
+            let quals: Vec<String> = locale::split_tags(&tags.unwrap_or_default())
+                .iter()
+                .map(|t| match t.split_once('-') {
+                    Some((l, r)) => format!("{l}-r{r}"),
+                    None => t.clone(),
+                })
+                .collect();
+            *self.running.borrow_mut() = quals.join(",");
+            self.down.set(3);
+        }
+    }
+
+    impl Shell for Guest {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            let line = argv.join(" ");
+            self.log.borrow_mut().push(line.clone());
+            let w: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let (w, as_root) = match w.as_slice() {
+                ["su", "0", rest @ ..] if self.root => (rest.to_vec(), true),
+                ["su", ..] => return Ok(("su: not found\n".into(), Some(127))),
+                _ => (w, false),
+            };
+            let out = match w.as_slice() {
+                ["id", "-u"] => if as_root { "0\n" } else { "2000\n" }.to_owned(),
+                ["getprop", name] => format!("{}\n", self.get(name).unwrap_or_default()),
+                ["setprop", "debug.force_rtl", v] => {
+                    self.set("prop:debug.force_rtl", Some(v));
+                    String::new()
+                }
+                ["setprop", name, _] if !as_root => return Ok((format!("Failed to set property '{name}'\n"), Some(1))),
+                ["setprop", "ctl.restart", "zygote"] => {
+                    self.restarted();
+                    String::new()
+                }
+                ["setprop", name, v] => {
+                    self.set(name, Some(v));
+                    String::new()
+                }
+                ["am", "get-config"] => {
+                    if self.down.get() > 0 {
+                        self.down.set(self.down.get() - 1);
+                        return Ok(("cmd: Can't find service: activity\n".into(), Some(20)));
+                    }
+                    let dir = if self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
+                    format!("config: mcc310-mnc260-{}-{dir}-sw411dp-w411dp-h842dp-normal-long-port-finger-v34\n", self.running.borrow())
+                }
+                ["am", "restart"] if self.refuse_restart => "Security exception: Permission Denial: restart()\n".into(),
+                ["am", "restart"] => {
+                    self.restarted();
+                    String::new()
+                }
+                ["settings", "get", ns, key] => self.get(&format!("{ns}:{key}")).unwrap_or("null".into()) + "\n",
+                ["settings", "put", ns, key, v] => {
+                    self.set(&format!("{ns}:{key}"), Some(v));
+                    if *key == "system_locales" {
+                        self.set("system_locales", Some(v));
+                    }
+                    String::new()
+                }
+                ["settings", "delete", ns, key] => {
+                    self.set(&format!("{ns}:{key}"), None);
+                    if *key == "system_locales" {
+                        self.set("system_locales", None);
+                    }
+                    "Deleted 1 rows\n".into()
+                }
+                ["cmd", "locale", "set-app-locales", "com.example.app", rest @ ..] => {
+                    self.set("app", rest.get(1).copied());
+                    String::new()
+                }
+                ["cmd", "locale", "set-app-locales", pkg, ..] => format!("Unknown package name {pkg}\n"),
+                ["cmd", "locale", "get-app-locales", pkg] => {
+                    format!("Locales for {pkg} for user 0 are [{}]\n", self.get("app").unwrap_or_default())
+                }
+                ["cmd", "alarm", "set-timezone", zone] if zone.contains('/') || *zone == "UTC" => {
+                    self.set("persist.sys.timezone", Some(zone));
+                    String::new()
+                }
+                ["cmd", "alarm", "set-timezone", zone] => {
+                    format!("Exception occurred while executing 'set-timezone':\njava.lang.IllegalArgumentException: {zone}\n")
+                }
+                _ => return Ok((format!("fake guest: {line}\n"), Some(1))),
+            };
+            Ok((out, Some(0)))
+        }
+    }
+
+    /// A clock that moves only when the code sleeps or a test's shell takes time.
+    struct Fake(Cell<Instant>);
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake(Cell::new(Instant::now()))
+        }
+    }
+
+    impl Fake {
+        fn advance(&self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
+    impl Clock for Fake {
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+        fn sleep(&self, d: Duration) {
+            self.advance(d);
+        }
+    }
+
+    fn go(g: &Guest, api: u32, p: Value) -> Result<Value, String> {
+        apply(g, Some(api), &parse(&p)?, &Fake::default())
+    }
+
+    #[test]
+    fn locale_is_on_both_platforms() {
+        assert_eq!(crate::platforms("locale"), Platform::ALL);
+    }
+
+    #[test]
+    fn the_device_language_restarts_the_framework_only_when_it_is_not_in_force() {
+        let g = Guest::default();
+        let read = go(&g, 34, json!({"setting": "language"})).expect("read");
+        assert_eq!(
+            (read["value"].clone(), read["restarted"].clone(), read["commands"].clone()),
+            (json!(["en-US"]), json!(false), json!([]))
+        );
+
+        let set = go(&g, 34, json!({"setting": "language", "value": "fr-FR,en-US"})).expect("set");
+        assert_eq!(set["value"], json!(["fr-FR", "en-US"]));
+        assert_eq!(set["commands"], json!(["settings put system system_locales fr-FR,en-US", "am restart"]));
+        assert_eq!(set["restarted"], true);
+        assert!(set["restart_ms"].is_u64(), "{set}");
+        assert!(set["note"].as_str().expect("note").contains("every app was stopped"), "{set}");
+        assert!(g.log.borrow().iter().filter(|l| *l == "am get-config").count() > 3, "it waits for the framework to come back");
+
+        // The same again: already in force, so no restart.
+        let again = go(&g, 34, json!({"setting": "language", "value": "fr-fr,en-us"})).expect("again");
+        assert_eq!((again["restarted"].clone(), again.get("restart_ms")), (json!(false), None));
+
+        let locale = go(&g, 34, json!({"setting": "locale"})).expect("locale");
+        assert_eq!(locale["value"], "fr-FR");
+
+        let reset = go(&g, 34, json!({"setting": "locale", "reset": true})).expect("reset");
+        assert_eq!(reset["value"], "en-US", "the image's own locale");
+        assert_eq!(reset["commands"], json!(["settings delete system system_locales", "am restart"]));
+    }
+
+    #[test]
+    fn with_root_the_locale_property_is_set_and_a_refused_restart_goes_through_init() {
+        let g = Guest { root: true, refuse_restart: true, ..Guest::default() };
+        let set = go(&g, 34, json!({"setting": "language", "value": "de-DE"})).expect("set");
+        assert_eq!(
+            set["commands"],
+            json!([
+                "settings put system system_locales de-DE",
+                "su 0 setprop persist.sys.locale de-DE",
+                "am restart",
+                "su 0 setprop ctl.restart zygote"
+            ])
+        );
+        assert_eq!(g.get("persist.sys.locale").as_deref(), Some("de-DE"));
+        let reset = go(&g, 34, json!({"setting": "language", "reset": true})).expect("reset");
+        assert_eq!(reset["value"], json!(["en-US"]));
+        assert_eq!(g.get("persist.sys.locale"), None);
+
+        let e = go(&Guest { refuse_restart: true, ..Guest::default() }, 34, json!({"setting": "language", "value": "de"}));
+        assert!(e.expect_err("no root").contains("the shell can't be root"));
+    }
+
+    #[test]
+    fn a_framework_that_never_comes_back_with_the_locales_is_an_error() {
+        // `am restart` here leaves the framework down for good.
+        struct Stuck(Guest);
+        impl Shell for Stuck {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = self.0.run(argv);
+                if argv.join(" ") == "am restart" {
+                    self.0.down.set(u32::MAX);
+                }
+                out
+            }
+        }
+        let g = Stuck(Guest::default());
+        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &Fake::default());
+        assert_eq!(e, Err("the framework restarted but its locales read nothing (the framework isn't back) after 90s, not ja-JP".into()));
+    }
+
+    /// The restart's limit is 90 s of time, not a number of reads: with each `am get-config` an
+    /// adb round trip of a second, it gives up after 90 s, not after 180 reads (270 s).
+    #[test]
+    fn the_restart_limit_is_time_with_slow_reads() {
+        struct Slow<'a> {
+            guest: Guest,
+            clock: &'a Fake,
+            reads: Cell<u32>,
+        }
+        impl Shell for Slow<'_> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = self.guest.run(argv);
+                match argv.join(" ").as_str() {
+                    "am restart" => self.guest.down.set(u32::MAX),
+                    "am get-config" => {
+                        self.clock.advance(Duration::from_secs(1));
+                        self.reads.set(self.reads.get() + 1);
+                    }
+                    _ => {}
+                }
+                out
+            }
+        }
+        let clock = Fake::default();
+        let start = clock.now();
+        let g = Slow { guest: Guest::default(), clock: &clock, reads: Cell::new(0) };
+        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock);
+        assert!(e.expect_err("stuck").contains("after 90s"));
+        let took = clock.now() - start;
+        assert!(took >= RESTART_TIMEOUT && took < RESTART_TIMEOUT + Duration::from_secs(3), "{took:?}");
+        // One read before the restart, then one per 1.5 s (a 0.5 s wait and a 1 s read).
+        assert_eq!(g.reads.get(), 1 + 60);
+    }
+
+    #[test]
+    fn an_app_language_sets_reads_and_resets_from_api_33() {
+        let g = Guest::default();
+        let set = go(&g, 33, json!({"setting": "app_language", "value": "ar", "bundle_id": "com.example.app"})).expect("set");
+        assert_eq!(set["value"], json!(["ar"]));
+        assert_eq!(set["bundle_id"], "com.example.app");
+        assert_eq!(set["commands"], json!(["cmd locale set-app-locales com.example.app --locales ar"]));
+        assert_eq!(set["restarted"], false);
+        let reset = go(&g, 33, json!({"setting": "app_language", "reset": true, "package": "com.example.app"})).expect("reset");
+        assert_eq!(
+            (reset["value"].clone(), reset["commands"].clone()),
+            (Value::Null, json!(["cmd locale set-app-locales com.example.app"]))
+        );
+        let e = go(&g, 32, json!({"setting": "app_language", "value": "ar", "bundle_id": "com.example.app"}));
+        assert!(e.expect_err("32").contains("needs API 33"));
+        let e = go(&g, 34, json!({"setting": "app_language", "value": "ar", "bundle_id": "com.missing"}));
+        assert_eq!(e, Err("`cmd locale set-app-locales com.missing --locales ar` failed: Unknown package name com.missing".into()));
+        assert!(parse(&json!({"setting": "app_language", "value": "ar", "bundle_id": "not a package"})).is_err());
+    }
+
+    #[test]
+    fn the_time_zone_sets_reads_and_resets_to_the_boot_zone() {
+        let g = Guest::default();
+        let set = go(&g, 34, json!({"setting": "time_zone", "value": "Asia/Tokyo"})).expect("set");
+        assert_eq!((set["value"].clone(), set["commands"].clone()), (json!("Asia/Tokyo"), json!(["cmd alarm set-timezone Asia/Tokyo"])));
+        let reset = go(&g, 34, json!({"setting": "time_zone", "reset": true})).expect("reset");
+        assert_eq!(reset["value"], "America/Los_Angeles");
+        let e = go(&g, 34, json!({"setting": "time_zone", "value": "Mars"}));
+        assert!(e.expect_err("unknown").contains("failed: Exception occurred"));
+        assert!(go(&g, 28, json!({"setting": "time_zone", "value": "UTC"})).expect_err("28").contains("needs API 29"));
+        // Reading needs no level.
+        assert_eq!(go(&g, 21, json!({"setting": "time_zone"})).expect("read")["value"], "America/Los_Angeles");
+        let none = Guest::default();
+        none.set("ro.boot.qemu.timezone", None);
+        assert!(go(&none, 34, json!({"setting": "time_zone", "reset": true})).expect_err("no boot zone").contains("no time zone at boot"));
+    }
+
+    #[test]
+    fn rtl_is_forced_device_wide_and_reset_removes_it() {
+        let g = Guest::default();
+        let on = go(&g, 34, json!({"setting": "rtl", "value": true})).expect("on");
+        assert_eq!(on["value"], true);
+        assert_eq!(on["commands"], json!(["settings put global debug.force_rtl 1", "setprop debug.force_rtl 1"]));
+        assert!(on["note"].as_str().expect("note").contains("next start"));
+        assert_eq!(go(&g, 34, json!({"setting": "rtl"})).expect("read")["value"], true);
+        let reset = go(&g, 34, json!({"setting": "rtl", "reset": true})).expect("reset");
+        assert_eq!((reset["value"].clone(), g.get("prop:debug.force_rtl")), (Value::Null, Some("0".into())));
+        assert!(
+            parse(&json!({"setting": "rtl", "value": true, "bundle_id": "com.example.app"})).expect_err("app").contains("whole device")
+        );
+    }
+
+    #[test]
+    fn the_api_level_comes_from_the_guest_when_the_avd_does_not_say() {
+        let g = Guest::default();
+        g.set("ro.build.version.sdk", Some("32"));
+        let req = parse(&json!({"setting": "app_language", "value": "ar", "bundle_id": "com.example.app"})).expect("req");
+        assert!(apply(&g, None, &req, &Fake::default()).expect_err("32").contains("this device is API 32"));
+    }
+
+    /// The real adb path: `Adb::exec` against a fake adb whose guest `settings` keeps debug.force_rtl.
+    #[cfg(unix)]
+    #[test]
+    fn rtl_reaches_the_guest_through_adb_exec() {
+        use sim_android::{apps::Adb, testing::write_script};
+        let root = std::env::temp_dir().join(format!("sa-locale-adb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let guest = root.join("guest");
+        std::fs::create_dir_all(&guest).expect("guest dir");
+        write_script(
+            &root.join("adb"),
+            r#"here="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = "-s" ] && shift 2
+[ "$1" = "shell" ] || { echo "fake adb: $*" >&2; exit 2; }
+PATH="$here/guest:$PATH" /bin/sh -c "$2""#,
+        );
+        write_script(
+            &guest.join("settings"),
+            r#"here="$(cd "$(dirname "$0")/.." && pwd)"
+case "$*" in
+  "put global debug.force_rtl "*) echo "$4" > "$here/rtl";;
+  "get global debug.force_rtl") cat "$here/rtl" 2>/dev/null || echo null;;
+  *) echo "Unknown command: $*"; exit 1;;
+esac"#,
+        );
+        write_script(&guest.join("setprop"), r#"echo "$2" > "$(cd "$(dirname "$0")/.." && pwd)/prop""#);
+        let adb = Adb {
+            adb: root.join("adb"),
+            serial: "emulator-5554".into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: sim_android::apps::Deadlines::default(),
+        };
+        let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
+        let r = apply(&adb, Some(34), &req, &Fake::default()).expect("rtl");
+        assert_eq!(r["value"], true);
+        assert_eq!(std::fs::read_to_string(root.join("rtl")).expect("rtl").trim(), "1");
+        assert_eq!(std::fs::read_to_string(root.join("prop")).expect("prop").trim(), "1");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
