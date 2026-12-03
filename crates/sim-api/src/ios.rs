@@ -3942,6 +3942,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "network_flows" => {
             let udid = s.device(p)?.info().udid;
+            crate::inspect::attribute(&udid, || device_tree(&udid).ok().map(|t| connections_in(&t, false)));
             crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
         "network_replay" => {

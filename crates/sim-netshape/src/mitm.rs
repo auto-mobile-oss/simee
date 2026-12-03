@@ -174,7 +174,7 @@ pub(crate) fn intercept(
         Some(b"h2") => Box::new(crate::h2::H2::new(limit).with_budget(s.budget.clone())),
         _ => Box::new(crate::h1::H1::new("https", limit).with_budget(s.budget.clone())),
     };
-    let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation);
+    let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation).with_origin(&flow);
     // Mock rules (#708) and breakpoints (#709) apply to connections opened while there are some.
     let bps = crate::breakpoint::Source::Live(s.breakpoints.clone());
     let mocking = (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty()).then(|| {

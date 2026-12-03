@@ -142,7 +142,8 @@ pub struct Request {
     pub opened_ms: Option<u64>,
     /// The proxy logs whole seconds.
     pub whole_seconds: bool,
-    /// The process that owns it; the proxy can't tell.
+    /// The process that owns it: a socket's own, or a proxied flow's once the API matched it to the
+    /// device socket that opened it (#650).
     pub app: Option<String>,
     pub pid: Option<i32>,
     /// GET, POST, CONNECT, SOCKS; a socket's transport (TCP, UDP).
@@ -260,7 +261,7 @@ impl Gap {
     /// on both platforms: each fills these fields the same way (the proxy, with Inspect HTTPS).
     pub fn why(self, source: Source, _android: bool) -> &'static str {
         match (self, source) {
-            (Gap::App, Source::Proxy) => "The proxy sees connections, not the process that opened them",
+            (Gap::App, Source::Proxy) => "The connection closed before simee listed it, so its socket could not be matched to a process",
             (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
             (Gap::Path | Gap::Status, Source::Proxy) => {
                 "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunneled), so there's no path or status"
@@ -529,6 +530,12 @@ impl Stream {
             };
             listed.insert(key);
             if self.flow_keys.contains(&key) {
+                // The API names a flow's process at its first listing after it was logged (#650),
+                // which can be after this stream first saw the flow.
+                if let Some(r) = self.rows.iter_mut().find(|r| r.flow_key == Some(key) && r.app.is_none()) {
+                    r.app = f.process.clone().filter(|p| !p.is_empty());
+                    r.pid = f.pid.filter(|_| r.app.is_some());
+                }
                 continue;
             }
             self.flow_keys.insert(key);
@@ -562,8 +569,8 @@ impl Stream {
                 started_ms,
                 opened_ms: None,
                 whole_seconds: f.started_ms == 0,
-                app: None,
-                pid: None,
+                app: f.process.clone().filter(|p| !p.is_empty()),
+                pid: f.pid.filter(|_| f.process.as_deref().is_some_and(|p| !p.is_empty())),
                 method: f.method.clone(),
                 protocol: f.protocol.clone().unwrap_or_else(|| "TCP".into()),
                 host: f.host.clone(),
@@ -1762,8 +1769,8 @@ pub fn demo(st: &mut Stream, android: bool) {
         ..flow(7, "CONNECT", "pinned.example.com", 443, "failed: the app refused simee's certificate", 517, 0, 41)
     };
     st.merge_flows(&[
-        flow(0, "CONNECT", "api.example.com", 443, "ok", 2_400, 48_200, 312),
-        flow(1, "GET", "images.example.com", 80, "ok", 410, 182_000, 840),
+        Flow { pid: Some(980), process: Some("Playground".into()), ..flow(0, "CONNECT", "api.example.com", 443, "ok", 2_400, 48_200, 312) },
+        Flow { pid: Some(980), process: Some("Playground".into()), ..flow(1, "GET", "images.example.com", 80, "ok", 410, 182_000, 840) },
         flow(3, "CONNECT", "telemetry.example.net", 443, "refused", 0, 0, 0),
         flow(4, "CONNECT", "cdn.example.org", 443, "failed: connection reset by peer", 512, 0, 1_204),
         decrypted(
@@ -2104,6 +2111,31 @@ mod tests {
         assert_eq!((parse_offset("+0130"), parse_offset("-0800"), parse_offset("Z")), (Some(5400), Some(-28_800), None));
         assert_eq!((duration(840), duration(12_400)), ("840 ms".to_owned(), "12.4 s".to_owned()));
         assert_eq!(split_addr("[fe80::1]:53"), ("fe80::1".to_owned(), Some(53)));
+    }
+
+    /// A proxied flow shows the process the API matched it to (#650), also when the stream saw the
+    /// flow before it was named; a flow nothing matched keeps the dash and says why.
+    #[test]
+    fn a_flow_shows_its_process() {
+        let flow = |seq: u64, process: Option<&str>| Flow {
+            started_ms: 1_000 * seq,
+            seq,
+            method: "CONNECT".into(),
+            host: "api.test".into(),
+            port: 443,
+            outcome: "ok".into(),
+            pid: process.map(|_| 41),
+            process: process.map(str::to_owned),
+            ..Flow::default()
+        };
+        let mut st = Stream::default();
+        st.merge_flows(&[flow(1, Some("Playground")), flow(2, None)]);
+        assert_eq!((st.rows[0].app.as_deref(), st.rows[0].pid), (Some("Playground"), Some(41)));
+        assert_eq!((st.rows[1].app.as_deref(), st.rows[1].pid), (None, None));
+        assert!(Gap::App.why(Source::Proxy, false).contains("closed"));
+        st.merge_flows(&[flow(1, Some("Playground")), flow(2, Some("Mail"))]);
+        assert_eq!(st.rows.len(), 2, "no duplicate row");
+        assert_eq!((st.rows[1].app.as_deref(), st.rows[1].pid), (Some("Mail"), Some(41)), "named later");
     }
 
     /// Five identical refusals in one second (an app retrying under the Offline profile) are

@@ -691,6 +691,10 @@ impl Exchange {
             inspect_note,
             mocked: self.mocked,
             breakpoint: self.breakpoint,
+            client_port: None,
+            pid: None,
+            process: None,
+            conn: 0,
         }
     }
 }

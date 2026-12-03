@@ -124,6 +124,33 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
     }
 }
 
+/// Joins the proxy at `key`'s open connections to the processes that opened them (#650): each
+/// one's client port against the device's `connections`, read (a socket scan) only when some open
+/// connection is still unnamed. A socket is open while its tunnel runs, so this is when it can
+/// match; the flow copies the owner from its connection when it is logged. `connections` answers
+/// `None` when the scan failed. A flow logged before
+/// any listing named its connection stays unnamed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>) {
+    let Some((port, pending)) = with_proxies(|m| m.get(key).map(|px| (px.port, px.pending_owners()))) else { return };
+    if pending.is_empty() {
+        return;
+    }
+    // A scan that failed (the device's processes unreadable) uses up no connection's tries.
+    let Some(connections) = connections() else { return };
+    let ports: Vec<u16> = pending.iter().map(|(_, p)| *p).collect();
+    let found = sim_debug::net::owners(&ports, port, &connections);
+    let owners: Vec<(u64, i32, String)> =
+        pending.iter().zip(found).filter_map(|((seq, _), o)| o.map(|o| (*seq, o.pid, o.process))).collect();
+    if !owners.is_empty() {
+        with_proxies(|m| {
+            if let Some(px) = m.get(key) {
+                px.set_owners(&owners);
+            }
+        });
+    }
+}
+
 /// `network_flows` for the proxy at `key`: every flow, or those after `since`, or the one `seq`
 /// names. Credential headers are redacted and bodies left out unless `reveal: true`; with it,
 /// `seq` (one flow) and `bodies: true` (a listing) carry the bodies. `missing` is the error when
