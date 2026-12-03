@@ -44,6 +44,11 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c4
 [target.'cfg(any(target_os = "linux", all(target_os = "macos", not(simee_no_apple_sdk))))'.dependencies]
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
+# The recordings player decodes with VideoToolbox (`src/player.rs`'s `VtCodec`, #1055): sim-encode's
+# safe `Decoder`. sim-api builds it already, so it adds no crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+sim-encode = { package = "simee-encode", path = "../crates/sim-encode" }
+
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
 png = { version = "0.17", default-features = false }

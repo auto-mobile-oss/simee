@@ -1,14 +1,18 @@
-//! VideoToolbox H.264: a real-time `VTCompressionSession` fed with `CVPixelBuffer`s that wrap a
+//! VideoToolbox: a real-time H.264 `VTCompressionSession` fed with `CVPixelBuffer`s that wrap a
 //! device's framebuffer `IOSurface` (no copy) or come from an IOSurface-backed pool (one copy),
-//! and a `VTDecompressionSession` that checks the output decodes.
+//! and a persistent [`DecompressionSession`] (H.264, and VP9 where the host registers its
+//! supplemental decoder) that hands back each picture as an IOSurface-backed BGRA pixel buffer:
+//! the recordings player's decoder (#1055) and the check that the encoder's output decodes.
 //!
 //! The FFI is thin: the session hands back each sample's bytes as VideoToolbox stores them
 //! (length-prefixed NAL units, the format's NAL length size) and, on a keyframe, the format
 //! description's parameter sets. Turning them into an Annex B stream is safe code in
 //! `simee-encode`.
 //!
-//! Public frameworks, linked; the one constant newer than macOS 11
-//! (`kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel`, macOS 12) is looked up at runtime.
+//! Public frameworks, linked; the symbols newer than macOS 10.15
+//! (`kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel`, macOS 12;
+//! `VTRegisterSupplementalVideoDecoderIfAvailable`, macOS 11) are looked up at runtime, so a
+//! missing one is [`Error::Unavailable`].
 
 use std::ffi::c_void;
 use std::ptr;
@@ -76,6 +80,9 @@ unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: Opaque;
     static kCFTypeDictionaryValueCallBacks: Opaque;
     fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    fn CFDataCreate(alloc: CFAllocatorRef, bytes: *const u8, len: isize) -> CFTypeRef;
+    fn CFStringCreateWithCString(alloc: CFAllocatorRef, s: *const std::ffi::c_char, encoding: u32) -> CFStringRef;
     fn CFNumberCreate(alloc: CFAllocatorRef, kind: isize, value: *const c_void) -> CFTypeRef;
     fn CFDictionaryCreate(
         alloc: CFAllocatorRef,
@@ -97,6 +104,15 @@ unsafe extern "C" {
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
     static kCMSampleAttachmentKey_NotSync: CFStringRef;
+    static kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: CFStringRef;
+    fn CMVideoFormatDescriptionCreate(
+        alloc: CFAllocatorRef,
+        codec: u32,
+        width: i32,
+        height: i32,
+        extensions: CFTypeRef,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
     fn CMSampleBufferGetDataBuffer(sample: *mut c_void) -> *mut c_void;
     fn CMSampleBufferGetFormatDescription(sample: *mut c_void) -> *mut c_void;
     fn CMSampleBufferGetPresentationTimeStamp(sample: *mut c_void) -> CMTime;
@@ -161,6 +177,7 @@ unsafe extern "C" {
     fn CVPixelBufferGetWidth(buffer: *mut c_void) -> usize;
     fn CVPixelBufferGetHeight(buffer: *mut c_void) -> usize;
     fn CVPixelBufferGetPixelFormatType(buffer: *mut c_void) -> u32;
+    fn CVPixelBufferGetIOSurface(buffer: *mut c_void) -> *const c_void;
 }
 
 #[allow(non_upper_case_globals)]
@@ -181,6 +198,8 @@ unsafe extern "C" {
     static kVTProfileLevel_H264_Baseline_AutoLevel: CFStringRef;
     static kVTProfileLevel_H264_Main_AutoLevel: CFStringRef;
     static kVTProfileLevel_H264_High_AutoLevel: CFStringRef;
+    static kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder: CFStringRef;
+    fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
     fn VTCompressionSessionCreate(
         alloc: CFAllocatorRef,
         width: i32,
@@ -227,6 +246,15 @@ unsafe extern "C" {
 }
 
 const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
+const CODEC_VP9: u32 = u32::from_be_bytes(*b"vp09");
+const UTF8: u32 = 0x0800_0100;
+/// `kVTDecodeFrame_DoNotOutputFrame`: decode (later frames need it) but emit no picture.
+const DECODE_DO_NOT_OUTPUT: u32 = 1 << 1;
+/// `kCVPixelBufferLock_ReadOnly`.
+const LOCK_READ_ONLY: u64 = 1;
+/// `kVTCouldNotFindVideoDecoderErr`, `kVTVideoDecoderNotAvailableNowErr` and
+/// `kVTVideoDecoderUnsupportedDataFormatErr`: no decoder takes this format here.
+const NO_DECODER: [OSStatus; 3] = [-12906, -12913, -12910];
 const NUMBER_SINT32: isize = 3;
 const NUMBER_SINT64: isize = 4;
 const NUMBER_FLOAT64: isize = 6;
@@ -342,6 +370,43 @@ impl PixelBuffer {
     pub fn fourcc(&self) -> [u8; 4] {
         // SAFETY: `self.0` is a live pixel buffer.
         unsafe { CVPixelBufferGetPixelFormatType(self.0) }.to_be_bytes()
+    }
+
+    /// Whether the buffer's memory is an `IOSurface` (what a GPU can sample without a copy).
+    pub fn iosurface_backed(&self) -> bool {
+        // SAFETY: `self.0` is a live pixel buffer; the surface is borrowed, not retained.
+        !unsafe { CVPixelBufferGetIOSurface(self.0) }.is_null()
+    }
+
+    /// The pixels as tightly packed RGBA rows (`width * 4` bytes each): one copy, red and blue
+    /// swapped on the way. Only BGRA buffers (a [`DecompressionSession`]'s, a pool's) are read.
+    pub fn rgba(&self) -> Result<Vec<u8>> {
+        if self.fourcc() != *b"BGRA" {
+            return Err(Error::Invalid(format!("reading a {} pixel buffer as RGBA", String::from_utf8_lossy(&self.fourcc()))));
+        }
+        let (width, height) = self.size();
+        let (w, h) = (width as usize, height as usize);
+        let mut out = vec![0u8; w * h * 4];
+        if out.is_empty() {
+            return Ok(out);
+        }
+        // SAFETY: `self.0` is a live pixel buffer; the read-only lock is balanced below.
+        check("CVPixelBufferLockBaseAddress", unsafe { CVPixelBufferLockBaseAddress(self.0, LOCK_READ_ONLY) })?;
+        // SAFETY: the buffer is locked, so its base address and stride are stable.
+        let (base, stride) =
+            unsafe { (CVPixelBufferGetBaseAddress(self.0).cast::<u8>().cast_const(), CVPixelBufferGetBytesPerRow(self.0)) };
+        let copied = !base.is_null() && stride >= w * 4 && {
+            // SAFETY: while locked, the buffer's `h` rows of `stride` bytes are readable; the
+            // slice ends before the lock is released below and nothing writes it meanwhile.
+            let src = unsafe { std::slice::from_raw_parts(base, stride * (h - 1) + w * 4) };
+            sim_core::pixels::swap_red_blue_into(src, stride, &mut out, w * 4, w, h)
+        };
+        // SAFETY: balances the lock above, with the same flags.
+        unsafe { CVPixelBufferUnlockBaseAddress(self.0, LOCK_READ_ONLY) };
+        if !copied {
+            return Err(Error::Service { op: "CVPixelBufferGetBaseAddress", message: "the pixel buffer has no readable memory".into() });
+        }
+        Ok(out)
     }
 }
 
@@ -788,9 +853,10 @@ fn profile_level(profile: H264Profile) -> Result<CFStringRef> {
     })
 }
 
-/// What the decode callback collects: each picture's size, or the status that failed it.
-struct Decoded {
-    pictures: Mutex<Vec<std::result::Result<(u32, u32), OSStatus>>>,
+/// What the decode callback collects: each picture (`None` when output wasn't asked for, or the
+/// decoder dropped it), or the status that failed it.
+struct Pictures {
+    pictures: Mutex<Vec<std::result::Result<Option<PixelBuffer>, OSStatus>>>,
 }
 
 extern "C" fn on_decoded(
@@ -802,33 +868,77 @@ extern "C" fn on_decoded(
     _pts: CMTime,
     _d: CMTime,
 ) {
-    // SAFETY: `refcon` is the decoder's `Decoded`, which outlives the session.
-    let decoded = unsafe { &*refcon.cast::<Decoded>() };
+    // SAFETY: `refcon` is the session's `Pictures`, which outlives the session (dropped after it
+    // is invalidated, which waits for outstanding callbacks).
+    let pictures = unsafe { &*refcon.cast::<Pictures>() };
     let item = if status != 0 {
         Err(status)
     } else if image.is_null() {
-        Err(-1)
+        Ok(None)
     } else {
-        // SAFETY: a non-null image buffer is valid for the callback; a decoder's are pixel buffers.
-        Ok(unsafe { (CVPixelBufferGetWidth(image) as u32, CVPixelBufferGetHeight(image) as u32) })
+        // SAFETY: a non-null image buffer is valid for the callback, and a decoder's are pixel
+        // buffers; the retain makes it ours past the callback, released by `PixelBuffer`'s drop.
+        unsafe { CFRetain(image.cast_const()) };
+        Ok(Some(PixelBuffer(image)))
     };
-    if let Ok(mut p) = decoded.pictures.lock() {
+    if let Ok(mut p) = pictures.pictures.lock() {
         p.push(item);
     }
 }
 
-/// A `VTDecompressionSession` for checking an encoder's output: each sample decodes to a picture
-/// of the expected size.
-pub struct H264Decoder {
-    session: *mut c_void,
-    format: Cf,
-    decoded: Box<Decoded>,
+/// How VP9 decoding stands on this host: macOS ships its VP9 decoder as a supplemental one that a
+/// process registers (`VTRegisterSupplementalVideoDecoderIfAvailable`, macOS 11 on) before a
+/// session can use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vp9Support {
+    /// The registration call exists (looked up at runtime).
+    pub register_symbol: bool,
+    /// `VTIsHardwareDecodeSupported('vp09')` before and after registering.
+    pub hardware_before: bool,
+    pub hardware_after: bool,
+    /// A VP9 session could be created: what [`DecompressionSession::vp9`] needs.
+    pub decodes: bool,
 }
 
-impl H264Decoder {
-    /// From the stream's SPS and PPS (header byte first); samples carry `nal_length_size`-byte
-    /// lengths.
-    pub fn new(parameter_sets: &[&[u8]], nal_length_size: u8) -> Result<H264Decoder> {
+/// Registers the VP9 decoder (once per process) and probes it: see [`Vp9Support`].
+pub fn vp9_support() -> Vp9Support {
+    static SUPPORT: std::sync::OnceLock<Vp9Support> = std::sync::OnceLock::new();
+    *SUPPORT.get_or_init(|| {
+        // SAFETY: a plain query on a codec FourCC.
+        let hardware_before = unsafe { VTIsHardwareDecodeSupported(CODEC_VP9) } != 0;
+        let register = rt::default_symbol(c"VTRegisterSupplementalVideoDecoderIfAvailable").ok();
+        if let Some(sym) = register {
+            // SAFETY: the symbol is VideoToolbox's `void VTRegisterSupplementalVideoDecoderIfAvailable(CMVideoCodecType)`.
+            let register: extern "C" fn(u32) = unsafe { std::mem::transmute(sym.as_ptr()) };
+            register(CODEC_VP9);
+        }
+        // SAFETY: as above.
+        let hardware_after = unsafe { VTIsHardwareDecodeSupported(CODEC_VP9) } != 0;
+        let decodes = DecompressionSession::create_vp9(64, 64, &VPCC_DEFAULT).is_ok();
+        Vp9Support { register_symbol: register.is_some(), hardware_before, hardware_after, decodes }
+    })
+}
+
+/// A `vpcC` record (version 1) for 8-bit 4:2:0 profile 0, level 3.1, limited range BT.709: what
+/// simee's transcode writes, and what [`vp9_support`] probes with.
+pub const VPCC_DEFAULT: [u8; 12] = [1, 0, 0, 0, 0, 31, 0x80, 1, 1, 1, 0, 0];
+
+/// A persistent `VTDecompressionSession` for one stream (H.264 or VP9), fed in decode order.
+/// Pictures come out as IOSurface-backed BGRA [`PixelBuffer`]s, one per sample asked for.
+pub struct DecompressionSession {
+    session: *mut c_void,
+    format: Cf,
+    pictures: Box<Pictures>,
+}
+
+// SAFETY: a VTDecompressionSession may be used from any thread, one call at a time (which
+// `&mut self` ensures); the format description is immutable and the pictures are behind a mutex.
+unsafe impl Send for DecompressionSession {}
+
+impl DecompressionSession {
+    /// H.264 from the stream's SPS and PPS (header byte first); samples carry
+    /// `nal_length_size`-byte lengths.
+    pub fn h264(parameter_sets: &[&[u8]], nal_length_size: u8) -> Result<DecompressionSession> {
         if parameter_sets.len() < 2 {
             return Err(Error::Invalid("an SPS and a PPS are needed".into()));
         }
@@ -849,21 +959,86 @@ impl H264Decoder {
         };
         check("CMVideoFormatDescriptionCreateFromH264ParameterSets", rc)?;
         let format = Cf::new("CMVideoFormatDescriptionCreateFromH264ParameterSets", format.cast_const())?;
-        let decoded = Box::new(Decoded { pictures: Mutex::new(Vec::new()) });
-        let record = DecompressionCallbackRecord { callback: on_decoded, refcon: (&*decoded as *const Decoded).cast_mut().cast() };
+        DecompressionSession::with_format(format)
+    }
+
+    /// VP9 of `width` x `height`, described by `vpcc` (a `VPCodecConfigurationRecord` with its
+    /// version and flags, as in an MP4's `vpcC` box); samples are the WebM's frames as they are.
+    /// [`Error::Unavailable`] when the host has no VP9 decoder (see [`vp9_support`]).
+    pub fn vp9(width: u32, height: u32, vpcc: &[u8]) -> Result<DecompressionSession> {
+        let support = vp9_support();
+        if !support.decodes {
+            return Err(Error::Unavailable(format!(
+                "VideoToolbox has no VP9 decoder here (supplemental decoder registration {})",
+                if support.register_symbol { "found" } else { "missing: macOS 11 or later" }
+            )));
+        }
+        DecompressionSession::create_vp9(width, height, vpcc)
+    }
+
+    fn create_vp9(width: u32, height: u32, vpcc: &[u8]) -> Result<DecompressionSession> {
+        let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height)) else {
+            return Err(Error::Invalid(format!("frame size {width}x{height}")));
+        };
+        if w <= 0 || h <= 0 {
+            return Err(Error::Invalid(format!("frame size {width}x{height}")));
+        }
+        // SAFETY: `vpcc` is readable for its length; CFData copies it.
+        let data = Cf::new("CFDataCreate", unsafe { CFDataCreate(ptr::null(), vpcc.as_ptr(), vpcc.len() as isize) })?;
+        // SAFETY: a NUL-terminated ASCII literal; CFString copies it.
+        let key = Cf::new("CFStringCreateWithCString", unsafe { CFStringCreateWithCString(ptr::null(), c"vpcC".as_ptr(), UTF8) })?;
+        let atoms = dictionary(&[(key.0, data.0)])?;
+        // SAFETY: CoreMedia's constant string, live for the process.
+        let extensions = dictionary(&[(unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms }, atoms.0)])?;
+        let mut format = ptr::null_mut();
+        // SAFETY: `extensions` is a live dictionary; `format` is written on success.
+        let rc = unsafe { CMVideoFormatDescriptionCreate(ptr::null(), CODEC_VP9, w, h, extensions.0, &mut format) };
+        check("CMVideoFormatDescriptionCreate", rc)?;
+        let format = Cf::new("CMVideoFormatDescriptionCreate", format.cast_const())?;
+        DecompressionSession::with_format(format)
+    }
+
+    fn with_format(format: Cf) -> Result<DecompressionSession> {
+        let (bgra, iosurface) = (number_i64(i64::from(FORMAT_BGRA))?, dictionary(&[])?);
+        // SAFETY: CoreVideo's constant strings, live for the process.
+        let (fmt_key, surface_key) = unsafe { (kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey) };
+        let destination = dictionary(&[(fmt_key, bgra.0), (surface_key, iosurface.0)])?;
+        let pictures = Box::new(Pictures { pictures: Mutex::new(Vec::new()) });
+        let record = DecompressionCallbackRecord { callback: on_decoded, refcon: (&*pictures as *const Pictures).cast_mut().cast() };
         let mut session = ptr::null_mut();
-        // SAFETY: `format` is live; null specifications are allowed; the record is copied and its
-        // refcon outlives the session.
-        let rc = unsafe { VTDecompressionSessionCreate(ptr::null(), format.0.cast_mut(), ptr::null(), ptr::null(), &record, &mut session) };
+        // SAFETY: `format` and `destination` are live; a null decoder specification is allowed;
+        // the record is copied and its refcon outlives the session.
+        let rc =
+            unsafe { VTDecompressionSessionCreate(ptr::null(), format.0.cast_mut(), ptr::null(), destination.0, &record, &mut session) };
+        if NO_DECODER.contains(&rc) {
+            return Err(Error::Unavailable(format!("no VideoToolbox decoder for this stream (OSStatus {rc})")));
+        }
         check("VTDecompressionSessionCreate", rc)?;
         if session.is_null() {
             return Err(Error::Service { op: "VTDecompressionSessionCreate", message: "no session".into() });
         }
-        Ok(H264Decoder { session, format, decoded })
+        Ok(DecompressionSession { session, format, pictures })
     }
 
-    /// Decodes one sample (length-prefixed NAL units) and returns its picture's size.
-    pub fn decode(&mut self, sample: &[u8]) -> Result<(u32, u32)> {
+    /// Whether the session runs on the media engine (`UsingHardwareAcceleratedVideoDecoder`).
+    pub fn hardware(&self) -> bool {
+        let mut value: CFTypeRef = ptr::null();
+        // SAFETY: the session is live; a copied value is ours to release.
+        let rc = unsafe {
+            VTSessionCopyProperty(self.session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, ptr::null(), &mut value)
+        };
+        if rc != 0 || value.is_null() {
+            return false;
+        }
+        let value = Cf(value);
+        // SAFETY: the property's value is a CFBoolean.
+        unsafe { CFBooleanGetValue(value.0) != 0 }
+    }
+
+    /// Decodes one sample, synchronously. With `output` its picture comes back; without, the
+    /// sample is decoded (the samples after it need it) and no picture is made
+    /// (`kVTDecodeFrame_DoNotOutputFrame`).
+    pub fn decode(&mut self, sample: &[u8], output: bool) -> Result<Option<PixelBuffer>> {
         if sample.is_empty() {
             return Err(Error::Invalid("an empty sample".into()));
         }
@@ -897,25 +1072,33 @@ impl H264Decoder {
         };
         check("CMSampleBufferCreateReady", rc)?;
         let buffer = Cf::new("CMSampleBufferCreateReady", buffer.cast_const())?;
+        let flags = if output { 0 } else { DECODE_DO_NOT_OUTPUT };
         let mut info = 0u32;
-        // SAFETY: the session and sample buffer are live; flags 0 decode synchronously.
+        // SAFETY: the session and sample buffer are live; no asynchronous flag: synchronous.
         check("VTDecompressionSessionDecodeFrame", unsafe {
-            VTDecompressionSessionDecodeFrame(self.session, buffer.0.cast_mut(), 0, ptr::null_mut(), &mut info)
+            VTDecompressionSessionDecodeFrame(self.session, buffer.0.cast_mut(), flags, ptr::null_mut(), &mut info)
         })?;
         // SAFETY: the session is live.
         check("VTDecompressionSessionWaitForAsynchronousFrames", unsafe { VTDecompressionSessionWaitForAsynchronousFrames(self.session) })?;
-        let mut pictures = self.decoded.pictures.lock().map_err(|_| Error::Invalid("poisoned".into()))?;
-        match pictures.drain(..).next_back() {
-            Some(Ok(size)) => Ok(size),
-            Some(Err(rc)) => Err(Error::Service { op: "VTDecompressionOutputCallback", message: format!("OSStatus {rc}") }),
-            None => Err(Error::Service { op: "VTDecompressionSessionDecodeFrame", message: "no picture came out".into() }),
+        let drained = std::mem::take(&mut *self.pictures.pictures.lock().map_err(|_| Error::Invalid("poisoned".into()))?);
+        let mut picture = None;
+        for item in drained {
+            match item {
+                Ok(p) => picture = p.or(picture),
+                Err(rc) => return Err(Error::Service { op: "VTDecompressionOutputCallback", message: format!("OSStatus {rc}") }),
+            }
+        }
+        match (output, picture) {
+            (true, None) => Err(Error::Service { op: "VTDecompressionSessionDecodeFrame", message: "no picture came out".into() }),
+            (true, p) => Ok(p),
+            (false, _) => Ok(None),
         }
     }
 }
 
-impl Drop for H264Decoder {
+impl Drop for DecompressionSession {
     fn drop(&mut self) {
-        // SAFETY: the session is live; invalidating it stops every callback before `decoded` is
+        // SAFETY: the session is live; invalidating it stops every callback before `pictures` is
         // freed, and its one reference is released last.
         unsafe {
             VTDecompressionSessionWaitForAsynchronousFrames(self.session);

@@ -329,6 +329,36 @@ by at least one 90 kHz tick. `max_size` caps the longest edge (aspect kept, even
 VideoToolbox scales on the way in. On Android, `AndroidSource::connect(dir, max_width)` can also
 have emu shrink frames by a whole factor before they're sent (`hello <max_width>`).
 
+### Decoding recordings with VideoToolbox (#1055)
+
+The recordings player (`desktop/src/player.rs`) decodes on macOS with VideoToolbox:
+`sim_encode::Decoder` over `sim_coresim::videotoolbox::DecompressionSession`, one persistent
+`VTDecompressionSession` per stream fed in decode order. H.264 comes from the recording's fMP4
+segments (`sim_api::RecordingDecoder` reads `init.mp4` and the samples with `sim_core::fmp4_read`
+and hands Annex B access units with the SPS and PPS before each keyframe); a WebM's VP9 frames go
+in as they are, described by a `vpcC` record built from the first frame's profile. Pictures come
+out as IOSurface-backed BGRA `CVPixelBuffer`s; frames decoded only to reach a later one are
+decoded with `kVTDecodeFrame_DoNotOutputFrame` and make no picture. The player copies each
+picture it shows into RGBA (its frame cache and canvas hold RGBA frames); handing the surface to
+the canvas without the copy is a follow-up.
+
+VP9 needs the supplemental decoder: `VTRegisterSupplementalVideoDecoderIfAvailable('vp09')`
+(macOS 11 on), looked up with `dlsym` at run time and called once per process
+(`sim_coresim::videotoolbox::vp9_support`). On an M3 Max with macOS 26.6.2:
+
+- the registration symbol is there;
+- `VTIsHardwareDecodeSupported('vp09')` is false before the call and true after it;
+- a VP9 session opens, and ffmpeg's libvpx-vp9 output decodes frame for frame (colors checked).
+
+Not checked: an M1, macOS 14, or an Intel Mac. Where VideoToolbox can't open a stream (no VP9
+decoder, a missing symbol, a session that fails mid-stream), the player's `Preferred` codec hands
+that stream to the host's codec (ffmpeg kept running; OpenH264 on Linux), and other hosts use the
+host's codec only. Tests: `cargo test -p simee-encode --test vt_decode` (H.264 and VP9 made by the
+host's ffmpeg at test time: frame count, size, colors, IOSurface backing, a seek from a GOP's
+keyframe on the same session; SKIP without ffmpeg) and `cd desktop && cargo test player` (both
+codecs through the recording's files and the player's cursor, and the fallback with VP9 made
+unavailable).
+
 ### Linux: OpenH264
 
 `OpenH264Encoder` implements the same `Encoder` trait, so `stream::run`, the pacer, the keyframe

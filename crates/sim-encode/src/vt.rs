@@ -1,9 +1,11 @@
 //! VideoToolbox: [`VtEncoder`] (a real-time `VTCompressionSession` per input size) and
-//! [`Decoder`] (a `VTDecompressionSession` that checks access units decode).
+//! [`Decoder`] (a persistent `VTDecompressionSession`: H.264 access units or VP9 frames in decode
+//! order, IOSurface-backed BGRA pictures out; the recordings player's decoder, #1055, and the
+//! check that the encoder's output decodes).
 
 use std::time::{Duration, Instant};
 
-use sim_coresim::videotoolbox::{self as vt, CompressionSession, H264Config, H264Decoder, H264Profile, PixelBuffer};
+use sim_coresim::videotoolbox::{self as vt, CompressionSession, DecompressionSession, H264Config, H264Profile, PixelBuffer};
 
 use crate::annexb::{self, NAL_PPS, NAL_SPS, ParameterSets};
 use crate::config::{EncoderConfig, Hardware, Profile, output_size};
@@ -130,30 +132,125 @@ impl Encoder<PixelBuffer> for VtEncoder {
     }
 }
 
-/// Decodes Annex B access units with VideoToolbox, to check an encoder's output: each IDR's SPS
-/// and PPS (re)make the decoder, and every access unit must come out as a picture.
-#[derive(Default)]
+/// Whether VideoToolbox decodes VP9 on this host (its supplemental decoder registered once per
+/// process): [`Decoder::vp9`] needs it. Where it doesn't, VP9 needs another decoder (ffmpeg).
+pub fn vp9_available() -> bool {
+    vt::vp9_support().decodes
+}
+
+/// How VP9 decoding stands on this host, for a report: the registration call, the hardware
+/// answer before and after it, and whether a session opens.
+pub fn vp9_support() -> vt::Vp9Support {
+    vt::vp9_support()
+}
+
+/// The `vpcC` record for a VP9 stream whose first frame is `frame`: its profile from the frame's
+/// uncompressed header (`frame_marker`, then the profile's low and high bits), 8-bit for
+/// profiles 0 and 1 and 10-bit for 2 and 3, 4:2:0, level 3.1, limited range BT.709.
+pub(crate) fn vpcc(frame: &[u8]) -> [u8; 12] {
+    let mut record = vt::VPCC_DEFAULT;
+    if let Some(&b) = frame.first()
+        && b >> 6 == 0b10
+    {
+        let profile = (b >> 5 & 1) | (b >> 4 & 1) << 1;
+        record[4] = profile;
+        record[6] = if profile >= 2 { 0xa0 } else { 0x80 };
+    }
+    record
+}
+
+/// What a [`Decoder`] decodes.
+enum Stream {
+    /// Annex B access units; each IDR's SPS and PPS (re)make the session.
+    H264(Option<(DecompressionSession, Vec<u8>, Vec<u8>)>),
+    /// VP9 frames of one size; the session opens on the first frame (its profile).
+    Vp9 { width: u32, height: u32, session: Option<DecompressionSession> },
+}
+
+/// Decodes with VideoToolbox on one persistent session, units in decode order: H.264 Annex B
+/// access units ([`Decoder::new`]) or VP9 frames ([`Decoder::vp9`]). [`Decoder::decode_picture`]
+/// hands back each picture asked for as an IOSurface-backed BGRA [`PixelBuffer`];
+/// [`Decoder::decode`] only its size (the encoder's check).
 pub struct Decoder {
-    decoder: Option<(H264Decoder, Vec<u8>, Vec<u8>)>,
+    stream: Stream,
+}
+
+impl Default for Decoder {
+    fn default() -> Decoder {
+        Decoder::new()
+    }
 }
 
 impl Decoder {
+    /// An H.264 decoder: the first access unit must carry an SPS and a PPS.
     pub fn new() -> Decoder {
-        Decoder::default()
+        Decoder { stream: Stream::H264(None) }
+    }
+
+    /// A VP9 decoder for frames of `width` x `height`; [`Error::Unsupported`] when VideoToolbox
+    /// has no VP9 decoder here ([`vp9_available`]).
+    pub fn vp9(width: u32, height: u32) -> Result<Decoder> {
+        if !vp9_available() {
+            return Err(Error::Unsupported("VideoToolbox has no VP9 decoder on this host".into()));
+        }
+        Ok(Decoder { stream: Stream::Vp9 { width, height, session: None } })
     }
 
     /// The decoded picture's size.
-    pub fn decode(&mut self, access_unit: &[u8]) -> Result<(u32, u32)> {
-        let units = annexb::annex_b_units(access_unit);
-        let sps = units.iter().find(|n| annexb::nal_type(n) == NAL_SPS);
-        let pps = units.iter().find(|n| annexb::nal_type(n) == NAL_PPS);
-        if let (Some(sps), Some(pps)) = (sps, pps)
-            && self.decoder.as_ref().is_none_or(|(_, s, p)| s != sps || p != pps)
-        {
-            let decoder = H264Decoder::new(&[sps, pps], 4).map_err(coresim)?;
-            self.decoder = Some((decoder, sps.to_vec(), pps.to_vec()));
+    pub fn decode(&mut self, unit: &[u8]) -> Result<(u32, u32)> {
+        let picture = self.decode_picture(unit, true)?.ok_or_else(|| Error::Encoder("no picture came out".into()))?;
+        Ok(picture.size())
+    }
+
+    /// Decodes one unit (an Annex B access unit, a VP9 frame). With `show` its picture comes
+    /// back; without, the unit is decoded for the ones after it and no picture is made.
+    pub fn decode_picture(&mut self, unit: &[u8], show: bool) -> Result<Option<PixelBuffer>> {
+        match &mut self.stream {
+            Stream::H264(state) => {
+                let units = annexb::annex_b_units(unit);
+                let sps = units.iter().find(|n| annexb::nal_type(n) == NAL_SPS);
+                let pps = units.iter().find(|n| annexb::nal_type(n) == NAL_PPS);
+                if let (Some(sps), Some(pps)) = (sps, pps)
+                    && state.as_ref().is_none_or(|(_, s, p)| s != sps || p != pps)
+                {
+                    let session = DecompressionSession::h264(&[sps, pps], 4).map_err(coresim)?;
+                    *state = Some((session, sps.to_vec(), pps.to_vec()));
+                }
+                let (session, _, _) = state.as_mut().ok_or_else(|| Error::InvalidInput("no SPS and PPS before this access unit".into()))?;
+                session.decode(&annexb::annex_b_to_length_prefixed(unit), show).map_err(coresim)
+            }
+            Stream::Vp9 { width, height, session } => {
+                if session.is_none() {
+                    *session = Some(DecompressionSession::vp9(*width, *height, &vpcc(unit)).map_err(coresim)?);
+                }
+                let session = session.as_mut().ok_or_else(|| Error::Encoder("no session".into()))?;
+                session.decode(unit, show).map_err(coresim)
+            }
         }
-        let (decoder, _, _) = self.decoder.as_mut().ok_or_else(|| Error::InvalidInput("no SPS and PPS before this access unit".into()))?;
-        decoder.decode(&annexb::annex_b_to_length_prefixed(access_unit)).map_err(coresim)
+    }
+
+    /// Whether the current session runs on the hardware decoder; `None` before the first unit.
+    pub fn hardware(&self) -> Option<bool> {
+        match &self.stream {
+            Stream::H264(state) => state.as_ref().map(|(s, _, _)| s.hardware()),
+            Stream::Vp9 { session, .. } => session.as_ref().map(DecompressionSession::hardware),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vpcc_record_follows_the_first_frames_profile() {
+        // frame_marker 0b10, profile 0: a keyframe's first byte from libvpx.
+        assert_eq!(vpcc(&[0x82, 0x49]), vt::VPCC_DEFAULT);
+        let p1 = vpcc(&[0b1010_0000]);
+        assert_eq!((p1[4], p1[6]), (1, 0x80));
+        let p2 = vpcc(&[0b1001_0000]);
+        assert_eq!((p2[4], p2[6]), (2, 0xa0));
+        assert_eq!(vpcc(&[]), vt::VPCC_DEFAULT, "nothing to read");
+        assert_eq!(vpcc(&[0x40]), vt::VPCC_DEFAULT, "no frame marker");
     }
 }
