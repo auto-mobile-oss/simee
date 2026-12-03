@@ -16,6 +16,13 @@ use super::read_tests::{Rig, event, logs_fixture, ms, write_track};
 /// command, a log message, a query value and a header, and an attachment's contents.
 const SECRETS: [&str; 8] = ["hunter2-typed", "tok-9", "otp-482913", "otp-771155", "hunter2", "KEY123", "sekrit", "attach-secret"];
 
+/// Held by every test that sets [`super::export_bundle::AFTER_LIST`]: one slot, tests in parallel.
+static HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn hook_lock() -> std::sync::MutexGuard<'static, ()> {
+    HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn fixture(rig: &Rig) -> (String, PathBuf) {
     let id = logs_fixture(rig);
     let dir = rig.rec.store.dir("pixel", &id).unwrap();
@@ -306,6 +313,7 @@ fn a_transcode_commit_between_listing_and_archiving_gives_a_consistent_video_set
     let (id, dir) = fixture(&rig);
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (hook_dir, hook_seen) = (dir.clone(), seen.clone());
+    let _hook = hook_lock();
     // After the first listing (video/'s segments) the commit lands: video.webm in, video/ gone.
     *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
         dir.clone(),
@@ -394,4 +402,68 @@ fn an_entry_whose_name_does_not_fit_ustar_is_omitted_not_a_failed_export() {
     if trace.join(&long).exists() {
         assert_eq!(answer["omitted"], json!([format!("attachments/app.trace/{long}")]));
     }
+}
+
+/// #1775: a directory inside an attachment swapped for a link to an outside directory after the
+/// walk (the hook runs between the walk and the write) is never followed: the export fails, so no
+/// outside byte reaches `path`, and nothing is left there.
+#[cfg(unix)]
+#[test]
+fn a_directory_swapped_for_a_link_after_the_walk_is_not_followed() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    dir_attachment(&rig, &id, &dir);
+    // The outside directory mirrors the tree's names, so following the link would find a file.
+    let decoy = rig.root.join("decoy");
+    std::fs::create_dir_all(decoy.join("run-1")).unwrap();
+    std::fs::write(decoy.join("run-1/data"), b"decoy-secret").unwrap();
+    let _hook = hook_lock();
+    let (hook_dir, hook_decoy) = (dir.clone(), decoy.clone());
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
+        dir.clone(),
+        Box::new(move |_| {
+            let corpus = hook_dir.join("attachments/app.trace/corpus");
+            std::fs::rename(&corpus, hook_dir.join("attachments/corpus.moved")).unwrap();
+            std::os::unix::fs::symlink(&hook_decoy, &corpus).unwrap();
+        }),
+    ));
+    let out = rig.root.join("out.tar");
+    let result = export(&rig, &id, &out, json!({"reveal": true}));
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = None;
+    let err = result.unwrap_err();
+    assert!(err.contains("attachments/app.trace/corpus/run-1/data"), "{err}");
+    assert!(!out.exists(), "a failed export leaves nothing at its path");
+    let leaked = std::fs::read_dir(&rig.root)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path() != decoy)
+        .any(|e| e.file_type().is_ok_and(|t| t.is_file()) && contains(&std::fs::read(e.path()).unwrap_or_default(), "decoy-secret"));
+    assert!(!leaked, "no file beside the output holds the outside bytes");
+}
+
+/// The leaf itself swapped for a link to an outside file after the walk fails the same way.
+#[cfg(unix)]
+#[test]
+fn a_file_swapped_for_a_link_after_the_walk_is_not_followed() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    dir_attachment(&rig, &id, &dir);
+    let decoy = rig.root.join("decoy-file");
+    std::fs::write(&decoy, b"decoy-secret").unwrap();
+    let _hook = hook_lock();
+    let (hook_dir, hook_decoy) = (dir.clone(), decoy.clone());
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
+        dir.clone(),
+        Box::new(move |_| {
+            let data = hook_dir.join("attachments/app.trace/corpus/run-1/data");
+            std::fs::remove_file(&data).unwrap();
+            std::os::unix::fs::symlink(&hook_decoy, &data).unwrap();
+        }),
+    ));
+    let out = rig.root.join("out.tar");
+    let result = export(&rig, &id, &out, json!({"reveal": true}));
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = None;
+    let err = result.unwrap_err();
+    assert!(err.contains("attachments/app.trace/corpus/run-1/data"), "{err}");
+    assert!(!out.exists());
 }
