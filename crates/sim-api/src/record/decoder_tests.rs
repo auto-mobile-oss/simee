@@ -203,6 +203,72 @@ fn an_index_that_isnt_this_videos_is_refused() {
     assert!(o.decode(0, 0, true).unwrap_err().contains("segment 9 isn't in video/index.jsonl"));
 }
 
+/// An EBML element with a minimal-width size.
+fn el(id: u32, payload: &[u8]) -> Vec<u8> {
+    let b = id.to_be_bytes();
+    let mut out = b[b.iter().take_while(|&&x| x == 0).count()..].to_vec();
+    let n = payload.len() as u64;
+    let mut width = 1;
+    while n >= (1u64 << (7 * width)) - 1 {
+        width += 1;
+    }
+    out.extend_from_slice(&(n | 1 << (7 * width)).to_be_bytes()[8 - width..]);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn uint(id: u32, v: u64) -> Vec<u8> {
+    let b = v.to_be_bytes();
+    el(id, &b[b.iter().take_while(|&&x| x == 0).count().min(7)..])
+}
+
+/// The WebM a transcode makes of `video_fixture`: its 60 frames at `n * 100 ms`, a keyframe every
+/// 10, each block's payload a unit whose `tag` is `100 + n` (so a picture says which file it is from).
+fn transcoded_webm() -> Vec<u8> {
+    let track =
+        el(0xAE, &[uint(0xD7, 1), uint(0x83, 1), el(0x86, b"V_VP9"), el(0xE0, &[uint(0xB0, 96), uint(0xBA, 160)].concat())].concat());
+    let mut cluster = vec![uint(0xE7, 0)];
+    for n in 0..60u8 {
+        let mut b = vec![0x81];
+        b.extend_from_slice(&(i16::from(n) * 100).to_be_bytes());
+        b.push(if n % 10 == 0 { 0x80 } else { 0 });
+        b.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9a, 100 + n, 0x80]);
+        cluster.push(el(0xA3, &b));
+    }
+    let seg = [el(0x1549_A966, &uint(0x2A_D7B1, 1_000_000)), el(0x1654_AE6B, &track), el(0x1F43_B675, &cluster.concat())].concat();
+    [el(0x1A45_DFA3, &[uint(0x4286, 1), el(0x4282, b"webm")].concat()), el(0x1853_8067, &seg)].concat()
+}
+
+/// The transcode commits mid-session: the manifest says `webm`, then `video/` goes. A seek into a
+/// segment the decoder hasn't read finds it gone, reads the manifest again and decodes the WebM's
+/// frame at each time asked for; a step after carries on in the WebM.
+#[test]
+fn a_transcode_committed_mid_session_plays_on_from_the_webm() {
+    let rig = Rig::new();
+    let id = video_fixture(&rig, 0);
+    let mut o = open_fake(&rig, &id);
+    assert_eq!(o.decode(0, 3, true).unwrap().1, samples(0..=3));
+    let dir = rig.dir_of(&id);
+    std::fs::write(dir.join("video.webm"), transcoded_webm()).unwrap();
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            let v = m.video.as_mut().unwrap();
+            (v.state, v.codec, v.file) = (VideoState::Webm, "vp9".into(), Some("video.webm".into()));
+        })
+        .unwrap();
+    std::fs::remove_dir_all(dir.join("video")).unwrap();
+    // The player's index is still the segments': frame 25 is in the second segment.
+    assert!(matches!(o.index.get(25).unwrap().loc, Loc::Segment { seq: 1, .. }));
+    let (out, fed) = o.decode(20, 25, true).unwrap();
+    assert_eq!(fed, samples(120..=125), "decoded from the WebM's keyframe at that time");
+    assert_eq!(out, (20..=25).map(|i| (i, 100 + i as u8)).collect::<Vec<_>>(), "each frame is the WebM's at its time");
+    assert_eq!(o.seen.lock().unwrap().starts.last(), Some(&VideoStream { fourcc: Fourcc::Vp9, width: 96, height: 160 }));
+    assert_eq!(o.decode(26, 26, false).unwrap(), (vec![(26, 126)], vec![126]), "a step forward carries on");
+    // The first segment, read before the switch, comes from the WebM now too.
+    assert_eq!(o.decode(0, 2, true).unwrap(), ((0..=2).map(|i| (i, 100 + i as u8)).collect(), samples(100..=102)));
+}
+
 #[test]
 fn ffmpeg_reads_ivf_without_probing_frames_and_writes_every_picture() {
     let args = pipe_args("6.1.1").join(" ");

@@ -69,7 +69,7 @@ fn held_frames(width: u32, height: u32, most: usize) -> Result<usize, String> {
 
 /// A WebM's own clock, in nanoseconds: its timestamps are whole milliseconds, so a frame the
 /// muxer rounded up to the millisecond after its true time is still the one asked for by that time.
-fn webm_clock(ns: u64) -> u64 {
+pub(super) fn webm_clock(ns: u64) -> u64 {
     ns.saturating_add(500_000) / 1_000_000 * 1_000_000
 }
 

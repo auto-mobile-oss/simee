@@ -33,11 +33,11 @@ use sim_core::ffmpeg;
 use sim_core::fmp4_read::{self, Init};
 use sim_core::frame::Frame;
 use sim_core::ivf::{self, Fourcc};
-use sim_core::playback::{FrameIndex, Loc};
-use sim_core::recording::Video;
+use sim_core::playback::{self, FrameIndex, Loc};
+use sim_core::recording::{Manifest, Video};
 use sim_core::webm::{self, VideoBlock};
 
-use super::frame::{check_frame_size, ffmpeg_path, passthrough};
+use super::frame::{check_frame_size, ffmpeg_path, passthrough, webm_clock};
 use super::read::inside;
 
 /// What a codec decodes: the codec and the picture's size.
@@ -363,7 +363,52 @@ enum Media {
         file: File,
         blocks: Vec<VideoBlock>,
         stream: VideoStream,
+        /// The blocks as frames on the recording clock, in the same order: where a frame of the
+        /// segments' index is in the WebM, after the transcode replaced them.
+        frames: FrameIndex,
+        /// `video.offset_ns`: where the WebM's time 0 is on the recording clock.
+        offset_ns: u64,
     },
+}
+
+/// One frame's bytes: a segment's sample, or the WebM's block at this position.
+#[derive(Clone, Copy)]
+enum Unit {
+    Sample { seq: u32, sample: usize },
+    Block(usize),
+}
+
+/// Why a decode failed: `Gone` when a file the media named is no longer there (the transcode
+/// committed and removed `video/`), so the media is read again from the manifest.
+enum Failure {
+    Gone(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Failure {
+        Failure::Other(e)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(e: &str) -> Failure {
+        Failure::Other(e.to_owned())
+    }
+}
+
+impl Failure {
+    fn message(self) -> String {
+        match self {
+            Failure::Gone(e) | Failure::Other(e) => e,
+        }
+    }
+
+    /// A failed read of `name`: `Gone` when the file isn't there.
+    fn reading(name: &str, e: &std::io::Error) -> Failure {
+        let message = format!("{name}: {e}");
+        if e.kind() == std::io::ErrorKind::NotFound { Failure::Gone(message) } else { Failure::Other(message) }
+    }
 }
 
 /// Pictures handed out before the one asked for, when decoding from a keyframe: the frames a
@@ -372,34 +417,23 @@ pub const SHOWN_BEFORE: usize = 8;
 
 /// A recording's frames through one [`Codec`] that stays open: see the module comment.
 pub struct RecordingDecoder {
+    dir: PathBuf,
     media: Media,
     codec: Box<dyn Codec>,
     /// The stream the codec was started on.
     stream: Option<VideoStream>,
-    /// The frame the codec decodes next when carrying on: `None` when it must start at a keyframe.
+    /// The frame the codec decodes next when carrying on (of the media's own frames): `None` when
+    /// it must start at a keyframe.
     next: Option<usize>,
 }
 
 impl RecordingDecoder {
     /// The decoder of the recording in `dir`: its segments while `video/index.jsonl` is there
-    /// (as `playback::read_index` and `recording_frame` prefer them), else its WebM.
+    /// (as `playback::read_index` and `recording_frame` prefer them), else its WebM. When the
+    /// transcode replaces the segments with the WebM mid-session, the decoder reads the manifest
+    /// again and carries on with the WebM, finding each frame asked for by its time.
     pub fn open(dir: &Path, video: &Video, codec: Box<dyn Codec>) -> Result<RecordingDecoder, String> {
-        let video_dir = dir.join("video");
-        let media = if video_dir.join("index.jsonl").is_file() {
-            let mut media = Media::Segments { video_dir, init_of: HashMap::new(), inits: HashMap::new(), segment: None };
-            media.read_index()?;
-            media
-        } else {
-            let name = video.file.as_deref().ok_or("the recording has no video yet (no sealed segment and no WebM)")?;
-            let path = inside(dir, name)?;
-            let open = || File::open(&path).map_err(|e| format!("{name}: {e}"));
-            let info = webm::parse(BufReader::new(open()?)).map_err(|e| format!("{name}: {e}"))?;
-            let track = info.video.ok_or_else(|| format!("{name} has no video track"))?;
-            let fourcc = Fourcc::of_webm(&track.codec).ok_or_else(|| format!("unsupported: playing a {} track", track.codec))?;
-            let blocks = webm::video_blocks(BufReader::new(open()?)).map_err(|e| format!("{name}: {e}"))?;
-            Media::Webm { file: open()?, blocks, stream: VideoStream { fourcc, width: track.width, height: track.height } }
-        };
-        Ok(RecordingDecoder { media, codec, stream: None, next: None })
+        Ok(RecordingDecoder { dir: dir.to_owned(), media: Media::open(dir, video)?, codec, stream: None, next: None })
     }
 
     /// Decodes frames `from..=to` of `index` (`fresh`: `from` is a keyframe and nothing carries
@@ -407,6 +441,9 @@ impl RecordingDecoder {
     /// before `from`), in order; the earlier ones are decoded and dropped. A codec that can't carry
     /// on from `from` (nothing decoded yet, or a failure since) starts at the keyframe of `to`'s
     /// GOP instead. Every unit is sent before the first picture is read, so the codec never waits.
+    ///
+    /// A segment or init file that is gone (the transcode committed: the manifest says `webm`
+    /// before `video/` is removed) re-opens the media from the manifest and decodes once more.
     pub fn decode(
         &mut self,
         index: &FrameIndex,
@@ -415,27 +452,78 @@ impl RecordingDecoder {
         fresh: bool,
         out: &mut dyn FnMut(usize, Frame),
     ) -> Result<(), String> {
-        let start = if !fresh && self.next == Some(from) { from } else { index.gop(to).start.min(from) };
-        let shown_from = to.saturating_sub(SHOWN_BEFORE).max(from);
-        let result = self.run(index, start..=to, shown_from, out);
-        if result.is_err() {
-            self.codec.stop();
-            (self.stream, self.next) = (None, None);
+        let mut result = self.decode_once(index, from, to, fresh, out);
+        if matches!(result, Err(Failure::Gone(_))) {
+            self.reset();
+            result = match self.reopen() {
+                Ok(()) => self.decode_once(index, from, to, true, out),
+                Err(e) => Err(e.into()),
+            };
         }
-        result
+        if result.is_err() {
+            self.reset();
+        }
+        result.map_err(Failure::message)
     }
 
-    fn run(
+    fn reset(&mut self) {
+        self.codec.stop();
+        (self.stream, self.next) = (None, None);
+    }
+
+    /// The media as the manifest names it now.
+    fn reopen(&mut self) -> Result<(), String> {
+        let bytes = std::fs::read(self.dir.join("manifest.json")).map_err(|e| format!("manifest.json: {e}"))?;
+        let manifest = Manifest::parse(&bytes).map_err(|e| format!("manifest.json: {e}"))?;
+        let video = manifest.video.ok_or("the recording has no video")?;
+        self.media = Media::open(&self.dir, &video)?;
+        Ok(())
+    }
+
+    fn decode_once(
         &mut self,
         index: &FrameIndex,
-        units: std::ops::RangeInclusive<usize>,
-        shown_from: usize,
+        from: usize,
+        to: usize,
+        fresh: bool,
         out: &mut dyn FnMut(usize, Frame),
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
+        let shown_from = to.saturating_sub(SHOWN_BEFORE).max(from);
+        let frame = |i: usize| index.get(i).ok_or("no such frame");
+        if let (Media::Webm { frames, offset_ns, .. }, Loc::Segment { .. }) = (&self.media, frame(to)?.loc) {
+            // The segments' index on the WebM that replaced them: each frame is the WebM's frame
+            // at its time, the way `recording_frame` finds it.
+            let at = |i: usize| frame(i).map(|f| webm_frame_at(frames, *offset_ns, f.t_ns));
+            let mut wanted = Vec::with_capacity(to + 1 - shown_from);
+            for i in shown_from..=to {
+                wanted.push((i, at(i)?));
+            }
+            let (first, last) = (wanted[0].1, wanted[wanted.len() - 1].1);
+            let carry_on = at(from)?;
+            let start = if !fresh && self.next == Some(carry_on) { carry_on } else { frames.gop(first).start };
+            let units: Vec<(usize, Unit)> = (start..=last).map(|j| (j, Unit::Block(j))).collect();
+            return self.run(&units, first, &mut |j, picture| {
+                let mut to_hand: Vec<usize> = wanted.iter().filter(|w| w.1 == j).map(|w| w.0).collect();
+                if let Some(last) = to_hand.pop() {
+                    for i in to_hand {
+                        out(i, picture.clone());
+                    }
+                    out(last, picture);
+                }
+            });
+        }
+        let start = if !fresh && self.next == Some(from) { from } else { index.gop(to).start.min(from) };
+        let mut units = Vec::with_capacity(to + 1 - start);
+        for i in start..=to {
+            units.push((i, self.media.locate(frame(i)?.loc)?));
+        }
+        self.run(&units, shown_from, out)
+    }
+
+    fn run(&mut self, units: &[(usize, Unit)], shown_from: usize, out: &mut dyn FnMut(usize, Frame)) -> Result<(), Failure> {
         let mut shown = std::collections::VecDeque::new();
-        for i in units {
-            let f = index.get(i).ok_or("no such frame")?;
-            let (stream, unit) = self.media.unit(f.loc)?;
+        for &(i, at) in units {
+            let (stream, unit) = self.media.unit(at)?;
             if self.stream != Some(stream) {
                 // A new stream starts the codec over: what the old one still holds comes out first.
                 while let Some(n) = shown.pop_front() {
@@ -458,11 +546,43 @@ impl RecordingDecoder {
     }
 }
 
+/// The WebM frame showing at `t_ns` on the recording clock: its times are whole milliseconds, so
+/// the time is rounded to the WebM's clock first (a frame the muxer rounded late is still found
+/// at its true time), as `recording_frame` does.
+fn webm_frame_at(frames: &FrameIndex, offset_ns: u64, t_ns: u64) -> usize {
+    let t = webm::recording_time(webm_clock(webm::time_of(t_ns, offset_ns)), offset_ns);
+    frames.frame_at(t).unwrap_or(0)
+}
+
 impl Media {
+    fn open(dir: &Path, video: &Video) -> Result<Media, String> {
+        let video_dir = dir.join("video");
+        if video_dir.join("index.jsonl").is_file() {
+            let mut media = Media::Segments { video_dir, init_of: HashMap::new(), inits: HashMap::new(), segment: None };
+            media.read_index().map_err(Failure::message)?;
+            return Ok(media);
+        }
+        let name = video.file.as_deref().ok_or("the recording has no video yet (no sealed segment and no WebM)")?;
+        let path = inside(dir, name)?;
+        let open = || File::open(&path).map_err(|e| format!("{name}: {e}"));
+        let info = webm::parse(BufReader::new(open()?)).map_err(|e| format!("{name}: {e}"))?;
+        let track = info.video.ok_or_else(|| format!("{name} has no video track"))?;
+        let fourcc = Fourcc::of_webm(&track.codec).ok_or_else(|| format!("unsupported: playing a {} track", track.codec))?;
+        let blocks = webm::video_blocks(BufReader::new(open()?)).map_err(|e| format!("{name}: {e}"))?;
+        let frames = playback::webm_index(&blocks.iter().map(|b| (b.pts_ns, b.keyframe)).collect::<Vec<_>>(), video.offset_ns);
+        Ok(Media::Webm {
+            file: open()?,
+            blocks,
+            stream: VideoStream { fourcc, width: track.width, height: track.height },
+            frames,
+            offset_ns: video.offset_ns,
+        })
+    }
+
     /// `index.jsonl`'s segments and their init segments' names, a torn last line skipped.
-    fn read_index(&mut self) -> Result<(), String> {
+    fn read_index(&mut self) -> Result<(), Failure> {
         let Media::Segments { video_dir, init_of, .. } = self else { return Ok(()) };
-        let text = std::fs::read_to_string(video_dir.join("index.jsonl")).map_err(|e| format!("video/index.jsonl: {e}"))?;
+        let text = std::fs::read_to_string(video_dir.join("index.jsonl")).map_err(|e| Failure::reading("video/index.jsonl", &e))?;
         for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
             let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
             init_of.insert(seq, line["init"].as_str().unwrap_or("init.mp4").to_owned());
@@ -470,17 +590,26 @@ impl Media {
         Ok(())
     }
 
-    /// The stream frame `loc` belongs to, and its bytes as the codec takes them.
-    fn unit(&mut self, loc: Loc) -> Result<(VideoStream, Vec<u8>), String> {
-        if let (Loc::Segment { seq, sample }, Media::Segments { .. }) = (loc, &*self) {
-            return self.sample(seq, sample);
-        }
+    /// Where frame `loc` of the index is in this media. Of several WebM blocks at one time (a
+    /// hostile file's negative times all read 0), the last, as `FrameIndex::frame_at` picks.
+    fn locate(&self, loc: Loc) -> Result<Unit, Failure> {
         match (loc, self) {
-            (Loc::Webm { pts_ns }, Media::Webm { file, blocks, stream }) => {
-                // The index lists the blocks in this order; a frame is found by its time otherwise.
-                let at = blocks.binary_search_by_key(&pts_ns, |b| b.pts_ns).ok();
-                let block =
-                    at.and_then(|i| blocks.get(i)).or_else(|| blocks.iter().find(|b| b.pts_ns == pts_ns)).ok_or("no such WebM frame")?;
+            (Loc::Segment { seq, sample }, Media::Segments { .. }) => Ok(Unit::Sample { seq, sample }),
+            (Loc::Webm { pts_ns }, Media::Webm { blocks, .. }) => {
+                let last = blocks.partition_point(|b| b.pts_ns <= pts_ns).checked_sub(1).filter(|&i| blocks[i].pts_ns == pts_ns);
+                // The blocks are in time order in any file a muxer wrote; a scan finds it otherwise.
+                Ok(Unit::Block(last.or_else(|| blocks.iter().rposition(|b| b.pts_ns == pts_ns)).ok_or("no such WebM frame")?))
+            }
+            _ => Err("the frame index doesn't match the recording's video".into()),
+        }
+    }
+
+    /// The stream a unit belongs to, and its bytes as the codec takes them.
+    fn unit(&mut self, at: Unit) -> Result<(VideoStream, Vec<u8>), Failure> {
+        match (at, self) {
+            (Unit::Sample { seq, sample }, media @ Media::Segments { .. }) => media.sample(seq, sample),
+            (Unit::Block(i), Media::Webm { file, blocks, stream, .. }) => {
+                let block = blocks.get(i).ok_or("no such WebM frame")?;
                 if block.laced {
                     return Err("unsupported: a laced video block".into());
                 }
@@ -498,7 +627,7 @@ impl Media {
         }
     }
 
-    fn sample(&mut self, seq: u32, sample: usize) -> Result<(VideoStream, Vec<u8>), String> {
+    fn sample(&mut self, seq: u32, sample: usize) -> Result<(VideoStream, Vec<u8>), Failure> {
         if let Media::Segments { init_of, .. } = self
             && !init_of.contains_key(&seq)
         {
@@ -507,14 +636,16 @@ impl Media {
         let Media::Segments { video_dir, init_of, inits, segment } = self else { return Err("not segments".into()) };
         let init_name = init_of.get(&seq).ok_or_else(|| format!("segment {seq} isn't in video/index.jsonl"))?.clone();
         if !inits.contains_key(&init_name) {
-            let bytes = std::fs::read(inside(video_dir, &init_name)?).map_err(|e| format!("video/{init_name}: {e}"))?;
-            inits.insert(init_name.clone(), fmp4_read::read_init(&bytes).map_err(|e| format!("video/{init_name}: {e}"))?);
+            let name = format!("video/{init_name}");
+            let bytes = std::fs::read(inside(video_dir, &init_name)?).map_err(|e| Failure::reading(&name, &e))?;
+            inits.insert(init_name.clone(), fmp4_read::read_init(&bytes).map_err(|e| format!("{name}: {e}"))?);
         }
         let init = &inits[&init_name];
         if segment.as_ref().is_none_or(|(s, ..)| *s != seq) {
-            let name = format!("seg-{seq:06}.m4s");
-            let media = std::fs::read(video_dir.join(&name)).map_err(|e| format!("video/{name}: {e}"))?;
-            let parsed = fmp4_read::read_segment(&media).map_err(|e| format!("video/{name}: {e}"))?;
+            let file = format!("seg-{seq:06}.m4s");
+            let name = format!("video/{file}");
+            let media = std::fs::read(video_dir.join(&file)).map_err(|e| Failure::reading(&name, &e))?;
+            let parsed = fmp4_read::read_segment(&media).map_err(|e| format!("{name}: {e}"))?;
             *segment = Some((seq, media, parsed));
         }
         let Some((_, media, parsed)) = segment.as_ref() else { return Err("no segment".into()) };
