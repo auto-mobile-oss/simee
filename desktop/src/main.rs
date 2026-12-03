@@ -2947,11 +2947,12 @@ static SCENES: &[Scene] = &[
 /// responsible app, so macOS asks simee.app for the camera instead of the parent, which may be an
 /// app macOS never asks (`sim_camera::tcc::disclaim_decision`). The relaunched child carries
 /// `SIMEE_DISCLAIMED=1` and never relaunches again; `SIMEE_NO_DISCLAIM=1` opts out. Headless runs
-/// never relaunch, and a failed spawn carries on in this process.
+/// never relaunch, nor does `--list-environments` (it prints and exits: its caller needs this
+/// process's output and status), and a failed spawn carries on in this process.
 #[cfg(target_os = "macos")]
 fn relaunch_disclaimed() {
     use sim_camera::tcc;
-    if headless() {
+    if headless() || std::env::args().any(|a| a == "--list-environments") {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
