@@ -64,6 +64,12 @@ struct Entry {
 
 const NO_STAMP: i64 = i64::MIN;
 
+/// How far a line's `arrival - stamp` may be from the least seen before it is taken for a step
+/// of the device's local clock rather than a slow delivery. Every UTC offset change is at least
+/// 30 minutes; a line is never that late.
+pub const CLOCK_STEP: Duration = Duration::from_secs(25 * 60);
+const CLOCK_STEP_MS: u64 = CLOCK_STEP.as_secs() * 1_000;
+
 /// The most lines kept from before the column header: a stream that prints something else (an
 /// error) and no header never answers, and doesn't grow.
 const PREAMBLE: usize = 8;
@@ -80,7 +86,10 @@ pub fn entry_cost(text: &str) -> usize {
 /// delivered late lands in the window of when it was logged, and a continuation line goes with
 /// its first line, into a window and out of the ring. The device's clock is read off the lines:
 /// the host's time minus the least `arrival - stamp` seen (the device's UTC offset plus the
-/// quickest delivery, a millisecond or so).
+/// quickest delivery, a millisecond or so). The stamps carry no offset, so a line whose skew is
+/// more than [`CLOCK_STEP`] away from it means the device's local clock stepped (a DST change, a
+/// new time zone): the skew is learned again from that line, and the kept lines' times move by
+/// the step, so they stay in the windows of when they were logged (#1720).
 #[derive(Debug)]
 pub struct Ring {
     lines: VecDeque<Entry>,
@@ -125,7 +134,14 @@ impl Ring {
         let at = match stamp(line) {
             Some(at) => {
                 let skew = arrived_ms.saturating_sub(at);
-                self.skew = Some(self.skew.map_or(skew, |s| s.min(skew)));
+                self.skew = Some(match self.skew {
+                    Some(s) if skew.abs_diff(s) > CLOCK_STEP_MS => {
+                        self.rebase(s.saturating_sub(skew));
+                        skew
+                    }
+                    Some(s) => s.min(skew),
+                    None => skew,
+                });
                 at
             }
             None => self.lines.back().map_or(NO_STAMP, |e| e.stamp),
@@ -141,6 +157,21 @@ impl Ring {
                 self.forget(&more);
             }
         }
+    }
+
+    /// The device's local clock stepped, and the skew with it: `by` is the old skew less the new
+    /// one. Moves every kept time by it, so the lines read before the step keep, under the new
+    /// skew, the host times they were logged at.
+    fn rebase(&mut self, by: i64) {
+        for e in self.lines.iter_mut().filter(|e| e.stamp != NO_STAMP) {
+            e.stamp = e.stamp.saturating_add(by);
+        }
+        self.dropped = self.dropped.map(|d| d.saturating_add(by));
+    }
+
+    /// The stream printed its column header.
+    pub fn header(&self) -> bool {
+        self.header
     }
 
     fn forget(&mut self, entry: &Entry) {
@@ -328,6 +359,52 @@ mod tests {
         ring.push(T + 3_001, &line(T + hour + 3_000, "c"));
         let lines = ring.window(T + 3_100, Duration::from_millis(1_500)).expect("answered");
         assert_eq!(lines, [HEADER.to_owned(), line(T + hour + 2_000, "b"), line(T + hour + 3_000, "c")]);
+    }
+
+    #[test]
+    fn a_step_of_the_devices_clock_keeps_short_windows_filled() {
+        // The device's local time is the host's UTC until a DST fall-back at 3 s sets it back an
+        // hour (#1720).
+        let hour = 3_600_000;
+        let mut ring = started(1 << 20);
+        let (a, b) = (line(T + 1_000, "a"), line(T + 2_000, "b"));
+        let (c, more, d) = (line(T + 3_000 - hour, "c"), "  more", line(T + 4_000 - hour, "d"));
+        ring.push(T + 1_000, &a);
+        ring.push(T + 2_000, &b);
+        ring.push(T + 3_000, &c);
+        ring.push(T + 3_000, more);
+        ring.push(T + 4_001, &d);
+        let now = T + 4_100;
+        assert_eq!(
+            ring.window(now, Duration::from_millis(1_500)),
+            Some(vec![HEADER.into(), c.clone(), more.into(), d.clone()]),
+            "the lines after the step are in the window of when they were logged"
+        );
+        assert_eq!(
+            ring.window(now, Duration::from_millis(2_500)),
+            Some(vec![HEADER.into(), b.clone(), c.clone(), more.into(), d.clone()]),
+            "and so are the ones before it, in the order they were logged"
+        );
+        assert_eq!(ring.window(now, Duration::from_millis(4_100)).map(|l| l.len()), Some(6));
+
+        // A spring-forward or an eastward time zone sets it ahead again: the lines from before
+        // stay in the windows of when they were logged too.
+        let e = line(T + 5_000, "e");
+        ring.push(T + 5_000, &e);
+        assert_eq!(ring.window(T + 5_100, Duration::from_millis(1_500)), Some(vec![HEADER.into(), d.clone(), e.clone()]));
+        assert_eq!(ring.window(T + 5_100, Duration::from_millis(500)), Some(vec![HEADER.into(), e]));
+    }
+
+    #[test]
+    fn a_slow_delivery_is_not_a_clock_step() {
+        let mut ring = started(1 << 20);
+        ring.push(T + 1_000, &line(T + 1_000, "a"));
+        // Delivered 20 minutes late: still logged at 2 s.
+        let late = line(T + 2_000, "late");
+        ring.push(T + 2_000 + 1_200_000, &late);
+        let now = T + 2_000 + 1_200_000;
+        assert_eq!(ring.window(now, Duration::from_millis(1_200_001)), Some(vec![HEADER.into(), late]));
+        assert_eq!(ring.window(now, Duration::from_secs(60)), Some(vec![HEADER.into()]));
     }
 
     #[test]

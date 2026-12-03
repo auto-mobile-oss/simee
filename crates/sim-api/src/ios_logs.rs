@@ -50,6 +50,8 @@ struct Tail {
     ended: bool,
     used: i64,
     stop: Option<Stop>,
+    /// It exited by itself before its column header: `log stream` refused its predicate.
+    refused: bool,
 }
 
 impl Tail {
@@ -81,11 +83,34 @@ struct Kept {
     tail: SharedTail,
 }
 
+/// How long a predicate that ended a stream before its header goes to `log show` alone rather
+/// than spawning `log stream` again on every read (#1720).
+pub(crate) const REFUSED_FOR: Duration = Duration::from_secs(600);
+
 /// A device's stream and who reads it.
 #[derive(Default)]
 struct Slot {
     kept: Option<Kept>,
     readers: Readers,
+    /// Predicates `log stream` refused lately, with when (at most `log_stream::READERS`).
+    refused: Vec<(String, i64)>,
+}
+
+impl Slot {
+    /// Whether `predicate` was refused within `REFUSED_FOR` of `now`; forgets older refusals.
+    fn refuses(&mut self, predicate: &str, now: i64) -> bool {
+        let window = i64::try_from(REFUSED_FOR.as_millis()).unwrap_or(i64::MAX);
+        self.refused.retain(|(_, at)| now.saturating_sub(*at) < window);
+        self.refused.iter().any(|(p, _)| p == predicate)
+    }
+
+    fn refuse(&mut self, predicate: &str, now: i64) {
+        self.refused.retain(|(p, _)| p != predicate);
+        if self.refused.len() == log_stream::READERS {
+            self.refused.remove(0);
+        }
+        self.refused.push((predicate.to_owned(), now));
+    }
 }
 
 /// One log stream per device, kept for the boot it started in, stopped when it is idle for `idle`.
@@ -152,11 +177,27 @@ impl LogStreams {
         // everything and a read with a predicate goes to `log show` (the compact lines don't
         // carry every field a predicate can name).
         slot.readers.ask(predicate, now, self.idle);
-        let filter = slot.readers.filter();
-        let running = slot.kept.as_ref().is_some_and(|k| k.key == key && k.filter.as_deref() == filter && !held(&k.tail).ended);
-        if !running {
-            let filter = filter.map(str::to_owned);
+        // A stream whose predicate `log stream` refused ended before its header: remember it, so
+        // the reads asking for it go to `log show` alone for a while rather than each spawning a
+        // stream that ends at once (#1720).
+        let refused = slot.kept.as_ref().and_then(|k| k.filter.clone().filter(|_| held(&k.tail).refused));
+        if let Some(p) = refused {
+            slot.refuse(&p, now);
             *stale = slot.kept.take().map(|k| k.tail);
+        }
+        let filter = slot.readers.filter().map(str::to_owned);
+        if filter.as_deref().is_some_and(|p| slot.refuses(p, now)) {
+            // The stream would carry it, and would end at once: no stream; `log show` answers.
+            if let Some(k) = slot.kept.take() {
+                *stale = Some(k.tail);
+            }
+            return None;
+        }
+        let running = slot.kept.as_ref().is_some_and(|k| k.key == key && k.filter == filter && !held(&k.tail).ended);
+        if !running {
+            if let Some(k) = slot.kept.take() {
+                *stale = Some(k.tail);
+            }
             let tail = self.start(source, filter.as_deref()).ok()?;
             slot.kept = Some(Kept { key, filter, tail });
         }
@@ -190,7 +231,8 @@ impl LogStreams {
     fn start(&self, source: &impl LogSource, predicate: Option<&str>) -> Result<SharedTail, String> {
         let LogPipe { reader, stop } = source.stream(predicate)?;
         let now = (self.clock)();
-        let tail = Arc::new(Mutex::new(Tail { ring: Ring::new(self.capacity, now), ended: false, used: now, stop: Some(stop) }));
+        let tail =
+            Arc::new(Mutex::new(Tail { ring: Ring::new(self.capacity, now), ended: false, used: now, stop: Some(stop), refused: false }));
         let (reading, clock) = (tail.clone(), self.clock.clone());
         std::thread::Builder::new().name("simee-logs".into()).spawn(move || read_log(reader, &reading, &*clock)).map_err(err)?;
         let (watched, clock, idle) = (tail.clone(), self.clock.clone(), self.idle);
@@ -244,6 +286,9 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
     }
     // It exited by itself: nothing to stop.
     let mut tail = held(tail);
+    if !tail.ended && !tail.ring.header() {
+        tail.refused = true;
+    }
     tail.stop = None;
     let _ = tail.end();
 }
@@ -455,6 +500,49 @@ mod tests {
         logs(&streams, &source, key(1), "10s", pred);
         assert_eq!(source.started.borrow().len(), 3);
         assert_eq!(source.started.borrow()[2].predicate.as_deref(), pred);
+    }
+
+    #[test]
+    fn a_predicate_log_stream_refuses_goes_to_log_show_alone_for_a_while() {
+        let (at, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let pred = Some("bogus ==");
+        assert_eq!(logs(&streams, &source, key(1), "10s", pred), ["shown 10s"]);
+        assert_eq!(source.started.borrow()[0].predicate.as_deref(), pred);
+        // `log stream` refuses the predicate: it prints an error and exits before its header.
+        source.started.borrow()[0].write("log: Error: invalid predicate");
+        source.started.borrow()[0].close();
+        until(|| kept(&streams, "UDID").is_some_and(|t| held(&t).ended));
+        for _ in 0..5 {
+            advance(&at, Duration::from_secs(1));
+            assert_eq!(logs(&streams, &source, key(1), "10s", pred), ["shown 10s"]);
+        }
+        assert_eq!(source.started.borrow().len(), 1, "no stream spawned again for the refused predicate");
+        assert!(kept(&streams, "UDID").is_none(), "and none is kept");
+        // Once the refusal is old, the predicate is tried again.
+        // It was refused at the first read after the stream ended, 1 s in.
+        advance(&at, REFUSED_FOR - Duration::from_secs(5));
+        assert_eq!(logs(&streams, &source, key(1), "10s", pred), ["shown 10s"]);
+        assert_eq!(source.started.borrow().len(), 1, "still refused");
+        advance(&at, Duration::from_secs(1));
+        logs(&streams, &source, key(1), "10s", pred);
+        assert_eq!(source.started.borrow().len(), 2);
+        assert_eq!(source.started.borrow()[1].predicate.as_deref(), pred);
+        // A reader with no predicate still streams.
+        logs(&streams, &source, key(1), "10s", None);
+        assert_eq!(source.started.borrow().len(), 3);
+        assert_eq!(source.started.borrow()[2].predicate, None);
+        // A stream with a predicate that ends after its header isn't refused.
+        advance(&at, Duration::from_secs(300));
+        let other = Some("process == \"a\"");
+        logs(&streams, &source, key(1), "10s", other);
+        assert_eq!(source.started.borrow()[3].predicate.as_deref(), other);
+        source.started.borrow()[3].write(HEADER);
+        source.started.borrow()[3].close();
+        until(|| kept(&streams, "UDID").is_some_and(|t| held(&t).ended));
+        logs(&streams, &source, key(1), "10s", other);
+        assert_eq!(source.started.borrow().len(), 5, "it starts again on the next read");
+        assert_eq!(source.started.borrow()[4].predicate.as_deref(), other);
     }
 
     /// A subscription's reads: `seconds` of one read a second of `last`, with a line arriving
