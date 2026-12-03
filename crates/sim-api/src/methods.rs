@@ -787,7 +787,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
-    ("appearance", "device, mode(light|dark), set?", "Light or dark UI"),
+    ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
         "location_route",
@@ -800,7 +800,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: \
          playing|paused|finished|stopped|failed|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix}",
     ),
-    ("privacy", "device, action(grant|revoke), service, bundle_id, set?", "Privacy permission"),
+    (
+        "privacy",
+        "device, action(grant|revoke), service, bundle_id; iOS: set?",
+        "Privacy permission. Android: service is camera, microphone, location, location-always, contacts, calendar, photos, \
+         notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
+         the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
+         (`appops set ... allow|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, \
+         app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
+    ),
     (
         "push",
         "device, bundle_id, payload; iOS: set?",
@@ -819,7 +827,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          demo status bar has no carrier name)",
     ),
     ("clear_status_bar", "device; iOS: set?", "Remove status bar overrides (Android: leaves demo mode)"),
-    ("content_size", "device, size, set?", "Dynamic Type size (name or 0-11)"),
+    (
+        "content_size",
+        "device, size; iOS: set?",
+        "Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, \
+         extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md \"Android settings\"), or size reset (Android only) to \
+         delete it; returns {size, font_scale, commands} as read back",
+    ),
+    (
+        "display_density",
+        "device, dpi?, resolution?, reset?",
+        "The display's density and size (`wm density` / `wm size`): dpi (72-1000) and resolution (<width>x<height>) override \
+         them, reset: true puts both back, and with none of them it only reads. Returns {dpi, physical_dpi, override_dpi, \
+         resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its \
+         device type's",
+    ),
     (
         "increase_contrast",
         "device, on; iOS: set?",
@@ -1651,6 +1673,10 @@ const ALL_PLATFORMS: &[&str] = &[
     "status_bar",
     "clear_status_bar",
     "increase_contrast",
+    // Over adb on Android (#159).
+    "appearance",
+    "privacy",
+    "content_size",
     "hardware_keyboard",
     "memory_warning",
     "screen",
@@ -1787,6 +1813,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "display_density",
     "phone_call",
     "sms",
     "sensor",
@@ -3587,7 +3614,7 @@ pub(crate) mod tests {
         let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
         let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         assert_eq!(find("devices")["platforms"], json!(["android", "ios"]));
-        assert_eq!(find("appearance")["platforms"], json!(["ios"]));
+        assert_eq!(find("dynamic_island")["platforms"], json!(["ios"]));
         assert_eq!(find("tap")["platforms"], json!(["android", "ios"]));
         assert_eq!(find("fold")["platforms"], json!(["android", "ios"]));
         assert_eq!(find("xr")["platforms"], json!(["android"]));
@@ -3797,8 +3824,8 @@ pub(crate) mod tests {
         assert_eq!(call(&mut s, "screen", &json!({"device": "watch"})).expect("screen"), json!({"width": 454, "height": 454}));
         let info = call(&mut s, "info", &json!({"device": "fold"})).expect("info");
         assert_eq!(info["profile"]["fold"]["angle"], 180.0);
-        let err = call(&mut s, "appearance", &json!({"device": "watch"})).expect_err("iOS-only");
-        assert_eq!(err, "`appearance` isn't available on Android devices (it works on iOS)");
+        let err = call(&mut s, "dynamic_island", &json!({"device": "watch"})).expect_err("iOS-only");
+        assert_eq!(err, "`dynamic_island` isn't available on Android devices (it works on iOS)");
         let err = call(&mut s, "fold", &json!({"device": "watch", "posture": "closed"})).expect_err("not a foldable");
         assert!(err.starts_with("folding needs a device with Hinge; watch is Wear OS · Watch"), "{err}");
         assert_eq!(

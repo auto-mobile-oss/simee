@@ -277,15 +277,16 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `launch` | Android, iOS | device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace?, set? | Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the activity) |
 | `terminate` | Android, iOS | device, bundle_id; iOS: set? | Terminate an app (Android: `am force-stop`) |
 | `apps` | Android, iOS | device; iOS: set?; Android: all? | Installed bundle ids (Android: the third-party packages, with all the system's too) |
-| `appearance` | iOS | device, mode(light\|dark), set? | Light or dark UI |
+| `appearance` | Android, iOS | device, mode; iOS: set? | Light or dark UI |
 | `location` | Android, iOS | device, latitude, longitude; iOS: set? | Simulated location |
 | `location_route` | Android, iOS | device, action?(start\|pause\|resume\|stop\|status), gpx? \| kml? \| points?, speed? \| timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set? | Play a route as timed location updates (#191): gpx or kml (the document, or a path to it) or points ([[latitude, longitude, altitude?]] or {latitude, longitude, altitude?, time_s?} objects), paced at speed m/s or by the route's own timestamps (the default; rate scales them), an update every interval_ms (100-60000, 1000 by default) on deadlines, looped if loop. iOS: each update is `location`; Android: the console's `geo fix` with altitude and speed. Starting returns once the first update reached the device and replaces a route already playing there; the route then plays in this process (wait: true plays it in the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: playing\|paused\|finished\|stopped\|failed\|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix} |
 | `motion_trace` | Android | device, action(record\|replay), sensors?, duration_ms?, interval_ms?, trace? \| csv?, hold_last? | Record or replay the emulator's motion sensors over time (#191, the console's `sensor get` and `sensor set`). record: reads sensors (by default the acceleration, gyroscope and magnetic ones the device lists) every interval_ms (10-1000, 20 by default) for duration_ms (at most 60000, 5000 by default) and returns {sensors, interval_ms, duration_ms, samples: [{t_ms, sensor, values}]}, a row when a sensor's values change. replay: sets a trace's samples (record's result, its samples, or a path to that JSON) or csv's rows (`t_ms,sensor,v1[,v2,v3]`, the text or a path) at their times over one console session (at most 60 s), then puts each sensor back to what it read before unless hold_last; returns {samples, sensors, duration_ms, restored} |
-| `privacy` | iOS | device, action(grant\|revoke), service, bundle_id, set? | Privacy permission |
+| `privacy` | Android, iOS | device, action(grant\|revoke), service, bundle_id; iOS: set? | Privacy permission. Android: service is camera, microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that the app requests are changed with `pm grant\|revoke`, or, for an app that targets an API before 23, with their app-ops (`appops set ... allow\|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, app_ops: {op: mode}, commands} as read back (docs/api.md "Android settings") |
 | `push` | Android, iOS | device, bundle_id, payload; iOS: set? | Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM |
 | `status_bar` | Android, iOS | device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?; iOS: set? | Override status bar. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name) |
 | `clear_status_bar` | Android, iOS | device; iOS: set? | Remove status bar overrides (Android: leaves demo mode) |
-| `content_size` | iOS | device, size, set? | Dynamic Type size (name or 0-11) |
+| `content_size` | Android, iOS | device, size; iOS: set? | Dynamic Type size (name or 0-11). Android: `settings put system font_scale` at the size's scale (large 1.0, extra-large 1.15, extra-extra-large 1.3, up to 2.0; docs/api.md "Android settings"), or size reset (Android only) to delete it; returns {size, font_scale, commands} as read back |
+| `display_density` | Android | device, dpi?, resolution?, reset? | The display's density and size (`wm density` / `wm size`): dpi (72-1000) and resolution (<width>x<height>) override them, reset: true puts both back, and with none of them it only reads. Returns {dpi, physical_dpi, override_dpi, resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its device type's |
 | `increase_contrast` | Android, iOS | device, on; iOS: set? | Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, `contrast_level` 1.0 or 0.0) |
 | `dynamic_island` | iOS | device, suppressed, set? | Hide the Dynamic Island |
 | `backlight` | iOS | device, on, set? | Display backlight |
@@ -458,6 +459,82 @@ Android boots pick their console/adb pair from 5554-5682 by default, or from `SI
 `boot_many`'s `first_port` defaults to the range's first and must lie inside it; a full range is an
 error naming it, and an unusable value is refused with a message. An explicit `emu -port N` still wins.
 The farm guide's "Console-port range" has the reasoning for the default.
+
+## Android settings
+
+`appearance`, `privacy` and `content_size` take iOS's parameters on Android devices too (#159), and
+`display_density` is Android's own. Each runs over adb's shell, reads back what it set, and returns
+that reading with the commands it ran (`appearance` returns null, as on iOS, and its `mode` is a
+plain string in the schema, so its tool in the MCP server's core list stays within its size budget);
+a reading that isn't what was set is an error, as
+is output that says a command failed. On iOS the three return null, as before. `set` is iOS's device
+set and Android ignores it. The mappings live in `crates/sim-core/src/android_settings.rs`.
+
+`appearance`:
+
+| iOS `mode` | Android |
+| --- | --- |
+| `light` | `cmd uimode night no` |
+| `dark` | `cmd uimode night yes` |
+| (none) | `auto`: `cmd uimode night auto`, light or dark by the time of day (iOS refuses it) |
+
+`cmd uimode night` is read after the change and must say the mode that was set.
+
+`privacy` maps an iOS service to the runtime permissions an app asks for. Only the permissions the
+app's manifest requests are changed (`dumpsys package` says which); a service none of whose
+permissions the app requests is an error. A permission's full name (`android.permission.CAMERA`, or
+an app's own) is taken as it is.
+
+| iOS `service` | Android permissions |
+| --- | --- |
+| `camera` | `CAMERA` |
+| `microphone` | `RECORD_AUDIO` |
+| `location` | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` |
+| `location-always` | those, and from API 29 `ACCESS_BACKGROUND_LOCATION` (granted after them, revoked before them) |
+| `contacts` | `READ_CONTACTS`, `WRITE_CONTACTS` |
+| `calendar` | `READ_CALENDAR`, `WRITE_CALENDAR` |
+| `photos` | `READ_EXTERNAL_STORAGE` before API 33; `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO` from 33; and `READ_MEDIA_VISUAL_USER_SELECTED` from 34 |
+| `notifications` | `POST_NOTIFICATIONS`, API 33 and later (before 33 notifications aren't a permission, and the call says so) |
+| `all` | every row above that the device's API level has |
+
+Other iOS services (`motion`, `reminders`, `siri`, `media-library`, `photos-add`, ...) have no
+Android equivalent and are refused with the list above. A grant runs `pm grant <package>
+<permission>` for each, a revoke `pm revoke` (Android stops the app when a permission it holds is
+revoked); the framework keeps each permission's app-op in step. An app that targets an API before 23
+holds its permissions from install, so `pm` can't change them: for it `privacy` sets the app-ops
+instead (`appops set <package> <op> allow|ignore`; `CAMERA`, `RECORD_AUDIO`, `FINE_LOCATION`,
+`COARSE_LOCATION`, `READ_CONTACTS`, `WRITE_CONTACTS`, `READ_CALENDAR`, `WRITE_CALENDAR`,
+`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `POST_NOTIFICATION`). The result
+is `{bundle_id, service, granted, target_sdk, permissions: {name: granted}, app_ops: {op: mode},
+commands}`: each requested permission's `granted=` and each app-op's mode in force (the uid's where
+one is set, else the package's; `default` with no entry) after the change.
+
+`content_size` sets `settings put system font_scale`. iOS's default size, `large`, is Android's
+1.0; Android's own steps follow, and the three largest accessibility sizes share 2.0, the most
+Android's settings offer:
+
+| iOS `size` (index) | `font_scale` |
+| --- | --- |
+| `extra-small` (0) | 0.8 |
+| `small` (1) | 0.85 (Android's Small) |
+| `medium` (2) | 0.9 |
+| `large` (3) | 1.0 (the default) |
+| `extra-large` (4) | 1.15 (Android's Large) |
+| `extra-extra-large` (5) | 1.3 (Android's Largest before API 34) |
+| `extra-extra-extra-large` (6) | 1.5 |
+| `accessibility-medium` (7) | 1.8 |
+| `accessibility-large` (8) to `accessibility-extra-extra-extra-large` (11) | 2.0 |
+
+`size: "reset"` (Android only) runs `settings delete system font_scale`, the system's default. The
+result is `{size, font_scale, commands}`: the scale as read back (null when none is set) and the
+smallest iOS size with that scale.
+
+`display_density` has no iOS counterpart (a simulator's screen is its device type's). `dpi`
+(72-1000) runs `wm density <dpi>`, `resolution` (`<width>x<height>`, each side 100-8192) runs `wm
+size <resolution>`, and `reset: true` runs `wm density reset` and `wm size reset`; with none of them
+it only reads. The result is `{dpi, physical_dpi, override_dpi, resolution, physical_resolution,
+override_resolution, commands}` from `wm density` and `wm size`: `dpi` and `resolution` are what is
+in force, the override where there is one.
 
 ## Details the tool descriptions leave out
 

@@ -26,6 +26,7 @@ mod android_logs;
 mod android_mem;
 mod android_net;
 mod android_notify;
+mod android_settings;
 mod android_state;
 mod android_ui_updates;
 mod camera;
