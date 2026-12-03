@@ -2917,14 +2917,13 @@ fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_log
 }
 
 /// `simee multi-touch`'s action as the `multi_touch` method's (`long-press` is the API's
-/// `long_press`); an unknown one is refused here, naming the CLI's spellings.
-fn multi_touch_action(action: &str) -> Result<&'static str> {
-    Ok(match action {
-        "tap" => "tap",
-        "long-press" | "long_press" => "long_press",
-        "swipe" => "swipe",
-        other => anyhow::bail!("unknown multi-touch action `{other}` (tap, long-press, swipe)"),
-    })
+/// `long_press`). The API's parser is the one source of accepted actions (`longPress` too); an
+/// unknown one is refused here with the error naming the CLI's spellings.
+fn multi_touch_action(action: &str) -> Result<String> {
+    let api = action.replace('-', "_");
+    sim_core::multitouch::MultiAction::parse(&api)
+        .map(|_| api)
+        .map_err(|_| anyhow::anyhow!("unknown multi-touch action `{action}` (tap, long-press, swipe)"))
 }
 
 /// `simee multi-touch`'s parameters for the `multi_touch` method.
@@ -3239,6 +3238,17 @@ mod tests {
         assert!(err.contains("`pinch`") && err.contains("long-press"), "{err}");
         assert!(!err.contains("long_press"), "names the API's spelling: {err}");
         assert_eq!(multi_touch_action("long_press").expect("the API's spelling still works"), "long_press");
+    }
+
+    /// #1809: the CLI accepts every action the API's parser does, AutoMobile's `longPress` included.
+    #[test]
+    fn multi_touch_accepts_the_api_parsers_actions() {
+        assert_eq!(multi_touch_action("longPress").expect("AutoMobile's spelling"), "longPress");
+        assert_eq!(multi_touch_action("long-press").expect("the CLI's spelling"), "long_press");
+        assert_eq!(multi_touch_action("tap").expect("tap"), "tap");
+        assert_eq!(multi_touch_action("swipe").expect("swipe"), "swipe");
+        let err = multi_touch_action("long-pres").expect_err("a typo is refused").to_string();
+        assert!(err.contains("`long-pres`") && err.contains("long-press"), "{err}");
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.

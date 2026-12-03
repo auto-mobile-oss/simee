@@ -155,7 +155,8 @@ simee create|clone|import ... --created-by lane  # tagged for reclaim --created-
 ```
 
 `<device>` is a UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.
-iOS-only commands: `install|uninstall|launch|terminate|apps`, `open-url`, `appearance`, `privacy`,
+`install|uninstall|launch|terminate|apps` and `open-url` work on both platforms (Android: an .apk or
+.aab, the package name, `am start`). iOS-only commands: `appearance`, `privacy`,
 `carplay`, `watch-gesture`, `remote-swipe`, `pointer`
 (and `swipe --edge`); Android-only:
 `console`, `xr`, `touchpad`, `vehicle`, `camera link|unlink|links` (`fold` works on Android foldables and the iPhone Duo). `stylus` works on both: a pen on the touch screen
