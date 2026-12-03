@@ -20,11 +20,19 @@
 //! later, so its entry no longer matches and is asked about again. An emulator is never listed
 //! from memory alone: every call reads the locks and checks liveness, so a new emulator is seen
 //! at once and a stopped or dead one never is.
+//!
+//! The read-only case's host-wide scan is remembered too ([`emu_avd::stock_scan`]): for
+//! [`SCAN_TTL`](emu_avd::stock_scan::SCAN_TTL), and while no AVD's lock files change, a lookup
+//! looks only at the qemu PIDs the last scan found (each still checked as above), so a call with
+//! nothing changed lists no process table. A newly started `-read-only` emulator is listed once
+//! the scan is that old; one that stops is gone at the next lookup.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
+use emu_avd::stock_scan::{Plan, ScanMemo, Signal};
 use emu_avd::{Env, Probe, Running};
 
 /// What the host says about one process at a time.
@@ -50,21 +58,37 @@ struct Seen {
     listening: Option<Vec<u16>>,
 }
 
+/// What earlier lookups learned: qemu processes by PID, and the last host-wide scan.
+#[derive(Default)]
+struct Known {
+    by_pid: HashMap<i32, Seen>,
+    scan: ScanMemo,
+}
+
+/// The clock a scan's age is read on.
+type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
+
 /// Stock emulators found by earlier lookups, shared by every clone of one [`crate::Android`].
 pub struct StockCache {
     host: Arc<dyn Host>,
-    by_pid: Mutex<HashMap<i32, Seen>>,
+    known: Mutex<Known>,
+    now: Clock,
 }
 
 impl std::fmt::Debug for StockCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StockCache").field("pids", &self.lock().len()).finish()
+        f.debug_struct("StockCache").field("pids", &self.lock().by_pid.len()).finish()
     }
 }
 
 impl StockCache {
     pub fn new(host: Arc<dyn Host>) -> StockCache {
-        StockCache { host, by_pid: Mutex::default() }
+        StockCache::with_clock(host, Box::new(Instant::now))
+    }
+
+    /// [`StockCache::new`] reading a scan's age on `now`.
+    pub fn with_clock(host: Arc<dyn Host>, now: Clock) -> StockCache {
+        StockCache { host, known: Mutex::default(), now }
     }
 
     /// The command line of process `pid` as the host says it (uncached: a blocker check is made
@@ -73,8 +97,8 @@ impl StockCache {
         self.host.args(pid)
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<i32, Seen>> {
-        self.by_pid.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The stock emulators running among `avds` (name and directory, as [`Env::content_dir`]
@@ -93,18 +117,25 @@ impl StockCache {
     }
 
     fn scan<'a>(&self, avds: impl IntoIterator<Item = (&'a str, &'a Path)>, advertised: &[Running], forget: bool) -> Vec<Running> {
-        let mut seen = self.lock();
+        let mut known = self.lock();
+        let avds: Vec<(&str, &Path)> = avds.into_iter().collect();
         let touched = std::cell::RefCell::new(HashSet::new());
-        let table = std::cell::RefCell::new(std::mem::take(&mut *seen));
+        // Every PID whose command line was a qemu's in this lookup.
+        let qemus = std::cell::RefCell::new(HashSet::new());
+        let table = std::cell::RefCell::new(std::mem::take(&mut known.by_pid));
         let args = |pid: i32| {
             touched.borrow_mut().insert(pid);
             let start = self.host.start(pid);
             if let (Some(start), Some(s)) = (start, table.borrow().get(&pid))
                 && s.start == start
             {
+                qemus.borrow_mut().insert(pid);
                 return Some(s.args.clone());
             }
             let a = self.host.args(pid)?;
+            if a.contains("qemu") {
+                qemus.borrow_mut().insert(pid);
+            }
             // Only a qemu's command line is final (a launcher about to exec one is asked again),
             // and only when the PID kept its process while it was read.
             if a.contains("qemu")
@@ -129,12 +160,34 @@ impl StockCache {
             }
             ports
         };
+        // The host-wide scan, asked for only when an AVD needs it: the last one's qemu PIDs while
+        // it is fresh, else every PID (and what it finds is remembered).
+        let rescanned = std::cell::RefCell::new(None);
+        let memo = std::cell::RefCell::new(std::mem::take(&mut known.scan));
+        let pids = || {
+            let now = (self.now)();
+            let signal = Signal::read(avds.iter().copied());
+            match memo.borrow().plan(now, &signal) {
+                Plan::Reuse(pids) => pids,
+                Plan::Rescan => {
+                    *rescanned.borrow_mut() = Some((now, signal));
+                    self.host.pids()
+                }
+            }
+        };
         let found =
-            Env::stock_instances_in_with(avds, advertised, &Probe { args: &args, listening: &listening, pids: &|| self.host.pids() });
-        *seen = table.into_inner();
+            Env::stock_instances_in_with(avds.iter().copied(), advertised, &Probe { args: &args, listening: &listening, pids: &pids });
+        let qemus = qemus.into_inner();
+        let mut memo = memo.into_inner();
+        match rescanned.into_inner() {
+            Some((at, signal)) => memo.scanned(at, signal, qemus.iter().copied().collect()),
+            None => memo.retain(|pid| qemus.contains(&pid) || !touched.borrow().contains(&pid)),
+        }
+        known.scan = memo;
+        known.by_pid = table.into_inner();
         if forget {
             let touched = touched.into_inner();
-            seen.retain(|pid, _| touched.contains(pid));
+            known.by_pid.retain(|pid, _| touched.contains(pid));
         }
         found
     }
@@ -166,6 +219,7 @@ mod tests {
         shifts: AtomicU64,
         args: AtomicUsize,
         lsof: AtomicUsize,
+        scans: AtomicUsize,
     }
 
     impl Host for FakeHost {
@@ -181,6 +235,7 @@ mod tests {
             self.procs.lock().expect("procs").get(&pid).map(|p| p.args.clone())
         }
         fn pids(&self) -> Vec<i32> {
+            self.scans.fetch_add(1, Ordering::SeqCst);
             self.procs.lock().expect("procs").keys().copied().collect()
         }
         fn listening(&self, pid: i32) -> Vec<u16> {
@@ -266,6 +321,61 @@ mod tests {
         env.list_avds().into_iter().filter_map(|n| Some((n.clone(), env.content_dir(&n).ok()?))).collect()
     }
 
+    /// A cache on a clock the test moves (`tick` milliseconds after a fixed start).
+    fn cache_at(host: &Arc<FakeHost>, tick: &Arc<AtomicU64>) -> StockCache {
+        let t0 = std::time::Instant::now();
+        let tick = tick.clone();
+        StockCache::with_clock(host.clone(), Box::new(move || t0 + std::time::Duration::from_millis(tick.load(Ordering::SeqCst))))
+    }
+
+    #[test]
+    fn a_read_only_scan_is_reused_until_it_is_stale_or_a_lock_file_changes() {
+        let (_home, env) = home("scan", &["late", "ro"]);
+        for name in ["late", "ro"] {
+            std::fs::write(env.avd_home.join(format!("{name}.avd/multiinstance.lock")), b"").expect("lock");
+        }
+        let host = Arc::new(FakeHost::default());
+        host.qemu(900_001, 7, "ro", Some(5556));
+        for pid in 900_100..900_110 {
+            host.other(pid, 9, "/usr/bin/vim notes.txt");
+        }
+        let tick = Arc::new(AtomicU64::new(0));
+        let stock = cache_at(&host, &tick);
+        let found = all(&stock, &env, &[]);
+        assert_eq!(names(&found), ["ro"]);
+        assert_eq!(host.scans.load(Ordering::SeqCst), 1);
+        let asked = host.asked();
+
+        // Nothing changed: the second listing and a lookup list no process table and read no
+        // other program's command line.
+        tick.store(500, Ordering::SeqCst);
+        assert_eq!(all(&stock, &env, &[]), found);
+        assert_eq!(stock.instance(&env, "ro", &[]), Some(found[0].clone()));
+        assert_eq!(host.scans.load(Ordering::SeqCst), 1, "a fresh scan with an unchanged signal is reused");
+        assert_eq!(host.asked(), asked, "the remembered qemu is known by its start time");
+
+        // A read-only emulator started since writes no lock stock touches: it shows once the scan
+        // is older than its TTL.
+        host.qemu(900_002, 8, "late", Some(5558));
+        tick.store(1000, Ordering::SeqCst);
+        assert_eq!(names(&all(&stock, &env, &[])), ["ro"], "not yet: the scan is fresh");
+        tick.store(1000 + emu_avd::stock_scan::SCAN_TTL.as_millis() as u64, Ordering::SeqCst);
+        assert_eq!(names(&all(&stock, &env, &[])), ["late", "ro"]);
+        assert_eq!(host.scans.load(Ordering::SeqCst), 2);
+
+        // One that stops is gone at the next lookup, with no new scan.
+        host.procs.lock().expect("procs").remove(&900_001);
+        assert_eq!(names(&all(&stock, &env, &[])), ["late"]);
+        assert_eq!(host.scans.load(Ordering::SeqCst), 2);
+
+        // A lock file that changes makes the scan stale at once.
+        host.qemu(900_003, 10, "ro", Some(5560));
+        let file = std::fs::File::options().write(true).open(env.avd_home.join("ro.avd/multiinstance.lock")).expect("open");
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).expect("mtime");
+        assert_eq!(names(&all(&stock, &env, &[])), ["late", "ro"]);
+        assert_eq!(host.scans.load(Ordering::SeqCst), 3);
+    }
+
     #[test]
     fn a_read_only_emulator_is_found_without_a_pid_lock_and_one_is_chosen_for_both_calls() {
         let (_home, env) = home("ro", &["ro", "idle", "fresh"]);
@@ -330,7 +440,7 @@ mod tests {
         stop(qa);
         assert_eq!(names(&all(&stock, &env, &[])), ["b"]);
         assert!(stock.instance(&env, "a", &[]).is_none());
-        assert_eq!(stock.lock().len(), 1, "what no lock names any more is forgotten");
+        assert_eq!(stock.lock().by_pid.len(), 1, "what no lock names any more is forgotten");
         // `b` dies without removing its lock: a dead PID is never an emulator, listed or looked up.
         let pid_b = qb.id();
         stop(qb);
@@ -400,12 +510,12 @@ mod tests {
         assert_eq!(names(&all(&stock, &env, &[])), ["a"]);
         assert_eq!(names(&all(&stock, &env, &[])), ["a"]);
         assert_eq!(host.asked().0, 2, "asked each time: without a start time a reused PID couldn't be told");
-        assert!(stock.lock().is_empty());
+        assert!(stock.lock().by_pid.is_empty());
         // A PID that changes process between the two start reads isn't remembered either.
         host.no_start.store(false, Ordering::SeqCst);
         host.shifting.store(true, Ordering::SeqCst);
         assert_eq!(names(&all(&stock, &env, &[])), ["a"]);
-        assert!(stock.lock().is_empty());
+        assert!(stock.lock().by_pid.is_empty());
         stop(q);
     }
 

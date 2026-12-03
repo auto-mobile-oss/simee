@@ -316,7 +316,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `127.0.0.1`), `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe
   wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
-  (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing,
+  (`for_profile`), running-instance advertisements (`Running`), `stock_scan.rs` (when a stock-emulator
+  lookup reuses its last host-wide process scan: a TTL and the AVDs' lock files; #256), `BootConfig`, ini parsing,
   `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4, vbmeta's `HASHTREE_DISABLED`; #713), `testing.rs` (fixture system images, `testing` feature), `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
   metadata, the debug ramdisk's cpio in a legacy LZ4 frame).
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
