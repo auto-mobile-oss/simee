@@ -307,6 +307,64 @@ pub(crate) fn responsible_pid(pid: i32) -> Option<i32> {
     (who > 0).then_some(who)
 }
 
+/// Starts `exe` with `args` (after argv[0], which is `exe`) and this process's environment plus
+/// [`crate::tcc::DISCLAIMED_ENV`]`=1`, disclaiming responsibility: the child is its own
+/// responsible process, so TCC asks it (its bundle) for the camera instead of whoever started
+/// this process. libsystem's private `responsibility_spawnattrs_setdisclaim` (what terminals and
+/// IDEs spawn shells with) is looked up at runtime: a macOS without it is `Error::Unavailable`.
+/// Returns the child's pid; the child is not waited for.
+pub(crate) fn respawn_disclaimed(exe: &Path, args: &[std::ffi::OsString]) -> Result<i32> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: `dlsym` with RTLD_DEFAULT and a NUL-terminated name only looks the symbol up.
+    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr()) };
+    if sym.is_null() {
+        return Err(Error::Unavailable("responsibility_spawnattrs_setdisclaim".into()));
+    }
+    // SAFETY: the symbol is `int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t *, int)`.
+    let disclaim: extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int = unsafe { std::mem::transmute(sym) };
+
+    let cstr = |b: &[u8]| CString::new(b).map_err(|_| Error::Invalid(format!("{} has a NUL byte", String::from_utf8_lossy(b))));
+    let path = cstr(exe.as_os_str().as_bytes())?;
+    let mut argv = vec![path.clone()];
+    for a in args {
+        argv.push(cstr(a.as_bytes())?);
+    }
+    let guard = crate::tcc::DISCLAIMED_ENV;
+    let mut envp = Vec::new();
+    for (k, v) in std::env::vars_os().filter(|(k, _)| k.as_bytes() != guard.as_bytes()) {
+        let mut kv = k.as_bytes().to_vec();
+        kv.push(b'=');
+        kv.extend_from_slice(v.as_bytes());
+        envp.push(cstr(&kv)?);
+    }
+    envp.push(cstr(format!("{guard}=1").as_bytes())?);
+    let mut argv_ptrs: Vec<*mut c_char> = argv.iter().map(|s| s.as_ptr().cast_mut()).chain([ptr::null_mut()]).collect();
+    let mut envp_ptrs: Vec<*mut c_char> = envp.iter().map(|s| s.as_ptr().cast_mut()).chain([ptr::null_mut()]).collect();
+
+    let mut attr: libc::posix_spawnattr_t = ptr::null_mut();
+    // SAFETY: `attr` is a valid out-pointer; on success it holds an attribute object destroyed below.
+    let rc = unsafe { libc::posix_spawnattr_init(&mut attr) };
+    if rc != 0 {
+        return Err(Error::Io(format!("posix_spawnattr_init: {}", std::io::Error::from_raw_os_error(rc))));
+    }
+    let rc = disclaim(&mut attr, 1);
+    let spawned = if rc != 0 {
+        Err(Error::Io(format!("responsibility_spawnattrs_setdisclaim: {}", std::io::Error::from_raw_os_error(rc))))
+    } else {
+        let mut pid: libc::pid_t = 0;
+        // SAFETY: `path` is NUL-terminated; `argv_ptrs` and `envp_ptrs` are NULL-terminated arrays
+        // of NUL-terminated strings owned by `argv` and `envp`, alive for the call; `attr` was
+        // initialized above; no file actions (the child inherits this process's descriptors).
+        let rc = unsafe { libc::posix_spawn(&mut pid, path.as_ptr(), ptr::null(), &attr, argv_ptrs.as_mut_ptr(), envp_ptrs.as_mut_ptr()) };
+        if rc == 0 { Ok(pid) } else { Err(Error::Io(format!("posix_spawn {}: {}", exe.display(), std::io::Error::from_raw_os_error(rc)))) }
+    };
+    // SAFETY: `attr` was initialized by `posix_spawnattr_init` and is destroyed exactly once.
+    unsafe { libc::posix_spawnattr_destroy(&mut attr) };
+    spawned
+}
+
 /// The executable of `pid` (`proc_pidpath`).
 pub(crate) fn pid_path(pid: i32) -> Option<std::path::PathBuf> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -1161,6 +1219,24 @@ mod tests {
         assert_eq!(fourcc(u32::from_be_bytes(*b"420v")), "420v");
         assert_eq!(fourcc(crate::catalog::TRANSPORT_VIRTUAL), "virt");
         assert_eq!(fourcc(0), "????");
+    }
+
+    /// A disclaimed child runs with the guard set and the arguments given, and is its own
+    /// responsible process.
+    #[test]
+    fn a_disclaimed_child_gets_the_guard_and_is_its_own_responsible_process() {
+        let script = format!(r#"test "${}" = 1 && test "$0" = ok"#, crate::tcc::DISCLAIMED_ENV);
+        let args = ["-c".into(), script.into(), "ok".into()];
+        let pid = respawn_disclaimed(Path::new("/bin/sh"), &args).unwrap_or_else(|e| panic!("{e}"));
+        assert!(pid > 0);
+        let who = responsible_pid(pid);
+        let mut status = 0;
+        // SAFETY: `pid` is this process's own child; `status` is a valid out-pointer.
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(waited, pid);
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "child status {status:#x}");
+        // Read while the child ran (it may have exited first: then the call has nothing to say).
+        assert!(who.is_none_or(|w| w == pid), "responsible for the child: {who:?}, child {pid}");
     }
 
     #[test]

@@ -327,6 +327,111 @@ pub fn request_access() -> Result<Authorization> {
 /// The Info.plist key macOS requires before it shows the camera prompt.
 pub const CAMERA_USAGE_KEY: &str = "NSCameraUsageDescription";
 
+/// Set (to `1`) in the environment of a process [`respawn_disclaimed`] started: that process never
+/// relaunches again, so a relaunch can't loop.
+pub const DISCLAIMED_ENV: &str = "SIMEE_DISCLAIMED";
+
+/// Set (to anything but empty or `0`) to keep a bundled app from relaunching itself disclaimed:
+/// its camera use stays attributed to whoever started it.
+pub const NO_DISCLAIM_ENV: &str = "SIMEE_NO_DISCLAIM";
+
+/// Whether a process should relaunch itself as its own responsible app, and if not, why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disclaim {
+    /// Relaunch through [`respawn_disclaimed`] and exit.
+    Relaunch,
+    /// Already started disclaimed ([`DISCLAIMED_ENV`]).
+    AlreadyDisclaimed,
+    /// [`NO_DISCLAIM_ENV`] asks not to.
+    OptedOut,
+    /// The executable isn't in an app bundle declaring [`CAMERA_USAGE_KEY`] (`cargo run`, the
+    /// CLI): disclaimed, it would get no prompt at all and lose its parent's grant.
+    NoUsageDescription,
+    /// The process is already its own responsible app (opened from Finder or `open`).
+    AlreadyResponsible,
+    /// The host can't say who is responsible (no `responsibility_get_pid_responsible_for_pid`).
+    Unknown,
+}
+
+/// What the process knows about itself when deciding whether to relaunch disclaimed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisclaimFacts {
+    /// [`DISCLAIMED_ENV`] is set: this process is the relaunched one.
+    pub disclaimed: bool,
+    /// [`NO_DISCLAIM_ENV`] is set.
+    pub opted_out: bool,
+    /// The executable is inside a `.app` bundle whose Info.plist has [`CAMERA_USAGE_KEY`].
+    pub bundle_declares_usage: bool,
+    /// Whether the responsible process is this one; `None` when the host can't tell.
+    pub is_self: Option<bool>,
+}
+
+/// The pure decision: relaunch only a bundled app that can show the camera prompt, isn't its own
+/// responsible app, and wasn't relaunched or told not to. Any responsible parent counts, not only
+/// one macOS can't ask (a hardened app without the camera entitlement): the grant then belongs
+/// to simee.app itself, the same app whoever started it, instead of widening a terminal's or an
+/// IDE's camera access, and the check needs no `codesign` run before the window opens.
+pub fn disclaim_decision(f: DisclaimFacts) -> Disclaim {
+    if f.disclaimed {
+        Disclaim::AlreadyDisclaimed
+    } else if f.opted_out {
+        Disclaim::OptedOut
+    } else if !f.bundle_declares_usage {
+        Disclaim::NoUsageDescription
+    } else {
+        match f.is_self {
+            None => Disclaim::Unknown,
+            Some(true) => Disclaim::AlreadyResponsible,
+            Some(false) => Disclaim::Relaunch,
+        }
+    }
+}
+
+/// Whether an environment flag's value turns it on (set, not empty, not `0`).
+pub fn env_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// [`disclaim_decision`] for this process: `exe` is its executable (`std::env::current_exe`). Reads
+/// the environment first, then the bundle, and asks who is responsible last.
+pub fn host_disclaim(exe: &std::path::Path) -> Disclaim {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut facts = DisclaimFacts {
+        disclaimed: env_flag(std::env::var_os(DISCLAIMED_ENV).as_deref()),
+        opted_out: env_flag(std::env::var_os(NO_DISCLAIM_ENV).as_deref()),
+        ..DisclaimFacts::default()
+    };
+    if facts.disclaimed || facts.opted_out {
+        return disclaim_decision(facts);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        facts.bundle_declares_usage = app_bundle(exe).is_some() && crate::avf::bundle_declares(CAMERA_USAGE_KEY).unwrap_or(false);
+        if facts.bundle_declares_usage {
+            let me = std::process::id() as i32;
+            facts.is_self = crate::avf::responsible_pid(me).map(|pid| pid == me);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = exe;
+    disclaim_decision(facts)
+}
+
+/// Starts `exe` with `args` (not counting argv[0]) and this environment plus [`DISCLAIMED_ENV`]`=1`
+/// as its own responsible process (macOS's private `responsibility_spawnattrs_setdisclaim`), and
+/// returns its pid. `Error::Unavailable` where the host has no such call (older macOS, Linux).
+pub fn respawn_disclaimed(exe: &std::path::Path, args: &[std::ffi::OsString]) -> Result<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::avf::respawn_disclaimed(exe, args)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (exe, args);
+        Err(Error::Unavailable("disclaiming responsibility is macOS only".into()))
+    }
+}
+
 /// Refuses to ask for camera access when the process's bundle has no usage description: macOS
 /// kills a process that asks without one (SIGABRT, namespace TCC), so the request never starts.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -525,6 +630,39 @@ pub(crate) mod tests {
         assert_eq!(app_bundle(helper), Some(Path::new("/Applications/Code.app/Contents/Frameworks/Code Helper.app")));
         assert_eq!(app_bundle(Path::new("/usr/local/bin/node")), None);
         assert_eq!(app_bundle(Path::new("/x/simee.app")), None, "the bundle itself isn't a binary in one");
+    }
+
+    /// Only a bundled app that can show the prompt, started by another app, relaunches; the
+    /// relaunched child (and anyone who opts out) never does.
+    #[test]
+    fn only_a_bundled_app_started_by_another_relaunches_disclaimed() {
+        let started = DisclaimFacts { bundle_declares_usage: true, is_self: Some(false), ..DisclaimFacts::default() };
+        assert_eq!(disclaim_decision(started), Disclaim::Relaunch);
+        assert_eq!(disclaim_decision(DisclaimFacts { disclaimed: true, ..started }), Disclaim::AlreadyDisclaimed);
+        assert_eq!(disclaim_decision(DisclaimFacts { opted_out: true, ..started }), Disclaim::OptedOut);
+        assert_eq!(disclaim_decision(DisclaimFacts { bundle_declares_usage: false, ..started }), Disclaim::NoUsageDescription);
+        assert_eq!(disclaim_decision(DisclaimFacts { is_self: Some(true), ..started }), Disclaim::AlreadyResponsible);
+        assert_eq!(disclaim_decision(DisclaimFacts { is_self: None, ..started }), Disclaim::Unknown);
+        // The guard wins over everything, so a child can't loop even if opted out is unset.
+        let all = DisclaimFacts { disclaimed: true, opted_out: true, bundle_declares_usage: false, is_self: None };
+        assert_eq!(disclaim_decision(all), Disclaim::AlreadyDisclaimed);
+    }
+
+    #[test]
+    fn env_flags_are_on_unless_empty_or_zero() {
+        use std::ffi::OsStr;
+        assert!(env_flag(Some(OsStr::new("1"))) && env_flag(Some(OsStr::new("yes"))));
+        assert!(!env_flag(None) && !env_flag(Some(OsStr::new(""))) && !env_flag(Some(OsStr::new("0"))));
+    }
+
+    /// The test binary isn't in an app bundle: it never relaunches (or, disclaimed, says so).
+    #[test]
+    fn a_bare_binary_never_relaunches() {
+        let d = host_disclaim(std::path::Path::new("/usr/local/bin/simee-desktop"));
+        assert_ne!(d, Disclaim::Relaunch, "{d:?}");
+        if cfg!(not(target_os = "macos")) {
+            assert!(respawn_disclaimed(std::path::Path::new("/bin/true"), &[]).is_err());
+        }
     }
 
     #[test]
