@@ -2028,6 +2028,43 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `keyboard_layout` (#1244): the hardware keyboard's layout through the device's own `defaults`
+/// (`sim_core::keyboard_layout::apply`), what it had kept for `restore` in the device's data
+/// directory, then the Darwin notification the keyboard rereads its preferences on. `host` follows
+/// the Mac's current keyboard input source.
+fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
+    use sim_core::keyboard_layout as kl;
+    let wanted = kl::wanted(str_param(p, "layout"), || {
+        let out = std::process::Command::new("defaults")
+            .args(["read", "com.apple.HIToolbox", "AppleCurrentKeyboardLayoutInputSourceID"])
+            .output()
+            .map_err(|e| format!("reading the host's keyboard input source (defaults): {e}"))?;
+        kl::host_source(&String::from_utf8_lossy(&out.stdout))
+    })?;
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: `keyboard_layout` runs the device's own defaults".into());
+    }
+    let path = Path::new(&d.data_path()).join("simee").join("keyboard-layout-saved.json");
+    let mut run = |program: &str, args: &[String]| {
+        d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    let (out, kept) = sim_core::locale::update_saved(&path, |saved| kl::apply(&mut run, wanted, saved));
+    let out = out?;
+    kept.map_err(|e| format!("keeping what the device's keyboards were ({}): {e}", path.display()))?;
+    if out.changed {
+        d.post_notification(kl::CHANGED).map_err(err)?;
+    }
+    let known: Vec<&str> = kl::LAYOUTS.iter().map(|l| l.name).collect();
+    Ok(json!({
+        "layout": out.layout,
+        "input_source": out.input_source,
+        "keyboards": out.keyboards,
+        "previous": out.previous,
+        "commands": out.commands,
+        "known": known,
+    }))
+}
+
 /// `add_media` (#163): photos and videos from host files into the device's Photos library through
 /// `simctl addmedia` (in the device's own set), every file checked on the host first.
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
@@ -3691,6 +3728,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
         "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),
         "hardware_keyboard" => ok(s.device(p)?.set_hardware_keyboard(need_bool(p, "on")?)),
+        // The hardware keyboard's layout, the host's by default (#1244).
+        "keyboard_layout" => keyboard_layout(&s.device(p)?, p),
         "ca_debug" => {
             let option =
                 p.get("option").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `option`")?;
@@ -5182,6 +5221,7 @@ mod tests {
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),
         ("keyboard_language", &["com.apple.TextInput.kbd", "com.apple.InputUI", "com.apple.cfprefsd.xpc.daemon"]),
         ("hardware_keyboard", &["com.apple.InputUI", "com.apple.backboardd"]),
+        ("keyboard_layout", &["com.apple.TextInput.kbd", "com.apple.InputUI", "com.apple.cfprefsd.xpc.daemon", "com.apple.notifyd"]),
         ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd", "com.apple.pasteboard.pasted"]),
         ("open_url", &["com.apple.lsd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.SpringBoard"]),
         ("biometric", &["com.apple.notifyd", "com.apple.CoreAuthentication.daemon", "com.apple.SpringBoard"]),

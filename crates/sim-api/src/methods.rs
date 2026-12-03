@@ -902,6 +902,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Connect the hardware keyboard (Android: the emulator's keyboard stays attached; off shows the on-screen keyboard \
          beside it and on hides it, `show_ime_with_hard_keyboard`)",
     ),
+    (
+        "keyboard_layout",
+        "device, layout?, set?",
+        "The hardware keyboard's layout: a name (`German`), a Mac input source (`com.apple.keylayout.German`), `host` (the \
+         Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard \
+         for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout and posts \
+         AppleKeyboardsPreferencesChangedNotification; answers the layout, the keyboards before and after, and the layouts \
+         known. An unknown name is refused with the list (not on Android: a physical keyboard's layout is chosen per input \
+         device in Settings, and no host command sets it)",
+    ),
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
     ("reset_keychain", "device, set?", "Delete every keychain item"),
@@ -3487,6 +3497,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     Platform::Android => crate::android_notify::UNSUPPORTED_WHY
                         .iter()
                         .chain(crate::android_mem::UNSUPPORTED_WHY)
+                        .chain(crate::android_state::UNSUPPORTED_WHY)
                         .find(|(name, _)| *name == m)
                         .map(|(_, why)| *why),
                     Platform::Ios => None,

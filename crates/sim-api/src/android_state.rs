@@ -15,6 +15,15 @@ use sim_core::debug;
 
 use crate::params::{need_bool, str_param};
 
+/// iOS methods Android has no host-side counterpart for, and why: the dispatcher adds the reason
+/// to its "isn't available on Android devices" error.
+pub(crate) const UNSUPPORTED_WHY: &[(&str, &str)] = &[(
+    "keyboard_layout",
+    "a physical keyboard's layout is chosen per input device in Settings > Physical keyboard and kept by the input \
+     manager service; no `settings` key or shell command sets it, so emu's keyboard types through whatever layout the \
+     guest picked (US unless changed there)",
+)];
+
 /// The methods this module serves on Android devices.
 const METHODS: [&str; 6] = ["erase", "status_bar", "clear_status_bar", "increase_contrast", "hardware_keyboard", "memory_warning"];
 
@@ -147,6 +156,12 @@ mod tests {
         for method in NAMES {
             assert_eq!(platforms(method), json!(["android", "ios"]), "{method}");
         }
+        // The hardware keyboard's layout (#1244): iOS's, and the error says why.
+        assert_eq!(platforms("keyboard_layout"), json!(["ios"]));
+        let (mut s2, root2, _adb2, _emulator2) = session("kbdlayout", true);
+        let e = run(&mut s2, "keyboard_layout", json!({"layout": "German"})).expect_err("ios only");
+        assert!(e.starts_with("`keyboard_layout` isn't available on Android devices (it works on iOS): a physical keyboard's"), "{e}");
+        std::fs::remove_dir_all(root2).ok();
         // Not settable from the host on Android: it stays iOS's, and its help says why.
         assert_eq!(platforms("keyboard_language"), json!(["ios"]));
         let (mut s, root, _adb, _emulator) = session("kbdlang", true);
@@ -287,7 +302,7 @@ mod tests {
             eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
             return;
         };
-        let rows = NAMES.iter().chain(&["keyboard_language"]);
+        let rows = NAMES.iter().chain(&["keyboard_language", "keyboard_layout"]);
         for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| rows.clone().any(|r| r == m)) {
             let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
             let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
