@@ -538,6 +538,16 @@ pub fn prefs_poll(backend: &dyn Backend, device: &str, bundle_id: &str, store: O
     Some(PrefsPoll { cursor: (!ended).then_some(next), changed: cursor.is_some() && (events || reset), reset })
 }
 
+/// Stops a preferences feed now (`prefs_watch` with `stop` and its cursor), rather than leaving it
+/// to end after 5 minutes nobody reads it. Best effort: a feed that has already gone needs nothing.
+pub fn prefs_stop(backend: &dyn Backend, device: &str, bundle_id: &str, store: Option<&str>, cursor: &str) {
+    let mut params = json!({"device": device, "bundle_id": bundle_id, "cursor": cursor, "stop": true});
+    if let Some(store) = store {
+        params["store"] = store.into();
+    }
+    let _ = passive_call(backend, "prefs_watch", params);
+}
+
 /// A resource's contents as a number that changes when what a subscriber cares about does
 /// (`None` when it can't be read). Most resources change with their bytes. The others skip what
 /// moves without meaning: a screen is compared as the device made it, so an unchanged frame is
