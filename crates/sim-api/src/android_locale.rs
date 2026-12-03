@@ -591,6 +591,21 @@ mod tests {
     }
 
     #[test]
+    fn the_time_zone_reset_finds_the_vendor_boot_zone_of_newer_images() {
+        // API 34+ images have the emulator's zone only as vendor.qemu.timezone (#1790).
+        let g = Guest::default();
+        g.set("ro.boot.qemu.timezone", None);
+        g.set("vendor.qemu.timezone", Some("Europe/Berlin"));
+        go(&g, 34, json!({"setting": "time_zone", "value": "Asia/Tokyo"})).expect("set");
+        assert_eq!(go(&g, 34, json!({"setting": "time_zone", "reset": true})).expect("reset")["value"], "Europe/Berlin");
+        // The boot property still wins when a guest has both.
+        let both = Guest::default();
+        both.set("vendor.qemu.timezone", Some("Europe/Berlin"));
+        go(&both, 34, json!({"setting": "time_zone", "value": "Asia/Tokyo"})).expect("set");
+        assert_eq!(go(&both, 34, json!({"setting": "time_zone", "reset": true})).expect("reset")["value"], "America/Los_Angeles");
+    }
+
+    #[test]
     fn rtl_is_forced_device_wide_and_reset_removes_it() {
         let g = Guest::default();
         let on = go(&g, 34, json!({"setting": "rtl", "value": true})).expect("on");

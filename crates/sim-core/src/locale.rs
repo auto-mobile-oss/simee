@@ -12,8 +12,9 @@
 //!   says what it cost. One app's language is `cmd locale set-app-locales` (API 33+), applied at
 //!   once. The time zone is `cmd alarm set-timezone` (API 29+), read back from
 //!   `persist.sys.timezone`; reset puts back the zone the emulator gave the guest at boot (the host's,
-//!   `qemu.timezone`). Right-to-left is the developer option's `debug.force_rtl`, as a global
-//!   setting and the system property views read; apps lay out with it from their next start.
+//!   `qemu.timezone`, or `vendor.qemu.timezone` on API 34+). Right-to-left is the developer
+//!   option's `debug.force_rtl`, as a global setting and the system property views read; apps lay
+//!   out with it from their next start.
 //! - **iOS** (the device's own `defaults` and `launchctl`): `AppleLanguages` and `AppleLocale` in
 //!   the device's global domain, or `AppleLanguages` in one app's domain; apps read them at launch.
 //!   A reset of a global key writes back what the device had before simee's first set (kept by the
@@ -363,8 +364,8 @@ pub mod android {
     /// Where the device keeps its time zone.
     pub const TIMEZONE_PROP: &str = "persist.sys.timezone";
     /// Where the emulator puts the host's zone at boot: the boot property first, then the
-    /// `qemu-props` one older images get.
-    pub const BOOT_ZONE_PROPS: [&str; 2] = ["ro.boot.qemu.timezone", "qemu.timezone"];
+    /// `qemu-props` one older images get, then the `vendor.` one API 34+ images move it to.
+    pub const BOOT_ZONE_PROPS: [&str; 3] = ["ro.boot.qemu.timezone", "qemu.timezone", "vendor.qemu.timezone"];
     /// The locale an image starts in when nothing is set.
     pub const PRODUCT_LOCALE_PROP: &str = "ro.product.locale";
     pub const LOCALE_PROP: &str = "persist.sys.locale";
