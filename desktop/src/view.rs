@@ -893,6 +893,9 @@ pub fn screen(s: &State) -> El {
     let scene = crate::scene::active(s).is_some();
     let corners = if scene { 0.0 } else { screen_radius(s.shape, 10_000.0) };
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
+    if let Some(sc) = &s.screen {
+        sc.mark_shown();
+    }
     let device = match (&s.live, &s.screen) {
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).

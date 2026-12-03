@@ -133,7 +133,7 @@ pub enum RecordingCmd {
     Frame(FrameArgs),
     /// Attach a capture to a recording: a perf record (`--record`) or a file or directory (`--path`), placed on the recording's timeline.
     Attach(AttachArgs),
-    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed).
+    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed; `bundle`: a redacted copy of the whole recording, as a tar archive).
     Export(ExportArgs),
 }
 
@@ -167,8 +167,8 @@ pub struct AttachArgs {
 #[derive(clap::Args, Debug)]
 pub struct ExportArgs {
     id: String,
-    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) or `webm` (the video, a keyframe-aligned copy of the range).
-    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm"])]
+    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) `webm` (the video, a keyframe-aligned copy of the range) or `bundle` (a redacted copy of the recording: manifest, tracks, video, as a tar archive).
+    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm", "bundle"])]
     format: String,
     /// Where to write the file (replaced if there; readable by you only).
     #[arg(short, long)]

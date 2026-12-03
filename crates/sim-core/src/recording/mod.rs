@@ -13,7 +13,8 @@
 //! [`RecordingStore::update`], which holds `manifest.lock`, re-reads the manifest and applies the
 //! caller's change to that fresh copy, so no writer in any process can bring back what another
 //! changed (a transcode's `video.state: "webm"` is not undone by a writer that started before it).
-//! The track files (`events.jsonl`, logs, flows) are [`track`]'s, their lines [`events`]'.
+//! The track files (`events.jsonl`, logs, flows) are [`track`]'s, their lines [`events`]'. An
+//! export's bundle is a [`tar`] archive.
 //!
 //! Like [`crate::perf`], this module reads and writes files, is tested against temporary
 //! directories and makes its directories 0700 and its files 0600.
@@ -32,6 +33,7 @@ pub mod plan_export;
 pub mod queue;
 pub mod ring;
 pub mod store;
+pub mod tar;
 pub mod track;
 
 pub use manifest::{

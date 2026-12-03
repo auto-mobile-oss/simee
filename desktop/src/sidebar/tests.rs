@@ -73,7 +73,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Tooling",
             "Recordings",
             "Performance",
-            "Camera sources"
+            "Camera sources",
+            "Events"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -185,6 +186,8 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::CameraSources, _) => {
                 &["panel-camera-sources", "camera-sources", "camera-thumb:pattern:testcard", "camera-used:pattern:testcard"]
             }
+            // No recording plays in these scenes: the pane says how to get one.
+            (PaneId::Events, _) => &["panel-events", "rec-events-empty"],
         }
     };
     for pane in PaneId::ALL {

@@ -549,25 +549,10 @@ fn changes_between_two_reads_are_by_key() {
 }
 
 #[test]
-fn devices_without_a_backend_yet_say_so_after_checking_parameters() {
+fn parameters_are_checked_before_a_backend_runs() {
     let (mut s, _fake, app, root) = session("unavailable");
     s.prefs = Session::default();
-    for (method, extra) in [
-        ("prefs_stores", json!({})),
-        ("prefs_read", json!({})),
-        ("prefs_write", json!({"store": "shared_prefs/a.xml", "key": "k", "type": "int", "value": 1})),
-        ("prefs_delete", json!({"store": "shared_prefs/a.xml", "key": "k"})),
-        ("prefs_batch", json!({"store": "shared_prefs/a.xml", "ops": [{"key": "k", "delete": true}]})),
-        ("prefs_watch", json!({})),
-    ] {
-        let p = with(json!({"device": "pixel", "bundle_id": app}), extra);
-        assert_eq!(
-            api(&mut s, method, &p).expect_err(method),
-            "app preferences (`prefs_*`) are not yet available on Android devices",
-            "{method}"
-        );
-    }
-    // A bad parameter is still reported as that, before the platform's gap.
+    // A bad parameter is reported as that, before the Android backend asks the device anything.
     let err =
         api(&mut s, "prefs_write", &json!({"device": "pixel", "bundle_id": app, "store": "x", "key": "k", "type": "int", "value": 1}));
     assert!(err.expect_err("bad store").starts_with("`x` isn't an Android preferences store"));
@@ -737,10 +722,12 @@ fn a_fresh_read_asks_the_backend_for_one() {
 }
 
 #[test]
-fn android_devices_still_answer_not_yet_available_and_ios_has_a_backend() {
+fn both_platforms_have_a_backend() {
     let mut session = Session::default();
-    let err = call(&mut *session.android, Platform::Android, "pixel", "prefs_stores", &json!({"bundle_id": "com.example"}));
-    assert_eq!(err.expect_err("android"), "app preferences (`prefs_*`) are not yet available on Android devices");
+    // The Android backend asks the device (here: an AVD that doesn't exist); its tests are
+    // `android/tests.rs`.
+    let err = call(&mut *session.android, Platform::Android, "simee-no-such-avd-179", "prefs_stores", &json!({"bundle_id": "com.example"}));
+    assert!(!err.expect_err("android").contains("not yet available"));
     // The iOS backend answers from the device's files (here: a device that doesn't exist).
     let udid = "1111AAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
     let err = call(&mut *session.ios, Platform::Ios, udid, "prefs_stores", &json!({"bundle_id": "com.example"})).expect_err("no device");
