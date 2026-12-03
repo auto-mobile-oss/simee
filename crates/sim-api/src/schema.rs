@@ -238,6 +238,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bucket" | "trim_level" => Str,
         // locale (#164): which of language, locale, app_language, time_zone and rtl.
         "setting" => Str,
+        // add_media (#163): the host files, and Android's album under /sdcard/DCIM.
+        "paths" => Strings,
+        "album" => Str,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
