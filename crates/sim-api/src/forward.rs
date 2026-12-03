@@ -82,7 +82,8 @@ const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 
 /// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets):
 /// a server never reads them, so they don't keep a client from using it.
-const CLIENT_ONLY: &[&str] = &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_VERBOSE", "SIMEE_E2E_"];
+const CLIENT_ONLY: &[&str] =
+    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_E2E_"];
 
 /// Whether variable `key` is part of the environment a server must share with its clients.
 fn in_environment(key: &str) -> bool {
@@ -401,7 +402,13 @@ mod tests {
         let shim = std::env::temp_dir().join(format!("simee-env-shim-{}", std::process::id()));
         std::fs::create_dir_all(&shim).expect("dir");
         let mut with_client = env(&base);
-        with_client.extend(env(&[("SIMEE_SOCKET", "/tmp/x.sock"), ("SIMEE_REQUIRE_SERVER", "1"), ("SIMEE_E2E_UDID", "U"), ("PYENV", "1")]));
+        with_client.extend(env(&[
+            ("SIMEE_SOCKET", "/tmp/x.sock"),
+            ("SIMEE_REQUIRE_SERVER", "1"),
+            ("SIMEE_AUTOSTART", "1"),
+            ("SIMEE_E2E_UDID", "U"),
+            ("PYENV", "1"),
+        ]));
         assert_eq!(environment_of(with_client, Some(&path(&[&shim, &empty]))), ours);
         // Order doesn't matter.
         let mut reversed = env(&base);

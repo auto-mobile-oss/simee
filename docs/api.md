@@ -124,7 +124,7 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`).
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`).
 - **Fallback.** No server, a stale socket file, another build or environment, a server from before
   the handshake (it answers "unknown method"), or one that doesn't answer in time (suspended,
   wedged): the command runs in the CLI's own process. A forwarded command has no timeout after the
@@ -137,6 +137,30 @@ server's HID client outlives the command). The output is byte for byte the same.
   instead of running here (methods that never forward still run here). `simee call`, which always
   needs a server, answers a missing or dead socket with the path tried, whether it came from
   `--socket`, `SIMEE_SOCKET` or the default, and the `simee serve` command for that same path.
+- **Auto-start** (#116, opt-in). With `--autostart` (or `SIMEE_AUTOSTART=1`), a command whose
+  method may be forwarded and that finds nothing serving the socket (no file, or a stale one)
+  starts `simee serve --socket <path>` itself: the same executable, detached (its own process
+  group, so a Ctrl-C that ends the script doesn't end it; working directory `/`), with the
+  command's environment, so it matches the handshake. The command waits up to 10 s in all (the
+  lock, the start and every handshake, each cut short so the total stays within 10 s), then
+  forwards as above. A script of repeated commands then connects to the simulator service once,
+  in the server, instead of once per command (about 107 ms each). Starting is serialized by a
+  lock, `<state dir>/serve/autostart.lock`, held only while starting and waiting, so commands
+  started together start one server. The server's PID and socket are recorded in
+  `<state dir>/serve/autostart.pid` and its stderr goes to `<state dir>/serve/serve.log`; the
+  directory is kept 0700 and the files are made 0600. A record is trusted only while its PID's
+  command line (`ps -o args=`) is still `simee serve --socket <path>`: a PID gone or reused by
+  another program is stale and replaced at once. A recorded server that is still that program
+  but doesn't answer (still starting, or its socket file deleted) gets half of what is left of
+  the 10 s; then its record is dropped and a server is started with the rest. A server that
+  answers but can't be used (another build or environment, a wedged one) is never replaced: the
+  command runs here, as without auto-start, and says once on stderr how to stop it (`kill -INT
+  <pid>` with the recorded PID when auto-start started it). A start that fails or doesn't answer
+  in time fails the command with the reason and the log's path. `--in-process` overrules it, and
+  methods that never forward never start one. The server has no idle timeout: it runs until
+  stopped, like any `simee serve` (`kill -INT <pid>`; never by name). Windows has no auto-start
+  yet (a detached server there can't be stopped in order, #245): asking for it fails the
+  command, saying so.
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
   Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`,

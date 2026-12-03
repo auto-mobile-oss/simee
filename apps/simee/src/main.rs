@@ -7,6 +7,7 @@
 //! otherwise (and always for `boot`, see `sim_api::IN_CALLER`) they run in this process. The
 //! output is the same either way.
 
+mod autostart;
 mod doctor;
 mod mcp_install;
 mod mcp_safety;
@@ -33,6 +34,11 @@ struct Cli {
     /// (also `SIMEE_IN_PROCESS=1`).
     #[arg(long)]
     in_process: bool,
+    /// When no server answers on the socket, start `simee serve` there (detached, recorded in the
+    /// state directory) and send this and later commands to it (also `SIMEE_AUTOSTART=1`). See
+    /// docs/cli.md "Auto-start".
+    #[arg(long)]
+    autostart: bool,
     /// Say on stderr where each command runs and, when not on the server, why (also
     /// `SIMEE_VERBOSE=1`). `SIMEE_REQUIRE_SERVER=1` makes a command that could have gone to a
     /// server fail instead of running here.
@@ -1099,6 +1105,9 @@ fn main() -> Result<()> {
     let mut transport = if in_process { Transport::local() } else { Transport::open(&sim_api::default_socket()) };
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
+    if sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV)) {
+        transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose }));
+    }
     transport.set = set;
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
@@ -1168,6 +1177,10 @@ fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// How a command starts a server when none answers (`SIMEE_AUTOSTART`): [`autostart::Autostart`],
+/// or a test's fake.
+type Starter = Box<dyn autostart::Start>;
+
 /// How long an in-process command waits for its last HID message to leave.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -1180,6 +1193,9 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 /// older or newer build, a suspended or wedged server) the method runs here: silently, or with the
 /// reason on stderr (`--verbose`), or not at all (`SIMEE_REQUIRE_SERVER=1`: a farm that counts on
 /// the server's warm connections would rather fail than run several times slower).
+///
+/// With auto-start (`SIMEE_AUTOSTART=1`), a socket nothing serves gets a `simee serve` started on
+/// it first; a server that answers but can't be used is left alone, as above.
 struct Transport {
     /// The socket still to try.
     socket: Option<std::path::PathBuf>,
@@ -1192,6 +1208,10 @@ struct Transport {
     require: bool,
     /// The command's iOS device set ([`command_set`]), sent with every method.
     set: Option<String>,
+    /// Starts a server when none answers (`SIMEE_AUTOSTART`); `None`: never.
+    autostart: Option<Starter>,
+    /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
+    start_failed: bool,
 }
 
 impl Transport {
@@ -1204,6 +1224,8 @@ impl Transport {
             verbose: false,
             require: false,
             set: None,
+            autostart: None,
+            start_failed: false,
         }
     }
 
@@ -1212,13 +1234,30 @@ impl Transport {
         Transport { socket: Some(socket.to_owned()), unused: None, ..Transport::local() }
     }
 
+    /// The server on `socket` answers but can't be used (`why`): the command runs here. With
+    /// auto-start on, say once how to stop it, so the next command can start this build.
+    fn refused(&mut self, socket: &std::path::Path, why: &str) {
+        if let Some(start) = &self.autostart {
+            eprintln!("{}", start.refused_hint(socket, why));
+        }
+        self.unused = Some(format!("the server on {} can't be used: {why}", socket.display()));
+    }
+
     /// Whether methods that may be forwarded go to a server (handshaking first if not yet tried).
     fn connected(&mut self) -> bool {
         if let Some(socket) = self.socket.take() {
             match sim_api::Client::handshake(&socket, sim_api::HANDSHAKE_TIMEOUT) {
                 Ok(client) => self.server = Some(client),
-                Err(e) if e.starts_with(sim_api::NO_SERVER) => self.unused = Some(e),
-                Err(e) => self.unused = Some(format!("the server on {} can't be used: {e}", socket.display())),
+                Err(e) if e.starts_with(sim_api::NO_SERVER) => match self.autostart.as_mut().map(|start| start.start(&socket)) {
+                    None => self.unused = Some(e),
+                    Some(Ok(client)) => self.server = Some(client),
+                    Some(Err(autostart::Failure::Refused(why))) => self.refused(&socket, &why),
+                    Some(Err(autostart::Failure::Failed(why))) => {
+                        self.unused = Some(why);
+                        self.start_failed = true;
+                    }
+                },
+                Err(e) => self.refused(&socket, &e),
             }
         }
         self.server.is_some()
@@ -1261,6 +1300,9 @@ impl Transport {
         let forward = forwards && self.connected();
         if forwards && !forward {
             let why = self.unused.as_deref().unwrap_or("no server");
+            if self.start_failed {
+                anyhow::bail!("{} is set and no server could be started for `{method}`: {why}", sim_core::autostart::ENV);
+            }
             if self.require {
                 anyhow::bail!("SIMEE_REQUIRE_SERVER is set and `{method}` would run in this process: {why}");
             }
@@ -3301,6 +3343,110 @@ mod tests {
         let mut transport = Transport { require: true, ..Transport::open(&live) };
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
         assert!(transport.server.is_some());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A starter from a function, counting its hints.
+    #[cfg(unix)]
+    struct FnStart<F>(F, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    #[cfg(unix)]
+    impl<F: FnMut(&std::path::Path) -> Result<sim_api::Client, autostart::Failure>> autostart::Start for FnStart<F> {
+        fn start(&mut self, socket: &std::path::Path) -> Result<sim_api::Client, autostart::Failure> {
+            (self.0)(socket)
+        }
+        fn refused_hint(&self, _socket: &std::path::Path, why: &str) -> String {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            format!("simee: test hint ({why})")
+        }
+    }
+
+    #[cfg(unix)]
+    fn starter(f: impl FnMut(&std::path::Path) -> Result<sim_api::Client, autostart::Failure> + 'static) -> Starter {
+        Box::new(FnStart(f, std::sync::Arc::default()))
+    }
+
+    /// A starter that serves `socket` in this process and counts its calls.
+    #[cfg(unix)]
+    fn counting_starter(count: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Starter {
+        let count = std::sync::Arc::clone(count);
+        starter(move |socket: &std::path::Path| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            sim_api::serve_in_background(socket.to_owned()).map_err(|e| autostart::Failure::Failed(e.to_string()))?;
+            sim_api::Client::handshake(socket, sim_api::HANDSHAKE_TIMEOUT).map_err(autostart::Failure::Failed)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_start_is_off_by_default_and_starts_once_when_asked() {
+        use std::sync::atomic::Ordering;
+        let root = android_root("autostart");
+        // Off: nothing serves the socket, the command runs here, nothing is started.
+        let socket = root.join("api.sock");
+        let mut transport = Transport::open(&socket);
+        assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
+        assert!(transport.server.is_none() && transport.autostart.is_none());
+        // On, over a stale socket file: one start, then every method goes to it.
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut transport = Transport { autostart: Some(counting_starter(&count)), ..Transport::open(&socket) };
+        let here = outputs(&mut Transport::local(), &["form-factors"]).0;
+        assert_eq!(outputs(&mut transport, &["form-factors"]).0, here);
+        assert!(transport.server.is_some(), "forwarded to the started server");
+        assert_eq!(outputs(&mut transport, &["form-factors", "--platform", "android"]).2, None);
+        assert_eq!(count.load(Ordering::SeqCst), 1, "one start per command");
+        // The next command finds it answering: no start.
+        let mut next = Transport { autostart: Some(counting_starter(&count)), ..Transport::open(&socket) };
+        assert!(next.connected());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_start_never_runs_for_methods_that_stay_in_the_caller() {
+        let root = android_root("autostart-caller");
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut transport = Transport { autostart: Some(counting_starter(&count)), ..Transport::open(&root.join("api.sock")) };
+        // `audio_state` is in `IN_CALLER`: it runs here (and may fail here), with no start.
+        let _ = transport.call("audio_state", json!({"device": "none"}));
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(transport.server.is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    // Needs a Unix socket path: on Windows the API is a named pipe and auto-start is unsupported.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_auto_start_fails_the_command_and_a_refused_server_runs_here() {
+        let root = android_root("autostart-fail");
+        let socket = root.join("api.sock");
+        let failing =
+            starter(|_: &std::path::Path| Err(autostart::Failure::Failed("`simee serve` (pid 7) didn't answer on x within 10 s".into())));
+        let mut transport = Transport { autostart: Some(failing), ..Transport::open(&socket) };
+        let (out, _, err) = outputs(&mut transport, &["form-factors"]);
+        assert_eq!(out, "", "nothing ran here");
+        let err = err.expect("fails");
+        assert!(
+            err.starts_with("SIMEE_AUTOSTART is set and no server could be started for `form_factors`: `simee serve` (pid 7)"),
+            "{err}"
+        );
+        // A server that answers as another build is never replaced: the command runs here, as before.
+        let hints = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refused: Starter = Box::new(FnStart(
+            |_: &std::path::Path| Err(autostart::Failure::Refused("the server is another build or environment: {}".into())),
+            std::sync::Arc::clone(&hints),
+        ));
+        let mut transport = Transport { autostart: Some(refused), ..Transport::open(&socket) };
+        assert!(outputs(&mut transport, &["form-factors", "--platform", "android"]).2.is_none());
+        assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
+        assert!(
+            transport.unused.as_deref().is_some_and(|u| u.contains("can't be used: the server is another build")),
+            "{:?}",
+            transport.unused
+        );
+        assert_eq!(hints.load(std::sync::atomic::Ordering::SeqCst), 1, "how to stop it is said once, verbose or not");
         std::fs::remove_dir_all(root).ok();
     }
 

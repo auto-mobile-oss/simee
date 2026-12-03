@@ -9,6 +9,7 @@ pub mod androidmem;
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
+pub mod autostart;
 pub mod avcc_stream;
 pub mod backoff;
 pub mod body;

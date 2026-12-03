@@ -323,6 +323,12 @@ fn fit_socket(dir: &Path, name: &str, short_dir: &Path) -> PathBuf {
     path
 }
 
+/// Whether process `pid` is running: how the CLI's auto-start (`SIMEE_AUTOSTART`) tells a
+/// recorded `simee serve` from a stale record.
+pub fn process_alive(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(emu_avd::pid_alive)
+}
+
 /// What [`no_server_error`] starts with.
 pub const NO_SERVER: &str = "no simee server at";
 
