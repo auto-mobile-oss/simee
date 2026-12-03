@@ -120,11 +120,17 @@ mod imp {
         std::fs::read_to_string(dir.join(RECORD_FILE)).ok().and_then(|t| Record::parse(&t))
     }
 
+    /// `ps`'s arguments for process `pid`'s whole command line: `-ww` so no `ps` cuts it at the
+    /// terminal's width (a long socket path would never match).
+    fn ps_args(pid: u32) -> [String; 5] {
+        ["-ww".into(), "-o".into(), "args=".into(), "-p".into(), pid.to_string()]
+    }
+
     /// Whether `pid` runs `simee serve --socket <socket>`: its command line, as `ps` prints it.
     fn is_serve_process(pid: u32, socket: &Path) -> bool {
         sim_api::process_alive(pid)
             && std::process::Command::new("ps")
-                .args(["-o", "args=", "-p", &pid.to_string()])
+                .args(ps_args(pid))
                 .stderr(std::process::Stdio::null())
                 .output()
                 .is_ok_and(|out| out.status.success() && sim_core::autostart::is_serve_of(&String::from_utf8_lossy(&out.stdout), socket))
@@ -211,6 +217,9 @@ mod imp {
         let probe = launcher.probe(deadline.bound(launcher.now(), HANDSHAKE));
         let decided = plan(probe, record.as_ref(), socket, |p| launcher.is_server(p));
         let now = launcher.now();
+        // The recorded server waited for, if any: the one that answers when it wins the bind
+        // after its record was dropped.
+        let mut waited_for = None;
         match decided {
             Plan::Use => return Ok(None),
             Plan::Refuse(why) => return Err(Failure::Refused(why)),
@@ -222,12 +231,28 @@ mod imp {
                 Waited::Refused(why) => return Err(Failure::Refused(why)),
                 Waited::Timeout | Waited::Gone | Waited::Exited(_) => {
                     std::fs::remove_file(&record_path).ok();
+                    waited_for = Some(pid);
                 }
             },
             Plan::Start => {}
         }
         let pid = spawn(launcher, socket, &record_path, &log)?;
         match wait(launcher, deadline, pid, true) {
+            // The server started here lost the bind (to a slow recorded one that came up after
+            // all) and exited: the record must not name it. The answering server is the one
+            // waited for when that is still the server; otherwise its PID is unknown and nothing
+            // is recorded.
+            Waited::Ready if launcher.exited().is_some() => {
+                match waited_for.filter(|p| launcher.is_server(*p)) {
+                    Some(answering) => {
+                        write_record(&record_path, &Record { pid: answering, socket: socket.to_owned() }).ok();
+                    }
+                    None => {
+                        std::fs::remove_file(&record_path).ok();
+                    }
+                }
+                Ok(None)
+            }
             Waited::Ready => Ok(Some(pid)),
             Waited::Refused(why) => Err(Failure::Refused(why)),
             Waited::Exited(status) => {
@@ -255,17 +280,19 @@ mod imp {
         let pid = launcher.spawn().map_err(|e| {
             Failure::Failed(format!("can't start `simee serve` on {}: {e} (its log is {})", socket.display(), log.display()))
         })?;
-        let record = Record { pid, socket: socket.to_owned() };
-        // Written whole (0600), then renamed: a reader never sees half a record.
+        write_record(record_path, &Record { pid, socket: socket.to_owned() }).map_err(|e| {
+            Failure::Failed(format!("started `simee serve` (pid {pid}) but can't record it in {}: {e}", record_path.display()))
+        })?;
+        Ok(pid)
+    }
+
+    /// Writes `record` whole (0600), then renames it into place: a reader never sees half a record.
+    fn write_record(record_path: &Path, record: &Record) -> io::Result<()> {
         let tmp = record_path.with_extension("pid.tmp");
         std::fs::remove_file(&tmp).ok();
         private_file(&tmp, true)
             .and_then(|mut f| f.write_all(record.to_text().as_bytes()))
             .and_then(|()| std::fs::rename(&tmp, record_path))
-            .map_err(|e| {
-                Failure::Failed(format!("started `simee serve` (pid {pid}) but can't record it in {}: {e}", record_path.display()))
-            })?;
-        Ok(pid)
     }
 
     /// `dir` and its parents, `dir` itself only this user's (0700), even if it was there before.
@@ -591,6 +618,44 @@ mod imp {
             assert!(why.contains("exited (exit status: 1)") && why.contains(LOG_FILE), "{why}");
             assert!(!dir.join(RECORD_FILE).exists());
             std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn a_recorded_server_that_wins_the_bind_after_its_share_is_recorded_not_ours() {
+            let dir = temp_dir("lost-bind");
+            let sock = dir.join("s.sock");
+            // Pid 55, recorded and still `simee serve`, is too slow for its share; it then binds
+            // first, so the server started here exits while the socket answers.
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 55, socket: sock.clone() }.to_text()).expect("record");
+            // The fake's socket answers from the spawn on: pid 55 bound it, and ours has exited.
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.servers.push(55);
+            fake.exits = Some("exit status: 1");
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None), "no hint names the exited pid");
+            assert_eq!(fake.spawns, 1);
+            assert_eq!(record_in(&dir), Some(Record { pid: 55, socket: sock.clone() }), "the answering server");
+            assert_eq!(std::fs::metadata(dir.join(RECORD_FILE)).expect("meta").permissions().mode() & 0o777, 0o600);
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn an_answer_after_ours_exited_from_an_unknown_server_drops_the_record() {
+            let dir = temp_dir("unknown-answer");
+            let sock = dir.join("s.sock");
+            // Pid 99 isn't a server: nothing is waited for, and the PID of whoever answers once
+            // ours exits can't be learned.
+            std::fs::write(dir.join(RECORD_FILE), Record { pid: 99, socket: sock.clone() }.to_text()).expect("record");
+            let mut fake = Fake::new(Some(Duration::ZERO));
+            fake.exits = Some("exit status: 1");
+            assert_eq!(ensure(&dir, &sock, &mut fake, START_TIMEOUT), Ok(None));
+            assert_eq!(fake.spawns, 1);
+            assert!(!dir.join(RECORD_FILE).exists(), "no record names a dead process");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn ps_reads_the_whole_command_line() {
+            assert_eq!(ps_args(42), ["-ww", "-o", "args=", "-p", "42"]);
         }
 
         /// A host on the real clock whose server comes up 50 ms after the first start, shared by
