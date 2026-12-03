@@ -120,6 +120,7 @@ pub mod runtime_label;
 pub mod scene;
 pub mod screen_hold;
 pub mod screenshot;
+pub mod scroll;
 pub mod segment;
 pub mod shot;
 pub mod stopping;

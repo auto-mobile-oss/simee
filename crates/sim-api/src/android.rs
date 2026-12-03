@@ -14,8 +14,8 @@ use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
 use crate::params::{
-    button, need_str, opt_bool, opt_u64, reading_json, shaped_png_result, shot_path_ready, shot_shape, str_param, swipe_samples,
-    tap_samples, touch_sample, vehicle_area, vehicle_value,
+    button, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
+    swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -566,6 +566,14 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
         "swipe" => null(d.play(&swipe_samples(p)?)),
+        // Planned touch drags (#1243), as on iOS: emu's display-socket wheel is the rotary encoder,
+        // which Android sends to the focused view, vertically only, not to what is at (x, y).
+        "scroll" => {
+            let (at, dx, dy) = scroll_params(p)?;
+            let (w, h) = d.layout_size()?;
+            let plan = sim_core::scroll::plan(sim_core::geometry::Size::new(f64::from(w), f64::from(h)), at, dx, dy)?;
+            d.play(&sim_core::scroll::samples(&plan)).map(|()| json!({"strokes": plan.len()}))
+        }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             null(d.touch(at.x, at.y, phase))

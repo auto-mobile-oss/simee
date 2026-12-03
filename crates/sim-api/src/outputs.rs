@@ -496,6 +496,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("tap", "null"),
     ("swipe", "null"),
+    ("scroll", "{strokes: number}"),
     ("touch", "null"),
     ("button", "null"),
     ("type", "null"),

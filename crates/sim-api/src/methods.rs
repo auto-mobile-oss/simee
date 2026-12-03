@@ -749,6 +749,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
     ),
     (
+        "scroll",
+        "device, x, y, dx, dy; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Scroll what is at pixel (x, y) by (dx, dy) pixels (dy > 0 scrolls down, as a wheel does) with touch drags that rest before \
+         each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes}",
+    ),
+    (
         "touch",
         "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
@@ -1771,6 +1777,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "contrast_check",
     "tap",
     "swipe",
+    "scroll",
     "touch",
     "button",
     "type",
@@ -5682,6 +5689,7 @@ pub(crate) mod tests {
             ("launch", json!({"device": d, "bundle_id": "com.example.app"})),
             ("tap", json!({"device": d, "x": 1, "y": 2})),
             ("swipe", json!({"device": d, "x1": 1, "y1": 2, "x2": 3, "y2": 4, "duration_ms": 1})),
+            ("scroll", json!({"device": d, "x": 100, "y": 200, "dx": 0, "dy": 50})),
             ("type", json!({"device": d, "text": "a"})),
             ("button", json!({"device": d, "button": "back"})),
             ("location", json!({"device": d, "latitude": 1.0, "longitude": 2.0})),
@@ -5712,6 +5720,7 @@ pub(crate) mod tests {
             "screen",
             "info",
             "tap",
+            "scroll",
             "admission_check",
             "boot",
         ] {
@@ -6235,6 +6244,7 @@ pub(crate) mod tests {
         for method in [
             "tap",
             "swipe",
+            "scroll",
             "touch",
             "button",
             "type",

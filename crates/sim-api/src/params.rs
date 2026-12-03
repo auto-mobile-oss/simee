@@ -227,6 +227,11 @@ pub fn swipe_samples(p: &Value) -> Result<Vec<Sample>, String> {
     Ok(gesture::swipe(from, to, duration, Duration::from_millis(17), settle))
 }
 
+/// `scroll`: the point under the finger and how far the content moves, in pixels.
+pub fn scroll_params(p: &Value) -> Result<(Point, f64, f64), String> {
+    Ok((Point::new(need_f64(p, "x")?, need_f64(p, "y")?), need_f64(p, "dx")?, need_f64(p, "dy")?))
+}
+
 /// `touch`: one sample's point and phase.
 pub fn touch_sample(p: &Value) -> Result<(Point, Phase), String> {
     let phase = match need_str(p, "phase")? {
