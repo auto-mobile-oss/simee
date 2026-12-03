@@ -130,9 +130,11 @@ simee thumbnail <device> thumb.png [--refresh]  # its last kept frame, at most 2
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
 simee scroll <device> 540 1200 --dy 300 [--dx N]  # scroll what is at (540, 1200) down 300 px; prints the strokes
-# tap, swipe, scroll, pinch, multi-touch and drag-path take --display outer|inner (an iPhone Duo's screen)
+# tap, swipe, scroll, pinch, multi-touch and drag-path take --display outer|inner (an iPhone Duo's screen);
+# screenshot, tap and swipe also take --display carplay (an iPhone's CarPlay screen, after `carplay on`)
 simee pinch <device> --scale 2 [--rotation 45] [--at 540 1200]  # two fingers about the center (or --direction in|out)
 simee multi-touch <device> tap|long-press|swipe --fingers 3 [--direction up]  # fingers in a row (iOS: 2)
+                                              # (an unknown action is refused before any call)
 simee drag-path <device> 100 200 400 600 700 200 [--segment-ms 200] [--hold-ms 500]  # one finger along X Y points
 simee button <device> home|lock              # iOS: side|siri|apple-pay|action; Android: back|recents|
                                               # volume-up|volume-down|menu; TVs: up|down|left|right|
@@ -141,6 +143,8 @@ simee rotate <device>                        # 90° clockwise (iOS: --orientatio
 simee rotary <device> 3                      # a watch's crown (Wear OS or Apple Watch)
 simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on both platforms; other text is pasted (docs/api.md)
 simee key <device> 40                        # HID usage (40 = Return)
+simee launch <device> <app> --malloc-stack-logging  # allocation stacks recorded, for the `mem_leaks` method's
+                                              # stacks (Android: a userdebug image, root)
 simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
 simee storage [--platform ios] [--kind device]  # disk used by devices, images, runtimes, goldens, recordings

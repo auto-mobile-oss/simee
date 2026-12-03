@@ -579,12 +579,11 @@ says what an agent needs to choose and call it. The rest is here.
   (10) % of a core for `settle_window_s` (10) s. `settle_foreground` (the default) counts only foreground-QoS CPU. The result
   has the timings with `cpu_pct`, `foreground_cpu_pct`, `background_cpu_pct` and `cpu_s` (CPU-seconds the tree used since the
   boot; for a device already booted, since the first sample), and `settled` is false if it ran out of time. `profile` writes
-  its daemon list before the boot of a shut-down device, so they never start.
+  its daemon list before the boot of a shut-down device, so they never start; it names them as the `profile` method does
+  (`automobile`: what AutoMobile turns off in every simulator it creates).
 - `boot` on Android starts `emu` and waits for `sys.boot_completed`; it is silent unless `audio`. `camera_back` and
-  `camera_front` link a camera source as `camera_link` does, saved for later boots too. Its console port is the lowest
-  free pair of `SIMEE_EMU_PORTS`, else of 5554-5682 ([Android console ports](#android-console-ports)).
-- `boot` on iOS: `profile` is a set of daemons to leave off, as the `profile` method names them (`automobile`: what
-  AutoMobile turns off in every simulator it creates).
+  `camera_front` link a camera source as `camera_link` does, saved for later boots too. The device's console port is the
+  lowest free pair of `SIMEE_EMU_PORTS`, else of 5554-5682 ([Android console ports](#android-console-ports)).
 - `boot` with `companions`: it also boots the device's linked devices (kept links, iOS watch pairs), phone first, each as
   `boot` with the same timeout. `refuse` and `wait` admit the group as one (all or none, [Admission](#admission)'s linked
   groups), and a canceled boot shuts its device down. `companions` in the result lists each with `booted` or `error`: a
