@@ -730,12 +730,13 @@ fn tools_body(s: &State, t: Theme) -> El {
 }
 
 fn logs_body(s: &State, t: Theme) -> El {
-    if let Some(why) = why_empty(s, PaneId::Logs) {
-        return no_device(PaneId::Logs, &why, t);
-    }
-    // A playing recording's lines, the cursor's highlighted (#1056).
+    // A playing recording's lines, the cursor's highlighted (#1056): before the
+    // device checks, since the recorded device is usually shut down by playback time.
     if let Some(body) = crate::events::playing_body(s, crate::events::Which::Logs, t) {
         return body;
+    }
+    if let Some(why) = why_empty(s, PaneId::Logs) {
+        return no_device(PaneId::Logs, &why, t);
     }
     if android(s) {
         return col().w_full().h_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::logs::pane::<State>(
@@ -755,12 +756,13 @@ fn logs_body(s: &State, t: Theme) -> El {
 }
 
 fn network_body(s: &State, t: Theme) -> El {
-    if let Some(why) = why_empty(s, PaneId::Network) {
-        return no_device(PaneId::Network, &why, t);
-    }
-    // A playing recording's flows, the cursor's highlighted (#1056).
+    // A playing recording's flows, the cursor's highlighted (#1056): before the
+    // device checks, since the recorded device is usually shut down by playback time.
     if let Some(body) = crate::events::playing_body(s, crate::events::Which::Network, t) {
         return body;
+    }
+    if let Some(why) = why_empty(s, PaneId::Network) {
+        return no_device(PaneId::Network, &why, t);
     }
     crate::debug::network_pane::<State>(&s.debug, pane_width(s), t)
 }

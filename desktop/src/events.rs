@@ -318,6 +318,9 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &st
                 }
                 keep(&mut out)
             })?;
+            // A call's row is written when it ends but stamped with its start, so overlapping
+            // calls arrive out of order; the cursor's row searches need them by time.
+            out.rows.sort_by_key(|r| r.t);
         }
         Which::Logs => {
             let manifest: Manifest = serde_json::from_value(call("recording", &json!({"id": id}))?).map_err(|e| e.to_string())?;
