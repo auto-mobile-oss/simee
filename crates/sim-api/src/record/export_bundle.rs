@@ -20,10 +20,14 @@ use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sim_core::recording::tar::{self, Builder};
+#[cfg(not(unix))]
+use sim_core::recording::tar;
+use sim_core::recording::tar::Builder;
 use sim_core::redact;
 
-use super::attach::{MAX_DEPTH, open_plain};
+use super::attach::MAX_DEPTH;
+#[cfg(not(unix))]
+use super::attach::open_plain;
 use super::export::{Job, Report, max_rows, overlapping, read_rows};
 use super::read::{inside, redact_flow_row};
 use super::take::splice;
@@ -90,36 +94,50 @@ fn video_files(dir: &Path) -> Vec<String> {
     names
 }
 
-/// One entry of an attachment's tree, named relative to the recording.
+/// One entry of an attachment's tree, named relative to the recording. A file carries the
+/// `(dev, ino)` the walk saw: the write opens that file and nothing else.
 enum Item {
     Dir(String),
-    File(String),
+    File(String, (u64, u64)),
 }
 
 /// What an attachment adds to the archive: itself if a file, else its tree, directories first.
 /// Nothing is followed: a symlink (or pipe, device or socket), a name too long for ustar, a file
-/// too big for it and a tree nested past [`MAX_DEPTH`] are skipped and named in `skipped`.
+/// too big for it and a tree nested past [`MAX_DEPTH`] are skipped and named in `skipped`. On
+/// unix the tree is read through directory handles opened `O_NOFOLLOW` one name at a time
+/// (`at`), so a directory swapped for a link while it is read is skipped, not followed.
 fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, skipped: &mut Vec<String>) -> Result<(), String> {
-    let path = inside(dir, name)?;
-    // The attachment's own path is simee's: a missing one fails, naming it.
-    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
-    if meta.is_dir() {
-        if !tar::fits(&format!("{top}/{name}")) {
+    #[cfg(unix)]
+    {
+        inside(dir, name)?;
+        at::attachment_items(dir, top, name, items, skipped)
+    }
+    #[cfg(not(unix))]
+    {
+        use sim_core::hostfs::MetadataExt as _;
+        let path = inside(dir, name)?;
+        // The attachment's own path is simee's: a missing one fails, naming it.
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
+        if meta.is_dir() {
+            if !tar::fits(&format!("{top}/{name}")) {
+                skipped.push(name.to_owned());
+                return Ok(());
+            }
+            items.push(Item::Dir(name.to_owned()));
+            walk(&path, top, name, 1, items, skipped).map_err(|e| format!("{name}: {e}"))
+        } else if meta.is_file() && meta.len() <= tar::MAX_SIZE && tar::fits(&format!("{top}/{name}")) {
+            items.push(Item::File(name.to_owned(), (meta.dev(), meta.ino())));
+            Ok(())
+        } else {
             skipped.push(name.to_owned());
-            return Ok(());
+            Ok(())
         }
-        items.push(Item::Dir(name.to_owned()));
-        walk(&path, top, name, 1, items, skipped).map_err(|e| format!("{name}: {e}"))
-    } else if meta.is_file() && meta.len() <= tar::MAX_SIZE && tar::fits(&format!("{top}/{name}")) {
-        items.push(Item::File(name.to_owned()));
-        Ok(())
-    } else {
-        skipped.push(name.to_owned());
-        Ok(())
     }
 }
 
+#[cfg(not(unix))]
 fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>, skipped: &mut Vec<String>) -> io::Result<()> {
+    use sim_core::hostfs::MetadataExt as _;
     if depth > MAX_DEPTH {
         skipped.push(format!("{name}/…"));
         return Ok(());
@@ -139,13 +157,193 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
         } else if kind.is_dir() {
             items.push(Item::Dir(rel.clone()));
             walk(&e.path(), top, &rel, depth + 1, items, skipped)?;
-        } else if kind.is_file() && e.metadata()?.len() <= tar::MAX_SIZE {
-            items.push(Item::File(rel));
+        } else if kind.is_file()
+            && let meta = e.metadata()?
+            && meta.len() <= tar::MAX_SIZE
+        {
+            items.push(Item::File(rel, (meta.dev(), meta.ino())));
         } else {
             skipped.push(rel);
         }
     }
     Ok(())
+}
+
+/// An attachment file opened for the archive, with its size. On unix every directory on the way
+/// from the recording is opened `O_NOFOLLOW|O_DIRECTORY` relative to the one before, and the file
+/// `O_NOFOLLOW|O_NONBLOCK` relative to its directory, then checked to be the regular file the walk
+/// saw: a part swapped for a link since fails the export instead of reading outside the tree.
+fn open_item(recording: &Path, name: &str, id: (u64, u64)) -> io::Result<(File, u64)> {
+    #[cfg(unix)]
+    return at::open_file(recording, name, id);
+    #[cfg(not(unix))]
+    {
+        // No inode on Windows to compare: `open_plain`'s checks, as before #1775.
+        let _ = id;
+        let path = inside(recording, name).map_err(io::Error::other)?;
+        open_plain(&path).map_err(io::Error::other)
+    }
+}
+
+/// Attachment trees read relative to opened directory handles (#1775).
+#[cfg(unix)]
+mod at {
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::OwnedFd;
+    use std::path::Path;
+
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat};
+    use sim_core::recording::tar;
+
+    use super::{Item, MAX_DEPTH};
+
+    const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+    const FILE: OFlags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
+
+    fn id(st: &Stat) -> (u64, u64) {
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        (st.st_dev as u64, st.st_ino as u64)
+    }
+
+    fn kind(st: &Stat) -> FileType {
+        FileType::from_raw_mode(st.st_mode as _)
+    }
+
+    /// The recording's directory itself: simee's own path, opened as it is.
+    fn recording(dir: &Path) -> io::Result<OwnedFd> {
+        Ok(rustix::fs::open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
+    }
+
+    /// The directory at `parts` below `fd`, each part opened without following a link.
+    fn descend<'a>(mut fd: OwnedFd, parts: impl Iterator<Item = &'a str>) -> io::Result<OwnedFd> {
+        for part in parts {
+            fd = openat(&fd, part, DIR, Mode::empty())?;
+        }
+        Ok(fd)
+    }
+
+    /// Splits a relative name into its parent directories and its leaf.
+    fn split(name: &str) -> io::Result<(Vec<&str>, &str)> {
+        let mut parts: Vec<&str> = name.split('/').collect();
+        let leaf = parts.pop().filter(|l| !l.is_empty()).ok_or_else(|| io::Error::other(format!("`{name}` has no file name")))?;
+        Ok((parts, leaf))
+    }
+
+    pub(super) fn attachment_items(
+        dir: &Path,
+        top: &str,
+        name: &str,
+        items: &mut Vec<Item>,
+        skipped: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let fail = |e: io::Error| format!("{name}: {e}");
+        let (parents, leaf) = split(name).map_err(fail)?;
+        // The attachment's own path is simee's: a missing one fails, naming it.
+        let parent = descend(recording(dir).map_err(fail)?, parents.into_iter()).map_err(fail)?;
+        let st = statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|e| fail(e.into()))?;
+        let fits = tar::fits(&format!("{top}/{name}"));
+        match kind(&st) {
+            FileType::Directory if fits => {
+                let fd = match openat(&parent, leaf, DIR, Mode::empty()) {
+                    Ok(fd) if fstat(&fd).is_ok_and(|now| id(&now) == id(&st)) => fd,
+                    // Swapped for a link (or another directory) since the stat: not followed.
+                    Ok(_) | Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                        skipped.push(name.to_owned());
+                        return Ok(());
+                    }
+                    Err(e) => return Err(fail(e.into())),
+                };
+                items.push(Item::Dir(name.to_owned()));
+                walk(fd, top, name, 1, items, skipped).map_err(fail)
+            }
+            FileType::RegularFile if fits && (st.st_size as u64) <= tar::MAX_SIZE => {
+                items.push(Item::File(name.to_owned(), id(&st)));
+                Ok(())
+            }
+            _ => {
+                skipped.push(name.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    fn walk(fd: OwnedFd, top: &str, name: &str, depth: usize, items: &mut Vec<Item>, skipped: &mut Vec<String>) -> io::Result<()> {
+        if depth > MAX_DEPTH {
+            skipped.push(format!("{name}/…"));
+            return Ok(());
+        }
+        let mut leaves = Vec::new();
+        for entry in Dir::read_from(&fd)? {
+            let entry = entry?;
+            let leaf = entry.file_name().to_bytes();
+            if leaf != b"." && leaf != b".." {
+                leaves.push(leaf.to_vec());
+            }
+        }
+        leaves.sort();
+        for leaf in leaves {
+            let Ok(leaf) = String::from_utf8(leaf.clone()) else {
+                skipped.push(format!("{name}/{}", String::from_utf8_lossy(&leaf)));
+                continue;
+            };
+            let rel = format!("{name}/{leaf}");
+            if !tar::fits(&format!("{top}/{rel}")) {
+                skipped.push(rel);
+                continue;
+            }
+            // The entry's own stat, relative to this directory's handle: a link is neither kind.
+            let st = match statat(&fd, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => st,
+                // Gone since the listing: nothing to bundle.
+                Err(rustix::io::Errno::NOENT) => {
+                    skipped.push(rel);
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            match kind(&st) {
+                FileType::Directory => {
+                    let sub = match openat(&fd, leaf.as_str(), DIR, Mode::empty()) {
+                        Ok(sub) if fstat(&sub).is_ok_and(|now| id(&now) == id(&st)) => sub,
+                        // Swapped for a link, or replaced, between the stat and the open.
+                        Ok(_) | Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR | rustix::io::Errno::NOENT) => {
+                            skipped.push(rel);
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
+                    items.push(Item::Dir(rel.clone()));
+                    walk(sub, top, &rel, depth + 1, items, skipped)?;
+                }
+                FileType::RegularFile if (st.st_size as u64) <= tar::MAX_SIZE => items.push(Item::File(rel, id(&st))),
+                _ => skipped.push(rel),
+            }
+        }
+        Ok(())
+    }
+
+    /// The attachment file `name` (relative to the recording at `dir`), opened through its
+    /// directories without following a link and checked to be the file the walk saw (`seen`).
+    pub(super) fn open_file(dir: &Path, name: &str, seen: (u64, u64)) -> io::Result<(File, u64)> {
+        let named = |why: &str| io::Error::other(format!("{name}: {why}"));
+        let (parents, leaf) = split(name)?;
+        let parent = descend(recording(dir)?, parents.into_iter()).map_err(|e| match e.raw_os_error() {
+            Some(c) if c == rustix::io::Errno::LOOP.raw_os_error() || c == rustix::io::Errno::NOTDIR.raw_os_error() => {
+                named("a directory on its path became a link or a file after it was read; nothing is followed")
+            }
+            _ => named(&e.to_string()),
+        })?;
+        let fd = openat(&parent, leaf, FILE, Mode::empty()).map_err(|e| match e {
+            rustix::io::Errno::LOOP => named("became a link after it was read; nothing is followed"),
+            e => named(&io::Error::from(e).to_string()),
+        })?;
+        let st = fstat(&fd)?;
+        if kind(&st) != FileType::RegularFile || id(&st) != seen {
+            return Err(named("isn't the regular file the export listed: it was replaced after it was read"));
+        }
+        Ok((File::from(fd), st.st_size as u64))
+    }
 }
 
 /// Test seam: runs after the video is listed, for the recording at the path (a transcode's commit).
@@ -267,10 +465,9 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
             for item in &items {
                 match item {
                     Item::Dir(name) => tar.append_dir(&format!("{top}/{name}"), mtime)?,
-                    Item::File(name) => {
-                        let path = inside(job.dir, name).map_err(io::Error::other)?;
-                        // Not through a link, and never a pipe: `open_plain`'s checks.
-                        let (mut f, size) = open_plain(&path).map_err(io::Error::other)?;
+                    Item::File(name, id) => {
+                        // Not through a link at any depth, never a pipe, and the file the walk saw.
+                        let (mut f, size) = open_item(job.dir, name, *id)?;
                         tar.append(&format!("{top}/{name}"), size, mtime, &mut f, &mut between)?;
                     }
                 }
