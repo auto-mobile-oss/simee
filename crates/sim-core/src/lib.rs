@@ -35,6 +35,7 @@ pub mod dyld;
 pub mod entropy;
 pub mod environment;
 pub mod exe;
+pub mod fault;
 pub mod ffmpeg;
 pub mod finish;
 pub mod fmp4;

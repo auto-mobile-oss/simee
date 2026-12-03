@@ -53,6 +53,14 @@ const DEFS: &[(&str, &str)] = &[
         r#"{xcode: string, sdk?: string, platform?: string|null, sdk_build?: string, runtime?: string|null,
             status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string}"#,
     ),
+    // fault and fault_state (#165): each value as the device reports it, null where it can't say.
+    (
+        "fault_state_fields",
+        r#"active: [string], doze: boolean|null, idle_state: string|null, battery_saver: boolean|null, data_saver: boolean|null,
+            thermal_override: boolean|null, thermal_status: string|null, always_finish_activities: boolean|null,
+            storage: {total_bytes: number, free_bytes: number}|null, ballast_bytes: number|null,
+            packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null}]"#,
+    ),
     ("device", "{...@device_fields}"),
     (
         "device_fields",
@@ -659,6 +667,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
     ),
+    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
+    ("fault_state", "{...@fault_state_fields}"),
     (
         "inspect_ca",
         r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,

@@ -162,6 +162,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_mute" | "fold" | "environment" | "device_finish" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
         // The console's battery, radio and sensors (#160): each reads back what it set.
         "battery" | "cellular" | "sensor" | "port_reverse" => Set,
+        // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
+        "fault" => Danger,
+        "fault_state" => Read,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -347,6 +350,8 @@ pub fn group(method: &str) -> Option<Group> {
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
         | "car_stop" | "battery" | "phone_call" | "sms" | "environment" | "device_finish" | "location_route" => Settings,
+        // Simulated conditions (#165).
+        "fault" | "fault_state" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"

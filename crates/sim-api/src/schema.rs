@@ -232,6 +232,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "rssi" => Int,
         // port_reverse (#168): TCP ports.
         "device_port" | "host_port" => Int,
+        // fault (#165): an app standby bucket, `am send-trim-memory`'s level, the space storage_fill leaves.
+        "bucket" | "trim_level" => Str,
+        "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         "intensity" => Num,
