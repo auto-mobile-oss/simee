@@ -534,6 +534,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
          physical_resolution: string|null, override_resolution: string|null, commands: [string]}",
     ),
+    ("clipboard_get", "{text: string}"),
+    ("clipboard_set", "null"),
     ("increase_contrast", "null"),
     ("dynamic_island", "null"),
     ("backlight", "null"),

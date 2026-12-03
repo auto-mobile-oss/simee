@@ -167,6 +167,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "fault_state" => Read,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
+        // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
+        "clipboard_get" => Read,
+        "clipboard_set" => Set,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -355,6 +358,8 @@ pub fn group(method: &str) -> Option<Group> {
         // Simulated conditions (#165).
         "fault" | "fault_state" => Settings,
         "display_density" => Settings,
+        // Beside `type`, which pastes through the same clipboard.
+        "clipboard_get" | "clipboard_set" => Input,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"

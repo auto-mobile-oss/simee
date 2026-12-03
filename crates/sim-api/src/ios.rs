@@ -1978,6 +1978,20 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     }
 }
 
+/// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
+fn clipboard_get(board: &dyn paste::Pasteboard) -> Result<Value, String> {
+    Ok(json!({ "text": board.get()? }))
+}
+
+/// `clipboard_set` (#162): puts `text` on the pasteboard and reads it back, as `type` does before
+/// a paste, so a set the locale garbled is an error, not a silent change.
+fn clipboard_set(board: &dyn paste::Pasteboard, text: &str) -> Result<Value, String> {
+    sim_core::clipboard::check_text(text)?;
+    board.set(text)?;
+    sim_core::clipboard::check_readback(text, &board.get()?)?;
+    Ok(Value::Null)
+}
+
 /// `type`'s answer when `restore_clipboard` was asked for: the pasteboard's text is back (a call
 /// that couldn't read or restore it is an error), `not_restored` names the types that weren't (an image, alone or
 /// in a mixed item), and `reason` says why `pbinfo` couldn't tell what else it held (#1174).
@@ -3600,6 +3614,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let category = debug::content_size(&size).ok_or_else(|| format!("unknown size `{size}`"))?;
             ok(s.device(p)?.set_content_size(category))
         }
+        // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
+        // device is looked up first, so one the set lacks is named as every other method names it.
+        "clipboard_get" => {
+            let (set, udid) = (s.set()?, s.device(p)?.udid());
+            clipboard_get(&paste::Simctl { set: set.as_deref(), udid: &udid })
+        }
+        "clipboard_set" => {
+            let (set, udid) = (s.set()?, s.device(p)?.udid());
+            clipboard_set(&paste::Simctl { set: set.as_deref(), udid: &udid }, need_str(p, "text")?)
+        }
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
@@ -4207,6 +4231,35 @@ mod tests {
     }
 
     use super::*;
+
+    /// A pasteboard holding text in memory; `garble` changes what a set stores, as a wrong locale does.
+    struct Board {
+        text: std::cell::RefCell<String>,
+        garble: bool,
+    }
+
+    impl paste::Pasteboard for Board {
+        fn get(&self) -> Result<String, String> {
+            Ok(self.text.borrow().clone())
+        }
+        fn set(&self, text: &str) -> Result<(), String> {
+            *self.text.borrow_mut() = if self.garble { text.replace('\u{e9}', "\u{c3}\u{a9}") } else { text.to_owned() };
+            Ok(())
+        }
+        fn lost(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_clipboard_round_trips_unicode_and_a_garbled_set_is_an_error() {
+        let board = Board { text: Default::default(), garble: false };
+        let text = "\u{e9}t\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f44b}\u{1f3fd}\ntwo  spaces";
+        assert_eq!(clipboard_set(&board, text), Ok(Value::Null));
+        assert_eq!(clipboard_get(&board), Ok(json!({ "text": text })));
+        let garbled = Board { text: Default::default(), garble: true };
+        assert!(clipboard_set(&garbled, "\u{e9}t\u{e9}").expect_err("garbled").contains("after setting it to"));
+    }
 
     /// A fake simulator service: it records the device set each connection asks for and refuses
     /// it, so every method stops at its first connection and nothing reaches the real service.

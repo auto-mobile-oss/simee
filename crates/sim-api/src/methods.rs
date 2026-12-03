@@ -843,6 +843,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device type's",
     ),
     (
+        "clipboard_get",
+        "device; iOS: set?",
+        "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
+         clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the \
+         stock emulator)",
+    ),
+    (
+        "clipboard_set",
+        "device, text; iOS: set?",
+        "Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm \
+         it: iOS reads it back (`simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's \
+         `clipboard set-hex` and `clipboard status`; not under the stock emulator)",
+    ),
+    (
         "increase_contrast",
         "device, on; iOS: set?",
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
@@ -1683,6 +1697,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "appearance",
     "privacy",
     "content_size",
+    // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
+    "clipboard_get",
+    "clipboard_set",
     "hardware_keyboard",
     "memory_warning",
     "screen",

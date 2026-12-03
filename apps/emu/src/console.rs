@@ -2394,6 +2394,13 @@ mod tests {
         assert_eq!(run(&info, "clipboard get-hex"), "\r\nOK");
         assert_eq!(run(&info, "clipboard set-hex zz"), "KO: usage: clipboard set-hex <hex of UTF-8 text>");
         assert_eq!(run(&info, "clipboard set-hex ff"), "KO: usage: clipboard set-hex <hex of UTF-8 text>", "not UTF-8");
+        // `clipboard_set` (#162): its command is one this console takes, and its cap is the pipe's.
+        assert_eq!(run(&info, &sim_core::clipboard::android_set(exact)), "OK");
+        assert_eq!(
+            sim_core::clipboard::android_decode(&[run(&info, sim_core::clipboard::ANDROID_GET).replace("\r\nOK", "")]),
+            Ok(exact.into())
+        );
+        assert_eq!(sim_core::clipboard::MAX_BYTES, emu_vmm::pipe::clipboard::MAX);
         assert_eq!(run(&info, "screenshot"), "KO: no display (started with -gpu off?)");
     }
 
