@@ -291,11 +291,17 @@ pub struct Redaction {
     pub state: String,
     #[serde(default)]
     pub rules: u32,
+    /// The tracks an export redacted (`events`, `logs`, `network`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<String>,
+    /// What an export left out (an attachment's `attachments/<name>`), so a reader knows it existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<String>,
 }
 
 impl Default for Redaction {
     fn default() -> Self {
-        Self { state: "raw".into(), rules: 0 }
+        Self { state: "raw".into(), rules: 0, tracks: Vec::new(), omitted: Vec::new() }
     }
 }
 

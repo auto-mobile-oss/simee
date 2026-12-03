@@ -560,6 +560,23 @@ fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
     assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
 }
 
+/// `recording_export` writes a file, so a read-only client is refused it, and above all its
+/// `reveal: true` (secrets as recorded, written out, a bundle's attachments too); any other client
+/// confirms a reveal, and its guard refuses whatever reaches it (#1051).
+#[test]
+fn a_read_only_client_is_refused_a_revealing_export_and_others_confirm_it() {
+    let id = "rec-20261130T121500-a3f9";
+    let revealed = json!({"id": id, "format": "bundle", "path": "/tmp/r.tar", "reveal": true});
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_export", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+    assert!(ro.guard(Arc::new(TwoSets), "bot").call("recording_export", &revealed).expect_err("guard").contains("read-only"));
+    assert!(!tools::read_only_call("recording_export", &revealed));
+    let safety = Arc::new(Safety::default());
+    assert!(matches!(safety.check(&TwoSets, "agent", "recording_export", &revealed), Verdict::Confirm(..)), "reveal is confirmed");
+    assert!(confirm_sentence("recording_export").contains("reveal: true"));
+}
+
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
 /// client may list flows but not ask for their secrets, and any other client confirms that.
 #[test]

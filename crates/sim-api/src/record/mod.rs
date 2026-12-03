@@ -22,6 +22,9 @@ mod attach;
 mod attach_tests;
 pub(crate) mod events;
 mod export;
+mod export_bundle;
+#[cfg(test)]
+mod export_bundle_tests;
 #[cfg(test)]
 mod export_plan_tests;
 #[cfg(test)]
