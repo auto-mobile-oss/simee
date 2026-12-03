@@ -121,7 +121,7 @@ impl Adb {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use crate::testing::AdbRig;
 
