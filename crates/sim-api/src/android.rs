@@ -631,6 +631,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
+        m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),

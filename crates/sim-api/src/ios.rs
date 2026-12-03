@@ -1992,6 +1992,49 @@ fn clipboard_set(board: &dyn paste::Pasteboard, text: &str) -> Result<Value, Str
     Ok(Value::Null)
 }
 
+/// Where `locale` keeps what the device's global domain held before its first set (#164), so a
+/// reset can write it back: in the device's own data directory, gone with the device.
+fn locale_saved_path(d: &Device) -> std::path::PathBuf {
+    Path::new(&d.data_path()).join("simee").join("locale-saved.json")
+}
+
+/// `locale` (#164): the device's languages, region format, an app's languages, the time zone and
+/// right-to-left, through the device's own `defaults` and `launchctl`, each read back
+/// (`sim_core::locale::ios_apply`). Apps pick each up when they launch.
+fn locale(d: &Device, p: &Value) -> Result<Value, String> {
+    use sim_core::locale::{Change, Request, Saved, Wanted};
+    let reset = opt_bool(p, "reset")?.unwrap_or(false);
+    let req = Request::new(sim_core::platform::Platform::Ios, need_str(p, "setting")?, p.get("value"), reset, str_param(p, "bundle_id"))?;
+    if let Change::Set(Wanted::Zone(zone)) = &req.change {
+        // The device takes any TZ and reads an unknown one as UTC, so the name is checked against
+        // the host's zoneinfo, which the simulator's matches.
+        let db = Path::new("/usr/share/zoneinfo");
+        if db.is_dir() && !db.join(zone).is_file() {
+            return Err(format!("`{zone}` isn't a time zone in the host's /usr/share/zoneinfo (the device reads an unknown TZ as UTC)"));
+        }
+    }
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: `locale` runs the device's own defaults and launchctl".into());
+    }
+    let path = locale_saved_path(d);
+    let mut saved: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut run = |program: &str, args: &[String]| {
+        d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    let out = sim_core::locale::ios_apply(&mut run, &req, &mut saved);
+    // Kept even when the call failed after a set recorded what the device held.
+    let kept = if saved.is_empty() {
+        std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    } else {
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, serde_json::to_vec(&saved).unwrap_or_default()))
+    };
+    let out = out?;
+    kept.map_err(|e| format!("keeping what the device's languages were ({}): {e}", path.display()))?;
+    Ok(out)
+}
+
 /// `type`'s answer when `restore_clipboard` was asked for: the pasteboard's text is back (a call
 /// that couldn't read or restore it is an error), `not_restored` names the types that weren't (an image, alone or
 /// in a mixed item), and `reason` says why `pbinfo` couldn't tell what else it held (#1174).
@@ -3624,6 +3667,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (set, udid) = (s.set()?, s.device(p)?.udid());
             clipboard_set(&paste::Simctl { set: set.as_deref(), udid: &udid }, need_str(p, "text")?)
         }
+        // Language, locale, an app's language, time zone and right-to-left (#164).
+        "locale" => locale(&s.device(p)?, p),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),

@@ -72,6 +72,7 @@ pub mod ivf;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
+pub mod locale;
 pub mod log_stream;
 pub mod logcat;
 pub mod logline;

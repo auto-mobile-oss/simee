@@ -236,6 +236,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "device_port" | "host_port" => Int,
         // fault (#165): an app standby bucket, `am send-trim-memory`'s level, the space storage_fill leaves.
         "bucket" | "trim_level" => Str,
+        // locale (#164): which of language, locale, app_language, time_zone and rtl.
+        "setting" => Str,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
