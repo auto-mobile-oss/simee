@@ -509,11 +509,14 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer", "vision"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
     if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
+        return Some("device pixels, not points");
+    }
+    if method == "scroll" && matches!(name, "dx" | "dy") {
         return Some("device pixels, not points");
     }
     if matches!(method, "scene_locate" | "scene_tap") && matches!(name, "x" | "y") {

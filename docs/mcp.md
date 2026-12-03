@@ -151,7 +151,7 @@ crate:
   required, choices (`display?(main|carplay)`), ranges (`level(0-100)`), defaults
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
-  `swipe`, `touch`, `stylus`, `pointer` and `vision`). Choices on an optional parameter have no default unless
+  `swipe`, `scroll` (and its `dx`/`dy`), `touch`, `stylus`, `pointer` and `vision`). Choices on an optional parameter have no default unless
   one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
   `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
@@ -219,7 +219,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input`, `clipboard_get`, `clipboard_set` |
+| `input` | `tap`, `swipe`, `scroll`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input`, `clipboard_get`, `clipboard_set` |
 | `observe` | `screen`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
 | `settings` | `appearance`, `location`, `location_route`, `status_bar`, `clear_status_bar`, `content_size`, `display_density`, `locale`, `add_media`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
@@ -260,7 +260,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `thumbnail`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `thumbnail`, `contrast_check`, `tap`, `swipe`, `scroll`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |

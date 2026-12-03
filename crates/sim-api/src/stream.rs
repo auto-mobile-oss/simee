@@ -52,8 +52,6 @@ pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(40);
 /// The idle heartbeat: a still screen is re-encoded this often, so a late viewer gets a picture.
 pub(crate) const HEARTBEAT: Duration = Duration::from_millis(500);
-/// A wheel event becomes a swipe this long.
-const WHEEL_SWIPE_MS: u64 = 100;
 /// A button held down and up through the channel is pressed for at least, and at most, this long.
 const BUTTON_HOLD_MS: (u64, u64) = (10, 10_000);
 
@@ -1279,7 +1277,7 @@ fn spawn_input(
                 params["device"] = device["device"].clone();
                 params["platform"] = device["platform"].clone();
                 params["set"] = device["set"].clone();
-                if matches!(method, "touch" | "swipe") {
+                if matches!(method, "touch" | "swipe" | "scroll") {
                     panel_points(target_platform, &mut params);
                 }
                 if matches!(method, "rotate" | "fold") {
@@ -1541,14 +1539,12 @@ impl DeviceSink {
                 Platform::Android => return Err("Android rotates 90° clockwise per `rotate`: a target orientation isn't wired yet".into()),
             },
             InputEvent::Fold(posture) => ("fold", json!({"posture": posture_name(*posture)})),
-            // A scroll is a short swipe the other way: content follows the finger.
+            // `scroll` (#1243): drags planned to stay on the screen, held before each lift (no fling).
             InputEvent::Wheel { point, dx, dy } => {
                 let map = self.map();
                 let (x, y) = map.to_device(point).map_err(|e| e.to_string())?;
-                let (ddx, ddy) = map.delta_to_device(*dx, *dy, point.frame);
-                let clamp = |v: f64, side: u32| v.clamp(0.0, (f64::from(side) - 1.0).max(0.0));
-                let (x2, y2) = (clamp(x - ddx, map.device.width), clamp(y - ddy, map.device.height));
-                ("swipe", json!({"x1": x, "y1": y, "x2": x2, "y2": y2, "duration_ms": WHEEL_SWIPE_MS}))
+                let (dx, dy) = map.delta_to_device(*dx, *dy, point.frame);
+                ("scroll", json!({"x": x, "y": y, "dx": dx, "dy": dy}))
             }
         }))
     }
@@ -2041,7 +2037,7 @@ pub(crate) mod tests {
                 assert_eq!(o.remove("set"), Some(json!("")), "{method}: the default set, said so");
                 // The stream's frames are the framebuffer unturned: its size and its touches are
                 // the panel's, never the upright screen's (#943).
-                let points = matches!(method.as_str(), "screen" | "touch" | "swipe");
+                let points = matches!(method.as_str(), "screen" | "touch" | "swipe" | "scroll");
                 assert_eq!(o.remove("panel"), points.then_some(json!(true)), "{method}: panel pixels");
                 if method != "screen" {
                     got.push((method, params));
@@ -2420,8 +2416,8 @@ pub(crate) mod tests {
             assert_eq!(session.viewer(at(200 + 20 * i as u64), message), [], "{message}");
         }
         let got = f.device_calls(8);
-        let y2 = got[7].1["y2"].as_f64().expect("y2");
-        assert!((y2 - (1278.0 - 255.6)).abs() < 1e-6, "a 128-pixel scroll of the 1280-high frame is 255.6 device pixels: {y2}");
+        let dy = got[7].1["dy"].as_f64().expect("dy");
+        assert!((dy - 255.6).abs() < 1e-6, "a 128-pixel scroll of the 1280-high frame is 255.6 device pixels: {dy}");
         let want = [
             ("touch", json!({"x": 589.5, "y": 639.0, "phase": "down"})),
             ("touch", json!({"x": 294.75, "y": 1278.0, "phase": "move"})),
@@ -2430,7 +2426,7 @@ pub(crate) mod tests {
             ("type", json!({"text": "hi"})),
             ("button", json!({"button": "home"})),
             ("button", json!({"button": "lock", "hold_ms": 700})),
-            ("swipe", json!({"x1": 589.5, "y1": 1278.0, "x2": 589.5, "y2": y2, "duration_ms": 100})),
+            ("scroll", json!({"x": 589.5, "y": 1278.0, "dx": 0.0, "dy": dy})),
         ];
         let got: Vec<(&str, Value)> = got.iter().map(|(m, p)| (m.as_str(), p.clone())).collect();
         assert_eq!(got, want);

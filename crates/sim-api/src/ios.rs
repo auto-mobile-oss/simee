@@ -28,8 +28,8 @@ use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientat
 use crate::ios_logs::{LogPipe, LogSource, LogStreams};
 use crate::params::{
     PointerRequest, button, crown_delta, display, err, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_form_factor, opt_orientation,
-    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, shot_shape, str_param, strings,
-    swipe_samples, tap_samples, touch_sample,
+    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
+    str_param, strings, swipe_samples, tap_samples, touch_sample,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
@@ -967,6 +967,7 @@ pub const KEY_GAP: Duration = Duration::from_millis(3);
 const INPUT_METHODS: &[&str] = &[
     "tap",
     "swipe",
+    "scroll",
     "touch",
     "rotary",
     "watch_gesture",
@@ -1901,9 +1902,11 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
     let settled = text.map_or(0, |t| sim_core::paste::pasted_runs(t) as u64).saturating_mul(settle);
     // A repair (`repair_input`, or `repair: true` on an input call) restarts backboardd and waits
     // for SpringBoard (#1177).
+    // A scroll's strokes aren't parameters: allow the longest plan.
+    let scrolled = if method == "scroll" { sim_core::scroll::LONGEST.as_millis() as u64 } else { 0 };
     let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
     let repair = if repairs { (sim_core::dtuhidd::REPAIR_TIMEOUT + Duration::from_secs(15)).as_millis() as u64 } else { 0 };
-    Duration::from_millis(ms.saturating_add(typed).saturating_add(settled).saturating_add(repair))
+    Duration::from_millis(ms.saturating_add(typed).saturating_add(settled).saturating_add(repair).saturating_add(scrolled))
 }
 
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
@@ -1913,6 +1916,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // (`swipe` and `touch`; #943).
         "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
         "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
+        "scroll" => scroll_on(input, udid, p),
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?)
@@ -2198,6 +2202,26 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
         None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
     });
     played.map(|()| Value::Null)
+}
+
+/// `scroll` (#1243) as planned touch drags on the screen in use ([`sim_core::scroll`]): the plan
+/// needs that screen's size (upright, or the panel's with `panel`), so it is made on the input
+/// worker. The pointer service's
+/// own scroll is untried here (the issue's research step); a drag scrolls every iOS version.
+fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
+    let (which, panel) = (display(p)?, opt_panel(p)?);
+    if which == duo::Display::CarPlay {
+        return Err("`scroll` is for the device's own screen, not CarPlay's".into());
+    }
+    let (at, dx, dy) = scroll_params(p)?;
+    let mut strokes = 0;
+    input.run_on(udid, Some(which), |hid, screen| {
+        let screen = screen.ok_or("no screen size")?.facing(panel);
+        let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
+        strokes = plan.len();
+        play(hid, screen, &sim_core::scroll::samples(&plan), None)
+    })?;
+    Ok(json!({"strokes": strokes}))
 }
 
 /// `vision`'s state per device (by device set and UDID) in this process: the head the camera
