@@ -4480,6 +4480,8 @@ mod tests {
             ("state", 1),
             ("scale", 1),
             ("angle", 0),
+            ("dx", 0),
+            ("dy", 1),
         ];
         let flags: &[(&str, bool)] = &[("on", true), ("settle", false), ("granted", true), ("suppressed", true), ("folded", true)];
         let mut p = serde_json::Map::new();
