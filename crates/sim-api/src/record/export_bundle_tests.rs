@@ -217,3 +217,181 @@ fn bundle_is_a_known_format_and_recording_export_has_its_own_format_enum() {
     let shot = crate::schema::input_schema("screenshot").unwrap();
     assert_eq!(shot["properties"]["format"]["enum"], json!(["png", "jpeg"]), "screenshot's `format` is its own");
 }
+
+/// Gives the fixture's recording a directory attachment: a nested file, an empty directory, and
+/// (on unix) a symlink to a file outside the recording and one to a directory outside it.
+fn dir_attachment(rig: &Rig, id: &str, dir: &Path) {
+    let trace = dir.join("attachments/app.trace");
+    std::fs::create_dir_all(trace.join("corpus/run-1")).unwrap();
+    std::fs::create_dir_all(trace.join("empty")).unwrap();
+    std::fs::write(trace.join("form.template"), b"template").unwrap();
+    std::fs::write(trace.join("corpus/run-1/data"), b"nested-bytes").unwrap();
+    #[cfg(unix)]
+    {
+        let outside = rig.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret"), b"outside-secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), trace.join("link-file")).unwrap();
+        std::os::unix::fs::symlink(&outside, trace.join("link-dir")).unwrap();
+    }
+    rig.rec
+        .store
+        .update("pixel", id, |m| {
+            m.attachments.push(Attachment {
+                name: "app.trace".into(),
+                path: "attachments/app.trace".into(),
+                kind: "xctrace".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_directory_attachment_exports_with_relative_entries_and_follows_no_symlink() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    dir_attachment(&rig, &id, &dir);
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(!contains(&bytes, "outside-secret"), "a symlink was followed out of the attachment");
+    let files = files(&out, &id);
+    let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).filter(|n| n.starts_with("attachments/app.trace")).collect();
+    assert_eq!(
+        names,
+        [
+            "attachments/app.trace/",
+            "attachments/app.trace/corpus/",
+            "attachments/app.trace/corpus/run-1/",
+            "attachments/app.trace/corpus/run-1/data",
+            "attachments/app.trace/empty/",
+            "attachments/app.trace/form.template",
+        ]
+    );
+    assert_eq!(file(&files, "attachments/app.trace/corpus/run-1/data"), b"nested-bytes");
+    assert!(file(&files, "attachments/app.trace/empty/").is_empty());
+    assert!(files.iter().all(|(n, _)| !n.starts_with('/') && !n.split('/').any(|p| p == "..")), "paths are relative and safe");
+    #[cfg(unix)]
+    {
+        let omitted = answer["omitted"].as_array().unwrap();
+        assert_eq!(omitted, &[json!("attachments/app.trace/link-dir"), json!("attachments/app.trace/link-file")], "{answer}");
+    }
+    #[cfg(not(unix))]
+    let _ = answer;
+    // The plain file attachment is as before.
+    assert_eq!(file(&files, "attachments/app.perfetto-trace"), b"cmdline attach-secret");
+    // The host's tar reads it.
+    let listing = std::process::Command::new("tar").arg("-tf").arg(&out).output();
+    if let Some(o) = listing.ok().filter(|o| o.status.success()) {
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert!(text.lines().any(|l| l.ends_with("app.trace/corpus/run-1/data")), "{text}");
+    }
+}
+
+#[test]
+fn without_reveal_a_directory_attachment_is_only_named_as_omitted() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    dir_attachment(&rig, &id, &dir);
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({})).unwrap();
+    assert_eq!(answer["omitted"], json!(["attachments/app.perfetto-trace", "attachments/app.trace"]));
+    assert!(files(&out, &id).iter().all(|(n, _)| !n.starts_with("attachments/")));
+}
+
+#[test]
+fn a_transcode_commit_between_listing_and_archiving_gives_a_consistent_video_set() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (hook_dir, hook_seen) = (dir.clone(), seen.clone());
+    // After the first listing (video/'s segments) the commit lands: video.webm in, video/ gone.
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
+        dir.clone(),
+        Box::new(move |attempt| {
+            hook_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if attempt == 0 {
+                std::fs::write(hook_dir.join("video.webm"), b"webm-bytes").unwrap();
+                std::fs::remove_dir_all(hook_dir.join("video")).unwrap();
+            }
+        }),
+    ));
+    let out = rig.root.join("out.tar");
+    let result = export(&rig, &id, &out, json!({}));
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = None;
+    result.unwrap();
+    let files = files(&out, &id);
+    let video: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).filter(|n| n.starts_with("video")).collect();
+    assert_eq!(video, ["video.webm"], "one consistent set, not the moved segments");
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2, "listed again after the commit");
+}
+
+#[test]
+fn hundreds_of_segments_are_archived_one_open_file_at_a_time() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    // More than the 256 descriptors launchd gives a process: opening them all at once would fail.
+    for n in 1..1500 {
+        std::fs::write(dir.join(format!("video/seg-{n:06}.m4s")), [1u8]).unwrap();
+    }
+    let out = rig.root.join("out.tar");
+    export(&rig, &id, &out, json!({})).unwrap();
+    assert_eq!(files(&out, &id).iter().filter(|(n, _)| n.starts_with("video/seg-")).count(), 1500);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_top_level_symlink_or_pipe_attachment_is_skipped_not_followed_or_waited_on() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let outside = rig.root.join("outside-file");
+    std::fs::write(&outside, b"outside-secret").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("attachments/linked")).unwrap();
+    let fifo = dir.join("attachments/pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            for n in ["linked", "pipe"] {
+                m.attachments.push(Attachment { name: n.into(), path: format!("attachments/{n}"), kind: "x".into(), ..Default::default() });
+            }
+        })
+        .unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    assert!(!contains(&std::fs::read(&out).unwrap(), "outside-secret"));
+    assert_eq!(answer["omitted"], json!(["attachments/linked", "attachments/pipe"]));
+    let files = files(&out, &id);
+    let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+    assert_eq!(m.redaction.omitted, ["attachments/linked", "attachments/pipe"], "the bundled manifest says so too");
+}
+
+#[test]
+fn an_entry_whose_name_does_not_fit_ustar_is_omitted_not_a_failed_export() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let trace = dir.join("attachments/app.trace");
+    std::fs::create_dir_all(&trace).unwrap();
+    std::fs::write(trace.join("ok"), b"ok").unwrap();
+    let long = "n".repeat(200);
+    std::fs::write(trace.join(&long), b"too long").unwrap_or(());
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.attachments.push(Attachment {
+                name: "app.trace".into(),
+                path: "attachments/app.trace".into(),
+                kind: "x".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    let files = files(&out, &id);
+    assert_eq!(file(&files, "attachments/app.trace/ok"), b"ok");
+    if trace.join(&long).exists() {
+        assert_eq!(answer["omitted"], json!([format!("attachments/app.trace/{long}")]));
+    }
+}

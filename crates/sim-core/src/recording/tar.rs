@@ -1,7 +1,7 @@
 //! A POSIX ustar archive, written as a stream (`recording_export {format: "bundle"}`, #1051): a
 //! 512-byte header per regular file, its bytes padded to 512, and two zero blocks at the end. Names
 //! longer than the header's 100 bytes go in its 155-byte prefix, split at a `/`. No owner names,
-//! links or extended headers: what any `tar` and any unpacker reads. [`entries`] reads one back.
+//! links or extended headers (directories are typeflag `5` entries): what any `tar` and any unpacker reads. [`entries`] reads one back.
 
 use std::io::{self, Read, Write};
 
@@ -30,7 +30,7 @@ impl<W: Write> Builder<W> {
         data: &mut dyn Read,
         between: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
-        self.out.write_all(&header(path, size, mtime)?)?;
+        self.out.write_all(&header(path, size, mtime, b'0')?)?;
         let mut left = size;
         let mut buf = vec![0u8; 64 << 10];
         while left > 0 {
@@ -46,9 +46,14 @@ impl<W: Write> Builder<W> {
         self.pad(size)
     }
 
+    /// Adds the directory `path` (relative, `/`-separated): a typeflag `5` entry, mode 0700, no content.
+    pub fn append_dir(&mut self, path: &str, mtime: u64) -> io::Result<()> {
+        self.out.write_all(&header(path, 0, mtime, b'5')?)
+    }
+
     /// Adds `path` with `bytes` as its content.
     pub fn append_bytes(&mut self, path: &str, mtime: u64, bytes: &[u8]) -> io::Result<()> {
-        self.out.write_all(&header(path, bytes.len() as u64, mtime)?)?;
+        self.out.write_all(&header(path, bytes.len() as u64, mtime, b'0')?)?;
         self.out.write_all(bytes)?;
         self.pad(bytes.len() as u64)
     }
@@ -68,6 +73,11 @@ impl<W: Write> Builder<W> {
     }
 }
 
+/// Whether `path` is one a ustar header holds: relative, and short enough for name plus prefix.
+pub fn fits(path: &str) -> bool {
+    header(path, 0, 0, b'0').is_ok()
+}
+
 fn invalid(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
 }
@@ -80,8 +90,8 @@ fn octal(field: &mut [u8], n: u64) {
     field[digits] = 0;
 }
 
-/// A regular file's ustar header.
-fn header(path: &str, size: u64, mtime: u64) -> io::Result<[u8; BLOCK]> {
+/// A ustar header: a regular file (`b'0'`) or a directory (`b'5'`).
+fn header(path: &str, size: u64, mtime: u64, flag: u8) -> io::Result<[u8; BLOCK]> {
     if path.is_empty() || path.starts_with('/') || path.split('/').any(|p| p.is_empty() || p == "." || p == "..") || path.contains('\0') {
         return Err(invalid(format!("tar: `{path}` isn't a relative path")));
     }
@@ -91,12 +101,12 @@ fn header(path: &str, size: u64, mtime: u64) -> io::Result<[u8; BLOCK]> {
     let (prefix, name) = split(path).ok_or_else(|| invalid(format!("tar: `{path}` is too long for a ustar name")))?;
     let mut h = [0u8; BLOCK];
     h[..name.len()].copy_from_slice(name.as_bytes());
-    octal(&mut h[100..108], 0o600);
+    octal(&mut h[100..108], if flag == b'5' { 0o700 } else { 0o600 });
     octal(&mut h[108..116], 0);
     octal(&mut h[116..124], 0);
     octal(&mut h[124..136], size);
     octal(&mut h[136..148], mtime.min(0o777_7777_7777));
-    h[156] = b'0';
+    h[156] = flag;
     h[257..263].copy_from_slice(b"ustar\0");
     h[263..265].copy_from_slice(b"00");
     h[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
@@ -117,7 +127,7 @@ fn split(path: &str) -> Option<(&str, &str)> {
     path.rmatch_indices('/').map(|(i, _)| i).find(|&i| i <= 155 && path.len() - i - 1 <= 100).map(|i| (&path[..i], &path[i + 1..]))
 }
 
-/// The files of a ustar archive in order, `(path, bytes)`; an error for a header whose checksum
+/// The files of a ustar archive in order, `(path, bytes)` (a directory's path ends in `/`); an error for a header whose checksum
 /// doesn't hold or a file that runs past the end.
 pub fn entries(archive: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
     let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidData, format!("tar: {why}"));
@@ -148,6 +158,8 @@ pub fn entries(archive: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
         let size = usize::try_from(num(h, 124..136)?).map_err(|_| bad("a size too large"))?;
         let start = at + BLOCK;
         let end = start.checked_add(size).filter(|&e| e <= archive.len()).ok_or_else(|| bad("a file runs past the end"))?;
+        // A directory reads back with a trailing `/` and no bytes.
+        let path = if h[156] == b'5' { format!("{path}/") } else { path };
         out.push((path, archive[start..end].to_vec()));
         at = start + size.div_ceil(BLOCK) * BLOCK;
     }
@@ -166,6 +178,19 @@ mod tests {
             b.append_bytes(path, 1_795_000_000, bytes).unwrap();
         }
         b.finish().unwrap()
+    }
+
+    #[test]
+    fn a_directory_is_a_typeflag_5_entry_with_no_bytes() {
+        let mut b = Builder::new(Vec::new());
+        b.append_dir("rec-1/a.trace", 1_795_000_000).unwrap();
+        b.append_bytes("rec-1/a.trace/f", 1_795_000_000, b"x").unwrap();
+        let archive = b.finish().unwrap();
+        assert_eq!(archive[156], b'5');
+        let got = entries(&archive).unwrap();
+        assert_eq!(got, [("rec-1/a.trace/".to_owned(), Vec::new()), ("rec-1/a.trace/f".to_owned(), b"x".to_vec())]);
+        assert!(Builder::new(Vec::new()).append_dir("../x", 0).is_err());
+        assert!(fits("a/b") && !fits(&format!("{}/x", "d".repeat(300))) && !fits("/abs"));
     }
 
     #[test]
