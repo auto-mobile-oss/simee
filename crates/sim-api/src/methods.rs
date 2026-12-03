@@ -875,8 +875,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "logs",
-        "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?(info)",
-        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log. A filter (bundle_id, tag, min_level verbose|debug|info|warn|error|fatal) answers from one `logcat -d` on the running device (stream is ignored), filtered in the guest: the app by uid (`--uid`) from API 30, by its running processes' pids before; a device that isn't running answers from emu's log, by tag and level only",
+        "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?",
+        "Log lines (default last 1m). iOS: `log show --style compact`; stream: the first call starts an in-device `log stream` that later calls read; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d uses log show. Android: the console's critical lines, then logcat (info+), up to lines (1000); stream: one `adb logcat`, stopped after 30 s unread; else emu's log. bundle_id, tag, min_level (V..F, default I): one `logcat -d` filtered in the guest (the app by --uid from API 30, else its pids); a stopped device: emu's log by tag and level",
     ),
     (
         "processes",
