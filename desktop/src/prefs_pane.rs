@@ -358,9 +358,12 @@ impl Seen {
 /// What a write or delete did, from its answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
+    /// The app the write was for: Launch starts this one, whichever app the pane shows now.
+    pub bundle: String,
     pub key: String,
     pub deleted: bool,
-    /// `now` or `after_relaunch`.
+    /// `now` or `after_relaunch` (iOS only; Android always answers `now`, since it stops a
+    /// running app for the write instead).
     pub visible: String,
     /// `untouched`, `stopped` or `relaunched`.
     pub app: String,
@@ -368,25 +371,34 @@ pub struct Change {
 }
 
 impl Change {
-    pub fn of(v: &Value, deleted: bool) -> Change {
+    /// A `prefs_write`/`prefs_delete` answer for `bundle`'s stores.
+    pub fn of(v: &Value, deleted: bool, bundle: &str) -> Change {
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-        Change { key: s("key"), deleted, visible: s("visible"), app: s("app"), note: v["note"].as_str().map(str::to_owned) }
+        Change {
+            bundle: bundle.to_owned(),
+            key: s("key"),
+            deleted,
+            visible: s("visible"),
+            app: s("app"),
+            note: v["note"].as_str().map(str::to_owned),
+        }
     }
 
-    /// Whether the app has to start again to see it (Android's stopped app).
+    /// Whether the app has to start again to see it: the write stopped it (Android, whose answer
+    /// says `visible: now` with `app: stopped`).
     pub fn needs_launch(&self) -> bool {
-        self.visible == "after_relaunch" && self.app == "stopped"
+        self.app == "stopped"
     }
 
-    /// The line the pane shows.
+    /// The line the pane shows. What was done to the app comes first: Android's stopped app
+    /// answers `visible: now` too.
     pub fn line(&self) -> String {
         let verb = if self.deleted { "Deleted" } else { "Wrote" };
-        let what = match (self.visible.as_str(), self.app.as_str()) {
-            ("now", "relaunched") => "the app was relaunched and sees it now",
-            ("now", _) => "the app sees it now",
-            (_, "stopped") => "the app was stopped first (it would have written its old values back) and reads it when it launches again",
-            (_, "relaunched") => "the app was relaunched to read it",
-            _ => "the app sees it after it relaunches",
+        let what = match (self.app.as_str(), self.visible.as_str()) {
+            ("stopped", _) => "the app was stopped first (it would have written its old values back) and reads it when it launches again",
+            ("relaunched", _) => "the app was stopped first, then launched again, and sees it now",
+            (_, "after_relaunch") => "the app sees it after it relaunches",
+            _ => "the app sees it now",
         };
         match &self.note {
             Some(n) if !n.is_empty() => format!("{verb} {}: {what}. {n}", self.key),
@@ -738,7 +750,8 @@ fn node_rows(out: &mut Vec<El>, n: Node<'_>, d: &Debug, t: Theme) {
         field(&p.edit, "pref-edit", format!("{} value", n.label), t).on_edit(|s: &mut State| &mut s.debug.prefs.edit).on_input_key(edit_key)
     } else if n.ty == "bool" {
         let on = *n.value == true;
-        let write = p.write_at(n.store, n.key, &n.path, "bool", json!(!on));
+        // The write is made on press, not every frame: it clones the key's whole value.
+        let (store, key, path) = (n.store.to_owned(), n.key.to_owned(), n.path.clone());
         row()
             .key(format!("{}-value", n.stem))
             .role("switch")
@@ -747,9 +760,9 @@ fn node_rows(out: &mut Vec<El>, n: Node<'_>, d: &Debug, t: Theme) {
             .grow(1.0)
             .min_w(0.0)
             .child(switch(on, t))
-            .on_press(move |s: &mut State| match &write {
-                Ok(w) => s.actions.push(crate::Action::Debug(w.clone().action())),
-                Err(e) => s.debug.prefs.error = Some(e.clone()),
+            .on_press(move |s: &mut State| match s.debug.prefs.write_at(&store, &key, &path, "bool", json!(!on)) {
+                Ok(w) => s.actions.push(crate::Action::Debug(w.action())),
+                Err(e) => s.debug.prefs.error = Some(e),
             })
     } else {
         let v = text(shown(n.ty, n.value))
@@ -928,6 +941,8 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
     }
     c = c.child(chips);
     let Some(app) = &p.app else { return c };
+    // A change for another app (an answer that landed after the pick) is never shown under this one.
+    let change = p.change.as_ref().filter(|ch| ch.bundle == *app);
     let live = match (&p.cursor, p.changes) {
         (None, _) => "Starting the live feed…".to_owned(),
         (Some(_), 0) => "Live: no changes yet".to_owned(),
@@ -958,7 +973,7 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
                 .min_w(0.0),
         );
     }
-    if let Some(ch) = &p.change {
+    if let Some(ch) = change {
         let mut r = row()
             .key("prefs-change")
             .w_full()
@@ -966,7 +981,7 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
             .center_y()
             .child(text(ch.line()).key("prefs-change-line").font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0));
         if ch.needs_launch() {
-            let params = json!({"bundle_id": app});
+            let params = json!({"bundle_id": ch.bundle});
             r = r.child(button(
                 "prefs-launch",
                 "Launch",
@@ -1155,9 +1170,14 @@ pub fn delete_scene(s: &mut State) {
 /// `preferences-relaunch`: an Android write that stopped the app, with Launch.
 pub fn relaunch_scene(s: &mut State) {
     scene(s, true);
+    // Android's answer when the app was running and stays stopped (`prefs/android.rs`).
+    let note = "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write; it \
+                stays stopped and reads the new values when it starts";
+    let app = s.debug.prefs.app.clone().unwrap_or_default();
     s.debug.prefs.change = Some(Change::of(
-        &json!({"store": "shared_prefs/settings.xml", "key": "api_base", "visible": "after_relaunch", "app": "stopped"}),
+        &json!({"store": "shared_prefs/settings.xml", "key": "api_base", "visible": "now", "app": "stopped", "note": note}),
         false,
+        &app,
     ));
 }
 
