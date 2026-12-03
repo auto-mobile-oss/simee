@@ -1,0 +1,337 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicUsize;
+use std::thread::JoinHandle;
+
+use sim_core::guest_time::Mode;
+
+use super::*;
+
+const SEC: u64 = 1_000_000_000;
+const MS: u64 = 1_000_000;
+
+/// The host counter in nanoseconds of real time; kicks are free (the fake guest checks the gate
+/// every 50 µs); offsets programmed VM-wide are counted.
+struct Host {
+    origin: Instant,
+    applied: AtomicUsize,
+}
+
+impl ClockBackend for Host {
+    fn host_ticks(&self) -> u64 {
+        // Far from zero, as a real host's counter is.
+        1_000 * SEC + self.origin.elapsed().as_nanos() as u64
+    }
+    fn freq_hz(&self) -> u64 {
+        1_000_000_000
+    }
+    fn kick_all(&self) {}
+    fn apply_offset(&self, _offset: u64) -> Result<(), String> {
+        self.applied.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A one-vCPU guest: reads its counter every 50 µs, fires its timers (guest ticks) when the
+/// counter reaches them, and notes any read that went backwards.
+#[derive(Default)]
+struct Guest {
+    stop: AtomicBool,
+    timers: Mutex<BTreeSet<u64>>,
+    /// (deadline, the counter when it fired), in firing order.
+    fired: Mutex<Vec<(u64, u64)>>,
+    last: AtomicU64,
+    reads: AtomicU64,
+    backwards: AtomicBool,
+}
+
+impl Guest {
+    fn now(&self) -> u64 {
+        self.last.load(Ordering::SeqCst)
+    }
+
+    fn arm(&self, deadline: u64) {
+        locked(&self.timers).insert(deadline);
+    }
+}
+
+struct Rig {
+    clock: Arc<GuestClock>,
+    gate: Arc<Gate>,
+    guest: Arc<Guest>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0) });
+        let clock = Arc::new(GuestClock::new());
+        let gate = clock.bind(host.clone(), 1);
+        let guest = Arc::new(Guest::default());
+        let thread = {
+            let (gate, host, guest) = (gate.clone(), host.clone(), guest.clone());
+            std::thread::spawn(move || {
+                let mut seen = Seen::default();
+                let mut offset = gate.offset();
+                while !guest.stop.load(Ordering::SeqCst) {
+                    let armed = locked(&guest.timers).first().copied();
+                    if let Some(o) = gate.pass(0, &mut seen, || armed) {
+                        offset = o;
+                    }
+                    let now = host.host_ticks().wrapping_sub(offset);
+                    if now < guest.last.swap(now, Ordering::SeqCst) {
+                        guest.backwards.store(true, Ordering::SeqCst);
+                    }
+                    guest.reads.fetch_add(1, Ordering::SeqCst);
+                    let mut timers = locked(&guest.timers);
+                    while let Some(&t) = timers.first().filter(|&&t| t <= now) {
+                        timers.remove(&t);
+                        locked(&guest.fired).push((t, now));
+                    }
+                    gate.publish(0, timers.first().copied());
+                    drop(timers);
+                    std::thread::sleep(Duration::from_micros(50));
+                }
+                gate.out(0);
+            })
+        };
+        let rig = Rig { clock, gate, guest, thread: Some(thread) };
+        rig.wait_for(|g| g.reads.load(Ordering::SeqCst) > 0);
+        rig
+    }
+
+    fn wait_for(&self, cond: impl Fn(&Guest) -> bool) -> Duration {
+        let start = Instant::now();
+        while !cond(&self.guest) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        start.elapsed()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.guest.stop.store(true, Ordering::SeqCst);
+        self.gate.stop();
+        if let Some(t) = self.thread.take() {
+            t.join().expect("the thread");
+        }
+        assert!(!self.guest.backwards.load(Ordering::SeqCst), "the guest's counter went backwards");
+    }
+}
+
+#[test]
+fn settled_needs_every_vcpu_that_ran_to_rearm_past_now() {
+    assert!(settled(0, &[None, None], 10), "nothing ran");
+    assert!(!settled(0b01, &[None, None], 10), "ran, said nothing yet");
+    assert!(!settled(0b01, &[Some(Some(10)), None], 10), "still due");
+    assert!(settled(0b01, &[Some(Some(11)), None], 10));
+    assert!(settled(0b11, &[Some(Some(11)), Some(None)], 10), "a disarmed timer is settled");
+}
+
+#[test]
+fn a_hold_waits_for_the_vcpu_and_a_release_hands_it_the_offset() {
+    let gate = Arc::new(Gate::new(2, 5));
+    let mut seen = Seen::default();
+    assert_eq!(gate.pass(0, &mut seen, || None), Some(5), "the first pass programs the offset");
+    assert_eq!(gate.pass(0, &mut seen, || None), None, "then nothing while nothing changes");
+    // vCPU 0 is past the gate: a hold can't finish until it comes back.
+    assert!(gate.hold(|| {}, Duration::from_millis(20)).is_err());
+    let (g, t) = (
+        gate.clone(),
+        std::thread::spawn({
+            let gate = gate.clone();
+            move || {
+                let mut seen = seen;
+                std::thread::sleep(Duration::from_millis(5));
+                gate.pass(0, &mut seen, || Some(77))
+            }
+        }),
+    );
+    g.hold(|| {}, HOLD_MAX).expect("held");
+    assert_eq!(g.deadlines(), vec![Some(77), None], "said as it arrived");
+    g.release(Some(9));
+    assert_eq!(t.join().expect("the thread"), Some(9));
+    assert_eq!(gate.offset(), 9);
+}
+
+#[test]
+fn a_release_is_settled_only_once_the_vcpus_it_freed_report() {
+    let gate = Arc::new(Gate::new(2, 0));
+    gate.collect(true);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    let t = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            // Arrives at the hold, then is released; says nothing more by itself. Wait for
+            // the hold to be on, or the gate's fast path lets it through without arriving.
+            while !gate.held.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            gate.pass(0, &mut seen, || Some(5));
+        }
+    });
+    gate.hold(|| {}, HOLD_MAX).expect("held");
+    gate.release(None);
+    // Whether or not vCPU 0 has passed yet, it was released to run: not settled until it says.
+    assert!(!gate.settled(10));
+    t.join().expect("the thread");
+    assert!(!gate.settled(10));
+    gate.publish(0, Some(10));
+    assert!(!gate.settled(10), "still due at 10");
+    gate.publish(0, Some(11));
+    assert!(gate.settled(10), "vCPU 1 never ran: not waited for");
+}
+
+#[test]
+fn a_stop_frees_held_vcpus_and_ends_holds() {
+    let gate = Arc::new(Gate::new(1, 0));
+    let mut seen = Seen::default();
+    {
+        let _leave = gate.leave_on_drop(0);
+        gate.pass(0, &mut seen, || None);
+        assert!(gate.hold(|| {}, Duration::from_millis(5)).is_err(), "past the gate");
+    }
+    gate.hold(|| {}, HOLD_MAX).expect("held");
+    let t = std::thread::spawn({
+        let gate = gate.clone();
+        move || gate.pass(0, &mut seen, || None)
+    });
+    std::thread::sleep(Duration::from_millis(5));
+    gate.stop();
+    assert_eq!(t.join().expect("the thread"), None);
+}
+
+#[test]
+fn an_unbound_clock_answers_through_the_model_and_applies_nothing() {
+    let clock = GuestClock::new();
+    assert!(!clock.status().applied);
+    match clock.freeze() {
+        Err(ClockError::NotApplied(s)) => assert_eq!(s.mode, Mode::Frozen(Rate::REAL)),
+        other => panic!("{other:?}"),
+    }
+    let before = clock.status().guest_ns;
+    match clock.step(3600 * SEC) {
+        Err(ClockError::NotApplied(s)) => assert_eq!(s.guest_ns, before + 3600 * SEC),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(clock.lead_ns(), 0, "the RTC follows the host while nothing applies the model");
+    assert!(clock.status().to_line().ends_with("applied=no"));
+    assert!(ClockError::NotApplied(clock.status()).to_string().starts_with("nothing was applied"));
+}
+
+#[test]
+fn a_frozen_guest_reads_no_time_passing_and_resumes_where_it_stopped() {
+    let rig = Rig::new();
+    let status = rig.clock.freeze().expect("applied");
+    assert_eq!(status.mode, Mode::Frozen(Rate::REAL));
+    assert!(status.applied);
+    let (reads, read) = (rig.guest.reads.load(Ordering::SeqCst), rig.guest.now());
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.guest.reads.load(Ordering::SeqCst), reads, "held: the guest runs nothing");
+    assert_eq!(rig.clock.status().guest_ns, status.guest_ns, "frozen");
+    assert!(status.guest_ns >= read);
+    assert!(rig.clock.lead_ns() <= -50 * MS as i64, "the wall clock stays behind by the freeze");
+    rig.clock.resume().expect("applied");
+    rig.wait_for(|g| g.reads.load(Ordering::SeqCst) > reads + 2);
+    let after = rig.guest.now();
+    assert!(after >= status.guest_ns && after < status.guest_ns + 20 * MS, "{after} vs {}", status.guest_ns);
+    assert!(rig.clock.is_plain());
+}
+
+#[test]
+fn a_step_fires_the_timers_in_its_window_in_order_each_at_its_own_time() {
+    let rig = Rig::new();
+    let start = rig.guest.now();
+    for t in [start + 1200 * SEC, start + 30 * SEC, start + 7200 * SEC] {
+        rig.guest.arm(t);
+    }
+    // Let the guest say its armed timer before the step reads the deadlines.
+    rig.clock.freeze().expect("applied");
+    let began = Instant::now();
+    let report = rig.clock.step(3600 * SEC).expect("applied");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "a 1 h step took {took:?}");
+    let fired = locked(&rig.guest.fired).clone();
+    assert_eq!(fired.iter().map(|f| f.0).collect::<Vec<_>>(), vec![start + 30 * SEC, start + 1200 * SEC]);
+    for (deadline, at) in fired {
+        assert!(at - deadline < 20 * MS, "fired {} ms late", (at - deadline) / MS);
+    }
+    assert_eq!(report.deadlines, 2);
+    assert_eq!(report.substeps, 3);
+    assert_eq!(report.status.mode, Mode::Frozen(Rate::REAL), "a frozen guest stays frozen");
+    assert!(report.status.guest_ns >= start + 3600 * SEC);
+    assert!(report.status.guest_ns < start + 3600 * SEC + 200 * MS);
+    rig.clock.resume().expect("applied");
+    rig.wait_for(|g| g.now() > report.status.guest_ns);
+    assert!(locked(&rig.guest.timers).contains(&(start + 7200 * SEC)), "beyond the window: not fired");
+}
+
+#[test]
+fn a_step_while_running_runs_on_from_its_end() {
+    let rig = Rig::new();
+    let start = rig.guest.now();
+    let report = rig.clock.step(60 * SEC).expect("applied");
+    assert_eq!(report.status.mode, Mode::Running(Rate::REAL));
+    rig.wait_for(|g| g.now() > start + 60 * SEC);
+    assert!(rig.clock.is_plain());
+    // The holds around the step cost the guest a few milliseconds.
+    let lead = rig.clock.lead_ns();
+    assert!(lead > (60 * SEC - 100 * MS) as i64 && lead <= (60 * SEC) as i64, "lead {lead}");
+}
+
+#[test]
+fn a_fast_rate_fires_a_timer_in_a_tenth_of_the_time() {
+    let rig = Rig::new();
+    rig.clock.spawn_driver().expect("applied");
+    rig.clock.set_rate(Rate::parse("10").expect("a rate")).expect("applied");
+    let start = rig.guest.now();
+    rig.guest.arm(start + 2 * SEC);
+    let took = rig.wait_for(|g| !locked(&g.fired).is_empty());
+    assert!(took > Duration::from_millis(150) && took < Duration::from_millis(1000), "2 s at 10x took {took:?}");
+    rig.clock.set_rate(Rate::REAL).expect("applied");
+    assert!(rig.clock.is_plain());
+}
+
+#[test]
+fn a_slow_rate_holds_the_guest_for_part_of_each_quantum() {
+    let rig = Rig::new();
+    rig.clock.spawn_driver().expect("applied");
+    rig.clock.set_rate(Rate::parse("0.5").expect("a rate")).expect("applied");
+    let (host0, guest0) = (Instant::now(), rig.guest.now());
+    std::thread::sleep(Duration::from_millis(400));
+    let (host, guest) = (host0.elapsed().as_nanos() as u64, rig.guest.now() - guest0);
+    assert!(guest > host / 4 && guest < host * 3 / 4, "guest {} ms in {} ms of host time", guest / MS, host / MS);
+    rig.clock.resume().expect("applied");
+    rig.clock.set_rate(Rate::REAL).expect("applied");
+}
+
+#[test]
+fn timer_waits_follow_the_model() {
+    let clock = GuestClock::new();
+    let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0) });
+    clock.bind(host.clone(), 0);
+    let now = host.host_ticks();
+    let offset = now; // the guest reads 0 now
+    assert_eq!(clock.timer_wait(0, now, offset), TimerWait::Due);
+    assert_eq!(clock.timer_wait(5 * MS, now, offset), TimerWait::After(Duration::from_millis(5)));
+    clock.set_rate(Rate::parse("2").expect("a rate")).expect("applied");
+    assert!(!clock.is_plain());
+    match clock.timer_wait(SEC, host.host_ticks(), offset) {
+        TimerWait::After(d) => assert!(d > Duration::from_millis(400) && d < Duration::from_millis(510), "{d:?}"),
+        other => panic!("{other:?}"),
+    }
+    clock.freeze().expect("applied");
+    assert_eq!(clock.timer_wait(SEC, host.host_ticks(), offset), TimerWait::Deferred, "a frozen guest's timer waits");
+}
+
+#[test]
+fn a_vcpu_going_out_takes_its_deadline_with_it() {
+    let gate = Gate::new(2, 0);
+    gate.collect(true);
+    gate.publish(0, Some(40));
+    gate.publish(1, Some(50));
+    gate.out(0);
+    assert_eq!(gate.deadlines(), vec![None, Some(50)]);
+}

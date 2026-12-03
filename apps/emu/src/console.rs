@@ -52,6 +52,9 @@ pub struct ConsoleInfo {
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
     pub rotation_unknown: bool,
+    /// The guest's clock (`clock`); unbound, and so applying nothing, where no hypervisor
+    /// backend drives it.
+    pub clock: Arc<emu_vmm::clock::GuestClock>,
 }
 
 /// Stock's reply to a command group without, or with an unknown, sub-command: the group's
@@ -134,6 +137,48 @@ fn avd_snapshot(words: &[&str]) -> String {
         // The names come from `sim_core::console`, which the MCP server reads to ask before a delete.
         [name] if sim_core::console::is_snapshot_delete(name) => "KO: Argument missing, try 'avd snapshot list <name>'".into(),
         [name, ..] if sim_core::console::is_snapshot_delete(name) => "OK".into(),
+        _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
+    }
+}
+
+/// simee extension (stock has no console command for guest time; #187): `clock status`,
+/// `clock freeze`, `clock resume`, `clock step <duration>` (`1h`, `90s`, `250ms`, `1h30m`) and
+/// `clock rate <x>` (`10`, `0.5`). Each answers with the clock's status line
+/// ([`sim_core::guest_time::Status`]); a step first says how many sub-steps it took and how many
+/// timer deadlines it crossed. Where no hypervisor clock drives the guest (this build has none,
+/// or software mode), a change is a `KO` that says nothing was applied and what the model says.
+fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
+    use sim_core::guest_time::{Rate, parse_duration};
+    const SUBCOMMANDS: &[(&str, &str)] = &[
+        ("status", "guest time, host time and how far they differ"),
+        ("freeze", "stop guest time"),
+        ("resume", "let frozen guest time run again"),
+        ("step", "move guest time forward, firing the timers due in order"),
+        ("rate", "run guest time faster or slower than real time"),
+    ];
+    const ABOUT: &str = "allows you to freeze, step and change the rate of the guest's clock (simee)";
+    let answer = |r: Result<sim_core::guest_time::Status, emu_vmm::clock::ClockError>| match r {
+        Ok(status) => format!("{}\r\nOK", status.to_line()),
+        Err(e) => format!("KO: {e}"),
+    };
+    match words {
+        [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
+        ["status"] => format!("{}\r\nOK", clock.status().to_line()),
+        ["freeze"] => answer(clock.freeze()),
+        ["resume"] => answer(clock.resume()),
+        ["rate"] => "KO: missing <rate> argument: clock rate <x>, from 0.001 to 1000 (1: real time)".into(),
+        ["rate", rate] => match Rate::parse(rate) {
+            Ok(rate) => answer(clock.set_rate(rate)),
+            Err(why) => format!("KO: {why}"),
+        },
+        ["step"] => "KO: missing <duration> argument: clock step <duration>, as 1h, 90s, 250ms or 1h30m".into(),
+        ["step", duration] => match parse_duration(duration) {
+            Ok(ns) => match clock.step(ns) {
+                Ok(r) => format!("step substeps={} deadlines={}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line()),
+                Err(e) => format!("KO: {e}"),
+            },
+            Err(why) => format!("KO: {why}"),
+        },
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
 }
@@ -619,6 +664,7 @@ const HELP: &[(&str, &str)] = &[
     ("car", "get or set vehicle HAL properties on Automotive images (simee)"),
     ("camera", "list or relink the back and front cameras' sources (simee)"),
     ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
+    ("clock", "freeze, resume, step or change the rate of guest time; clock status (simee)"),
 ];
 
 /// How long `memory` waits for the guest to answer a request for fresh statistics. Linux's
@@ -1032,6 +1078,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
+        "clock" => clock(&info.clock, &words[1..]),
         "audio" => audio(info, &words[1..]),
         "memory" => memory(
             info.balloon.as_deref(),
@@ -1335,6 +1382,7 @@ mod tests {
             guest_ram_bytes: 2 << 30,
             software_mode: false,
             rotation_unknown: false,
+            clock: Default::default(),
         }
     }
 
@@ -1780,6 +1828,37 @@ mod tests {
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "redir list"), "KO: 'redir' is not implemented in simee yet");
+    }
+
+    #[test]
+    fn clock_answers_through_the_model_and_says_when_nothing_applies_it() {
+        use sim_core::guest_time::{Mode, Rate, Status};
+        let info = console(FormFactor::Phone);
+        let status = run(&info, "clock status");
+        let line = status.strip_suffix("\r\nOK").expect("a status line");
+        let s = Status::parse(line).expect("a status line");
+        assert_eq!((s.mode, s.applied), (Mode::Running(Rate::REAL), false));
+        // Unbound (no hypervisor drives this clock): each change is a KO saying so, with the
+        // model's answer.
+        let frozen = run(&info, "clock freeze");
+        assert!(frozen.starts_with("KO: nothing was applied"), "{frozen}");
+        assert!(frozen.contains("state=frozen"), "{frozen}");
+        let stepped = run(&info, "clock step 1h");
+        let lead = |reply: &str| Status::parse(reply.split("says ").nth(1).expect("a status line")).expect("a status line").lead_ns;
+        assert!(lead(&stepped) > 3_599_000_000_000, "{stepped}");
+        assert!(run(&info, "clock rate 10").contains("rate=10"));
+        assert!(run(&info, "clock resume").contains("state=running"));
+        for (bad, says) in [
+            ("clock rate fast", "KO: 'fast' is not a rate"),
+            ("clock rate 0", "KO: rate must be from 0.001 to 1000"),
+            ("clock step soon", "KO: 'soon' is not a duration"),
+            ("clock step", "KO: missing <duration>"),
+            ("clock rate", "KO: missing <rate>"),
+        ] {
+            assert!(run(&info, bad).starts_with(says), "{bad}: {}", run(&info, bad));
+        }
+        assert!(run(&info, "clock").ends_with("KO: missing sub-command"));
+        assert!(run(&info, "clock rewind").ends_with("KO:  bad sub-command"));
     }
 
     #[test]

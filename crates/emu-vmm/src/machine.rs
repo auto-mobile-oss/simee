@@ -388,6 +388,9 @@ pub struct MachineConfig {
     pub gps: Arc<pipe::gps::Gps>,
     /// Battery and AC state (console `power`).
     pub battery: Arc<devices::goldfish_battery::Battery>,
+    /// The guest's clock (console `clock`), bound to this boot's vCPUs where the backend
+    /// drives it (`Hypervisor::use_clock`), and read by the RTC.
+    pub clock: Arc<crate::clock::GuestClock>,
     /// The modem on the `modem` vport (console `sms`, `gsm`).
     pub telephony: Arc<telephony::Telephony>,
     /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
@@ -638,7 +641,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         as_area = Some(area);
     }
     bus.insert(UART_BASE, PERIPH_SIZE, Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), cfg.console)));
-    bus.insert(RTC_BASE, PERIPH_SIZE, Arc::new(devices::pl031::Pl031::default()));
+    bus.insert(RTC_BASE, PERIPH_SIZE, Arc::new(devices::pl031::Pl031::with_clock(cfg.clock.clone())));
     bus.insert(
         GOLDFISH_BATTERY_BASE,
         PERIPH_SIZE,
@@ -829,6 +832,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
 
     let cpus = Arc::new(Cpus::new(bus, cfg.cpus as usize, vm.clone()));
     *EXIT_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(cpus.stats.clone());
+    // Bound last, so the guest's counter starts near zero at the vCPUs' start, not at setup.
+    vm.use_clock(&cfg.clock)?;
     let threads = vm.start_vcpus(&cpus, entry, DTB_ADDR)?;
     if let Some(launched) = cfg.launched {
         eprintln!(
