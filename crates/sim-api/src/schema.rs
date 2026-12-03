@@ -160,6 +160,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
         | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
         | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
+        // location_route (#191): the route, its pace and the updates' interval.
+        "gpx" | "kml" => Str,
+        "points" => Doc,
+        "speed" | "rate" => Num,
+        "timestamps" | "loop" | "wait" => Bool,
+        "interval_ms" => Int,
+        // motion_trace (#191): the sensors to record, and the trace to replay.
+        "sensors" => Strings,
+        "trace" => Doc,
+        "csv" => Str,
+        "hold_last" => Bool,
         "scale" | "x" | "y" | "z" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y" | "latitude" | "longitude" | "delta" | "angle"
         | "passthrough" | "settle_cpu_pct" | "settle_window_s" | "cpu_pct" | "window_s" | "latency_ms" | "down_kbps" | "up_kbps"
         | "loss_pct" => Num,

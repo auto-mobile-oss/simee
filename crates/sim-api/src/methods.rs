@@ -789,6 +789,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: the third-party packages, with all the system's too)"),
     ("appearance", "device, mode(light|dark), set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
+    (
+        "location_route",
+        "device, action?(start|pause|resume|stop|status), gpx? | kml? | points?, speed? | timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set?",
+        "Play a route as timed location updates (#191): gpx or kml (the document, or a path to it) or points ([[latitude, longitude, \
+         altitude?]] or {latitude, longitude, altitude?, time_s?} objects), paced at speed m/s or by the route's own timestamps (the \
+         default; rate scales them), an update every interval_ms (100-60000, 1000 by default) on deadlines, looped if loop. iOS: each \
+         update is `location`; Android: the console's `geo fix` with altitude and speed. Starting returns once the first update \
+         reached the device and replaces a route already playing there; the route then plays in this process (wait: true plays it in \
+         the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: \
+         playing|paused|finished|stopped|failed|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix}",
+    ),
     ("privacy", "device, action(grant|revoke), service, bundle_id, set?", "Privacy permission"),
     (
         "push",
@@ -1409,6 +1420,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails",
     ),
     (
+        "motion_trace",
+        "device, action(record|replay), sensors?, duration_ms?, interval_ms?, trace? | csv?, hold_last?",
+        "Record or replay the emulator's motion sensors over time (#191, the console's `sensor get` and `sensor set`). record: \
+         reads sensors (by default the acceleration, gyroscope and magnetic ones the device lists) every interval_ms (10-1000, 20 \
+         by default) for duration_ms (at most 60000, 5000 by default) and returns {sensors, interval_ms, duration_ms, samples: \
+         [{t_ms, sensor, values}]}, a row when a sensor's values change. replay: sets a trace's samples (record's result, its \
+         samples, or a path to that JSON) or csv's rows (`t_ms,sensor,v1[,v2,v3]`, the text or a path) at their times over one \
+         console session (at most 60 s), then puts each sensor back to what it read before unless hold_last; returns {samples, \
+         sensors, duration_ms, restored}",
+    ),
+    (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
         "Rotate the device 90° clockwise, or to an orientation (iOS). Without one, iOS turns one step from the orientation the device reports now (so a turn made elsewhere counts), from simee's last turn only when that can't be read. An iPhone Duo's orientation goes with a sweep to where \
@@ -1678,6 +1700,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "profile",
     "device_types",
     "location",
+    "location_route",
     "info",
     "rotate",
     "fold",
@@ -1740,6 +1763,7 @@ const ANDROID_ONLY: &[&str] = &[
     "sms",
     "sensor",
     "shake",
+    "motion_trace",
     "memory",
     "xr",
     "vehicle",
@@ -1846,7 +1870,7 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
-fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
+pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
     match select(infos, query) {
         Selection::One(i) => Ok(infos[i].udid.clone()),
         Selection::None => Err(format!("no device matches `{query}`")),
@@ -3312,6 +3336,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "audio_capture_stop" => crate::ios::call(&mut s.ios, method, p),
         // Streams outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::stream::is_method(m) => crate::stream::call(s, m, p),
+        // Routes outlive the call: the process's own players, which resolve `device` themselves.
+        m if crate::route::is_method(m) => crate::route::call(s, m, p),
         // Makes a device from a bundle; the bundle's manifest says whose.
         "import" => {
             let asked = opt_platform(p)?;

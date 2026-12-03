@@ -505,6 +505,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("apps", "[string]"),
     ("appearance", "null"),
     ("location", "null"),
+    (
+        "location_route",
+        r#"{device: string, platform: "android"|"ios", state: "playing"|"paused"|"finished"|"stopped"|"failed"|"idle", loop?: boolean,
+            elapsed_s?: number, duration_s?: number, progress?: number, lap?: number, points?: number, leg?: number,
+            distance_m?: number, total_distance_m?: number, updates?: number, interval_ms?: number,
+            fix?: {latitude: number, longitude: number, altitude: number|null, speed_mps: number, bearing_deg: number}, error?: string}"#,
+    ),
     ("privacy", "null"),
     ("push", "null"),
     ("status_bar", "null"),
@@ -720,6 +727,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
     ("shake", "null"),
+    (
+        "motion_trace",
+        r#"{sensors: [string], interval_ms: number, duration_ms: number, samples: [{t_ms: number, sensor: string, values: [number]}]}
+            | {samples: number, sensors: [string], duration_ms: number, restored: boolean}"#,
+    ),
     (
         "memory",
         r#"{host_rss_bytes: number|null, guest_ram_resident_bytes: number|null, balloon: "none"|"waiting"|"no_driver"|"active", reporting: boolean, balloon_bytes: number,

@@ -71,6 +71,7 @@ pub mod prefs;
 mod procgroup;
 mod progress;
 mod record;
+mod route;
 pub mod scene;
 mod scene_view;
 mod schema;
