@@ -875,8 +875,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "logs",
-        "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?",
-        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log",
+        "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?(info)",
+        "Log lines (default last 1m). iOS: the unified log, as `log show --style compact` prints it. stream: the first call starts one in-device `log stream` and later calls answer from it; a window before it, an unshared predicate or a `last` other than <n>s|m|h|d goes to log show. Android: the console's critical lines, then logcat (info and up), up to lines (1000); stream: starts one `adb logcat`, stopped after 30 s unread; else emu's own log. A filter (bundle_id, tag, min_level verbose|debug|info|warn|error|fatal) answers from one `logcat -d` on the running device (stream is ignored), filtered in the guest: the app by uid (`--uid`) from API 30, by its running processes' pids before; a device that isn't running answers from emu's log, by tag and level only",
     ),
     (
         "processes",
@@ -1062,7 +1062,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          through SQLite's own locking beside the running app, which reads the rows on its next query but whose caches (Room \
          observers, Core Data objects) don't see it; Android stop_app: true runs am force-stop first",
     ),
-    ("crash_reports", "device, set?", "Host crash reports for this device"),
+    (
+        "crash_reports",
+        "device; iOS: set?; Android: bundle_id?",
+        "Crash reports for this device, newest first. iOS: the host's report files (paths). Android: the reports the device's \
+         DropBox kept (`dumpsys dropbox --print`: data_app_crash, data_app_anr, data_app_native_crash, the system_app_ ones and \
+         SYSTEM_TOMBSTONE), each a string whose first line is `<time> <tag> <process> pid <pid>: <summary>` (the exception, the \
+         ANR's subject or the fatal signal) and the rest the report; bundle_id keeps that app's",
+    ),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
@@ -1664,8 +1671,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "launch",
     "terminate",
     "apps",
-    // Over adb on Android (#414).
+    // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
+    "crash_reports",
     "processes",
     "kill",
     "exec",
@@ -5936,6 +5944,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "crash_reports",
+            "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
+        ),
         (
             "record_start",
             "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",

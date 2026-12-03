@@ -20,6 +20,7 @@
 mod android;
 mod android_car;
 mod android_controls;
+mod android_crash;
 mod android_files;
 mod android_logs;
 mod android_mem;

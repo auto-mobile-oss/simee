@@ -5,7 +5,70 @@ use serde_json::json;
 use super::*;
 
 fn opts(p: Value) -> Result<(Duration, usize, bool), String> {
-    options(&p)
+    options(&p).map(|o| (o.last, o.lines, o.stream))
+}
+
+fn filters(p: Value) -> Result<Filters, String> {
+    options(&p).map(|o| o.filters)
+}
+
+#[test]
+fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
+    let none = filters(json!({})).expect("none");
+    assert_eq!(none, Filters { app: None, tag: None, min_level: 'I' });
+    assert!(!none.any());
+    // Info, said outright, keeps what the unfiltered answer keeps.
+    assert!(!filters(json!({"min_level": "info"})).expect("info").any());
+    let all = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "warn"})).expect("all");
+    assert_eq!(all, Filters { app: Some("com.example.app".into()), tag: Some("MyApp".into()), min_level: 'W' });
+    assert_eq!(all.spec(), ["MyApp:W", "*:S"]);
+    assert_eq!(filters(json!({"min_level": "D"})).expect("letter").spec(), ["*:D"]);
+    for (name, letter) in [("verbose", 'V'), ("Debug", 'D'), ("e", 'E'), ("FATAL", 'F'), ("assert", 'F'), ("warning", 'W')] {
+        assert_eq!(filters(json!({"min_level": name})).expect(name).min_level, letter, "{name}");
+    }
+}
+
+#[test]
+fn a_filter_logcat_couldnt_read_is_refused() {
+    for tag in ["", "a:b", "a b", "a,b", "*"] {
+        let e = filters(json!({"tag": tag})).expect_err(tag);
+        assert!(e.starts_with("tag must be one logcat tag"), "{tag}: {e}");
+    }
+    assert!(filters(json!({"min_level": "loud"})).expect_err("level").starts_with("min_level must be"));
+    assert!(filters(json!({"bundle_id": "not a package; rm"})).is_err());
+}
+
+#[test]
+fn an_apps_uid_is_its_own_line_of_pm_not_a_longer_names() {
+    let out = "package:com.example.app.debug uid:10999\npackage:com.example.app uid:10123\n";
+    assert_eq!(package_uid(out, "com.example.app"), Some(10123));
+    assert_eq!(package_uid(out, "com.example.app.debug"), Some(10999));
+    assert_eq!(package_uid(out, "com.example"), None);
+    assert_eq!(package_uid("package:a.b uid:1000,10050\n", "a.b"), Some(1000), "a shared uid's first");
+    assert_eq!(package_uid("", "a.b"), None);
+}
+
+const LOG: &[&str] = &[
+    "--------- beginning of main",
+    "11-29 10:00:00.000   100   100 D MyApp   : debug",
+    "11-29 10:00:01.000   100   101 I MyApp   : info",
+    "11-29 10:00:02.000   200   200 W Other   : warn",
+    "11-29 10:00:03.000   100   100 E MyApp   : error",
+    "11-29 10:00:04.000   300   300 E Other   : error",
+];
+
+#[test]
+fn kept_lines_are_the_newest_of_the_tag_level_and_pids_asked_for() {
+    let f = |p: Value| filters(p).expect("filters");
+    let tail = |l: &[String]| l.iter().map(|l| l.rsplit(": ").next().unwrap_or("").to_owned()).collect::<Vec<_>>();
+    let all = keep(LOG.iter().copied(), &f(json!({"min_level": "verbose"})), None, 100);
+    assert_eq!(tail(&all), ["debug", "info", "warn", "error", "error"], "the banner isn't a log line");
+    let mine = keep(LOG.iter().copied(), &f(json!({"tag": "MyApp"})), None, 100);
+    assert_eq!(tail(&mine), ["info", "error"], "info and up by default");
+    let pids = keep(LOG.iter().copied(), &f(json!({"min_level": "info"})), Some(&[100, 200]), 100);
+    assert_eq!(tail(&pids), ["info", "warn", "error"]);
+    let newest = keep(LOG.iter().copied(), &f(json!({"min_level": "verbose"})), None, 2);
+    assert_eq!(newest, [LOG[4], LOG[5]], "the newest n, oldest first");
 }
 
 #[test]
@@ -48,6 +111,151 @@ fn a_ring_keeps_the_newest_lines_of_a_window_and_drops_the_oldest_past_its_budge
         small.push(at(i), format!("line{i}"));
     }
     assert_eq!(small.window(at(6), Duration::from_secs(60), 10), ["line5"], "7 bytes a line, a budget of 10");
+}
+
+/// A fake adb whose `shell` runs the line on the host's `sh` with a fake guest's programs first
+/// on its `PATH` (`getprop`, `pm`, `ps`, `date`, `logcat`, `dumpsys`), each logging its argv to
+/// `guest.log`: the guest's side of a call runs as written. `logcat` prints `logcat.txt`, `dumpsys
+/// dropbox --print <tag>` prints `dropbox.<tag>`, `getprop ro.build.version.sdk` prints `api`.
+#[cfg(unix)]
+pub(crate) struct GuestRig {
+    root: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl GuestRig {
+    pub(crate) fn new(tag: &str) -> GuestRig {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-guest-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let guest = root.join("guest");
+        std::fs::create_dir_all(&guest).expect("guest dir");
+        let write = sim_android::testing::write_script;
+        write(
+            &root.join("adb"),
+            "echo \"$*\" >> \"$(dirname \"$0\")/adb.log\"\n[ \"$1\" = -s ] && shift 2\n[ \"$1\" = shell ] || exit 1\nPATH=\"$(dirname \"$0\")/guest:$PATH\" exec /bin/sh -c \"$2\"\n",
+        );
+        let log = "d=$(dirname \"$0\"); echo \"$(basename \"$0\") $*\" >> \"$d/../guest.log\"\n";
+        write(&guest.join("getprop"), &format!("{log}cat \"$d/../api\" 2>/dev/null || echo 36\n"));
+        write(&guest.join("date"), &format!("{log}echo 1000000\n"));
+        write(&guest.join("logcat"), &format!("{log}cat \"$d/../logcat.txt\" 2>/dev/null\n"));
+        write(
+            &guest.join("dumpsys"),
+            &format!("{log}cat \"$d/../dropbox.$3\" 2>/dev/null || printf 'Drop box contents: 0 entries\\n\\n(No entries found.)\\n'\n"),
+        );
+        write(
+            &guest.join("pm"),
+            &format!(
+                "{log}case \"$*\" in\n'list packages -U '*) printf 'package:com.example.app.debug uid:10999\\npackage:com.example.app uid:10123\\n';;\nlist\\ packages) printf 'package:com.example.app\\n';;\nesac\n"
+            ),
+        );
+        write(
+            &guest.join("ps"),
+            &format!(
+                "{log}printf '%s\\n' '  PID  PPID %CPU    RSS ELAPSED NAME                    CMDLINE' \
+                 ' 4321   310  7.9 120332   00:42 com.example.app         com.example.app' \
+                 ' 4400   310  7.9  60112   00:40 com.example.app:remote  com.example.app:remote' \
+                 '  900   310  1.5 180224   14:40 com.android.systemui    com.android.systemui'\n"
+            ),
+        );
+        GuestRig { root }
+    }
+
+    pub(crate) fn adb(&self, serial: &str) -> sim_android::apps::Adb {
+        sim_android::apps::Adb {
+            adb: self.root.join("adb"),
+            serial: serial.into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: sim_android::apps::Deadlines::default(),
+        }
+    }
+
+    /// Sets what the fake guest reads from `name` (`api`, `logcat.txt`, `dropbox.<tag>`).
+    pub(crate) fn guest_file(&self, name: &str, text: &str) {
+        std::fs::write(self.root.join(name), text).expect("guest file");
+    }
+
+    /// Each guest program run, `<name> <args>`, in order.
+    pub(crate) fn guest_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("guest.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// Each adb invocation's arguments, in order.
+    pub(crate) fn adb_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("adb.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GuestRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(unix)]
+mod one_shot {
+    use super::*;
+
+    const SERIAL: &str = "emulator-5554";
+
+    fn rig(tag: &str, api: u32) -> GuestRig {
+        let rig = GuestRig::new(tag);
+        rig.guest_file("api", &format!("{api}\n"));
+        rig.guest_file("logcat.txt", &format!("{}\n", LOG.join("\n")));
+        rig
+    }
+
+    fn logcat_call(rig: &GuestRig) -> String {
+        rig.guest_calls().into_iter().find(|c| c.starts_with("logcat ")).expect("logcat ran")
+    }
+
+    #[test]
+    fn an_app_on_api_30_and_up_is_filtered_by_its_uid_in_the_guest() {
+        let rig = rig("uid", 34);
+        let f = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "debug"})).expect("filters");
+        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(120), 100).expect("lines");
+        // The window by the guest's clock (`date` says 1000000), the uid, then the spec.
+        assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999880.000 --uid=10123 MyApp:D *:S");
+        assert!(rig.guest_calls().iter().any(|c| c == "pm list packages -U com.example.app"), "{:?}", rig.guest_calls());
+        // The fake guest's logcat ignores its arguments; the tag and level are kept here too.
+        assert_eq!(lines, [LOG[1], LOG[2], LOG[4]]);
+    }
+
+    #[test]
+    fn an_app_before_api_30_is_filtered_by_its_processes_pids() {
+        let rig = rig("pids", 29);
+        rig.guest_file(
+            "logcat.txt",
+            "11-29 10:00:00.000  4321  4321 I App     : main\n11-29 10:00:01.000  4400  4400 I App     : remote\n11-29 10:00:02.000   900   900 I Ui      : other\n",
+        );
+        let f = filters(json!({"bundle_id": "com.example.app"})).expect("filters");
+        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect("lines");
+        assert_eq!(lines.len(), 2, "both of the app's processes, not SystemUI's: {lines:?}");
+        assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999940.000 *:I");
+        // An app with no process has nothing that can be told apart: no logcat at all.
+        let none = filters(json!({"bundle_id": "com.example.gone"})).expect("filters");
+        let before = rig.guest_calls().len();
+        assert_eq!(device_lines(&rig.adb(SERIAL), &none, Duration::from_secs(60), 100), Ok(Vec::new()));
+        assert!(!rig.guest_calls()[before..].iter().any(|c| c.starts_with("logcat ")), "{:?}", rig.guest_calls());
+    }
+
+    #[test]
+    fn a_tag_and_level_alone_ask_nothing_about_apps_and_an_uninstalled_app_is_an_error() {
+        let rig = rig("tag", 36);
+        let f = filters(json!({"tag": "Other", "min_level": "error"})).expect("filters");
+        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(86_400 * 30), 100).expect("lines");
+        assert_eq!(lines, [LOG[5]]);
+        assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 0.000 Other:E *:S", "a window before the guest's epoch starts at 0");
+        assert!(!rig.guest_calls().iter().any(|c| c.starts_with("pm ") || c.starts_with("getprop ")), "{:?}", rig.guest_calls());
+        let f = filters(json!({"bundle_id": "com.example.missing"})).expect("filters");
+        assert_eq!(
+            device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100),
+            Err("com.example.missing isn't installed on the device".into())
+        );
+    }
 }
 
 #[cfg(unix)]

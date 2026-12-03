@@ -606,6 +606,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),
+        "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         "audio_capture_start" => audio_capture_start(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),

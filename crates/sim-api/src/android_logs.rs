@@ -9,6 +9,12 @@
 //! Without `stream`, or when adb can't reach the
 //! device (not running, no adb, a device it refuses), the answer is what emu wrote to the AVD's
 //! state directory: the console's critical lines and the logcat file, the last boot's too.
+//!
+//! With a filter (`bundle_id`, `tag`, or a `min_level` other than info) a running device answers
+//! from one `logcat -d` over adb, filtered in the guest: an app by its uid (`--uid`) from API 30,
+//! by its processes' pids before, a tag and a level as a logcat filter spec. A device that isn't
+//! running answers from emu's logcat file, filtered here by tag and level (it can't tell an app's
+//! lines: its pids are another boot's).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
@@ -20,6 +26,7 @@ use serde_json::Value;
 use sim_android::Android;
 
 use crate::params::{opt_bool, opt_u64, str_param};
+use sim_core::logcat::{Filter, parse_line};
 
 /// The bytes of log lines one device's stream keeps; the oldest go first.
 const RING_BYTES: usize = 4 << 20;
@@ -42,8 +49,64 @@ const FIRST_LINE: Duration = Duration::from_millis(1_500);
 /// Lines `logs` answers when `lines` isn't given.
 const DEFAULT_LINES: u64 = 1_000;
 
-/// `logs`' window (default `1m`), line cap and whether it answers from the device's stream.
-pub(crate) fn options(p: &Value) -> Result<(Duration, usize, bool), String> {
+/// What a `logs` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Options {
+    /// The window (`last`, default `1m`).
+    pub last: Duration,
+    /// The most lines answered.
+    pub lines: usize,
+    /// Whether it answers from the device's stream.
+    pub stream: bool,
+    pub filters: Filters,
+}
+
+/// Which lines a `logs` call keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Filters {
+    /// The app (package) whose lines are kept.
+    pub app: Option<String>,
+    /// The one tag whose lines are kept.
+    pub tag: Option<String>,
+    /// The least priority kept: logcat's letter, `V D I W E F` (default `I`, what the unfiltered
+    /// answer keeps).
+    pub min_level: char,
+}
+
+impl Filters {
+    /// Whether these keep less than the unfiltered answer does.
+    pub fn any(&self) -> bool {
+        self.app.is_some() || self.tag.is_some() || self.min_level != DEFAULT_LEVEL
+    }
+
+    /// The logcat filter spec: the tag at the level and nothing else, or every tag at the level.
+    fn spec(&self) -> Vec<String> {
+        match &self.tag {
+            Some(tag) => vec![format!("{tag}:{}", self.min_level), "*:S".to_owned()],
+            None => vec![format!("*:{}", self.min_level)],
+        }
+    }
+}
+
+/// The least priority the unfiltered answer keeps ([`sim_android::LOGCAT_FILTER`]'s).
+const DEFAULT_LEVEL: char = 'I';
+
+/// logcat's priority letter for a `min_level`: a letter or its name, either case.
+fn level(name: &str) -> Option<char> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "v" | "verbose" => 'V',
+        "d" | "debug" => 'D',
+        "i" | "info" => 'I',
+        "w" | "warn" | "warning" => 'W',
+        "e" | "error" => 'E',
+        "f" | "fatal" | "a" | "assert" => 'F',
+        _ => return None,
+    })
+}
+
+/// `logs`' options: the window (default `1m`), line cap, whether it answers from the device's
+/// stream, and its filters.
+pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let last = str_param(p, "last").unwrap_or("1m");
     let window = window(last).ok_or_else(|| format!("last must be a count and a unit, <n>s, <n>m, <n>h or <n>d (not `{last}`)"))?;
     if p.get("predicate").is_some_and(|v| !v.is_null()) {
@@ -54,7 +117,20 @@ pub(crate) fn options(p: &Value) -> Result<(Duration, usize, bool), String> {
         n => n.unwrap_or(DEFAULT_LINES),
     };
     let lines = usize::try_from(lines).unwrap_or(usize::MAX);
-    Ok((window, lines, opt_bool(p, "stream")?.unwrap_or(false)))
+    let app = str_param(p, "bundle_id").map(|a| sim_android::apps::package_name(a).map(str::to_owned)).transpose()?;
+    let tag = match str_param(p, "tag") {
+        // logcat's filter spec splits rules at whitespace and a tag from its level at `:`.
+        Some(t) if t.is_empty() || t.contains(|c: char| c == ':' || c == ',' || c.is_whitespace()) || t == "*" => {
+            return Err(format!("tag must be one logcat tag, with no `:`, `,` or spaces (not `{t}`)"));
+        }
+        t => t.map(str::to_owned),
+    };
+    let min_level = match str_param(p, "min_level") {
+        None => DEFAULT_LEVEL,
+        Some(l) => level(l)
+            .ok_or_else(|| format!("min_level must be verbose, debug, info, warn, error or fatal (or V, D, I, W, E, F; not `{l}`)"))?,
+    };
+    Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tag, min_level } })
 }
 
 /// A `last` window: `<n>s`, `<n>m`, `<n>h` or `<n>d`, with `n` above 0.
@@ -73,7 +149,10 @@ fn window(last: &str) -> Option<Duration> {
 /// `logs` for the device `d`: the console's critical lines (at most a quarter of `lines`), then
 /// the newest logcat lines of the window, `lines` in all, oldest first.
 pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let (last, lines, stream) = options(p)?;
+    let Options { last, lines, stream, filters } = options(p)?;
+    if filters.any() {
+        return filtered(android, d, &filters, last, lines).map(|l| l.into_iter().map(Value::String).collect());
+    }
     let dir = d.avd.as_ref().map(|a| a.dir.clone());
     let mut out = dir.as_ref().map_or_else(Vec::new, |dir| sim_android::console_log_tail(dir, lines / 4));
     let rest = lines - out.len();
@@ -91,6 +170,87 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
         None => out.extend(dir.map_or_else(Vec::new, |dir| sim_android::logcat_tail(&dir, rest))),
     }
     Ok(out.into_iter().map(Value::String).collect())
+}
+
+/// `logs` with filters: a running device's `logcat -d`, else emu's logcat file filtered here.
+fn filtered(android: &Android, d: &sim_android::Device, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
+    if d.running.is_some() {
+        return device_lines(&d.adb(android)?, filters, last, lines);
+    }
+    if let Some(app) = &filters.app {
+        return Err(format!("{} isn't running: an app's lines ({app}) are read from the running device", d.info.name));
+    }
+    let Some(avd) = &d.avd else { return Ok(Vec::new()) };
+    // The whole file (emu rolls it over at 4 MiB): what the filter keeps may be anywhere in it.
+    let all = sim_android::logcat_tail(&avd.dir, usize::MAX);
+    Ok(keep(all.iter().map(String::as_str), filters, None, lines))
+}
+
+/// The guest's `logcat -d` from `$1` seconds ago (by the guest's clock) with the rest of the
+/// arguments, as `threadtime` lines.
+const LOGCAT_SINCE: &str = r#"t=$(( $(date +%s) - $1 )); [ "$t" -gt 0 ] || t=0; shift; exec logcat -d -v threadtime -t "$t.000" "$@""#;
+
+/// How long the one-shot `logcat -d` may run, and how much of it is read.
+const ONE_SHOT: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(30), max_bytes: 16 << 20 };
+
+/// The device's log lines of the window `last` that `filters` keep, the newest `lines`, oldest
+/// first: one `logcat -d` in the guest, the app found by uid (API 30+) or by its processes.
+fn device_lines(adb: &sim_android::apps::Adb, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
+    let mut args = vec!["-c".to_owned(), LOGCAT_SINCE.to_owned(), "sh".to_owned(), last.as_secs().to_string()];
+    let mut pids = None;
+    if let Some(app) = &filters.app {
+        if adb.api_level()? >= 30 {
+            args.push(format!("--uid={}", uid(adb, app)?));
+        } else {
+            let mine: Vec<i32> = adb.processes()?.into_iter().filter(|p| p.package.as_deref() == Some(app)).map(|p| p.pid).collect();
+            // No process: nothing of the app's can be told apart (its earlier processes' pids
+            // may be anyone's now).
+            if mine.is_empty() {
+                return Ok(Vec::new());
+            }
+            pids = Some(mine);
+        }
+    }
+    args.extend(filters.spec());
+    let ran = adb.exec("sh", &args, &[], ONE_SHOT)?;
+    if ran.exit_code.is_some_and(|c| c != 0) {
+        return Err(format!("logcat -d failed: {}", ran.stderr.trim()));
+    }
+    Ok(keep(ran.stdout.lines(), filters, pids.as_deref(), lines))
+}
+
+/// The installed `package`'s uid, as `pm list packages -U` prints it (`package:<name> uid:<n>`).
+fn uid(adb: &sim_android::apps::Adb, package: &str) -> Result<u32, String> {
+    let args = ["list", "packages", "-U", package].map(str::to_owned);
+    let ran = adb.exec("pm", &args, &[], sim_android::procs::ExecLimits::default())?;
+    package_uid(&ran.stdout, package).ok_or_else(|| format!("{package} isn't installed on the device"))
+}
+
+/// `package`'s uid in `pm list packages -U`'s output, which lists every package whose name holds
+/// the one asked for.
+fn package_uid(out: &str, package: &str) -> Option<u32> {
+    out.lines().find_map(|l| {
+        let (name, rest) = l.trim().strip_prefix("package:")?.split_once(' ')?;
+        let digits: String = rest.trim().strip_prefix("uid:")?.chars().take_while(char::is_ascii_digit).collect();
+        (name == package).then(|| digits.parse().ok()).flatten()
+    })
+}
+
+/// The newest `n` of `lines` that `filters`' tag and level keep (and, given `pids`, that one of
+/// them logged), oldest first. Lines that aren't log lines (logcat's `--------- beginning of`
+/// banners) are left out.
+fn keep<'a>(lines: impl Iterator<Item = &'a str>, filters: &Filters, pids: Option<&[i32]>, n: usize) -> Vec<String> {
+    let filter = Filter::parse(&filters.spec().join(" "));
+    let kept: Vec<&str> = lines
+        .filter(|l| parse_line(l).is_some_and(|(priority, tag, _)| filter.shows(tag, priority)))
+        .filter(|l| pids.is_none_or(|pids| line_pid(l).is_some_and(|pid| pids.contains(&pid))))
+        .collect();
+    kept[kept.len().saturating_sub(n)..].iter().map(|l| (*l).to_owned()).collect()
+}
+
+/// A `threadtime` line's pid (its third word).
+fn line_pid(line: &str) -> Option<i32> {
+    line.split_whitespace().nth(2)?.parse().ok()
 }
 
 /// Each running device's stream (by adb serial), owned by this process.
@@ -359,4 +519,4 @@ fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail, clock: &(dyn Fn() -
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -119,6 +119,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // park, unpark and boot_many's spares (#653)
         "ready" => Bool,
         "ready_timeout_s" | "park_spare" => Int,
+        // Android's logs filters (#158)
+        "tag" | "min_level" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
         "max_bytes" => Int,
