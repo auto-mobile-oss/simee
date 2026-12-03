@@ -199,19 +199,48 @@ pub struct Disk {
     pub size: u64,
     /// BLAKE3 of all `size` bytes.
     pub blake3: String,
-    /// Reserved for base deltas (#171): the disk this one is a delta against. A format 1 reader
-    /// that meets one refuses the bundle.
+    /// The disk this one is a delta against (#171), when any of its extents is `from_base`.
+    /// `Reader::open` refuses such a bundle (so does any simee older than deltas);
+    /// `Reader::open_with_deltas` reads it, and its extract takes the base's host file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Base>,
     pub extents: Vec<Extent>,
 }
 
-/// The disk a delta is against, checked by its hash before use (#171).
+/// The disk a delta is against, checked by its length and hash before use (#171). The receiver
+/// finds its own copy by `kind` and `identity`; nothing of the base is in the bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Base {
+    /// What sort of disk it is, as the platform names it (`avd-golden`: an image's golden user
+    /// data): lowercase letters, digits and `-`, at most [`Base::MAX_KIND`] bytes.
     pub kind: String,
+    /// Which one, within its kind (a golden's directory name): letters, digits, `.`, `_` and
+    /// `-`, not starting with `.`, at most [`Base::MAX_IDENTITY`] bytes, so a receiver may use it
+    /// as one path component.
     pub identity: String,
+    /// BLAKE3 of all `size` bytes of the base.
     pub blake3: String,
+    pub size: u64,
+}
+
+impl Base {
+    /// The most bytes in `kind`.
+    pub const MAX_KIND: usize = 64;
+
+    /// The most bytes in `identity`.
+    pub const MAX_IDENTITY: usize = 255;
+
+    /// Whether `kind` and `identity` have the shapes [`Base`] documents.
+    pub fn well_formed(&self) -> bool {
+        let kind = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+        let ident = |c: u8| c.is_ascii_alphanumeric() || b"._-".contains(&c);
+        (1..=Base::MAX_KIND).contains(&self.kind.len())
+            && self.kind.bytes().all(kind)
+            && (1..=Base::MAX_IDENTITY).contains(&self.identity.len())
+            && !self.identity.starts_with('.')
+            && self.identity.bytes().all(ident)
+            && is_hash(&self.blake3)
+    }
 }
 
 /// `len` bytes of a disk at `offset`: one stored chunk (`hash`), zeros (all-zero data and holes,
@@ -398,6 +427,11 @@ impl Manifest {
             if !is_hash(&d.blake3) {
                 return bad(format!("{}: bad blake3", d.path));
             }
+            if let Some(b) = &d.base
+                && !b.well_formed()
+            {
+                return bad(format!("{}: the base's kind, identity or blake3 is malformed", d.path));
+            }
             let mut at = 0;
             for e in &d.extents {
                 let kinds = [e.hash.is_some(), e.zero, e.from_base].iter().filter(|k| **k).count();
@@ -412,10 +446,15 @@ impl Manifest {
                 {
                     return bad(format!("{}: the chunk at {} is malformed or longer than chunk_size", d.path, e.offset));
                 }
-                if e.from_base && d.base.is_none() {
-                    return bad(format!("{}: from_base without a base", d.path));
-                }
                 at = e.offset.checked_add(e.len).ok_or_else(|| Error::Manifest(format!("{}: extents overflow", d.path)))?;
+                match &d.base {
+                    _ if !e.from_base => {}
+                    None => return bad(format!("{}: from_base without a base", d.path)),
+                    Some(b) if at > b.size => {
+                        return bad(format!("{}: the from_base extent at {} ends past the base's {} bytes", d.path, e.offset, b.size));
+                    }
+                    Some(_) => {}
+                }
             }
             if at != d.size {
                 return bad(format!("{}: extents cover {at} of {} bytes", d.path, d.size));
@@ -516,9 +555,10 @@ impl Manifest {
         Ok(())
     }
 
-    /// The bytes an extract writes: the disks' stored extents and the files (zeros stay holes).
+    /// The bytes an extract writes: the disks' stored and base extents and the files (zeros stay
+    /// holes).
     pub fn stored_bytes(&self) -> u64 {
-        let disks = self.disks.iter().flat_map(|d| d.extents.iter().filter(|e| e.hash.is_some()).map(|e| e.len));
+        let disks = self.disks.iter().flat_map(|d| d.extents.iter().filter(|e| !e.zero).map(|e| e.len));
         disks.chain(self.files.iter().map(|f| f.size)).fold(0, u64::saturating_add)
     }
 
