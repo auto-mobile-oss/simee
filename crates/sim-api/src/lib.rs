@@ -26,6 +26,7 @@ mod android_fault;
 mod android_files;
 mod android_locale;
 mod android_logs;
+mod android_media;
 mod android_mem;
 mod android_net;
 mod android_notify;

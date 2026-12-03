@@ -34,6 +34,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "create",
     "clone",
     "install",
+    // Android: an `adb push` per file (up to 300 s for a long video), then up to 15 s for the media store to list them.
+    "add_media",
     "settle",
     "wait_idle",
     "erase",

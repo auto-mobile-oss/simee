@@ -541,6 +541,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{setting: string, value: [string]|string|boolean|null, bundle_id?: string, commands: [string], restarted: boolean, \
          restart_ms?: number, note: string}",
     ),
+    (
+        "add_media",
+        "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
+         uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
+    ),
     ("increase_contrast", "null"),
     ("dynamic_island", "null"),
     ("backlight", "null"),

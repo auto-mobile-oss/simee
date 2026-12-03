@@ -2028,6 +2028,28 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `add_media` (#163): photos and videos from host files into the device's Photos library through
+/// `simctl addmedia` (in the device's own set), every file checked on the host first.
+fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
+    let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: `simctl addmedia` adds to a booted device's Photos library".into());
+    }
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd.args(["addmedia", &d.info().udid]).args(files.iter().map(|f| &f.path));
+    let out = cmd.output().map_err(|e| format!("xcrun simctl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("simctl addmedia: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let added: Vec<Value> = files.iter().map(crate::android_media::describe).collect();
+    Ok(json!({"added": added, "note": "each file is in the device's Photos library; the photo picker lists it"}))
+}
+
 /// `type`'s answer when `restore_clipboard` was asked for: the pasteboard's text is back (a call
 /// that couldn't read or restore it is an error), `not_restored` names the types that weren't (an image, alone or
 /// in a mixed item), and `reason` says why `pbinfo` couldn't tell what else it held (#1174).
@@ -3662,6 +3684,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
         "locale" => locale(&s.device(p)?, p),
+        // Photos and videos into the Photos library (#163).
+        "add_media" => add_media(&s.device(p)?, p),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),

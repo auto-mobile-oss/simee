@@ -760,7 +760,7 @@ fn only_long_methods_for_task_clients_become_tasks() {
     let tasks = Ctx { era: Era::Modern, version: crate::rpc::MODERN, caps, progress_token: None };
     let plain = ctx(Era::Modern, crate::rpc::MODERN);
     let legacy = Ctx { era: Era::Legacy, version: "2025-11-25", caps: tasks.caps.clone(), progress_token: None };
-    assert!(as_task("boot", &tasks) && as_task("install", &tasks));
+    assert!(as_task("boot", &tasks) && as_task("install", &tasks) && as_task("add_media", &tasks));
     assert!(!as_task("tap", &tasks) && !as_task("boot", &plain) && !as_task("boot", &legacy));
     for name in LONG_RUNNING {
         assert!(METHODS.iter().any(|(m, ..)| m == name), "{name} is not a method");

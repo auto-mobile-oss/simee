@@ -173,6 +173,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Language, locale, time zone and right-to-left (#164): an Android language or locale change
         // can `am restart` the framework, which stops every app, as `terminate` stops one.
         "locale" => Danger,
+        // Photos and videos into the library (#163): each call adds copies (Android names them
+        // apart, never replacing a file), so a repeat adds more.
+        "add_media" => Act,
         // Reads; with a target, sizes the balloon and reads back what it holds.
         "memory" => Set,
         // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
@@ -364,6 +367,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
+        "add_media" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"

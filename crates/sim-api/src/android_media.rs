@@ -1,0 +1,582 @@
+//! `add_media` (#163): photos and videos from host files put into a device's library. The host
+//! files are checked here for both platforms ([`host_files`]) before a device is touched. On
+//! Android each file is pushed to `/sdcard/DCIM/<album>` under a safe name that replaces nothing
+//! already there, the media provider is asked to scan it, and the media store is read until it
+//! holds the file, so photo pickers list it. The checks, names and commands are
+//! `sim_core::media`'s.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sim_android::{Android, Device, apps::Adb};
+use sim_core::media::{self, Media, android as cmd};
+use sim_core::platform::Platform;
+
+use crate::android_fault::Shell;
+use crate::android_locale::{Clock, HostClock};
+use crate::params::str_param;
+
+/// The methods this module serves.
+pub(crate) const METHODS: [&str; 1] = ["add_media"];
+
+/// How long one `adb push` may take (a long video over a slow adb).
+const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the media store has to list every pushed file after its scan.
+const INDEX_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often it is asked while it hasn't.
+const INDEX_POLL: Duration = Duration::from_millis(500);
+
+/// One host file `add_media` was given, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HostFile {
+    pub path: PathBuf,
+    pub media: Media,
+}
+
+/// The files `p.paths` names, each an absolute path to a photo or video `platform` (at API level
+/// `api` on Android, when known) takes, checked on the host before any device is touched: the
+/// first that isn't is an error naming it.
+pub(crate) fn host_files(p: &Value, platform: Platform, api: Option<u32>) -> Result<Vec<HostFile>, String> {
+    let paths = match p.get("paths") {
+        Some(Value::Array(a)) => {
+            a.iter().map(|v| v.as_str().ok_or("`paths` holds a value that isn't a string")).collect::<Result<Vec<_>, _>>()?
+        }
+        Some(Value::String(s)) => vec![s.as_str()],
+        _ => return Err("missing `paths`: the host files to add, an array of absolute paths".into()),
+    };
+    if paths.is_empty() {
+        return Err("`paths` is empty: name at least one photo or video".into());
+    }
+    if paths.len() > media::MAX_FILES {
+        return Err(format!("`paths` names {} files; add at most {} in one call", paths.len(), media::MAX_FILES));
+    }
+    paths.into_iter().map(|path| host_file(Path::new(path), platform, api)).collect()
+}
+
+fn host_file(path: &Path, platform: Platform, api: Option<u32>) -> Result<HostFile, String> {
+    let shown = path.display();
+    if !path.is_absolute() {
+        return Err(format!("`{shown}` isn't an absolute path (the server's working directory isn't the caller's)"));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("`{shown}`: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("`{shown}` isn't a file"));
+    }
+    let mut head = Vec::with_capacity(media::HEAD_BYTES);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(media::HEAD_BYTES as u64).read_to_end(&mut head))
+        .map_err(|e| format!("reading `{shown}`: {e}"))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let media = media::classify(&name, &head).map_err(|e| format!("{e} ({shown})"))?;
+    if let Some(why) = media.format.refusal(platform, api) {
+        return Err(format!("`{shown}`: {why}"));
+    }
+    Ok(HostFile { path: path.to_owned(), media })
+}
+
+/// The album `p.album` names, or the default.
+pub(crate) fn album(p: &Value) -> Result<String, String> {
+    media::album(str_param(p, "album"))
+}
+
+/// A device files are pushed to and whose shell runs the scans: adb in production, a fake in tests.
+pub(crate) trait Target: Shell {
+    fn push(&self, local: &Path, remote: &str) -> Result<(), String>;
+}
+
+impl Target for Adb {
+    fn push(&self, local: &Path, remote: &str) -> Result<(), String> {
+        let what = format!("adb -s {} push {} {remote}", self.serial, local.display());
+        let mut child = Command::new(&self.adb)
+            .args(["-s", &self.serial, "push"])
+            .arg(local)
+            .arg(remote)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{what}: {e}"))?;
+        // Read both streams on threads so a chatty adb can't fill a pipe while it is waited on.
+        let mut readers = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
+        let clock = HostClock;
+        let deadline = clock.now() + PUSH_TIMEOUT;
+        let status = loop {
+            match child.try_wait().map_err(|e| format!("{what}: {e}"))? {
+                Some(status) => break status,
+                None if clock.now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("`{what}` timed out after {PUSH_TIMEOUT:?}; stopped it"));
+                }
+                None => clock.sleep(Duration::from_millis(20)),
+            }
+        };
+        let text: String = readers.iter_mut().filter_map(Option::take).map(|r| r.join().unwrap_or_default()).collect();
+        if status.success() { Ok(()) } else { Err(format!("`{what}` failed: {}", text.trim())) }
+    }
+}
+
+fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+/// Dispatches [`METHODS`].
+pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
+    let known = d.avd.as_ref().and_then(|a| a.api_level());
+    // Checked on the host first, with what the AVD says of the API level, so a bad file is named
+    // on a stopped device too.
+    let files = host_files(p, Platform::Android, known)?;
+    let album = album(p)?;
+    let adb = d.adb(android)?;
+    add(&adb, known, &files, &album, &HostClock)
+}
+
+/// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
+fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
+    if let Some(api) = known {
+        return Ok(api);
+    }
+    let argv: Vec<String> = ["getprop", "ro.build.version.sdk"].map(String::from).into();
+    let (out, _) = sh.run(&argv)?;
+    out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
+}
+
+/// One file on its way into the library.
+struct Added<'a> {
+    file: &'a HostFile,
+    name: String,
+    remote: String,
+    scanned_by: Option<String>,
+    uri: Option<String>,
+}
+
+/// Pushes `files` into `album`, scans each and waits for the media store to list them.
+pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album: &str, clock: &dyn Clock) -> Result<Value, String> {
+    let api = api_level(t, known)?;
+    if known.is_none() {
+        // The AVD didn't say: the formats are checked again against the guest's own level.
+        if let Some((f, why)) = files.iter().find_map(|f| f.media.format.refusal(Platform::Android, Some(api)).map(|w| (f, w))) {
+            return Err(format!("`{}`: {why}", f.path.display()));
+        }
+    }
+    let dir = media::album_dir(album);
+    let mut commands = Vec::new();
+    let (listed, _) = t.run(&cmd::list(&dir))?;
+    let mut taken = media::parse_list(&listed);
+    let mut added: Vec<Added> = Vec::new();
+    for file in files {
+        let fallback = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = media::unique_name(&media::safe_name(&fallback), &mut taken);
+        let remote = format!("{dir}/{name}");
+        t.push(&file.path, &remote).map_err(|e| partial(&added, e))?;
+        commands.push(format!("adb push {} {remote}", file.path.display()));
+        // `scan` is the command that was taken, or null: from API 30 a refused call leaves the
+        // file to the provider's index on close, which the store's answer below confirms or not.
+        let scan = cmd::scan(api, &remote);
+        let line = scan.join(" ");
+        let (out, code) = t.run(&scan)?;
+        commands.push(line.clone());
+        let scanned_by = (code == Some(0) && media::scan_taken(&out)).then_some(line);
+        added.push(Added { file, name, remote, scanned_by, uri: None });
+    }
+    // From API 30 the provider also indexes what is written to shared storage when it is closed:
+    // the store is the judge of whether pickers see a file, whether or not a scan was taken.
+    let deadline = clock.now() + INDEX_TIMEOUT;
+    loop {
+        for a in added.iter_mut().filter(|a| a.uri.is_none()) {
+            let (out, _) = t.run(&cmd::query(album, &a.name))?;
+            a.uri = media::parse_row_id(&out).map(cmd::uri);
+        }
+        if added.iter().all(|a| a.uri.is_some()) || clock.now() >= deadline {
+            break;
+        }
+        clock.sleep(INDEX_POLL);
+    }
+    let missing: Vec<&str> = added.iter().filter(|a| a.uri.is_none()).map(|a| a.name.as_str()).collect();
+    let note = if missing.is_empty() {
+        format!("each file is in the media store's {album} album under /sdcard/DCIM; photo pickers list it")
+    } else {
+        format!(
+            "pushed, but the media store didn't list {} within {INDEX_TIMEOUT:?}: photo pickers won't show {} until it scans \
+             (a reboot always does)",
+            missing.join(", "),
+            if missing.len() == 1 { "it" } else { "them" }
+        )
+    };
+    Ok(json!({
+        "added": added.iter().map(entry).collect::<Vec<_>>(),
+        "album": album,
+        "commands": commands,
+        "note": note,
+    }))
+}
+
+fn entry(a: &Added) -> Value {
+    let mut v = describe(a.file);
+    v["name"] = json!(a.name);
+    v["device_path"] = json!(a.remote);
+    v["scan"] = json!(a.scanned_by);
+    v["uri"] = json!(a.uri);
+    v["indexed"] = json!(a.uri.is_some());
+    v
+}
+
+/// An error that says which files were already added before it.
+fn partial(added: &[Added], e: String) -> String {
+    if added.is_empty() {
+        e
+    } else {
+        let names: Vec<&str> = added.iter().map(|a| a.remote.as_str()).collect();
+        format!("{e} (already added: {})", names.join(", "))
+    }
+}
+
+/// What `add_media` reports for a file on any platform: its host path and kind.
+pub(crate) fn describe(f: &HostFile) -> Value {
+    json!({"path": f.path.display().to_string(), "kind": f.media.kind.name(), "format": f.media.format.name()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0xFF, 0xD9];
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+    const HEIC: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+
+    /// A scratch directory of host files, removed on drop.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(tag: &str) -> Files {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("sa-media-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("dir");
+            Files(dir)
+        }
+        fn put(&self, name: &str, bytes: &[u8]) -> String {
+            let p = self.0.join(name);
+            std::fs::write(&p, bytes).expect("write");
+            p.display().to_string()
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A guest: shared storage as a map of path to bytes, a media store indexing what is scanned
+    /// (or, with `fuse`, what is pushed), and the commands it ran.
+    #[derive(Default)]
+    struct Guest {
+        sdk: u32,
+        files: RefCell<BTreeMap<String, Vec<u8>>>,
+        store: RefCell<Vec<String>>,
+        ran: RefCell<Vec<String>>,
+        /// The provider indexes on close (API 30+'s FUSE), so a scan only confirms.
+        fuse: bool,
+        /// `content call ... scan_file` is refused (a provider that doesn't let the shell call it).
+        call_refused: bool,
+        /// Nothing is ever indexed.
+        never: bool,
+    }
+
+    impl Shell for Guest {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            let line = argv.join(" ");
+            self.ran.borrow_mut().push(line.clone());
+            let index = |path: &str| {
+                if !self.never {
+                    self.store.borrow_mut().push(path.replace("/sdcard/", "/storage/emulated/0/"));
+                }
+            };
+            Ok(match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["getprop", "ro.build.version.sdk"] => (format!("{}\n", self.sdk), Some(0)),
+                ["ls", "-1", dir] => {
+                    let prefix = format!("{dir}/");
+                    let names: Vec<String> =
+                        self.files.borrow().keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned)).collect();
+                    if names.is_empty() {
+                        (format!("ls: {dir}: No such file or directory\n"), Some(1))
+                    } else {
+                        (names.join("\n") + "\n", Some(0))
+                    }
+                }
+                ["content", "call", .., "--arg", path] => {
+                    if self.call_refused {
+                        ("Error while accessing provider:media\njava.lang.SecurityException: nope\n".into(), Some(1))
+                    } else {
+                        index(path);
+                        ("Result: Bundle[{_data=content://media/external_primary/file/9}]\n".into(), Some(0))
+                    }
+                }
+                ["am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", uri, ..] => {
+                    index(uri.trim_start_matches("file://"));
+                    ("Broadcasting: Intent\nBroadcast completed: result=0\n".into(), Some(0))
+                }
+                ["content", "query", .., "--where", clause] => {
+                    let hit = |p: &str| match (clause.strip_prefix("_data LIKE '"), clause.strip_prefix("_data = '")) {
+                        (Some(pat), _) => sql_like(pat.trim_end_matches('\''), p),
+                        (_, Some(exact)) => exact.trim_end_matches('\'').eq_ignore_ascii_case(p),
+                        _ => false,
+                    };
+                    match self.store.borrow().iter().position(|p| hit(p)) {
+                        Some(i) => (format!("Row: 0 _id={}\n", 100 + i), Some(0)),
+                        None => ("No result found.\n".into(), Some(0)),
+                    }
+                }
+                _ => (format!("fake guest: {line}\n"), Some(1)),
+            })
+        }
+    }
+
+    /// SQLite's `LIKE` with no `ESCAPE`: `%` any run, `_` any one character, ASCII case ignored.
+    fn sql_like(pat: &str, s: &str) -> bool {
+        let (pat, s) = (pat.to_ascii_lowercase().into_bytes(), s.to_ascii_lowercase().into_bytes());
+        fn go(p: &[u8], s: &[u8]) -> bool {
+            match p.split_first() {
+                None => s.is_empty(),
+                Some((b'%', rest)) => (0..=s.len()).any(|i| go(rest, &s[i..])),
+                Some((b'_', rest)) => !s.is_empty() && go(rest, &s[1..]),
+                Some((c, rest)) => s.first() == Some(c) && go(rest, &s[1..]),
+            }
+        }
+        go(&pat, &s)
+    }
+
+    impl Target for Guest {
+        fn push(&self, local: &Path, remote: &str) -> Result<(), String> {
+            let bytes = std::fs::read(local).map_err(|e| e.to_string())?;
+            self.ran.borrow_mut().push(format!("push {remote}"));
+            self.files.borrow_mut().insert(remote.to_owned(), bytes);
+            if self.fuse && !self.never {
+                self.store.borrow_mut().push(remote.replace("/sdcard/", "/storage/emulated/0/"));
+            }
+            Ok(())
+        }
+    }
+
+    /// A clock that moves only when slept on.
+    struct Fake(RefCell<Instant>);
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake(RefCell::new(Instant::now()))
+        }
+    }
+
+    impl Clock for Fake {
+        fn now(&self) -> Instant {
+            *self.0.borrow()
+        }
+        fn sleep(&self, d: Duration) {
+            *self.0.borrow_mut() += d;
+        }
+    }
+
+    fn go(g: &Guest, known: Option<u32>, p: Value) -> Result<Value, String> {
+        let files = host_files(&p, Platform::Android, known.or(Some(g.sdk)))?;
+        add(g, known, &files, &album(&p)?, &Fake::default())
+    }
+
+    #[test]
+    fn add_media_is_on_both_platforms() {
+        assert_eq!(crate::platforms("add_media"), Platform::ALL);
+    }
+
+    #[test]
+    fn photos_and_a_video_land_in_dcim_and_the_media_store() {
+        let f = Files::new("both");
+        let (a, b) = (f.put("IMG 0001.JPG", JPEG), f.put("clip.mp4", MP4));
+        let g = Guest { sdk: 34, ..Guest::default() };
+        let r = go(&g, Some(34), json!({"paths": [a, b]})).expect("add");
+        assert_eq!(r["album"], "simee");
+        let added = r["added"].as_array().expect("added");
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0]["device_path"], "/sdcard/DCIM/simee/IMG_0001.jpg");
+        assert_eq!((added[0]["kind"].as_str(), added[1]["kind"].as_str()), (Some("image"), Some("video")));
+        assert_eq!(added[1]["format"], "mp4");
+        assert!(added.iter().all(|a| a["indexed"] == true && a["uri"].as_str().is_some_and(|u| u.starts_with("content://media/"))));
+        assert!(added[0]["scan"].as_str().expect("scan").starts_with("content call"), "{r}");
+        assert_eq!(g.files.borrow().get("/sdcard/DCIM/simee/clip.mp4").map(Vec::as_slice), Some(MP4));
+        let commands: Vec<&str> = r["commands"].as_array().expect("commands").iter().filter_map(Value::as_str).collect();
+        assert!(commands[0].starts_with("adb push ") && commands[0].ends_with(" /sdcard/DCIM/simee/IMG_0001.jpg"), "{commands:?}");
+        assert!(r["note"].as_str().expect("note").contains("photo pickers list it"));
+    }
+
+    #[test]
+    fn a_refused_scan_call_claims_no_scan() {
+        // From API 30 an unaddressed scanner broadcast reaches no receiver: none is sent, and the
+        // index on close (FUSE) is what lists the file.
+        let f = Files::new("refused");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 33, call_refused: true, fuse: true, ..Guest::default() };
+        let r = go(&g, Some(33), json!({"paths": [a], "album": "Camera"})).expect("add");
+        let one = &r["added"][0];
+        assert_eq!(one["device_path"], "/sdcard/DCIM/Camera/a.jpg");
+        assert_eq!(one["scan"], Value::Null, "{r}");
+        assert_eq!(one["indexed"], true);
+        assert!(!g.ran.borrow().iter().any(|l| l.starts_with("am broadcast")), "{:?}", g.ran.borrow());
+    }
+
+    #[test]
+    fn another_files_row_is_not_this_ones() {
+        // `a-b.jpg` is in the store; `a_b.jpg` never gets indexed. A `LIKE` would take `_` as a
+        // wildcard (and ignore case) and report the other file's row.
+        let f = Files::new("like");
+        let a = f.put("a_b.jpg", JPEG);
+        let g = Guest { sdk: 34, never: true, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a-b.jpg".into(), JPEG.to_vec());
+        g.store.borrow_mut().push("/storage/emulated/0/DCIM/simee/a-b.jpg".into());
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["name"], "a_b.jpg");
+        assert_eq!(r["added"][0]["indexed"], false, "{r}");
+        assert_eq!(r["added"][0]["uri"], Value::Null, "{r}");
+    }
+
+    #[test]
+    fn a_name_differing_only_in_case_is_not_replaced() {
+        let f = Files::new("case");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/A.jpg".into(), b"theirs".to_vec());
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["name"], "a-2.jpg", "{r}");
+    }
+
+    #[test]
+    fn below_api_30_the_broadcast_names_the_provider() {
+        let f = Files::new("legacy");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 28, ..Guest::default() };
+        go(&g, Some(28), json!({"paths": [a]})).expect("add");
+        let ran = g.ran.borrow();
+        assert!(!ran.iter().any(|l| l.starts_with("content call")), "{ran:?}");
+        assert!(ran.iter().any(|l| l.starts_with("am broadcast") && l.ends_with("-p com.android.providers.media")), "{ran:?}");
+    }
+
+    #[test]
+    fn nothing_already_in_the_album_is_replaced() {
+        let f = Files::new("unique");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a.jpg".into(), b"theirs".to_vec());
+        let r = go(&g, Some(34), json!({"paths": [&a, &a]})).expect("add");
+        let names: Vec<&str> = r["added"].as_array().expect("added").iter().filter_map(|e| e["name"].as_str()).collect();
+        assert_eq!(names, ["a-2.jpg", "a-3.jpg"]);
+        assert_eq!(g.files.borrow().get("/sdcard/DCIM/simee/a.jpg").map(Vec::as_slice), Some(&b"theirs"[..]));
+    }
+
+    #[test]
+    fn a_file_the_store_never_lists_is_reported_not_hidden() {
+        let f = Files::new("never");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, never: true, ..Guest::default() };
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["indexed"], false);
+        assert!(r["note"].as_str().expect("note").contains("didn't list a.jpg"), "{r}");
+        // Asked until the deadline on the fake clock, then given up on.
+        let queries = g.ran.borrow().iter().filter(|l| l.starts_with("content query")).count();
+        assert_eq!(queries as u128, INDEX_TIMEOUT.as_millis() / INDEX_POLL.as_millis() + 1);
+    }
+
+    #[test]
+    fn with_fuse_the_push_alone_is_indexed() {
+        let f = Files::new("fuse");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, fuse: true, call_refused: true, ..Guest::default() };
+        let r = go(&g, Some(34), json!({"paths": [a]})).expect("add");
+        assert_eq!(r["added"][0]["indexed"], true);
+    }
+
+    #[test]
+    fn host_files_are_checked_before_the_device() {
+        let f = Files::new("checks");
+        let text = f.put("notes.png", b"just some text, not a picture");
+        let dir = f.0.display().to_string();
+        let heic = f.put("p.heic", HEIC);
+        let webm = f.put("v.webm", &[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let cases = [
+            (json!({}), "missing `paths`"),
+            (json!({"paths": []}), "`paths` is empty"),
+            (json!({"paths": [1]}), "isn't a string"),
+            (json!({"paths": ["relative.jpg"]}), "isn't an absolute path"),
+            (json!({"paths": [format!("{dir}/nope.jpg")]}), "nope.jpg"),
+            (json!({"paths": [dir]}), "isn't a file"),
+            (json!({"paths": [text]}), "bytes aren't an image or video"),
+            (json!({"paths": (0..=media::MAX_FILES).map(|_| "/x.jpg").collect::<Vec<_>>()}), "at most 100"),
+        ];
+        for (p, want) in cases {
+            let err = host_files(&p, Platform::Android, Some(34)).expect_err(&p.to_string());
+            assert!(err.contains(want), "{p}: {err}");
+        }
+        assert!(host_files(&json!({"paths": [&heic]}), Platform::Android, Some(27)).expect_err("27").contains("API 28"));
+        assert!(host_files(&json!({"paths": [&heic]}), Platform::Android, Some(28)).is_ok());
+        assert!(host_files(&json!({"paths": [&webm]}), Platform::Ios, None).expect_err("ios").contains("MP4 or MOV"));
+        assert!(album(&json!({"album": "../x"})).is_err());
+        // The guest's own level is the judge when the AVD doesn't say.
+        let g = Guest { sdk: 27, ..Guest::default() };
+        let files = host_files(&json!({"paths": [&heic]}), Platform::Android, None).expect("unknown level");
+        assert!(add(&g, None, &files, "simee", &Fake::default()).expect_err("27").contains("API 27"));
+        assert!(g.files.borrow().is_empty());
+    }
+
+    /// The real adb path: `Adb::exec` (the shell's commands) and `adb push` against a fake adb
+    /// whose guest keeps shared storage in a directory.
+    #[cfg(unix)]
+    #[test]
+    fn files_reach_the_guest_through_adb() {
+        use sim_android::testing::write_script;
+        let f = Files::new("adb");
+        let a = f.put("a b.jpg", JPEG);
+        let root = f.0.join("rig");
+        let guest = root.join("guest");
+        std::fs::create_dir_all(&guest).expect("guest dir");
+        write_script(
+            &root.join("adb"),
+            r#"here="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = "-s" ] && shift 2
+case "$1" in
+  push) mkdir -p "$here/sd$(dirname "$3")" && cp "$2" "$here/sd$3" && echo "$2: 1 file pushed";;
+  shell) PATH="$here/guest:$PATH" /bin/sh -c "$2";;
+  *) echo "fake adb: $*" >&2; exit 2;;
+esac"#,
+        );
+        write_script(&guest.join("ls"), r#"here="$(cd "$(dirname "$0")/.." && pwd)"; /bin/ls -1 "$here/sd$2""#);
+        write_script(
+            &guest.join("content"),
+            r#"here="$(cd "$(dirname "$0")/.." && pwd)"
+case "$1" in
+  call) echo "$7" >> "$here/scanned"; echo "Result: Bundle[{}]";;
+  query) for w; do last="$w"; done; want="${last#_data = \'/storage/emulated/0/}"; want="/sdcard/${want%\'}"
+         grep -qxF "$want" "$here/scanned" 2>/dev/null && echo "Row: 0 _id=5" || echo "No result found.";;
+esac"#,
+        );
+        let adb = Adb {
+            adb: root.join("adb"),
+            serial: "emulator-5554".into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: sim_android::apps::Deadlines::default(),
+        };
+        let files = host_files(&json!({"paths": [a]}), Platform::Android, Some(34)).expect("files");
+        let r = add(&adb, Some(34), &files, "simee", &Fake::default()).expect("add");
+        assert_eq!(r["added"][0]["device_path"], "/sdcard/DCIM/simee/a_b.jpg", "{r}");
+        assert_eq!(r["added"][0]["uri"], "content://media/external/file/5", "{r}");
+        assert_eq!(std::fs::read(root.join("sd/sdcard/DCIM/simee/a_b.jpg")).expect("pushed"), JPEG);
+    }
+}

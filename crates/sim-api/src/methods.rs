@@ -871,6 +871,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
     ),
     (
+        "add_media",
+        "device, paths, album?; iOS: set?",
+        "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
+         device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
+         file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS: `simctl addmedia` \
+         (no WebM). Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
+         nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
+         broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
+         the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
+         case, as /sdcard is; HEIC from API 28, AVIF 31",
+    ),
+    (
         "increase_contrast",
         "device, on; iOS: set?",
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
@@ -1716,6 +1728,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "clipboard_set",
     // Language, locale, an app's language, time zone and right-to-left (#164).
     "locale",
+    // Photos and videos into the device's library (#163).
+    "add_media",
     "hardware_keyboard",
     "memory_warning",
     "screen",

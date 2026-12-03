@@ -76,6 +76,8 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "clipboard_get" | "clipboard_set" => Err(format!("the iOS pasteboard is unsupported here: {REASON}")),
         // The device's own `defaults` and `launchctl` need a Mac with Xcode (#164).
         "locale" => Err(format!("iOS language, locale, time zone and right-to-left are unsupported here: {REASON}")),
+        // `simctl addmedia` needs a Mac with Xcode (#163).
+        "add_media" => Err(format!("adding photos and videos to an iOS device is unsupported here: {REASON}")),
         // Read like the iOS backend does: its captures are a counter's ids, and none exist here.
         "audio_capture_stop" => Err(format!("no capture `{}`", crate::params::need_str(p, "capture_id")?)),
         _ => {
