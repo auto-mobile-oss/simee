@@ -1526,6 +1526,16 @@ comes from it.
 Claims that would belong in the README once someone runs them:
 
 - iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
+
+- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
+  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
+  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
+  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
+  TLS origin, median of 3 rounds under the quiet-host protocol:
+  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
+  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
+  so nothing is published and there is no row yet.
+
 - The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
   (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
   frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /
@@ -1567,7 +1577,11 @@ Claims that would belong in the README once someone runs them:
   host clock through the tightest of 9 bracketed `adb shell date` reads. The 2026-12-04 run on an
   M3 Max was refused by the quiet gate (other lanes' emulators and a simulator were running, and the
   host was on battery), so its numbers stay out of the tables; the feed missed none of the 120
-  writes. The method needs a repository script and test app before it can be a row.
+  writes. Run it with `python3 -I scripts/bench/android-prefs.py --device <avd> --serial
+  emulator-<port>` (it builds and installs the test app in `scripts/bench/android-prefs-app/`, whose
+  DataStore is a stand-in writing the same `.preferences_pb` file, as the real library is a Maven
+  download); it also times `prefs_write` until the relaunched app has the value. Then
+  `python3 -I scripts/bench/summarize.py check <result.json>`. Not yet run on a quiet host.
 
 - An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
   in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and

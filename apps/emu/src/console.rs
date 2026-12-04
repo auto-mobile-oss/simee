@@ -801,12 +801,21 @@ fn token_path() -> Option<PathBuf> {
 /// The auth token in the file at `path`, creating one like the stock emulator does when the file
 /// is missing. An empty file disables authentication.
 fn token_at(path: &std::path::Path) -> Option<String> {
-    match std::fs::read_to_string(path) {
-        Ok(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+    token_state(path).ok().flatten()
+}
+
+/// [`token_at`] that tells "no token" (`Ok(None)`: an empty file) from a file that could not be
+/// read (`Err`). Only a missing file is made; any other error (after the retries of
+/// `read_to_string_rewritten`) must not replace a token another process is using, and a caller
+/// that gates access on the token must fail closed on it.
+fn token_state(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    match sim_core::hostfs::read_to_string_rewritten(path) {
+        Ok(t) => Ok(Some(t.trim().to_string()).filter(|t| !t.is_empty())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         Err(_) => {
-            let token = sim_core::entropy::hex(12).ok()?[..16].to_string();
-            write_atomically(path, &token).ok()?;
-            Some(token)
+            let token = sim_core::entropy::hex(12)?[..16].to_string();
+            write_atomically(path, &token)?;
+            Ok(Some(token))
         }
     }
 }
@@ -1002,7 +1011,14 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
     let mut out = stream.try_clone()?;
-    let token = token_file.and_then(token_at);
+    // An unreadable token file refuses the session: it never means "no authentication".
+    let token = match token_file.map(token_state).transpose() {
+        Ok(token) => token.flatten(),
+        Err(e) => {
+            let _ = out.write_all(b"KO: cannot read the console auth token\r\n");
+            return Err(e);
+        }
+    };
     let mut authed = token.is_none();
     slot.authed.store(authed, Ordering::Release);
     if authed {
@@ -1709,6 +1725,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A token file that cannot be read (here a directory standing in for it) never opens the
+    /// console: the session is refused before any command, and the file is left alone.
+    #[test]
+    fn an_unreadable_token_file_refuses_the_session() {
+        let dir = std::env::temp_dir().join(format!("emu-console-unreadable-{}", std::process::id()));
+        let token_file = dir.join(".emulator_console_auth_token");
+        std::fs::create_dir_all(&token_file).expect("a directory where the file should be");
+        assert!(token_state(&token_file).is_err(), "a read error is an error, not no token");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        serve_on(listener, console(FormFactor::Phone), Some(token_file.clone()), Limits::default()).expect("serve");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        s.write_all(b"ping\r\n").expect("write");
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(&mut s, &mut out);
+        assert!(out.contains("KO"), "refused: {out:?}");
+        assert!(!out.contains("I am alive") && !out.contains("OK"), "no open console: {out:?}");
+        assert!(token_file.is_dir(), "not replaced by a new token");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A token written while another thread reads the file is never seen empty, and no temporary
     /// file is left behind.
     #[test]
@@ -1722,7 +1759,7 @@ mod tests {
             let (path, stop) = (path.clone(), stop.clone());
             std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    assert_eq!(std::fs::read_to_string(&path).expect("read").len(), 16, "never empty or partial");
+                    assert_eq!(sim_core::hostfs::read_to_string_rewritten(&path).expect("read").len(), 16, "never empty or partial");
                 }
             })
         };

@@ -179,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 21] = [
+pub const SHARED_LABELS: [&str; 23] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -193,6 +193,8 @@ pub const SHARED_LABELS: [&str; 21] = [
     "apt-install test",
     "fmt",
     "fmt (desktop)",
+    "desktop lockfile",
+    "website lockfile",
     "sim-core (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
@@ -276,6 +278,16 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     steps.push(step("fmt", "cargo", &["fmt", "--all", "--check"]));
     steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
+    // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
+    // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
+    for dir in ["desktop", "website"] {
+        let manifest = format!("{dir}/Cargo.toml");
+        steps.push(step(
+            &format!("{dir} lockfile"),
+            "cargo",
+            &["metadata", "--locked", "--format-version", "1", "--manifest-path", &manifest],
+        ));
+    }
     // The website builds sim-core for wasm (#1604): a module not gated off it breaks only that
     // build. One crate, seconds warm, so before the workspace's clippy.
     if mode != Mode::Quick {
@@ -436,9 +448,15 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
 pub fn fix_hint(label: &str) -> Option<&'static str> {
     match label {
         "sim-core (wasm32-unknown-unknown)" => Some(WASM_FIX),
+        "desktop lockfile" => Some(LOCK_FIX_DESKTOP),
+        "website lockfile" => Some(LOCK_FIX_WEBSITE),
         _ => None,
     }
 }
+
+/// [`fix_hint`] for a stale `desktop/Cargo.lock` or `website/Cargo.lock` (#1636).
+const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path desktop/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
+const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 
 /// [`fix_hint`] for sim-core's wasm check (#1604).
 const WASM_FIX: &str = "the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it";
@@ -635,7 +653,7 @@ mod tests {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        assert_eq!(run, ["fmt", "fmt (desktop)", "clippy", "macOS test list", "tests"]);
+        assert_eq!(run, ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "tests"]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "bash and shellcheck not both installed"));
         assert!(
             steps.iter().any(
@@ -818,6 +836,34 @@ mod tests {
         assert!(fix.contains("cfg(not(target_family = \"wasm\")) on its mod line"), "{fix}");
         let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
         assert!(script.contains(&format!("\"{label}\") echo '{fix}' ;;")), "scripts/check.sh's fix_hint says the same");
+    }
+
+    /// #1636: a root crate's dependency change left desktop/Cargo.lock stale with every local step
+    /// green. `cargo metadata --locked` builds nothing, so both lock files are checked on every push
+    /// that builds, `--quick` included, and a failure says how to regenerate the lock.
+    #[test]
+    fn the_desktop_and_website_lock_files_are_checked_on_every_build() {
+        for mode in [Mode::Changed, Mode::Quick, Mode::All] {
+            for dir in ["desktop", "website"] {
+                let label = format!("{dir} lockfile");
+                let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
+                let manifest = format!("{dir}/Cargo.toml");
+                assert!(
+                    steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label && s.program == "cargo" && s.dir.is_none()
+                        && s.args == ["metadata", "--locked", "--format-version", "1", "--manifest-path", manifest.as_str()])),
+                    "{label} in {:?}",
+                    labels(&steps)
+                );
+                let fix = fix_hint(&label).expect("a fix for a stale lock");
+                assert!(fix.contains(&format!("{dir}/Cargo.lock")) && fix.contains("cargo update --workspace"), "{fix}");
+                let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+                assert!(script.contains(&format!("step \"{label}\" cargo metadata --locked")), "scripts/check.sh runs it too");
+                let quoted = fix.replace('\'', "'\"'\"'");
+                assert!(script.contains(&format!("\"{label}\") echo '{quoted}' ;;")), "scripts/check.sh's fix_hint says the same");
+            }
+        }
+        let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
+        assert!(!labels(&docs).contains(&"desktop lockfile"), "a docs-only change builds nothing");
     }
 
     #[test]

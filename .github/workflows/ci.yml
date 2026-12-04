@@ -156,6 +156,7 @@ jobs:
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
       - run: bash scripts/test-xcode-env.sh
+      - run: bash scripts/test-cargo-recover.sh
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh

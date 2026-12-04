@@ -45,6 +45,31 @@ pub fn own_console_group(command: &mut std::process::Command) -> &mut std::proce
     command
 }
 
+/// Runs `read` until it stops failing with `PermissionDenied`, at most `attempts` times, a
+/// millisecond apart. On Windows, opening a file while a rename replaces it can fail with
+/// `ERROR_ACCESS_DENIED` (the old file is pending deletion), so a reader of an atomically
+/// rewritten file sees an error instead of the old or the new contents; the next try succeeds.
+pub fn retry_denied<T>(attempts: u32, mut read: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match read() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < attempts => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `std::fs::read_to_string` for a file another process rewrites by rename (a token file): on
+/// Windows a transient `PermissionDenied` during the rename is retried for up to about 100 ms
+/// (see [`retry_denied`]); elsewhere there is one try, and a denial is a real one.
+pub fn read_to_string_rewritten(path: &std::path::Path) -> std::io::Result<String> {
+    let attempts = if cfg!(windows) { 100 } else { 1 };
+    retry_denied(attempts, || std::fs::read_to_string(path))
+}
+
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
 pub fn allocated_bytes(meta: &Metadata) -> u64 {
@@ -203,6 +228,28 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn a_denied_read_is_retried_until_it_succeeds_or_runs_out() {
+        let mut calls = 0;
+        let got = retry_denied(5, || {
+            calls += 1;
+            if calls < 3 { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(calls) }
+        });
+        assert_eq!(got.expect("third try"), 3);
+        let mut calls = 0;
+        let err = retry_denied(4, || -> io::Result<()> {
+            calls += 1;
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!((calls, err.expect_err("gives up").kind()), (4, io::ErrorKind::PermissionDenied));
+        let mut calls = 0;
+        let err = retry_denied(4, || -> io::Result<()> {
+            calls += 1;
+            Err(io::ErrorKind::NotFound.into())
+        });
+        assert_eq!((calls, err.expect_err("not retried").kind()), (1, io::ErrorKind::NotFound));
+    }
 
     #[test]
     fn positional_io_leaves_the_cursor_where_it_was() {
