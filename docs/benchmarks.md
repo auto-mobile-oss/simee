@@ -1544,7 +1544,11 @@ Claims that would belong in the README once someone runs them:
   host clock through the tightest of 9 bracketed `adb shell date` reads. The 2026-12-04 run on an
   M3 Max was refused by the quiet gate (other lanes' emulators and a simulator were running, and the
   host was on battery), so its numbers stay out of the tables; the feed missed none of the 120
-  writes. The method needs a repository script and test app before it can be a row.
+  writes. Run it with `python3 -I scripts/bench/android-prefs.py --device <avd> --serial
+  emulator-<port>` (it builds and installs the test app in `scripts/bench/android-prefs-app/`, whose
+  DataStore is a stand-in writing the same `.preferences_pb` file, as the real library is a Maven
+  download); it also times `prefs_write` until the relaunched app has the value. Then
+  `python3 -I scripts/bench/summarize.py check <result.json>`. Not yet run on a quiet host.
 
 - An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
   in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
