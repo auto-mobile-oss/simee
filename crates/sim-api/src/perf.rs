@@ -108,8 +108,8 @@ impl StoreSink {
     }
 }
 
-impl sim_core::frames::SeriesSink for StoreSink {
-    fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
+impl StoreSink {
+    fn push_all<'a>(&self, device: &str, unix_ms: u64, samples: impl Iterator<Item = (&'a str, f64)>) {
         let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
         if !writers.contains_key(device) {
             let Ok(w) = self.store.writer(device) else { return };
@@ -117,9 +117,19 @@ impl sim_core::frames::SeriesSink for StoreSink {
         }
         if let Some(w) = writers.get_mut(device) {
             for (metric, v) in samples {
-                let _ = w.push(metric, unix_ms as i64, *v);
+                let _ = w.push(metric, unix_ms as i64, v);
             }
         }
+    }
+}
+
+impl sim_core::frames::SeriesSink for StoreSink {
+    fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
+        self.push_all(device, unix_ms, samples.iter().map(|(m, v)| (*m, *v)));
+    }
+
+    fn append_named(&self, device: &str, unix_ms: u64, samples: &[(String, f64)]) {
+        self.push_all(device, unix_ms, samples.iter().map(|(m, v)| (m.as_str(), *v)));
     }
 }
 
@@ -175,14 +185,18 @@ pub fn start_sampler() {
 
 fn start_sampler_every(every: std::time::Duration) {
     let Ok(sink) = StoreSink::host() else { return };
-    if !crate::frames::install_series_sink(std::sync::Arc::new(sink)) {
+    let sink = std::sync::Arc::new(sink);
+    if !crate::frames::install_series_sink(sink.clone()) {
         return;
     }
     let _ = std::thread::Builder::new().name("simee-perf-sampler".into()).spawn(move || {
         let mut session = crate::methods::Session::default();
+        let mut apps = crate::app_series::Sampler::default();
         loop {
             std::thread::sleep(every);
-            crate::frames::record_series(&mut session, now_ms().max(0) as u64, every.as_secs_f64());
+            let at = now_ms().max(0) as u64;
+            crate::frames::record_series(&mut session, at, every.as_secs_f64());
+            apps.record(&mut session, at, &*sink);
         }
     });
 }
@@ -618,6 +632,7 @@ pub(crate) fn call_with_load(
     match method {
         "perf_series" => {
             let device = need_str(p, "device")?;
+            let app = str_param(p, "app");
             let metrics = strings(p, "metrics");
             if metrics.is_empty() {
                 return Err("missing `metrics`: the metric names to read (perf_metrics lists a device's)".into());
@@ -633,14 +648,20 @@ pub(crate) fn call_with_load(
             };
             let mut series = Vec::new();
             for m in &metrics {
-                let s = store.query(device, m, Window { from, to, step_ms }, now, &[]).map_err(err)?;
+                // An app's series is stored under its own name (`sim_core::app_usage::metric`).
+                let stored = app.map_or_else(|| m.to_string(), |a| sim_core::app_usage::metric(a, m));
+                let s = store.query(device, &stored, Window { from, to, step_ms }, now, &[]).map_err(err)?;
                 // One shape for every tier: a raw sample is a point of count 1.
                 let points: Vec<Value> = s.points.iter().map(|a| json!(a)).collect();
                 series.push(json!({"metric": m, "unit": unit(m), "tier": s.tier, "step_ms": s.step_ms, "raw": s.raw, "points": points}));
             }
             let filter = Filter { device: Some(device), from: Some(from), to: Some(to), ..Filter::default() };
             let records: Vec<Value> = store.records().list(&filter).map_err(err)?.iter().map(|m| record_json(store, m)).collect();
-            Ok(json!({"device": device, "from": from, "to": to, "series": series, "records": records}))
+            let mut answer = json!({"device": device, "from": from, "to": to, "series": series, "records": records});
+            if let Some(a) = app {
+                answer["app"] = json!(a);
+            }
+            Ok(answer)
         }
         "perf_metrics" => {
             let devices = match str_param(p, "device") {
@@ -977,6 +998,32 @@ mod tests {
 
     fn call(s: &Store, method: &str, p: Value, now: i64) -> Result<Value, String> {
         call_in(s, method, &p, now, &mut |_| Ok(()))
+    }
+
+    #[test]
+    fn perf_series_with_an_app_reads_that_apps_series() {
+        let t = store("appseries");
+        let s = &t.0;
+        let mut w = s.writer("pixel").expect("writer");
+        for i in 0..10 {
+            w.push("cpu.pct", T0 + i * 1000, 1.0).expect("push");
+            w.push(&sim_core::app_usage::metric("Com.Example.App", "cpu.pct"), T0 + i * 1000, 40.0 + i as f64).expect("push");
+        }
+        w.flush().expect("flush");
+        drop(w);
+        let p = |app: Option<&str>| {
+            let mut p = json!({"device": "pixel", "metrics": ["cpu.pct"], "from": T0, "to": T0 + 9_999, "step_s": 1});
+            if let Some(a) = app {
+                p["app"] = json!(a);
+            }
+            call(s, "perf_series", p, T0 + 10_000).expect("series")
+        };
+        let device = p(None);
+        assert_eq!((device["series"][0]["points"][3]["mean"].as_f64(), device["app"].is_null()), (Some(1.0), true));
+        let app = p(Some("Com.Example.App"));
+        assert_eq!(app["series"][0]["metric"], "cpu.pct", "the answer names the metric asked for");
+        assert_eq!((app["app"].as_str(), app["series"][0]["points"][3]["mean"].as_f64()), (Some("Com.Example.App"), Some(43.0)));
+        assert_eq!(p(Some("com.other"))["series"][0]["points"].as_array().map(Vec::len), Some(0));
     }
 
     #[test]

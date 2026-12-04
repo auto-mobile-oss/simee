@@ -6,6 +6,7 @@ pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;
 pub mod androidmem;
+pub mod app_usage;
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;

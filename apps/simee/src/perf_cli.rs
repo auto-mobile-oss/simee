@@ -49,6 +49,11 @@ pub struct SeriesArgs {
     /// Metric names (`frames.fps`, `cpu.pct`, `mem.footprint`...).
     #[arg(required = true)]
     pub metrics: Vec<String>,
+    /// Read this app's series (a bundle id or package) instead of the device's: `cpu.pct`,
+    /// `mem.footprint` and `energy.w` of one app, recorded while `simee serve` samples
+    /// (`SIMEE_PERF_SAMPLE`).
+    #[arg(long, value_name = "APP")]
+    pub app: Option<String>,
     /// From, Unix ms.
     #[arg(long)]
     pub from: Option<i64>,
@@ -363,9 +368,11 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     let empty = Vec::new();
     match command {
-        PerfCmd::Series(SeriesArgs { device, metrics, from, to, last, step, json }) => {
-            let r =
-                call("perf_series", json!({"device": device, "metrics": metrics, "from": from, "to": to, "last_s": last, "step_s": step}))?;
+        PerfCmd::Series(SeriesArgs { device, metrics, app, from, to, last, step, json }) => {
+            let r = call(
+                "perf_series",
+                json!({"device": device, "metrics": metrics, "app": app, "from": from, "to": to, "last_s": last, "step_s": step}),
+            )?;
             if json {
                 return print_json(out, &r);
             }
@@ -593,6 +600,7 @@ mod tests {
         let cmd = PerfCmd::Series(SeriesArgs {
             device: "pixel".into(),
             metrics: vec!["cpu.pct".into(), "frames.fps".into()],
+            app: Some("com.x".into()),
             from: None,
             to: None,
             last: Some(60),
@@ -606,6 +614,7 @@ mod tests {
         );
         assert_eq!(calls[0].0, "perf_series");
         assert_eq!(calls[0].1["last_s"], 60);
+        assert_eq!(calls[0].1["app"], "com.x");
         assert_eq!(calls[0].1["metrics"], json!(["cpu.pct", "frames.fps"]));
     }
 

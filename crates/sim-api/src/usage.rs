@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn an_emu_row_counts_its_guest_ram_once() {
-        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid] };
+        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid], apps: vec![] };
         let devices = vec![g(Kind::Emu, "fold", 1), g(Kind::Emu, "old", 2), g(Kind::Simulator, "SIM", 3)];
         let at = |s: u64| Observation {
             at_ns: s * 1_000_000_000,
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_linux_style_emu_row_is_not_reduced() {
-        let devices = vec![Group { kind: Kind::Emu, id: "fold".into(), root: 1, pids: vec![1] }];
+        let devices = vec![Group { kind: Kind::Emu, id: "fold".into(), root: 1, pids: vec![1], apps: vec![] }];
         let at = |s: u64| Observation {
             at_ns: s * 1_000_000_000,
             attribution: Attribution { devices: devices.clone(), simee: vec![] },
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn rows_are_labeled_and_sorted_by_cost() {
         const UDID: &str = "8B529975-BB5F-4ED5-8309-0FF04764BAE6";
-        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid] };
+        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid], apps: vec![] };
         let devices = vec![g(Kind::Simulator, UDID, 1), g(Kind::Emu, "fold", 2), g(Kind::Emulator, "qemu-system-aar pid 3", 3)];
         let at = |s: u64, cpu: [u64; 3]| Observation {
             at_ns: s * 1_000_000_000,
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn a_measured_simulator_row_takes_its_counted_footprint() {
         use sim_core::ios_memory::{ProcSample, Region, account};
-        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid] };
+        let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid], apps: vec![] };
         let devices = vec![g(Kind::Simulator, "aa", 1), g(Kind::Simulator, "bb", 2), g(Kind::Simulator, "cc", 3)];
         let at = |s: u64| Observation {
             at_ns: s * 1_000_000_000,
