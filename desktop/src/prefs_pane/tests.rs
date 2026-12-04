@@ -585,7 +585,8 @@ fn ios_answer(_: &mut Session, method: &str, p: &Value) -> Result<Value, String>
 fn edit_api_base(rt: &mut rune::Runtime<State>, android: bool, to: &str) {
     rt.update(|_, _| {});
     settle(rt);
-    press(rt, &format!("{}-value", stem(rt, "api_base")));
+    let api = stem(rt, "api_base");
+    press(rt, &format!("{api}-value"));
     assert!(info(rt, "pref-edit").is_some(), "a field in place");
     rt.state.debug.prefs.edit = TextEdit::new(to);
     press(rt, "pref-edit-save");
@@ -624,7 +625,10 @@ fn an_android_edit_needs_a_launch_and_an_ios_edit_does_not() {
     assert_eq!(change.line(), "Wrote api_base: the app sees it now.");
     assert_eq!(texts(&rt, "prefs-change-line"), change.line());
     assert!(info(&rt, "prefs-launch").is_none(), "iOS never stopped the app");
-    assert_eq!(rt.state.debug.prefs.entry("com.example.Shop", "api_base").map(Entry::shown).as_deref(), Some("https://staging.example.com"));
+    assert_eq!(
+        rt.state.debug.prefs.entry("com.example.Shop", "api_base").map(Entry::shown).as_deref(),
+        Some("https://staging.example.com")
+    );
 
     // A key the app caches is seen after a relaunch, which is the user's to do: still no Launch.
     rt.state.debug.perform(
@@ -669,7 +673,8 @@ fn a_feed_update_replaces_the_tree_and_keeps_open_nodes_open() {
     let profile = stem(&rt, "profile");
     // `profile`'s keys sorted: limits, name, vip. Open limits too, and recent_ids.
     press(&mut rt, &format!("{profile}-0-toggle"));
-    press(&mut rt, &format!("{}-toggle", stem(&rt, "recent_ids")));
+    let ids = stem(&rt, "recent_ids");
+    press(&mut rt, &format!("{ids}-toggle"));
     assert_eq!(texts(&rt, &format!("{profile}-0-0-value")), "5");
     let open = rt.state.debug.prefs.open.clone();
     assert_eq!(open.len(), 3);
