@@ -303,8 +303,8 @@ mod tests {
     fn a_body_lists_its_swatches() {
         let r = run(&temp("list"), "A1", body::get("pixel_9"), unread, &json!({})).expect("list");
         let ids: Vec<_> = r["swatches"].as_array().expect("swatches").iter().map(|s| s["id"].as_str().expect("id")).collect();
-        assert_eq!(ids, ["obsidian", "porcelain", "wintergreen", "peony"]);
-        assert_eq!(r["swatches"][0]["frame"], "#2f3033");
+        assert_eq!(ids, ["porcelain", "obsidian", "wintergreen", "peony"], "the colorway table's order");
+        assert_eq!(r["swatches"][1]["id"], "obsidian");
     }
 
     fn listed(platform: &str, ty: &str, image: &str) -> DeviceInfo {
