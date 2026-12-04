@@ -166,13 +166,13 @@ fn mapping(line: &str) -> Option<Mapping> {
 impl Dump {
     /// The sum of every site's `size * count`.
     pub fn live_bytes(&self) -> u64 {
-        self.sites.iter().map(|s| s.size.saturating_mul(s.count)).sum()
+        self.sites.iter().fold(0, |t, s| t.saturating_add(s.size.saturating_mul(s.count)))
     }
 
     /// `pc` through the maps.
     pub fn frame(&self, pc: u64) -> Frame {
         match self.maps.iter().find(|m| (m.start..m.end).contains(&pc)) {
-            Some(m) => Frame { pc, image: m.path.clone(), offset: m.path.as_ref().map(|_| pc - m.start + m.offset) },
+            Some(m) => Frame { pc, image: m.path.clone(), offset: m.path.as_ref().and_then(|_| (pc - m.start).checked_add(m.offset)) },
             None => Frame { pc, image: None, offset: None },
         }
     }
@@ -190,15 +190,16 @@ impl Dump {
             .map(|(frames, sites)| {
                 let mut sizes: BTreeMap<u64, u64> = BTreeMap::new();
                 for s in &sites {
-                    *sizes.entry(s.size).or_default() += s.count;
+                    let n = sizes.entry(s.size).or_default();
+                    *n = u64::saturating_add(*n, s.count);
                 }
                 let mut sizes: Vec<(u64, u64)> = sizes.into_iter().collect();
                 sizes.sort_by_key(|&(size, count)| (std::cmp::Reverse(size.saturating_mul(count)), size));
                 Stack {
                     frames: frames.iter().map(|&pc| self.frame(pc)).collect(),
-                    count: sites.iter().map(|s| s.count).sum(),
-                    bytes: sites.iter().map(|s| s.size.saturating_mul(s.count)).sum(),
-                    zygote_count: sites.iter().filter(|s| s.zygote).map(|s| s.count).sum(),
+                    count: sites.iter().fold(0, |t, s| t.saturating_add(s.count)),
+                    bytes: sites.iter().fold(0, |t, s| t.saturating_add(s.size.saturating_mul(s.count))),
+                    zygote_count: sites.iter().filter(|s| s.zygote).fold(0, |t, s| t.saturating_add(s.count)),
                     sizes,
                 }
             })
@@ -263,6 +264,31 @@ mod tests {
         assert!(parse(cut).is_err_and(|e| e.contains("truncated")));
         assert!(parse(&DUMP.replace("z 0  sz       64", "z 0  sz       xx")).is_err_and(|e| e.contains("bad record")));
         assert!(parse("Android Native Heap Dump v1.2\n\nEND\n").is_err_and(|e| e.contains("Allocation records")));
+    }
+
+    #[test]
+    fn malformed_numbers_never_panic() {
+        let max = u64::MAX;
+        let text = format!(
+            "Android Native Heap Dump v1.2\n\nTotal memory: 0\nAllocation records: 3\n\n\
+             z 0  sz {max}  num {max}  bt {max:x} 10\nz 1  sz {max}  num 2  bt 10\nz 0  sz 8  num {max}  bt 10\n\
+             MAPS\n{max:x}-{max:x} r-xp {max:x} 00:00 0 /lib/x.so\n0-{max:x} r-xp {max:x} 00:00 0 /lib/y.so\nEND\n"
+        );
+        let d = parse(&text).expect("parse");
+        assert_eq!(d.live_bytes(), max);
+        assert!(d.stacks().iter().all(|s| s.bytes == max || s.bytes > 0));
+        // A pc whose offset in the file overflows has an image and no offset.
+        assert_eq!(d.frame(0x10), Frame { pc: 0x10, image: Some("/lib/y.so".into()), offset: None });
+        // Garbage in every position is an error or a dump, never a panic.
+        for cut in 0..text.len().min(400) {
+            if text.is_char_boundary(cut) {
+                let _ = parse(&text[..cut]);
+                let _ = parse(&text[cut..]);
+            }
+        }
+        for junk in ["z", "z 0 sz", "z 0 sz 1 num 1 bt zz", "z 0 sz -1 num 1 bt 1", "z 9999 sz 1 num 1 bt 1"] {
+            let _ = parse(&format!("Android Native Heap Dump v1.2\nAllocation records: 1\n{junk}\nMAPS\nEND\n"));
+        }
     }
 
     #[test]

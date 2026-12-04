@@ -137,15 +137,18 @@ impl Adb {
         let (ok, said) = self.run(&["shell", &format!("am dumpheap -n {pid} {device}")], limit)?;
         dump_outcome(pid, ok, &said)?;
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + limit;
-        let mut previous = None;
+        // How many reads in a row gave this text: a half-written dump keeps growing, a cut one stops.
+        let (mut previous, mut same) = (None, 0u32);
         loop {
             let (ok, text) = self.run(&["shell", &format!("cat {device}")], limit)?;
             if ok && text.lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim() == "END") {
                 return Ok(text);
             }
-            // The same text twice, `dump_poll` apart, is all there will be (a process without malloc_debug
-            // leaves an empty file): the parser says what it is.
-            if ok && previous.as_ref() == Some(&text) {
+            // Without its END the dump is cut or not written yet. Text that stopped changing for two reads
+            // is all there will be; an empty file (a process without malloc_debug writes one) gets a few
+            // more, since older releases return before ART has written anything. The parser says what it is.
+            same = if previous.as_ref() == Some(&text) { same + 1 } else { 0 };
+            if ok && same >= if text.trim().is_empty() { 4 } else { 2 } {
                 return Ok(text);
             }
             previous = Some(text.clone());
