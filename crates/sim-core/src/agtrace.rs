@@ -371,7 +371,14 @@ struct Totals {
 /// Reads a trace and sums the body evaluations that began inside `window` (`[from, to]` on the
 /// trace's clock, seconds; `None`: the whole file). The file may still be growing: reading stops
 /// at its last complete record.
-pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> io::Result<Summary> {
+pub fn summarize<R: Read + Seek>(reader: R, window: Option<(f64, f64)>) -> io::Result<Summary> {
+    summarize_at(reader, window, 1)
+}
+
+/// [`summarize`] for a trace taken at `level`: from [`LEVEL_DETAIL`] on, skips and causes are
+/// answered (0 and none for a window in which nothing happened), by the level asked for and not by
+/// the events seen, so an idle window isn't taken for a trace that couldn't tell.
+pub fn summarize_at<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>, level: u32) -> io::Result<Summary> {
     let Names { bodies, earlier } = names(&mut reader)?;
     reader.seek(SeekFrom::Start(0))?;
     let inside = |t: f64| window.is_none_or(|(from, to)| t >= from && t <= to);
@@ -386,7 +393,7 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
     let mut by_type: HashMap<u64, Totals> = HashMap::new();
     let mut clock = 0f64;
     // Level 3: links, writes and causes.
-    let mut detailed = false;
+    let detailed = level >= LEVEL_DETAIL;
     let mut seq = 0u64;
     let mut previous: (u64, u64) = (0, 0);
     let mut born: HashMap<u64, u64> = HashMap::new();
@@ -432,7 +439,6 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
                 }
             }
             INPUT_WRITTEN if e.a5 == 1 => {
-                detailed = true;
                 let Some(body) = body_of_node(&node_type, e.a3) else {
                     if let Some(parent) = open.iter_mut().rev().find(|o| o.body.is_some() && o.node != e.a3) {
                         parent.written.insert(e.a3);
@@ -452,7 +458,6 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
                 pending.entry(e.a3).or_default().push(cause);
             }
             OBSERVATION_INVALIDATED if e.a4 == 1 => {
-                detailed = true;
                 if body_of_node(&node_type, e.a3).is_some() {
                     pending.entry(e.a3).or_default().push(Cause::Observation);
                 }
@@ -746,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_level_3_trace_counts_skips_and_names_causes() {
-        let s = summarize(Cursor::new(detailed()), None).expect("summary");
+        let s = summarize_at(Cursor::new(detailed()), None, 3).expect("summary");
         let view = |name: &str| s.views.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("{name}: {:?}", s.views));
         let (root, child) = (view("Root"), view("Child"));
         assert_eq!((root.updates, root.skips), (4, Some(0)));
@@ -757,8 +762,19 @@ mod tests {
         assert_eq!(child.causes, ["@self (parent Root)", "observation"]);
         assert_eq!(root.causes, ["external input #9112", "initial evaluation"]);
         // A window leaves out the parent evaluations that began before it.
-        let late = summarize(Cursor::new(detailed()), Some((10.25, 11.0))).expect("summary");
+        let late = summarize_at(Cursor::new(detailed()), Some((10.25, 11.0)), 3).expect("summary");
         assert_eq!((late.skips, late.views.iter().find(|v| v.name == "Child").map(|v| v.skips)), (Some(1), Some(Some(1))));
+    }
+
+    #[test]
+    fn an_idle_level_3_window_has_zero_skips_not_none() {
+        let s = summarize_at(Cursor::new(small()), None, 3).expect("summary");
+        assert_eq!(s.skips, Some(0));
+        assert!(s.views.iter().all(|v| v.skips == Some(0)));
+        let none = summarize_at(Cursor::new(small()), Some((20.0, 21.0)), 3).expect("summary");
+        assert_eq!((none.skips, none.views.len()), (Some(0), 0));
+        assert_eq!(summarize_at(Cursor::new(small()), None, 1).expect("summary").skips, None);
+        assert_eq!(summarize(Cursor::new(Vec::new()), None).expect("empty"), Summary::default());
     }
 
     #[test]
@@ -780,7 +796,7 @@ mod tests {
         let mut t3 = Vec::new();
         ev(&mut t3, INPUT_WRITTEN, None, &[(3, 7), (4, 1), (5, 1)]);
         t3.extend_from_slice(&t);
-        let s = summarize(Cursor::new(t3), None).expect("summary");
+        let s = summarize_at(Cursor::new(t3), None, 3).expect("summary");
         let quiet = s.views.iter().find(|v| v.name == "Quiet").expect("a row for what was skipped");
         assert_eq!((quiet.updates, quiet.skips, quiet.instances), (0, Some(2), 0));
         assert_eq!(s.skips, Some(2));

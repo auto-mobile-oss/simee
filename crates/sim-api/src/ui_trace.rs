@@ -344,7 +344,8 @@ pub fn measure_at(
     control.start_at(level)?;
     wait(window);
     let trace = control.stop()?;
-    let read = fs::File::open(&trace).map_err(|e| e.to_string()).and_then(|f| agtrace::summarize(f, None).map_err(|e| e.to_string()));
+    let read =
+        fs::File::open(&trace).map_err(|e| e.to_string()).and_then(|f| agtrace::summarize_at(f, None, level).map_err(|e| e.to_string()));
     let summary = match read {
         Ok(summary) => summary,
         Err(e) => {
@@ -909,6 +910,20 @@ mod tests {
         measure_at(&Control::new(&dir, 60), 3, Duration::ZERO, false, |_| {}).expect("measured");
         measure(&Control::new(&dir, 60), Duration::ZERO, false, |_| {}).expect("measured");
         assert_eq!(app.finish(), ["start 3", "stop", "start", "stop"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_level_3_window_with_nothing_to_skip_answers_zero_and_says_how_it_counted() {
+        let dir = temp("idle");
+        let app = FakeApp::start(&dir, 62, true, false);
+        let (summary, _) = measure_at(&Control::new(&dir, 62), 3, Duration::ZERO, false, |_| {}).expect("measured");
+        app.finish();
+        let r = trace_result("a", &summary, 5);
+        assert_eq!(r["skips"], json!(0));
+        assert!(r["nodes"].as_array().expect("nodes").iter().all(|n| n["skips"] == json!(0)));
+        let limits = r["limits"].as_array().expect("limits");
+        assert!(limits.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("skips: parent evaluations that wrote no new input"))));
         let _ = fs::remove_dir_all(&dir);
     }
 
