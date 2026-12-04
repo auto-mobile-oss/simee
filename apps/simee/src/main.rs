@@ -70,6 +70,27 @@ enum SettleCpu {
     Foreground,
 }
 
+/// How `boot` and `boot_many` heed the host's admission verdict (the API's `admission`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum AdmissionMode {
+    /// Boot regardless; the verdict is only reported (the API's default).
+    Ignore,
+    /// Fail fast, booting nothing, when the host can't take the boot.
+    Refuse,
+    /// Queue behind earlier boots until the host can take it (bounded by `--admission-timeout`).
+    Wait,
+}
+
+impl AdmissionMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ignore => "ignore",
+            Self::Refuse => "refuse",
+            Self::Wait => "wait",
+        }
+    }
+}
+
 /// `simee vision`'s arguments, a struct of their own for the reason `UiUpdatesArgs` gives.
 #[derive(clap::Args)]
 struct VisionArgs {
@@ -284,6 +305,13 @@ enum Cmd {
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
         companions: bool,
+        /// What to do when the host lacks headroom: `ignore` (the default: boot and report it),
+        /// `refuse` (fail fast, booting nothing) or `wait` (queue until it fits).
+        #[arg(long, value_enum)]
+        admission: Option<AdmissionMode>,
+        /// Seconds `--admission wait` waits for headroom (default 600).
+        #[arg(long, value_name = "SECONDS", requires = "admission")]
+        admission_timeout: Option<u64>,
     },
     /// Boot several devices of one platform, a few at a time, and print each one's timings.
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
@@ -318,6 +346,13 @@ enum Cmd {
         /// iOS: park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
         #[arg(long, value_name = "N")]
         park_spare: Option<u64>,
+        /// What to do when the host lacks headroom: `ignore` (the default: boot and report it),
+        /// `refuse` (fail fast, booting nothing) or `wait` (queue until it fits).
+        #[arg(long, value_enum)]
+        admission: Option<AdmissionMode>,
+        /// Seconds `--admission wait` waits for headroom (default 600).
+        #[arg(long, value_name = "SECONDS", requires = "admission")]
+        admission_timeout: Option<u64>,
         /// Print the result as JSON.
         #[arg(long)]
         json: bool,
@@ -1691,6 +1726,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             camera_back,
             camera_front,
             companions,
+            admission,
+            admission_timeout,
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
@@ -1715,6 +1752,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if companions {
                 params["companions"] = json!(true);
             }
+            set_admission(&mut params, admission, admission_timeout);
             for (key, source) in [("camera_back", camera_back), ("camera_front", camera_front)] {
                 if let Some(source) = source {
                     params[key] = json!(camera_source(&source));
@@ -1746,6 +1784,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             profile,
             first_port,
             park_spare,
+            admission,
+            admission_timeout,
             json,
         } => {
             let mut params = json!({"devices": devices, "concurrency": concurrency, "timeout_s": timeout});
@@ -1763,6 +1803,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     params[key] = v;
                 }
             }
+            set_admission(&mut params, admission, admission_timeout);
             let r = call("boot_many", params)?;
             print_boot_many(&r, devices.len(), json, out, err)?;
         }
@@ -2596,6 +2637,16 @@ fn boot_line(d: &Value) -> String {
         line.push_str(&format!(" profile_s={}", p["took_s"]));
     }
     line
+}
+
+/// The API's `admission` and `admission_timeout_s`, each only when given.
+fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Option<u64>) {
+    if let Some(mode) = mode {
+        params["admission"] = json!(mode.name());
+    }
+    if let Some(t) = timeout {
+        params["admission_timeout_s"] = json!(t);
+    }
 }
 
 /// `boot-many`'s output for result `r` of `n` devices: a line per device and a summary (or the
@@ -4272,6 +4323,33 @@ mod tests {
     /// What a fake server has been sent, as it arrives.
     #[cfg(unix)]
     type Seen<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
+
+    /// #207: `--admission` and `--admission-timeout` on `boot` and `boot-many` reach the call's params as
+    /// the API's `admission` and `admission_timeout_s`, and are absent unless given.
+    #[test]
+    fn admission_flags_reach_boot_and_boot_many() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["boot", "a", "--admission", "wait"]), Ok(Cmd::Boot { admission: Some(AdmissionMode::Wait), .. })));
+        assert!(matches!(
+            parse(&["boot-many", "a", "--admission", "refuse"]),
+            Ok(Cmd::BootMany { admission: Some(AdmissionMode::Refuse), .. })
+        ));
+        assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { admission: None, admission_timeout: None, .. })), "the API's default");
+        assert!(parse(&["boot", "a", "--admission", "sometimes"]).is_err());
+        assert!(parse(&["boot", "a", "--admission-timeout", "5"]).is_err(), "a timeout needs a mode");
+        // `boot` and `boot_many` run in the caller (`sim_api::IN_CALLER`), so no server sees the
+        // params: they are checked where the arms build them.
+        let mut p = json!({"device": "a"});
+        set_admission(&mut p, None, None);
+        assert_eq!(p, json!({"device": "a"}), "absent unless given");
+        set_admission(&mut p, Some(AdmissionMode::Wait), Some(30));
+        assert_eq!(p, json!({"device": "a", "admission": "wait", "admission_timeout_s": 30}));
+        for (mode, name) in [(AdmissionMode::Ignore, "ignore"), (AdmissionMode::Refuse, "refuse")] {
+            let mut p = json!({});
+            set_admission(&mut p, Some(mode), None);
+            assert_eq!(p, json!({"admission": name}));
+        }
+    }
 
     /// #409: the device set is this command's, said on every call: `--set`, else this process's
     /// `SIMEE_IOS_DEVICE_SET` (made absolute), else the default set (`""`). A server with another
