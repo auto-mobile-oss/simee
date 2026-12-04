@@ -607,6 +607,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{...@mem, total_pss_bytes: number, total: object, categories: [object], dalvik_details?: [object], objects: {*: number}}",
     ),
     (
+        "mem_alloc_sites",
+        "{...@mem, total_bytes: number, live_bytes: number, record_count: number, site_count: number, truncated: boolean,
+            sites: [{count: number, bytes: number, zygote_count: number, sizes: [{size: number, count: number}],
+            stack: [{address: string, image?: string, offset?: string}]}], note: string}",
+    ),
+    (
         "ui_updates",
         "{platform: string, framework: string, source: string, app: string, duration_ms: number, exact: boolean, frames: number|null,
             passes: number|null, updates: number, skips: number|null, update_ms: number|null,

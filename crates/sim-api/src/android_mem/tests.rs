@@ -637,12 +637,14 @@ fn a_dump_still_being_written_is_waited_for_and_kept_whole() {
 fn results_fit_their_output_schemas() {
     let (mut s, root, adb, _emulator) = session("schemas");
     adb.put("hprof.sample", &hprof());
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-core/testdata/androidmem/native-heap-api35.txt"));
     let mut results = Vec::new();
     for (method, p) in [
         ("mem_vmmap", json!({"pid": 4321})),
         ("mem_meminfo", json!({"pid": 4321})),
         ("mem_leaks", json!({"pid": 4321})),
         ("mem_heap", json!({"pid": 4321})),
+        ("mem_alloc_sites", json!({"pid": 4321})),
     ] {
         results.push((method, run(&mut s, method, p).unwrap_or_else(|e| panic!("{method}: {e}"))));
     }
@@ -764,5 +766,38 @@ fn save_keeps_a_tools_report_as_a_memory_artifact() {
     let list = art("mem_artifacts", &json!({"device": device(), "kind": "mem_report"})).expect("list");
     assert_eq!(list["artifacts"].as_array().map(Vec::len), Some(1));
     std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mem_alloc_sites_answers_stacks_with_counts_and_decoded_frames() {
+    let (mut s, root, adb, _emulator) = session("allocsites");
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-core/testdata/androidmem/native-heap-api35.txt"));
+    let r = run(&mut s, "mem_alloc_sites", json!({"bundle_id": "com.example.app", "raw": true})).expect("sites");
+    assert_eq!((r["record_count"].as_u64(), r["site_count"].as_u64(), r["live_bytes"].as_u64()), (Some(6), Some(4), Some(488_064)));
+    let sites = r["sites"].as_array().expect("sites");
+    assert_eq!((sites[0]["count"].as_u64(), sites[0]["bytes"].as_u64()), (Some(30), Some(8192 * 30)));
+    assert_eq!((sites[1]["count"].as_u64(), sites[1]["zygote_count"].as_u64()), (Some(50), Some(50)));
+    let frame = &sites[1]["stack"][0];
+    assert_eq!(frame["address"], "0x7f872e305c");
+    assert!(frame["image"].as_str().is_some_and(|i| i.ends_with("libleak.so")), "{frame}");
+    assert_eq!(frame["offset"], "0x105c");
+    assert!(r["raw"].as_str().is_some_and(|t| t.starts_with("Android Native Heap Dump v1.2")));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("no pointers")));
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell am dumpheap -n 4321 /data/local/tmp/simee-4321-")), "{:?}", adb.calls());
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell rm -f /data/local/tmp/simee-4321-")), "the device copy goes");
+    let one = run(&mut s, "mem_alloc_sites", json!({"pid": 4321, "limit": 1})).expect("limit");
+    assert_eq!((one["sites"].as_array().map(Vec::len), one["truncated"].as_bool()), (Some(1), Some(true)));
+    assert!(one["note"].as_str().is_some_and(|n| n.contains("1 of 4 stacks")));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mem_alloc_sites_without_malloc_debug_says_how_to_get_stacks() {
+    let (mut s, root, _adb, _emulator) = session("allocsites-none");
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4321})).expect_err("no dump");
+    assert!(e.contains("malloc_stack_logging") && e.contains("pid 4321"), "{e}");
+    let e = run(&mut s, "mem_alloc_sites", json!({"pid": 4400})).expect_err("not debuggable");
+    assert!(e.contains("isn't debuggable"), "{e}");
     std::fs::remove_dir_all(root).ok();
 }

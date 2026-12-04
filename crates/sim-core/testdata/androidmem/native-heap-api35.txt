@@ -1,0 +1,20 @@
+Android Native Heap Dump v1.2
+
+Total memory: 488064
+Allocation records: 6
+Backtrace size: 16
+
+z 1  sz     4096  num   50  bt 0000007f872e305c 0000007f872e3028 0000007f8a1c40b4 0000007f8a1c5e10
+z 0  sz     8192  num    3  bt 0000007f872e30a0 0000007f872e3070 0000007f8a1c40b4 0000007f8a1c5e10
+z 0  sz     8192  num   27  bt 0000007f872e30a0 0000007f872e3070 0000007f8a1c40b4 0000007f8a1c5e10
+z 0  sz       64  num    2  bt 0000007f8a1d2000 0000000000000000 0000000000000000
+z 0  sz     4096  num    9  bt 0000007f8a1d2400 0000007f8a1c40b4
+z 1  sz      128  num    4  bt 0000007f8a1d2400 0000007f8a1c40b4
+
+MAPS
+7f872e3000-7f872e4000 r-xp 00001000 fe:01 4410  /data/app/~~x/com.rl01.leak-y/base.apk!/lib/arm64-v8a/libleak.so
+7f8a1c4000-7f8a1c6000 r-xp 00000000 fe:01 2201  /apex/com.android.runtime/lib64/bionic/libc.so
+7f8a1d2000-7f8a1d3000 rw-p 00000000 00:00 0  [anon:scudo:primary]
+7f90000000-7f90001000 rw-p 00000000 00:00 0 
+
+END

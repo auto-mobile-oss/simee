@@ -1090,6 +1090,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
          counts. raw adds the report as printed; save keeps it as a memory artifact",
     ),
+    (
+        "mem_alloc_sites",
+        "device, bundle_id | pid, raw?, timeout_s?(120), limit?(500), save?",
+        "Where a running app's live native memory is allocated from (malloc_debug's `backtrace` heap dump, `am dumpheap -n`; \
+         needs the app launched with malloc_stack_logging, a userdebug image): its allocation stacks with the live count and \
+         bytes of each, most bytes first, the sizes allocated and each frame's image and file offset. The dump has no pointers, so \
+         this is Android's answer in place of mem_history, not a join by address. raw adds the dump as printed; save keeps it \
+         as a memory artifact",
+    ),
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
         "ui_updates",
@@ -1967,6 +1976,7 @@ const ANDROID_ONLY: &[&str] = &[
     "car_start",
     "car_stop",
     "mem_meminfo",
+    "mem_alloc_sites",
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
     "tooling_pin",
@@ -6176,6 +6186,7 @@ pub(crate) mod tests {
         ("mem_heap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        ("mem_alloc_sites", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         (
             "network_flows",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",

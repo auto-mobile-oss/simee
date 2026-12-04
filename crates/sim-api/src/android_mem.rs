@@ -14,6 +14,10 @@
 //!   and permissions (0700 directories, 0600 manifests) apply; the hprof is made 0600 here.
 //! - `save: true` on the others keeps their report as a `mem_report` record (`crate::mem_artifacts`),
 //!   which `mem_artifacts` lists with the dumps and `mem_artifact` fetches.
+//! - `mem_alloc_sites`: where an app's live native memory is allocated from, by stack: malloc_debug's
+//!   `backtrace` heap dump (`am dumpheap -n`; the app launched with `malloc_stack_logging`), folded by
+//!   stack with its frames decoded to library and file offset. Android's answer to the question
+//!   `mem_history` asks of one address, which it can't answer: see [`UNSUPPORTED_WHY`].
 //! - `mem_history` stays iOS-only: see [`UNSUPPORTED_WHY`].
 //!
 //! Parameters one platform doesn't read are accepted, not refused, so a client sends the same call
@@ -26,7 +30,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use sim_android::mem::Target;
 use sim_android::{Android, Device};
-use sim_core::androidmem::{meminfo, smaps, unreachable};
+use sim_core::androidmem::{meminfo, native_heap, smaps, unreachable};
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
@@ -34,7 +38,7 @@ use sim_core::platform::Platform;
 use crate::params::{opt_bool, str_param};
 
 /// The methods this module answers.
-pub(crate) const METHODS: &[&str] = &["mem_vmmap", "mem_leaks", "mem_heap", "mem_meminfo"];
+pub(crate) const METHODS: &[&str] = &["mem_vmmap", "mem_leaks", "mem_heap", "mem_meminfo", "mem_alloc_sites"];
 
 /// iOS methods Android has no faithful counterpart for, and why (added to the dispatcher's
 /// "isn't available on Android devices" error).
@@ -42,7 +46,7 @@ pub(crate) const UNSUPPORTED_WHY: &[(&str, &str)] = &[(
     "mem_history",
     "it asks who allocated one address, and Android records either stacks without addresses (malloc_debug's backtrace dump) or \
      addresses without stacks (record_allocs), never both; mem_leaks lists unreachable allocations with their addresses, and \
-     malloc_debug's backtrace dump is the allocation sites",
+     mem_alloc_sites lists the allocation sites by stack from malloc_debug's backtrace dump",
 )];
 
 /// How long a capture or a scan may run when `timeout_s` isn't given, as on iOS.
@@ -325,8 +329,67 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             keep(&mut m, d, &t, &opts, "dumpsys meminfo --unreachable", &text)?;
             Ok(finish(m, opts.raw.then_some(text)))
         }
+        "mem_alloc_sites" => {
+            let t = target(android, d, p)?;
+            let text = d.adb(android)?.native_heap(t.pid, opts.timeout)?;
+            let dump = native_heap::parse(&text).map_err(|e| format!("mem_alloc_sites on pid {}: {e}{}", t.pid, NO_STACKS_HINT))?;
+            let mut m = alloc_sites(&t, &dump, opts.limit);
+            keep(&mut m, d, &t, &opts, "am dumpheap -n", &text)?;
+            Ok(finish(m, opts.raw.then_some(text)))
+        }
         _ => heap(android, d, p, &opts, &store()?),
     }
+}
+
+/// What to do when the process wrote no native heap dump.
+const NO_STACKS_HINT: &str = ". Android records allocation stacks only for an app started with malloc_debug backtraces on: launch it with `malloc_stack_logging` \
+     (needs a userdebug image) and run `mem_alloc_sites` again";
+
+/// `mem_alloc_sites`' answer: the dump's totals and `limit` stacks (`sites`), most bytes first, each
+/// with its live `count` and `bytes`, how many were made before the zygote forked, its `sizes` and its
+/// frames as `address`, `image` and the `offset` in that image's file (what `addr2line` takes).
+fn alloc_sites(t: &Target, dump: &native_heap::Dump, limit: usize) -> Map<String, Value> {
+    let stacks = dump.stacks();
+    let sites: Vec<Value> = stacks
+        .iter()
+        .take(limit)
+        .map(|s| {
+            json!({
+                "count": s.count,
+                "bytes": s.bytes,
+                "zygote_count": s.zygote_count,
+                "sizes": s.sizes.iter().map(|&(size, count)| json!({"size": size, "count": count})).collect::<Vec<_>>(),
+                "stack": s.frames.iter().map(|f| {
+                    let mut frame = json!({"address": format!("0x{:x}", f.pc)});
+                    if let Some(image) = &f.image {
+                        frame["image"] = image.clone().into();
+                    }
+                    if let Some(offset) = f.offset {
+                        frame["offset"] = format!("0x{offset:x}").into();
+                    }
+                    frame
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let mut m = header(t);
+    m.insert("total_bytes".into(), dump.total_bytes.into());
+    m.insert("live_bytes".into(), dump.live_bytes().into());
+    m.insert("record_count".into(), dump.record_count.into());
+    m.insert("site_count".into(), stacks.len().into());
+    m.insert("truncated".into(), (stacks.len() > limit).into());
+    m.insert("sites".into(), sites.into());
+    let mut notes = vec![
+        "sites are live allocations folded by stack; the dump has no pointers, so no site names an address (use `mem_leaks` for the \
+         addresses of unreachable blocks); frames are not symbolized: `offset` into `image` is what `addr2line` or \
+         `llvm-symbolizer` takes"
+            .to_owned(),
+    ];
+    if stacks.len() > limit {
+        notes.push(format!("{limit} of {} stacks listed (`limit`); the totals cover all of them", stacks.len()));
+    }
+    m.insert("note".into(), notes.join("; ").into());
+    m
 }
 
 /// `mem_leaks`' answer from a report: iOS's `leak_count`, `leaks` (each `count`, `bytes`,
