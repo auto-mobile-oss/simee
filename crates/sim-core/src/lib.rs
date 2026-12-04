@@ -2,6 +2,7 @@
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
 pub mod a11y;
+pub mod accessibility;
 pub mod adb_server;
 pub mod agtrace;
 pub mod android_image;

@@ -8,14 +8,16 @@
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
+use sim_core::accessibility;
 use sim_core::android_settings::{self as settings, Argv, Display, FontSize, Night};
 use sim_core::fault::refusal;
+use sim_core::platform::Platform;
 
 use crate::android_fault::Shell;
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module serves.
-pub(crate) const METHODS: [&str; 4] = ["appearance", "privacy", "content_size", "display_density"];
+pub(crate) const METHODS: [&str; 6] = ["appearance", "privacy", "content_size", "display_density", "accessibility", "accessibility_reset"];
 
 /// One `privacy` call, its parameters checked.
 #[derive(Debug, PartialEq)]
@@ -32,6 +34,8 @@ pub(crate) enum Plan {
     Privacy(PrivacyCall),
     ContentSize(FontSize),
     Display(Display),
+    Accessibility(sim_core::accessibility::Request),
+    AccessibilityReset,
 }
 
 /// The parameters of `method` as a [`Plan`], checked before adb is looked for, so a bad call says
@@ -65,6 +69,8 @@ pub(crate) fn parse(method: &str, p: &Value) -> Result<Plan, String> {
             };
             Plan::Display(Display::new(dpi, str_param(p, "resolution"), opt_bool(p, "reset")?.unwrap_or(false))?)
         }
+        "accessibility" => Plan::Accessibility(sim_core::accessibility::Request::parse(p)?),
+        "accessibility_reset" => Plan::AccessibilityReset,
         other => return Err(format!("`{other}` isn't an Android settings method")),
     })
 }
@@ -142,6 +148,30 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
             Ok(out)
         }
         Plan::Privacy(call) => privacy(sh, api, call, ran),
+        Plan::Accessibility(req) => {
+            let mut adb = AdbExec { sh, ran: Vec::new() };
+            accessibility::apply(&mut adb, Platform::Android, api_level(sh, api)?, req)
+        }
+        Plan::AccessibilityReset => {
+            let mut adb = AdbExec { sh, ran: Vec::new() };
+            accessibility::reset(&mut adb, Platform::Android, api_level(sh, api)?)
+        }
+    }
+}
+
+/// [`accessibility::Exec`] over the guest's shell.
+struct AdbExec<'a, S: Shell> {
+    sh: &'a S,
+    ran: Vec<String>,
+}
+
+impl<S: Shell> accessibility::Exec for AdbExec<'_, S> {
+    fn run(&mut self, argv: &Argv) -> Result<String, String> {
+        run(self.sh, argv, &mut self.ran)
+    }
+
+    fn read(&mut self, argv: &Argv) -> Result<String, String> {
+        read(self.sh, argv)
     }
 }
 
@@ -261,6 +291,15 @@ mod tests {
                     self.set("font_scale", None);
                     "Deleted 1 rows\n".into()
                 }
+                ["settings", "get", ns, key] => self.get(&format!("{ns}/{key}")).unwrap_or("null".into()),
+                ["settings", "put", ns, key, v] => {
+                    self.set(&format!("{ns}/{key}"), Some(v));
+                    String::new()
+                }
+                ["settings", "delete", ns, key] => {
+                    self.set(&format!("{ns}/{key}"), None);
+                    "Deleted 1 rows\n".into()
+                }
                 ["wm", "density"] => {
                     let o = self.get("density").map(|d| format!("Override density: {d}\n")).unwrap_or_default();
                     format!("Physical density: 420\n{o}")
@@ -354,6 +393,19 @@ mod tests {
         assert_eq!(parse("content_size", &json!({})), Err("missing parameter `size`".into()));
         let inert = Guest { inert: true, ..guest() };
         assert_eq!(go(&inert, "content_size", json!({"size": "small"})), Err("font_scale reads 1 after setting 0.85".into()));
+    }
+
+    #[test]
+    fn accessibility_runs_settings_over_adb_reads_every_field_and_resets() {
+        let g = Guest { target_sdk: 34, ..Guest::default() };
+        let r = go(&g, "accessibility", json!({"text_size": "extra-large"})).expect("text size");
+        assert_eq!(r["fields"]["text_size"]["value"], "extra-large");
+        assert_eq!(r["commands"], json!(["settings put system font_scale 1.15"]));
+        assert_eq!(r["fields"]["reduce_transparency"]["supported"], false);
+        assert_eq!(go(&g, "accessibility", json!({"invert": "yes"})), Err("`invert` must be true or false".into()));
+        let reset = go(&g, "accessibility_reset", json!({})).expect("reset");
+        assert_eq!(reset["fields"]["text_size"]["value"], "large");
+        assert_eq!(g.get("font_scale"), None);
     }
 
     #[test]

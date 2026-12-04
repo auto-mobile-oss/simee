@@ -1015,6 +1015,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Increase Contrast (Android: high-contrast text, `high_text_contrast_enabled`, and from API 34 the color contrast, \
          `contrast_level` 1.0 or 0.0)",
     ),
+    (
+        "accessibility",
+        "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, \
+         magnification?, extra_dim?; iOS: set?",
+        "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one \
+         back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: \
+         boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an \
+         error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` \
+         300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app \
+         reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the \
+         daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
+         invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
+         (rendered_in_captures: false). iOS: only invert (`InvertColorsEnabled`, which the framebuffer shows at once); every \
+         other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+    ),
+    (
+        "accessibility_reset",
+        "device; iOS: set?",
+        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert off) and check \
+         each reads as one; answers as accessibility does",
+    ),
     ("dynamic_island", "device, suppressed, set?", "Hide the Dynamic Island"),
     ("backlight", "device, on, set?", "Display backlight"),
     (
@@ -1902,6 +1923,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "status_bar",
     "clear_status_bar",
     "increase_contrast",
+    // The display accommodations by one set of names (#674).
+    "accessibility",
+    "accessibility_reset",
     // Over adb on Android (#159).
     "appearance",
     "privacy",
@@ -6262,6 +6286,11 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "accessibility",
+            "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
+        ),
+        ("accessibility_reset", "it takes no parameters: android_settings.rs runs it on a fake guest"),
         (
             "crash_reports",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
