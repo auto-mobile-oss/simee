@@ -14,7 +14,7 @@
 //! - as root, gives every file the destination's own owner (`stat` of the data dir: the uid
 //!   differs per device, so the export's is never reused) and relabels the tree with `restorecon`,
 //!   so the SELinux context is the policy's for the path, as on the device it came from;
-//! - through `run-as`, the files are the app's own as they are made, in the labelled directory.
+//! - through `run-as`, the files are the app's own as they are made, in the labeled directory.
 //!
 //! The APKs go in with `adb install-multiple -r`, so Android's own signature check stands.
 
