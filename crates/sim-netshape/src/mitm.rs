@@ -377,10 +377,14 @@ fn relay(
         let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch, mocked, side));
         let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch, mocked, None);
         let up = up.join().unwrap_or(0);
-        // The pumps are done: the timer thread ends with its channel, the reader with its
-        // connection.
-        if let Ok(mut tx) = tx.lock() {
-            tx.take();
+        // The pumps are done: the timer thread is told to end, the reader ends with its
+        // connection. Told, not left to the channel's close: a hold's waker keeps a sender, and
+        // the connection keeps its holds until the relay returns, so the channel would never
+        // close and the watcher would never log the streams still open (#1840).
+        if let Ok(mut tx) = tx.lock()
+            && let Some(tx) = tx.take()
+        {
+            let _ = tx.send(Tick::Done);
         }
         if let Some(side) = side {
             side.conn.shut();
@@ -482,6 +486,8 @@ enum Tick {
     Add(Instant, Later),
     /// A hold was released: look at them again.
     Wake,
+    /// The relay is over.
+    Done,
 }
 
 /// Sends each delayed answer when it is due, and goes on after each hold that ended (released, or
@@ -559,7 +565,7 @@ fn timers(
             Ok(Tick::Add(at, Later::Answer(d, stream))) => due.push((at + d, Item::Answer(stream))),
             Ok(Tick::Add(_, Later::Hold(h))) => due.push((h.deadline(), Item::Hold(h))),
             Ok(Tick::Wake) | Err(Timeout) => {}
-            Err(Disconnected) => {
+            Ok(Tick::Done) | Err(Disconnected) => {
                 // The connection is over: what it still held goes on (nobody is left to hear).
                 for (_, item) in due {
                     if let Item::Hold(h) = item {
@@ -930,6 +936,21 @@ mod tests {
                 return f;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        proxy.flows_since(0, true)
+    }
+
+    /// The log once nothing more arrives for a while: a row logged late (twice for one exchange,
+    /// or the tunnel's own) shows up here.
+    fn settled(proxy: &Proxy) -> Vec<Flow> {
+        let mut last = proxy.flows_since(0, true).len();
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = proxy.flows_since(0, true);
+            if now.len() == last {
+                return now;
+            }
+            last = now.len();
         }
         proxy.flows_since(0, true)
     }
@@ -1835,6 +1856,9 @@ mod tests {
         );
         let next = flows.iter().find(|f| f.path.as_deref() == Some("/next")).expect("the next flow");
         assert!(next.breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", next.breakpoint);
+        // #1840: the relay ends with the connection, and logs no second row for the reset stream.
+        let flows = settled(&r.proxy);
+        assert_eq!(flows.iter().filter(|f| f.path.as_deref() == Some("/gone")).count(), 1, "{flows:?}");
         std::fs::remove_dir_all(&r.dir).ok();
     }
 
@@ -1871,8 +1895,46 @@ mod tests {
             // A held request is answered locally, to nobody: its flow names that answer, not an edit.
             let mocked = if on == "request" { Some("bp:h1:app-gone") } else { None };
             assert_eq!(flows[0].mocked.as_deref(), mocked, "{tag}");
+            assert_eq!(settled(&r.proxy).len(), 1, "{tag}: one row (#1840)");
             std::fs::remove_dir_all(&r.dir).ok();
         }
+    }
+
+    /// #1840: over decrypted HTTP/2 a held request whose app closes the TCP connection (no
+    /// RST_STREAM, no GOAWAY) leaves `network_paused` at once, its release says the app closed
+    /// the connection, and exactly one flow row says it was held until the app went away.
+    #[test]
+    fn an_http2_hold_whose_app_closes_the_connection_logs_its_flow() {
+        let r = rig("bp-close-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/left")])));
+        tls.write_all(&out).expect("request");
+        let held = wait_held(&r, 1);
+        let t = Instant::now();
+        let _ = tls.sock.shutdown(Shutdown::Both);
+        drop(tls);
+        wait_unheld(&r);
+        assert!(t.elapsed() < Duration::from_secs(20), "not at its 60 s timeout");
+        let err = r.proxy.release(&held[0].id, None).expect_err("its app is gone");
+        assert!(err.contains("the app went away") && err.contains("closed the connection"), "{err}");
+        let flows = settle(&r.proxy, 1);
+        let left: Vec<_> = flows.iter().filter(|f| f.path.as_deref() == Some("/left")).collect();
+        assert_eq!(left.len(), 1, "one row for the held stream: {flows:?}");
+        assert!(
+            left[0]
+                .breakpoint
+                .as_deref()
+                .is_some_and(|b| b.contains("`all`") && b.contains("the app went away (it closed the connection)")),
+            "{:?}",
+            left[0].breakpoint
+        );
+        let flows = settled(&r.proxy);
+        assert_eq!(flows.len(), 1, "no second row, and no row for the tunnel: {flows:?}");
+        std::fs::remove_dir_all(&r.dir).ok();
     }
 
     /// #1824: a GOAWAY(NO_ERROR) from the app ends no hold (RFC 9113 §6.8: its last-stream-id is
