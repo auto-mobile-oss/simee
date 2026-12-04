@@ -558,7 +558,7 @@ impl Compositor<State> for Scene {
         let lit = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
         let pinned = pinned(job.as_ref().and(env.as_ref()).into_iter().chain(panes.iter().filter_map(|(.., e)| e.as_ref())));
         let metering = super::environment::Metering { govern: lit && !pinned, drawn: super::environment::drawn(&f.rt.state) };
-        let metered = lit || (super::environment::logging() && job.is_some());
+        let metered = frame_metered(lit, job.is_some(), super::environment::logging);
         if !metered {
             super::environment::unmetered();
         }
@@ -630,6 +630,14 @@ fn metered(main_window: bool, stage_lit: bool, mut panes_lit: impl Iterator<Item
 
 /// Whether a metered frame's lit scenes (`lit`) all pin their quality: then none draws the
 /// governor's choice, and it isn't fed (#1520). One scene at `auto` draws it, so the frame counts.
+/// Whether this frame is metered: an environment lit it, or the frame log is on and there is a 3D
+/// view. `logging` always runs, first: it opens `SIMEE_FRAME_LOG`, which an environment being on
+/// must not skip (#1384).
+fn frame_metered(lit: bool, has_job: bool, logging: impl FnOnce() -> bool) -> bool {
+    let logging = logging();
+    lit || (logging && has_job)
+}
+
 fn pinned<'a>(mut lit: impl Iterator<Item = &'a super::environment::Draw>) -> bool {
     lit.all(|d| d.pinned)
 }
@@ -1556,6 +1564,21 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_log_is_asked_even_when_an_environment_is_lit() {
+        for lit in [false, true] {
+            let mut asked = false;
+            let m = super::frame_metered(lit, true, || {
+                asked = true;
+                true
+            });
+            assert!(asked, "lit={lit}: the log must be opened");
+            assert!(m);
+        }
+        assert!(!super::frame_metered(false, true, || false));
+        assert!(!super::frame_metered(false, false, || true));
+    }
+
     use super::camera::IDENTITY;
     use super::*;
 

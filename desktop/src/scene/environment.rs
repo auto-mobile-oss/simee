@@ -310,19 +310,22 @@ static LOG_OPENED: OnceLock<bool> = OnceLock::new();
 
 /// Opens `SIMEE_FRAME_LOG` the first time it is asked; whether a log is being written.
 pub fn logging() -> bool {
-    *LOG_OPENED.get_or_init(|| {
-        let Some(path) = std::env::var_os("SIMEE_FRAME_LOG").filter(|p| !p.is_empty()) else { return false };
-        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(f) => {
-                set_log(Box::new(std::io::LineWriter::new(f)));
-                true
-            }
-            Err(e) => {
-                eprintln!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
-                false
-            }
+    *LOG_OPENED.get_or_init(|| open_log(std::env::var_os("SIMEE_FRAME_LOG")))
+}
+
+/// Opens the log at `path` (none or empty: no log); whether one is being written.
+fn open_log(path: Option<std::ffi::OsString>) -> bool {
+    let Some(path) = path.filter(|p| !p.is_empty()) else { return false };
+    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(f) => {
+            set_log(Box::new(std::io::LineWriter::new(f)));
+            true
         }
-    })
+        Err(e) => {
+            eprintln!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
+            false
+        }
+    }
 }
 
 fn set_log(out: Box<dyn Write + Send>) {
@@ -1058,6 +1061,20 @@ fn scene_on(s: &mut State, select: fn(&mut State), settings: Settings) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_log_writes_to_the_named_file() {
+        assert!(!open_log(None));
+        assert!(!open_log(Some("".into())));
+        let path = std::env::temp_dir().join(format!("simee-frame-log-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(open_log(Some(path.clone().into_os_string())));
+        log(true, |n| format!("{{\"frame\":{n}}}"));
+        *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let text = std::fs::read_to_string(&path).expect("the log file exists");
+        let _ = std::fs::remove_file(&path);
+        assert!(text.contains("\"frame\":0"), "{text}");
+    }
+
     use super::*;
     use sim_core::environment::{Coating, Weather};
 
