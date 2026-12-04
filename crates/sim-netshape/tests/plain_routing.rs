@@ -440,3 +440,167 @@ fn a_field_name_with_whitespace_before_its_colon_is_refused() {
     assert!(seen(&a_seen).iter().all(|l| l == "GET /ok HTTP/1.1"), "{:?}", seen(&a_seen));
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// Breakpoints on plain HTTP (#1835): a held request keeps the client's direction from reading
+/// the client, so a reader watches it meanwhile.
+#[cfg(feature = "inspect")]
+mod breakpoints {
+    use std::net::Shutdown;
+
+    use simee_netshape::breakpoint::{Breakpoints, Hold};
+    use simee_netshape::inspect::{Ca, Inspector};
+
+    use super::*;
+
+    /// [`proxy`], inspecting, with `rules` as its breakpoints.
+    fn holding(tag: &str, rules: serde_json::Value) -> (Proxy, std::path::PathBuf) {
+        let (p, dir) = proxy(&format!("bp-{tag}"));
+        let ca = Arc::new(Ca::load_or_create(&dir.join("ca")).expect("ca"));
+        p.set_inspector(Some(Arc::new(Inspector::new(ca, 1024))));
+        p.set_breakpoints(Breakpoints::new(serde_json::from_value(rules).expect("json")).expect("breakpoints"));
+        (p, dir)
+    }
+
+    /// Waits for a hold of `target`.
+    fn held(p: &Proxy, target: &str) -> Arc<Hold> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(h) = p.paused().into_iter().find(|h| h.target == target) {
+                return h;
+            }
+            assert!(Instant::now() < until, "{target} was never held");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A held request whose client closes the connection leaves `network_paused` at once, not at
+    /// its 60 s timeout; its release says the app went away, the origin never hears of it, and
+    /// its flow names the local answer `bp:<id>:app-gone`.
+    #[test]
+    fn a_hold_whose_client_closes_leaves_the_paused_list() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("close", serde_json::json!([{"id": "h1", "timeout_ms": 60000}]));
+        let c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        (&c).write_all(get(a, "/left").as_bytes()).expect("request");
+        let h = held(&p, "/left");
+        let t = Instant::now();
+        let _ = c.shutdown(Shutdown::Both);
+        drop(c);
+        while !p.paused().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(20), "still held: not before its 60 s timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let err = p.release(&h.id, None).expect_err("its app is gone");
+        assert!(err.contains("the app went away") && err.contains("closed the connection"), "{err}");
+        let f = flows(&p, 1);
+        assert!(
+            f[0].breakpoint.as_deref().is_some_and(|b| b.contains("the app went away (it closed the connection)")),
+            "{:?}",
+            f[0].breakpoint
+        );
+        assert_eq!(f[0].mocked.as_deref(), Some("bp:h1:app-gone"));
+        assert!(seen(&a_seen).is_empty(), "{:?}", seen(&a_seen));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Pin: a held request whose client stays is answered by its origin once released, and the
+    /// connection goes on.
+    #[test]
+    fn a_live_hold_still_releases() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("live", serde_json::json!([{"id": "h1", "match": {"path": "/held"}, "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/held").as_bytes()).expect("request");
+        let h = held(&p, "/held");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(p.paused().len(), 1, "still held while the client waits");
+        p.release(&h.id, None).expect("released");
+        let mut buf = Vec::new();
+        assert_eq!(response(&mut c, &mut buf), "a/held");
+        c.write_all(get(a, "/after").as_bytes()).expect("next");
+        assert_eq!(response(&mut c, &mut buf), "a/after");
+        drop(c);
+        assert_eq!(seen(&a_seen), ["GET /held HTTP/1.1", "GET /after HTTP/1.1"]);
+        let f = flows(&p, 2);
+        assert!(f[0].breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", f[0].breakpoint);
+        assert_eq!(f[0].mocked, None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Pin (#1835): plain TCP can't tell a half-close from a client that left, so a client that
+    /// shuts its write side while its request is held ends the hold at once, as if it closed:
+    /// the origin never hears of the request and the client gets no answer from it.
+    #[test]
+    fn a_half_close_during_a_hold_ends_it() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("half-held", serde_json::json!([{"id": "h1", "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/half").as_bytes()).expect("request");
+        let h = held(&p, "/half");
+        let t = Instant::now();
+        c.shutdown(Shutdown::Write).expect("half-close");
+        while !p.paused().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(20), "still held after the half-close");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let err = p.release(&h.id, None).expect_err("its app counts as gone");
+        assert!(err.contains("closed the connection"), "{err}");
+        let mut got = Vec::new();
+        let _ = c.read_to_end(&mut got);
+        let got = String::from_utf8_lossy(&got);
+        assert!(!got.contains("a/half") && !got.starts_with("HTTP/1.1 200"), "{got}");
+        assert!(seen(&a_seen).is_empty(), "{:?}", seen(&a_seen));
+        let f = flows(&p, 1);
+        assert_eq!(f[0].mocked.as_deref(), Some("bp:h1:app-gone"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Pin: outside a hold, with breakpoints set that hold nothing here, a client that
+    /// half-closes after its request still gets the origin's response, as before #1835.
+    #[test]
+    fn a_half_close_outside_a_hold_still_gets_its_response() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("half-free", serde_json::json!([{"id": "h1", "match": {"path": "/never"}, "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/free").as_bytes()).expect("request");
+        c.shutdown(Shutdown::Write).expect("half-close");
+        let mut buf = Vec::new();
+        assert_eq!(response(&mut c, &mut buf), "a/free");
+        assert_eq!(seen(&a_seen), ["GET /free HTTP/1.1"]);
+        assert!(p.paused().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Requests the client pipelines while one is held (the reader has the client's side then)
+    /// are served whole and in order once it is released: one with a body to another origin,
+    /// then one back to the first, sent in pieces during the hold.
+    #[test]
+    fn requests_pipelined_during_a_hold_are_served_intact() {
+        let (a, a_seen) = origin("a");
+        let (b, b_seen) = origin("b");
+        let (p, dir) = holding("pipe", serde_json::json!([{"id": "h1", "match": {"path": "/held"}, "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/held").as_bytes()).expect("request");
+        let h = held(&p, "/held");
+        let post = format!("POST http://127.0.0.1:{b}/form HTTP/1.1\r\nHost: 127.0.0.1:{b}\r\nContent-Length: 11\r\n\r\nhello world");
+        let rest = format!("{post}{}", get(a, "/after"));
+        let (one, two) = rest.as_bytes().split_at(rest.len() / 2);
+        for piece in [one, two] {
+            c.write_all(piece).expect("pipelined");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        assert_eq!(p.paused().len(), 1, "still held");
+        p.release(&h.id, None).expect("released");
+        let mut buf = Vec::new();
+        let answers: Vec<String> = (0..3).map(|_| response(&mut c, &mut buf)).collect();
+        assert_eq!(answers, ["a/held", "b/form", "a/after"]);
+        drop(c);
+        assert_eq!(seen(&a_seen), ["GET /held HTTP/1.1", "GET /after HTTP/1.1"]);
+        assert_eq!(seen(&b_seen), ["POST /form HTTP/1.1 hello world"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

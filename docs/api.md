@@ -1123,7 +1123,12 @@ decrypts or watches, over HTTP/1.1 and HTTP/2, on iOS and Android alike.
   A release that came before the app's reset wins: the request goes to the origin and the reset
   follows it. Over HTTP/1.1 a held request whose app closed the connection is answered `499` by
   the proxy, to nobody, so the origin never hears of it: its flow carries status 499 and
-  `mocked: "bp:<id>:app-gone"`, which is that local answer, not an edit.
+  `mocked: "bp:<id>:app-gone"`, which is that local answer, not an edit. Over plain HTTP the
+  proxy can't tell a client that half-closes (shuts its write side, then waits for the answer)
+  from one that left, so a half-close while a request is held ends the hold the same way: that
+  client gets no answer from the origin. Outside a hold a half-close is relayed as before and
+  the client still gets its responses. A hold whose connection the proxy itself ended (a relay
+  failed, or it refused a request) says `the proxy ended its connection` instead.
 - **What it shows.** A flow an edit changed carries `mocked: "bp:<id>"` (its answer or edited
   request), and every flow a breakpoint held carries `breakpoint`: how long it was held and how
   it let go (edited, released as it was, timed out, or let go because the breakpoints changed).

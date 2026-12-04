@@ -59,6 +59,10 @@ fn untag(id: &str) -> (&str, Option<u64>) {
 pub(crate) const RESET: &str = "it reset the stream";
 #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub(crate) const CLOSED: &str = "it closed the connection";
+/// Not the app's doing: the proxy ended the connection under the hold (a relay failed, or it
+/// refused a request), so no one is left to release it to.
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+pub(crate) const ENDED: &str = "the proxy ended its connection";
 
 /// Which message a breakpoint holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,14 +162,11 @@ impl Breakpoints {
 }
 
 /// Where a connection's relay reads its breakpoints: the proxy's registry, read afresh at each
-/// request or response (so clearing or replacing the rules reaches connections already open), or,
-/// in tests, a fixed list.
+/// request or response (so clearing or replacing the rules reaches connections already open), for
+/// one connection that says when its app goes away (#1824); or, in tests, a fixed list.
 #[derive(Clone)]
 pub(crate) enum Source {
     Fixed(Arc<Breakpoints>),
-    Live(Arc<Registry>),
-    /// The registry's, for one connection that says when its app goes away (#1824).
-    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     Conn(Arc<Conn>),
 }
 
@@ -192,7 +193,6 @@ impl Source {
     pub fn find(&self, stage: Stage, r: &Request<'_>) -> Option<Breakpoint> {
         match self {
             Source::Fixed(b) => b.find(stage, r).cloned(),
-            Source::Live(reg) => reg.rules().find(stage, r).cloned(),
             Source::Conn(c) => c.reg.rules().find(stage, r).map(|b| Breakpoint { id: format!("{}{CONN_TAG}{}", b.id, c.id), ..b.clone() }),
         }
     }
@@ -805,6 +805,12 @@ impl Conn {
         self.state().busy
     }
 
+    /// Whether a reader takes the app's side while a hold waits.
+    #[cfg(test)]
+    pub(crate) fn takes_reader(&self) -> bool {
+        self.reader
+    }
+
     /// The relay's side: waits while the reader has the app's side.
     pub fn wait_resumed(&self) {
         let mut s = self.state();
@@ -1065,6 +1071,17 @@ mod tests {
         assert!(c.busy());
         c.resumed();
         assert!(!c.busy(), "nothing else waits: the relay reads again");
+        c.wait_resumed();
+    }
+
+    /// A connection with no reader (its relay couldn't clone the app's socket, #1835) never
+    /// hands the app's side to one: a held request leaves the relay free to go on reading.
+    #[test]
+    fn a_connection_without_a_reader_never_waits_for_one() {
+        let r = conn_rules();
+        let c = Conn::new(r.clone(), false);
+        let _held = held_on(&r, &c, 1);
+        assert!(!c.busy(), "no reader would give the side back");
         c.wait_resumed();
     }
 
