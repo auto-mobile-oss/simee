@@ -274,7 +274,13 @@ impl Android {
     }
 
     pub fn new(env: Env) -> Self {
-        Android::with_host(env, std::sync::Arc::new(host::Native))
+        Android::with_stock(env, listing::shared())
+    }
+
+    /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
+    /// holds it (every `Android` of [`Android::new`] shares the process's one).
+    pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
+        Android { env, running_dir: emu_avd::running_dir(), stock }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
