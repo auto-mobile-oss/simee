@@ -105,6 +105,9 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "swap-after-guard",
         "old-toybox",
         "upload-fails",
+        "pty-stdin",
+        "corrupt-upload",
+        "no-sha256sum",
         "chown-fails",
     ] {
         let _ = std::fs::remove_file(tools.join(state));
@@ -117,6 +120,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
     write_script(&bin.join("restorecon"), FAKE_RESTORECON);
     write_script(&bin.join("chmod"), FAKE_CHMOD);
     write_script(&bin.join("cat"), FAKE_CAT);
+    write_script(&bin.join("sha256sum"), FAKE_SHA256SUM);
     write_script(&bin.join("mv"), FAKE_MV);
     write_script(&bin.join("realpath"), FAKE_REALPATH);
     write_script(&bin.join("mkdir"), FAKE_MKDIR);
@@ -210,6 +214,23 @@ impl FakeFiles {
         std::fs::write(self.tools.join("upload-fails"), "").expect("upload-fails");
     }
 
+    /// From now on `exec-in` is API 36's: its command's stdin is a pty the host closes after the
+    /// last byte, so `cat` reads EIO there (exit 1) and the shell gets SIGHUP.
+    pub fn pty_stdin(&self) {
+        std::fs::write(self.tools.join("pty-stdin"), "").expect("pty-stdin");
+    }
+
+    /// From now on what `exec-in` runs turns every `\r` into `\n` as it writes, as a cooked tty's
+    /// ICRNL would: the same length, other bytes.
+    pub fn corrupt_upload(&self) {
+        std::fs::write(self.tools.join("corrupt-upload"), "").expect("corrupt-upload");
+    }
+
+    /// From now on the device has no `sha256sum`, as an old toybox.
+    pub fn no_sha256sum(&self) {
+        std::fs::write(self.tools.join("no-sha256sum"), "").expect("no-sha256sum");
+    }
+
     /// From now on `chown` fails.
     pub fn fail_chown(&self) {
         std::fs::write(self.tools.join("chown-fails"), "").expect("chown-fails");
@@ -279,11 +300,32 @@ PATH=${PATH#*fakebin:} exec id "$@"
 /// `pidof` at all, which reads as an error, not as "not running").
 const FAKE_PIDOF: &str = "exit 1\n";
 
+/// toybox's `sha256sum`, or none at all after [`FakeFiles::no_sha256sum`] (an old toybox).
+const FAKE_SHA256SUM: &str = r#"here=$(cd "$(dirname "$0")/.." && pwd)
+[ -e "$here/no-sha256sum" ] && { echo "sh: sha256sum: not found" >&2; exit 127; }
+PATH=${PATH#*fakebin:}
+if command -v sha256sum > /dev/null; then exec sha256sum "$@"; fi
+exec shasum -a 256 "$@"
+"#;
+
 const FAKE_CAT: &str = r#"here=$(cd "$(dirname "$0")/.." && pwd)
-if [ "$SIMEE_FAKE_VERB" = exec-in ] && [ -e "$here/upload-fails" ]; then
-  echo "cat: xwrite: No space left on device" >&2; exit 1
+real() { PATH=${PATH#*fakebin:} command cat "$@"; }
+[ "$SIMEE_FAKE_VERB" = exec-in ] || exec env PATH="${PATH#*fakebin:}" cat "$@"
+rc=0
+if [ -e "$here/upload-fails" ]; then
+  echo "cat: xwrite: No space left on device" >&2; rc=1
+elif [ -e "$here/corrupt-upload" ]; then
+  real "$@" | tr '\r' '\n' || rc=1
+else
+  real "$@" || rc=1
 fi
-PATH=${PATH#*fakebin:} exec cat "$@"
+# On a pty stdin (API 36's exec-in) the shell gets SIGHUP once the host closes it, and a cat that
+# read everything then reads EIO.
+if [ -e "$here/pty-stdin" ]; then
+  [ "$rc" = 0 ] && echo "cat: -: I/O error" >&2
+  kill -HUP "$PPID"; exit 1
+fi
+exit "$rc"
 "#;
 
 /// toybox's `mv SOURCE DEST`: without `-T` a DEST that is a directory, or a symlink to one,
