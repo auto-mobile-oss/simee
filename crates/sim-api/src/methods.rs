@@ -639,11 +639,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "frame_stats",
-        "device, bundle_id?, reset?; iOS: set?",
-        "An app's own frame report, read only when asked (at most every 5 s per app; repeated reads share it, age_ms says how \
-         old): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
+        "device, bundle_id?, pid?, window_s?, refresh_hz?, reset?; iOS: set?",
+        "An app's own frame report, read only when asked (Android: at most every 5 s per app, repeated reads share the read and age_ms says how \
+         old; iOS reads its stream's last window each call): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
          vsyncs, slow UI thread, deadline missed, since the app's stats were last reset; no frames since: percentiles and \
-         janky_pct null; reset: true zeroes them after the read, uncached). iOS: unavailable until #676",
+         janky_pct null; reset (Android's): true zeroes them after the read, uncached). iOS (bundle_id or pid, which must be running; \
+         window_s, 10 s by default, and refresh_hz are iOS's): the same fields from Core Animation's Commit signposts in the device's unified log, \
+         read by one `log stream --signpost` that the first call starts (and waits up to 3 s on) and that stops after 2 minutes \
+         without a call: a frame is the interval between two commits, janky is one over 1.5 vsync periods (refresh_hz, 60 unless \
+         given), missed_vsync is round(interval / period) - 1 of those, slow_ui_thread counts UIKit UpdateSequences longer than a \
+         period; adds hitch_ms (time over the period), worst_ms, idle_gaps (gaps of 250 ms or more are an idle app, not frames), \
+         covered_s and streaming_s. high_input_latency, slow_bitmap_uploads, slow_draw_commands and deadline_missed are absent, \
+         named with their reasons in `unavailable`. Instruments' Animation Hitches doesn't run on a simulator",
     ),
     (
         "stream_start",

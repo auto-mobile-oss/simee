@@ -9,7 +9,9 @@
 //!
 //! **`frame_stats`** (Tier B) runs only when called: Android's `dumpsys gfxinfo` for the
 //! foreground app or `bundle_id`, kept for [`STATS_TTL`] so readers polling faster share one
-//! shell. iOS has no per-app frame detail without Instruments (#676).
+//! shell. On iOS it is [`signposts`] (#676): Core Animation's `Commit` signposts from one
+//! in-device `log stream`, started by the first call for a device and stopped after
+//! [`signposts::IDLE`] without one; Instruments' hitches don't run on a simulator.
 //!
 //! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
 //! [`record_series`] writes one pass of every booted device's last window to it; a store's
@@ -32,9 +34,6 @@ pub const METHODS: &[&str] = &["frames", "frame_stats"];
 
 /// How long an app's frame report is reused: Tier B polls at most this often per app.
 pub const STATS_TTL: Duration = Duration::from_secs(5);
-
-/// Why iOS has no Tier B yet.
-pub const IOS_STATS_UNAVAILABLE: &str = "per-app frame detail on iOS needs Instruments' hitches, not yet reachable without it (#676); `frames` has the device's rate and long frames";
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -72,6 +71,17 @@ pub fn rollup_json(device: &str, platform: Platform, source: &str, r: &Rollup) -
 /// What counted the frames, as `frames` reports it.
 pub const ANDROID_SOURCE: &str = "emu: guest posts";
 pub const IOS_SOURCE: &str = "framebuffer frame callback";
+
+/// `frame_stats` on iOS: the `refresh_hz` the display runs at (default 60).
+pub fn refresh_hz(p: &Value) -> Result<f64, String> {
+    match p.get("refresh_hz") {
+        None | Some(Value::Null) => Ok(sim_core::frames::DEFAULT_VSYNC_HZ),
+        Some(v) => match v.as_f64() {
+            Some(h) if (1.0..=240.0).contains(&h) => Ok(h),
+            _ => Err(format!("`refresh_hz` must be a number in [1, 240], not {v}")),
+        },
+    }
+}
 
 /// The Android backend's `frames` and `frame_stats`.
 pub fn android(android: &sim_android::Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
@@ -545,6 +555,299 @@ mod tests {
             assert_eq!(group(m), Some(Group::Observe), "{m}");
             assert_eq!(crate::platforms(m), Platform::ALL, "{m}");
             assert!(!crate::catalog::CORE.contains(m), "{m}: outside core, the default tools/list keeps its budget");
+        }
+    }
+}
+
+/// iOS's `frame_stats` (#676): per-app frames from Core Animation's `Commit` signposts
+/// ([`sim_core::hitches`]). The stream is one `log stream --signpost` in the device, filtered
+/// there; it feeds a bounded [`Tap`](sim_core::hitches::Tap) per device and runs while calls
+/// keep coming. Nothing here needs macOS: the caller opens the stream, so tests feed a reader.
+pub mod signposts {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use serde_json::{Value, json};
+    use sim_core::platform::Platform;
+    use sim_core::hitches::{Hitches, Tap, UNAVAILABLE};
+
+    use super::lock;
+
+    /// How long a stream nobody asks about keeps running.
+    pub const IDLE: Duration = Duration::from_secs(120);
+    /// The most a call that started a stream waits for commits to arrive.
+    pub const WARM_UP: Duration = Duration::from_secs(3);
+    /// The window `frame_stats` reads when `window_s` isn't given.
+    pub const DEFAULT_WINDOW_S: f64 = 10.0;
+    /// What counted the frames, as `frame_stats` reports it.
+    pub const SOURCE: &str = "Core Animation Commit signposts (device unified log)";
+
+    /// A running `log stream`: its output, and how to stop it.
+    pub struct Stream {
+        pub reader: Box<dyn Read + Send>,
+        pub stop: Box<dyn Fn() + Send>,
+    }
+
+    struct Watch {
+        tap: Arc<Mutex<Tap>>,
+        alive: Arc<AtomicBool>,
+        /// Last call, ms since `epoch`.
+        used_ms: Arc<AtomicU64>,
+        epoch: Instant,
+        started: Instant,
+    }
+
+    fn watches() -> &'static Mutex<HashMap<String, Watch>> {
+        static WATCHES: OnceLock<Mutex<HashMap<String, Watch>>> = OnceLock::new();
+        WATCHES.get_or_init(Mutex::default)
+    }
+
+    fn unix_ns() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// Reads `stream` into `tap` until it ends or [`IDLE`] passes without a call; then `alive` is
+    /// false and the stream is stopped.
+    fn pump(stream: Stream, tap: Arc<Mutex<Tap>>, alive: Arc<AtomicBool>, used_ms: Arc<AtomicU64>, epoch: Instant, idle: Duration) {
+        let mut reader = BufReader::new(stream.reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    // Only a commit or sequence line is worth the lock.
+                    if line.contains("signpostEvent") {
+                        lock(&tap).push_line(&line);
+                    }
+                }
+            }
+            let idle_for = epoch.elapsed().saturating_sub(Duration::from_millis(used_ms.load(Ordering::Relaxed)));
+            if idle_for >= idle {
+                break;
+            }
+        }
+        alive.store(false, Ordering::Relaxed);
+        (stream.stop)();
+    }
+
+    /// App `package` (process `pid`) on device `udid` over the last `window_s` seconds, as
+    /// `frame_stats` returns it. `open` starts the device's stream when none runs; a call that
+    /// started it waits up to [`WARM_UP`] (or `window_s`) for commits to come in, and says how much
+    /// the stream has covered (`covered_s`, `streaming_s`).
+    pub fn frame_stats(
+        udid: &str,
+        pid: u32,
+        package: &str,
+        window_s: f64,
+        refresh_hz: f64,
+        open: impl FnOnce() -> Result<Stream, String>,
+    ) -> Result<Value, String> {
+        frame_stats_with(udid, pid, package, window_s, refresh_hz, IDLE, WARM_UP, open)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_stats_with(
+        udid: &str,
+        pid: u32,
+        package: &str,
+        window_s: f64,
+        refresh_hz: f64,
+        idle: Duration,
+        warm_up: Duration,
+        open: impl FnOnce() -> Result<Stream, String>,
+    ) -> Result<Value, String> {
+        let (tap, used_ms, epoch, started, fresh) = {
+            let mut w = lock(watches());
+            let running = w.get(udid).is_some_and(|w| w.alive.load(Ordering::Relaxed));
+            if !running {
+                let stream = open()?;
+                let (tap, alive, used_ms, epoch) =
+                    (Arc::new(Mutex::new(Tap::default())), Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)), Instant::now());
+                let (t, a, u) = (tap.clone(), alive.clone(), used_ms.clone());
+                std::thread::Builder::new()
+                    .name(format!("signposts-{udid}"))
+                    .spawn(move || pump(stream, t, a, u, epoch, idle))
+                    .map_err(|e| format!("can't read the device's signposts: {e}"))?;
+                w.insert(udid.to_owned(), Watch { tap, alive, used_ms, epoch, started: epoch });
+            }
+            let watch = &w[udid];
+            (watch.tap.clone(), watch.used_ms.clone(), watch.epoch, watch.started, !running)
+        };
+        used_ms.store(u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        if fresh {
+            std::thread::sleep(warm_up.min(Duration::from_secs_f64(window_s)));
+        }
+        let h = lock(&tap).hitches(pid, package, unix_ns(), window_s, refresh_hz).ok_or_else(|| {
+            format!(
+                "no Core Animation commits from {package} in the last {window_s} s: the app isn't drawing, or the stream has run only {:.1} s",
+                started.elapsed().as_secs_f64()
+            )
+        })?;
+        Ok(json(udid, pid, window_s, started.elapsed(), &h))
+    }
+
+    /// Stops every device's stream (the shutdown of `simee serve` and `simee mcp`): each pump
+    /// ends at its next line or when the device's `log` exits.
+    pub fn stop_all() {
+        for w in lock(watches()).values() {
+            w.alive.store(false, Ordering::Relaxed);
+            w.used_ms.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// The result: Android's fields where the signposts give them, the rest named in `unavailable`.
+    fn json(udid: &str, pid: u32, window_s: f64, streaming: Duration, h: &Hitches) -> Value {
+        let mut v = serde_json::to_value(&h.stats).unwrap_or(Value::Null);
+        if let Value::Object(o) = &mut v {
+            for (field, _) in UNAVAILABLE {
+                o.remove(*field);
+            }
+            let unavailable: serde_json::Map<String, Value> = UNAVAILABLE.iter().map(|(f, why)| ((*f).to_owned(), json!(why))).collect();
+            o.insert("unavailable".into(), Value::Object(unavailable));
+            o.insert("device".into(), json!(udid));
+            o.insert("platform".into(), json!(Platform::Ios));
+            o.insert("source".into(), json!(SOURCE));
+            o.insert("pid".into(), json!(pid));
+            o.insert("window_s".into(), json!(window_s));
+            o.insert("covered_s".into(), json!(round(h.covered_s, 2)));
+            o.insert("streaming_s".into(), json!(round(streaming.as_secs_f64(), 1)));
+            o.insert("period_ms".into(), json!(round(h.period_ms, 2)));
+            o.insert("hitch_ms".into(), json!(round(h.hitch_ms, 1)));
+            o.insert("worst_ms".into(), json!(round(h.worst_ms, 1)));
+            o.insert("idle_gaps".into(), json!(h.idle_gaps));
+        }
+        v
+    }
+
+    fn round(x: f64, places: i32) -> f64 {
+        let k = 10f64.powi(places);
+        (x * k).round() / k
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A fake `log stream`: the fixture's lines re-stamped to end now, so they sit in the window.
+        fn stream_of_now() -> Stream {
+            let fixture = include_str!("../../sim-core/testdata/hitches-commit-stall-synthetic.ndjson");
+            let last = fixture.lines().filter_map(sim_core::hitches::parse).map(|s| s.t_ns).max().expect("commits");
+            let shift = unix_ns().saturating_sub(last) as i128;
+            let lines: Vec<String> = fixture
+                .lines()
+                .map(|l| match sim_core::hitches::parse(l) {
+                    Some(s) => restamp(l, (i128::from(s.t_ns) + shift) as u64),
+                    None => l.to_owned(),
+                })
+                .collect();
+            held(lines.join("\n") + "\n")
+        }
+
+        /// A stream that gives `text`, then stays open until stopped (as a device's `log` does).
+        fn held(text: String) -> Stream {
+            struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>);
+            impl Read for Held {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    match self.0.read(buf)? {
+                        0 => {
+                            let _ = self.1.recv();
+                            Ok(0)
+                        }
+                        n => Ok(n),
+                    }
+                }
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            Stream {
+                reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx)),
+                stop: Box::new(move || {
+                    let _ = tx.send(());
+                }),
+            }
+        }
+
+        /// `l` with its `timestamp` at `ns` (UTC).
+        fn restamp(l: &str, ns: u64) -> String {
+            let mut v: Value = serde_json::from_str(l).expect("json");
+            let (secs, us) = (ns / 1_000_000_000, (ns % 1_000_000_000) / 1000);
+            let (days, rem) = (secs / 86_400, secs % 86_400);
+            let (y, m, d) = civil(days as i64);
+            v["timestamp"] = json!(format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{us:06}+0000", rem / 3600, rem % 3600 / 60, rem % 60));
+            v.to_string()
+        }
+
+        /// Days since 1970-01-01 as (year, month, day).
+        fn civil(z: i64) -> (i64, i64, i64) {
+            let z = z + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z.rem_euclid(146_097);
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            (yoe + era * 400 + i64::from(m <= 2), m, d)
+        }
+
+        #[test]
+        fn a_stream_of_commits_answers_with_androids_fields_and_names_the_rest() {
+            let v =
+                frame_stats_with("udid-a", 4242, "dev.simee.stall", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()))
+                    .expect("stats");
+            assert_eq!(v["package"], "dev.simee.stall");
+            assert_eq!(v["platform"], "ios");
+            assert_eq!(v["janky_frames"], 4);
+            assert_eq!(v["missed_vsync"], 16);
+            assert_eq!(v["slow_ui_thread"], 2);
+            assert_eq!(v["idle_gaps"], 1);
+            for field in ["total_frames", "janky_pct", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "hitch_ms", "worst_ms"] {
+                assert!(v[field].is_number(), "{field}");
+            }
+            for field in ["deadline_missed", "high_input_latency", "slow_bitmap_uploads", "slow_draw_commands"] {
+                assert!(v.get(field).is_none(), "{field} is not reported");
+                assert!(v["unavailable"][field].as_str().is_some_and(|why| !why.is_empty()), "{field} says why");
+            }
+            // A second call reuses the stream: `open` isn't asked again.
+            let again =
+                frame_stats_with("udid-a", 4242, "dev.simee.stall", 30.0, 60.0, IDLE, Duration::ZERO, || Err("opened twice".into()));
+            assert_eq!(again.expect("stats")["janky_frames"], 4);
+        }
+
+        #[test]
+        fn an_app_with_no_commits_says_why_and_a_failed_open_is_the_error() {
+            let none = frame_stats_with("udid-b", 1, "dev.x", 5.0, 60.0, IDLE, Duration::from_millis(50), || Ok(stream_of_now()));
+            assert!(none.expect_err("no commits").contains("no Core Animation commits from dev.x"));
+            let failed = frame_stats_with("udid-c", 1, "dev.x", 5.0, 60.0, IDLE, Duration::ZERO, || Err("log: no such program".into()));
+            assert_eq!(failed.expect_err("open failed"), "log: no such program");
+        }
+
+        #[test]
+        fn a_stream_nobody_asks_about_stops_and_is_started_again() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let open = move || {
+                Ok(Stream {
+                    reader: Box::new(std::io::Cursor::new(b"{}\n{}\n".to_vec())),
+                    stop: Box::new(move || flag.store(true, Ordering::SeqCst)),
+                })
+            };
+            // The fake's output ends at once, as a device that shut down: the watch is dead.
+            let _ = frame_stats_with("udid-d", 1, "dev.x", 1.0, 60.0, Duration::ZERO, Duration::from_millis(100), open);
+            assert!(stopped.load(Ordering::SeqCst), "the stream was stopped when its output ended");
+            let again = frame_stats_with("udid-d", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            assert!(again.is_ok(), "a dead watch is replaced by a new stream");
+        }
+
+        #[test]
+        fn refresh_hz_is_checked() {
+            assert_eq!(super::super::refresh_hz(&json!({})), Ok(60.0));
+            assert_eq!(super::super::refresh_hz(&json!({"refresh_hz": 120})), Ok(120.0));
+            assert!(super::super::refresh_hz(&json!({"refresh_hz": 0})).is_err());
+            assert!(super::super::refresh_hz(&json!({"refresh_hz": "fast"})).is_err());
         }
     }
 }
