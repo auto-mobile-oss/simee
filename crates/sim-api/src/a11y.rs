@@ -242,8 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn element_centre_taps_what_it_names() {
-        // Tapping the returned centre lands on the same element.
+    fn element_center_taps_what_it_names() {
+        // Tapping the returned center lands on the same element.
         let mut d = android();
         let first = run(&mut d, "a11y_element", &json!({"x": 100, "y": 700})).expect("element");
         assert_eq!(first["element"]["label"], "Toggle me");
