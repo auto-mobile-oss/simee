@@ -51,7 +51,7 @@ projection with no window open, and `scene_render` (`simee scene render <device>
 software preview of the scene with no window and no GPU. That preview has no environment effects
 and is not the window's GPU pixels. A press on the drawn screen is cast through
 `sim_core::scene::pick`, as `scene_locate` and `scene_tap` cast a point of the render. See
-[api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render-scene_tap).
+[api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render-scene_tap-scene_play).
 
 ### What a body looks like
 
