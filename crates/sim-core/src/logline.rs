@@ -132,7 +132,7 @@ pub fn parse_logcat(line: &str, fmt: LogcatFormat) -> Option<LogLine> {
 }
 
 /// `2026-11-26 09:58:57.210123+0000` (`log`'s `timestamp`) as Unix ns.
-fn parse_unified_wall(s: &str) -> Option<u64> {
+pub(crate) fn parse_unified_wall(s: &str) -> Option<u64> {
     let (date, time) = s.split_once([' ', 'T'])?;
     let mut d = date.splitn(3, '-');
     let (y, m, day): (i64, i64, i64) = (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);

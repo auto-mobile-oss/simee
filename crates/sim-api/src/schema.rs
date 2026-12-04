@@ -187,7 +187,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hold_last" => Bool,
         "scale" | "x" | "y" | "z" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y" | "latitude" | "longitude" | "delta" | "angle"
         | "passthrough" | "settle_cpu_pct" | "settle_window_s" | "cpu_pct" | "window_s" | "latency_ms" | "down_kbps" | "up_kbps"
-        | "loss_pct" => Num,
+        | "loss_pct" | "refresh_hz" => Num,
         "hold_ms"
         | "duration_ms"
         | "timeout_s"

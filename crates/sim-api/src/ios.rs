@@ -3747,10 +3747,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let r = crate::frames::ios::rollup(&udid, window, s.opener(), s.set()?)?;
             Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
         }
-        "frame_stats" => {
-            let device = s.device(p)?;
-            Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
-        }
+        "frame_stats" => frame_stats(s, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
@@ -4228,6 +4225,34 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
     Ok(lines.into_iter().map(Value::String).collect())
 }
 
+/// `frame_stats` (#676): the app's frames from Core Animation's commit signposts, read through
+/// one `log stream --signpost` in the device (`crate::frames::signposts`). The app is named by
+/// `bundle_id` or `pid`; there is no foreground app to default to.
+fn frame_stats(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let device = s.device(p)?;
+    if device.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted", device.info().name));
+    }
+    let window = match p.get("window_s") {
+        None | Some(Value::Null) => crate::frames::signposts::DEFAULT_WINDOW_S,
+        Some(_) => crate::frames::window(p)?,
+    };
+    let hz = crate::frames::refresh_hz(p)?;
+    let udid = device.info().udid;
+    let pid = app_pid(&device_tree(&udid)?, p)?;
+    let package = str_param(p, "bundle_id").map_or_else(|| format!("pid {pid}"), str::to_owned);
+    let pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
+    crate::frames::signposts::frame_stats(&udid, pid, &package, window, hz, || {
+        let args: Vec<String> = sim_core::signpost::LOG_ARGS.iter().map(|a| (*a).to_owned()).collect();
+        let (log_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+        // As the kept log streams stop theirs: a signal, only while the output is open (#139).
+        let stop = move || {
+            let _ = sim_coresim::procs::terminate(log_pid);
+        };
+        Ok(crate::frames::signposts::Stream { reader: Box::new(reader), stop: Box::new(stop) })
+    })
+}
+
 /// The bytes of log lines a device's stream keeps (each line's overhead counted,
 /// `sim_core::log_stream::entry_cost`): about half a minute of a device that has just booted
 /// (~3,000 lines/s), an hour or more of a settled one.
@@ -4243,6 +4268,7 @@ static LOG_STREAMS: std::sync::LazyLock<LogStreams> =
 /// Stops every device's kept log stream (the shutdown of `simee serve` and `simee mcp`).
 pub(crate) fn stop_log_streams() {
     LOG_STREAMS.stop_all();
+    crate::frames::signposts::stop_all();
 }
 
 /// The log of a device of this host.
