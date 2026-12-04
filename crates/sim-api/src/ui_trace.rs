@@ -239,12 +239,6 @@ impl Control {
         found
     }
 
-    /// Starts a trace at level 1. See [`Control::start_at`].
-    #[cfg(test)]
-    pub fn start(&self) -> Result<(), String> {
-        self.start_at(1)
-    }
-
     /// Starts a trace at AttributeGraph's trace `level` (1, or [`agtrace::LEVEL_DETAIL`] for the
     /// events skips and causes are read from). A trace left running by a window that never ended
     /// (its caller went away, or its `stop` timed out) is stopped first, and traces left behind are
@@ -321,7 +315,7 @@ impl Drop for Window {
 
 /// Traces the process for `window` and reads the trace, which is then removed or, with `keep`,
 /// handed back to be kept with the window's record (renamed `kept-<pid>-….ag-trace` first, so the
-/// next window's [`Control::start`] doesn't take it for a stale trace of its own). `wait` sleeps:
+/// next window's [`Control::start_at`] doesn't take it for a stale trace of its own). `wait` sleeps:
 /// the caller's, so a test doesn't. A second window on the same process, while this one is open,
 /// is refused.
 #[cfg(test)]
