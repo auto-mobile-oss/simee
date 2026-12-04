@@ -98,8 +98,26 @@ const MAX_PAYLOAD = 16 << 20;
 const MAX_QUEUE = 8;
 // No picture this long after connecting, and the page polls screenshots instead.
 const FIRST_FRAME_MS = 3000;
-// A stream that showed frames and then ended is tried again this many times in a row.
+// A stream that showed frames and then ended, or fell behind, is tried again this many times in a
+// row (each after a longer wait); a connection that held this long without failing clears the count.
 const RETRIES = 3;
+const STABLE_MS = 10000;
+
+// <rules>
+// Pure rules, run under node by `app.rs`'s tests: no DOM.
+// The device's pixel size for a frame of `w`×`h`. The stream may be scaled down, so the frame's own
+// size is not the device's; a rotation keeps the long side and swaps the axes, so keep the long
+// side and take the frame's aspect. A frame of the same shape leaves the size as it was.
+function fitSize(size, w, h) {
+  if (!size || !(w > 0) || !(h > 0)) return size;
+  const scale = Math.max(size.width, size.height) / Math.max(w, h);
+  const width = Math.round(w * scale);
+  const height = Math.round(h * scale);
+  return Math.abs(width - size.width) <= 1 && Math.abs(height - size.height) <= 1 ? size : { width, height };
+}
+// How long to wait before the nth (from 0) reconnect: 0.5 s, doubling, at most 8 s.
+function reconnectDelay(n) { return Math.min(8000, 500 * 2 ** n); }
+// </rules>
 
 function streaming() { return !!(state.live && state.live.frames > 0); }
 function mark(name, value) { document.body.dataset[name] = String(value); }
@@ -116,6 +134,7 @@ function stopStream() {
   state.live = null;
   if (!run) return;
   clearTimeout(run.timer);
+  clearTimeout(run.stable);
   run.abort.abort();
   if (run.decoder && run.decoder.state !== 'closed') run.decoder.close();
 }
@@ -129,7 +148,11 @@ function fail(run, why) {
   mark('error', why);
   pollStatus();
   refresh();
-  if (hadFrames && state.retries++ < RETRIES && !state.stopped) setTimeout(() => { if (!state.live) startStream(run.url); }, 1000);
+  // A reconnect that was refused (the viewer cap, say) counts too, so the page never retries forever.
+  if ((hadFrames || run.attempt > 0) && state.retries < RETRIES && !state.stopped) {
+    const delay = reconnectDelay(state.retries++);
+    setTimeout(() => { if (!state.live) startStream(run.url, run.attempt + 1); }, delay);
+  }
 }
 
 // The status line while the picture is screenshots: the size, and why there is no live stream
@@ -146,6 +169,8 @@ function draw(run, frame) {
   if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
     canvas.width = frame.displayWidth;
     canvas.height = frame.displayHeight;
+    // A rotation or resize while streaming: taps scale by the new picture, not the first one.
+    state.size = fitSize(state.size, frame.displayWidth, frame.displayHeight);
   }
   canvas.getContext('2d').drawImage(frame, 0, 0);
   frame.close();
@@ -153,7 +178,7 @@ function draw(run, frame) {
   mark('frames', Number(document.body.dataset.frames || 0) + 1);
   if (run.frames === 1) {
     clearTimeout(run.timer);
-    state.retries = 0;
+    run.stable = setTimeout(() => { state.retries = 0; }, STABLE_MS);
     show(true);
     mark('firstFrameMs', Math.round(performance.now() - run.opened));
     mark('error', '');
@@ -180,8 +205,8 @@ function envelope(run, tag, payload) {
     if (!run.decoder || run.decoder.state !== 'configured' || (!key && !run.key) || payload.length < 8) return;
     if (run.decoder.decodeQueueSize > MAX_QUEUE) {
       mark('restarts', Number(document.body.dataset.restarts || 0) + 1);
-      stopStream();
-      startStream(run.url);
+      // Release this connection's place, then come back after a wait, a few times at most.
+      fail(run, 'the picture fell behind');
       return;
     }
     const timestamp = Number(new DataView(payload.buffer, payload.byteOffset, 8).getBigUint64(0));
@@ -192,14 +217,14 @@ function envelope(run, tag, payload) {
   }
 }
 
-async function startStream(url) {
+async function startStream(url, attempt = 0) {
   if (!url || state.stopped) return;
   if (typeof VideoDecoder === 'undefined' || !window.isSecureContext) {
     mark('error', 'this browser has no WebCodecs here');
     return;
   }
   stopStream();
-  const run = { url, abort: new AbortController(), decoder: null, frames: 0, key: false, opened: performance.now(), timer: 0 };
+  const run = { url, attempt, stable: 0, abort: new AbortController(), decoder: null, frames: 0, key: false, opened: performance.now(), timer: 0 };
   state.live = run;
   run.timer = setTimeout(() => { if (run.frames === 0) fail(run, 'no live picture within ' + FIRST_FRAME_MS / 1000 + ' s'); }, FIRST_FRAME_MS);
   try {

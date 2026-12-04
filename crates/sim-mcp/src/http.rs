@@ -235,7 +235,8 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let listener = TcpListener::bind(config.addr)?;
     let addr = listener.local_addr()?;
     let router = Arc::new(Router::default());
-    let viewer = Arc::new(Viewer::new(stream_origin(addr, tls.is_some())));
+    let viewer = Viewer::new(stream_origin(addr, tls.is_some()));
+    let viewer = Arc::new(if tokens.is_some() || oauth.is_some() { viewer.authenticated() } else { viewer });
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
     let shared = Arc::new(Shared {
@@ -993,6 +994,16 @@ struct Shared {
 }
 
 impl Shared {
+    /// Who an `Authorization` header names, if it is a token of the file or a valid access token.
+    fn authenticate(&self, authorization: Option<&str>) -> Result<String, oauth::Refusal> {
+        let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
+        match (by_token, &self.oauth) {
+            (Some(token), _) => Ok(token),
+            (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
+            (None, None) => Err(oauth::Refusal::Missing),
+        }
+    }
+
     /// The session `id` names, if it is open, unexpired and `principal`'s (another token's session
     /// is as unknown as a closed one). Using it counts as activity.
     fn session(&self, id: &str, principal: Option<&str>) -> Option<Arc<Session>> {
@@ -1608,13 +1619,7 @@ impl Exchange<'_> {
         }
         if self.shared.tokens.is_some() || self.shared.oauth.is_some() {
             let authorization = head.header("authorization");
-            let by_token = self.shared.tokens.as_ref().and_then(|t| t.check(authorization));
-            let verdict = match (by_token, &self.shared.oauth) {
-                (Some(token), _) => Ok(token),
-                (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
-                (None, None) => Err(oauth::Refusal::Missing),
-            };
-            match verdict {
+            match self.shared.authenticate(authorization) {
                 Ok(principal) => {
                     self.principal = Some(principal);
                     self.slot.release_peer();
@@ -1666,7 +1671,10 @@ impl Exchange<'_> {
         }
         let viewer = self.shared.viewer.clone();
         let now = self.shared.config.clock.now();
-        let Some((device, backend)) = viewer::ticket_of(&head.query).and_then(|t| viewer.claim(t, now)) else {
+        let valid = |credential: &str| self.shared.authenticate(Some(credential)).is_ok();
+        let Some(viewer::Claimed { device, backend, credential, expires }) =
+            viewer::ticket_of(&head.query).and_then(|t| viewer.claim(t, now, &valid))
+        else {
             return self.fail(403, INVALID_REQUEST, "this stream ticket is unknown or expired: `device_view` gives a new one", &cors);
         };
         self.slot.release_peer();
@@ -1687,7 +1695,24 @@ impl Exchange<'_> {
         if conn.set_write_timeout(viewer::STALL).is_err() || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err() {
             return false;
         }
-        let stopping = || self.shared.stopping.load(Ordering::SeqCst);
+        // Each credential check is a token-file stat or a signature check: not on every unit.
+        let checked = std::cell::Cell::new(now);
+        let stopping = || {
+            if self.shared.stopping.load(Ordering::SeqCst) {
+                return Some("the server is stopping");
+            }
+            let now = self.shared.config.clock.now();
+            if now >= expires {
+                return Some("the stream ticket's lifetime ended: `device_view` gives a new one");
+            }
+            if now.saturating_duration_since(checked.get()) >= viewer::RECHECK {
+                checked.set(now);
+                if credential.as_deref().is_some_and(|c| !valid(c)) {
+                    return Some("the credential this stream was opened under is no longer valid");
+                }
+            }
+            None
+        };
         let mut closed = || conn.peer_state() != Peer::Open;
         viewer::pump(&mut *video, &mut out, &stopping, &mut closed);
         false
@@ -1873,6 +1898,9 @@ impl Exchange<'_> {
             match rx.recv_timeout(self.shared.config.limits.ping) {
                 Ok(Out::Response(line)) => {
                     drop(running);
+                    if let Some(credential) = self.head.header("authorization") {
+                        self.shared.viewer.bind(&line, credential);
+                    }
                     return match &sse {
                         None => {
                             let status = if modern { modern_status(&line) } else { 200 };
