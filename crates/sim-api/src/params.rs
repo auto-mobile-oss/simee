@@ -581,13 +581,16 @@ pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
 
 /// A screenshot's requested size and format (#200): `scale` (a factor in (0, 1]) or `max_size`
 /// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg) and `quality` (1-100, JPEG). None of them
-/// is the full-size PNG of before.
+/// is the full-size PNG of before. `simulate` (protanopia, deuteranopia, tritanopia, achromatopsia,
+/// blur) and `severity` (0-1) show the screen as a viewer with that vision sees it (#675).
 pub fn shot_shape(p: &Value) -> Result<Shape, String> {
     let present = |key: &str| p.get(key).filter(|v| !v.is_null());
     let scale = present("scale").map(|v| v.as_f64().ok_or("`scale` must be a number")).transpose()?;
     let whole = |key: &str| present(key).map(|v| v.as_u64().ok_or_else(|| format!("`{key}` must be a whole number, not {v}"))).transpose();
     let format = present("format").map(|v| v.as_str().ok_or("`format` must be a string")).transpose()?;
-    Shape::new(scale, whole("max_size")?, format, whole("quality")?)
+    let simulate = present("simulate").map(|v| v.as_str().ok_or("`simulate` must be a string")).transpose()?;
+    let severity = present("severity").map(|v| v.as_f64().ok_or("`severity` must be a number")).transpose()?;
+    Shape::new(scale, whole("max_size")?, format, whole("quality")?)?.simulating(simulate, severity)
 }
 
 /// `frame` at `shape`, written to `path` or inline like [`png_result`].
@@ -957,6 +960,12 @@ mod tests {
             assert!(e.contains(want), "{p}: {e}");
         }
         assert_eq!(shot_shape(&json!({"scale": null, "format": null})), Ok(Shape::default()), "null is absent");
+        // #675: a simulation is a shape of its own, severity needs it, and it is checked.
+        let seen = shot_shape(&json!({"simulate": "deuteranopia", "severity": 0.5})).expect("simulate");
+        assert!(!seen.is_default() && seen.simulate.map(|s| s.severity) == Some(0.5));
+        assert!(shot_shape(&json!({"severity": 0.5})).expect_err("alone").contains("needs `simulate`"));
+        assert!(shot_shape(&json!({"simulate": 3})).expect_err("type").contains("string"));
+        assert!(shot_shape(&json!({"simulate": "blur", "severity": 2})).expect_err("range").contains("between 0 and 1"));
     }
 
     #[test]

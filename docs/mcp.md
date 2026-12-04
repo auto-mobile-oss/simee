@@ -202,6 +202,7 @@ crate:
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent`.
+- `screenshot` and `contrast_check` take `simulate` (a color-vision deficiency or `blur`) and `severity`: the image, and for `contrast_check` the judgment, are of the screen as that viewer sees it, computed on the host (docs/api.md "screenshot").
 - `contrast_check` is held to the same rule: no `path`, and each annotated PNG (one per appearance
   with `appearance: both`) is an image block, so the findings, a few lines of JSON, are the only
   text (each result's `image` is its place among the image blocks). It is marked as an action, not a read: with `appearance: both` it switches an iOS

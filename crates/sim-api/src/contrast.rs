@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_core::colorvision::{Mode as VisionMode, Simulation};
 use sim_core::contrast::{self, Options, Rect, Region, Report};
 use sim_core::frame::{Frame, encode_png};
 
@@ -82,9 +83,30 @@ fn finding(r: &Region) -> Value {
 }
 
 /// One screen's check: its findings and the annotated PNG (`png`, or written to `path`).
-fn check(frame: &Frame, opts: &Options, path: Option<String>) -> Result<(Report, Value), String> {
+///
+/// Under a simulation ([`simulation`]) the screen is judged as that viewer sees it and annotated
+/// so; a finding says `collapsed` when the same box passes on the unsimulated screen: a pair
+/// told apart by color alone (WCAG 1.4.1).
+fn check(frame: &Frame, opts: &Options, sim: Option<&Simulation>, path: Option<String>) -> Result<(Report, Value), String> {
+    let seen;
+    let (frame, plain) = match sim {
+        Some(sim) => {
+            seen = sim.frame(frame);
+            (&seen, Some(contrast::check(frame, opts)))
+        }
+        None => (frame, None),
+    };
     let report = contrast::check(frame, opts);
-    let findings: Vec<Value> = report.findings().map(finding).collect();
+    let findings: Vec<Value> = report
+        .findings()
+        .map(|r| {
+            let mut f = finding(r);
+            if let Some(plain) = &plain {
+                f["collapsed"] = json!(!plain.findings().any(|p| p.rect == r.rect));
+            }
+            f
+        })
+        .collect();
     let png = encode_png(&contrast::annotate(frame, report.findings()))?;
     let mut p = json!({});
     if let Some(path) = path {
@@ -95,6 +117,16 @@ fn check(frame: &Frame, opts: &Options, path: Option<String>) -> Result<(Report,
     result["failing"] = findings.len().into();
     result["findings"] = Value::Array(findings);
     Ok((report, result))
+}
+
+/// The `simulate` and `severity` of a call, if any (#675).
+fn simulation(p: &Value) -> Result<Option<Simulation>, String> {
+    let severity = p.get("severity").filter(|v| !v.is_null()).map(|v| v.as_f64().ok_or("`severity` must be a number")).transpose()?;
+    match str_param(p, "simulate") {
+        Some(m) => Ok(Some(Simulation::new(VisionMode::parse(m)?, severity)?)),
+        None if severity.is_some() => Err("`severity` needs `simulate`".into()),
+        None => Ok(None),
+    }
 }
 
 /// `name.png` as `name-light.png`: where one appearance's PNG goes when both are checked.
@@ -136,15 +168,20 @@ pub fn run(t: &mut impl Target, p: &Value) -> Result<Value, String> {
         None => t.scale().filter(|s| s.is_finite() && *s > 0.0).map_or((1.0, "assumed"), |s| (s, "device")),
     };
     let opts = Options { region: region(p)?, scale };
+    let sim = simulation(p)?;
     let path = str_param(p, "path");
     let tag = |mut r: Value| {
         r["scale"] = json!(scale);
         r["scale_source"] = json!(scale_source);
+        if let Some(sim) = &sim {
+            r["simulate"] = json!(sim.mode.name());
+            r["severity"] = json!(sim.severity);
+        }
         r
     };
     if !both {
         let frame = t.capture()?;
-        return Ok(tag(check(&frame, &opts, path.map(str::to_owned))?.1));
+        return Ok(tag(check(&frame, &opts, sim.as_ref(), path.map(str::to_owned))?.1));
     }
     let mut appearances = serde_json::Map::new();
     let mut failing = 0;
@@ -153,7 +190,7 @@ pub fn run(t: &mut impl Target, p: &Value) -> Result<Value, String> {
             t.set_appearance(m)?;
             std::thread::sleep(settle);
             let frame = t.capture()?;
-            let (report, result) = check(&frame, &opts, path.map(|p| beside(p, m)))?;
+            let (report, result) = check(&frame, &opts, sim.as_ref(), path.map(|p| beside(p, m)))?;
             failing += report.findings().count();
             appearances.insert(m.as_str().to_owned(), result);
         }
@@ -306,6 +343,34 @@ mod tests {
         let err = run(&mut t, &json!({"region": {"x": 0, "y": 0, "width": 5}})).expect_err("missing height");
         assert!(err.contains("`height`"), "{err}");
         assert!(run(&mut t, &json!({"region": {"x": -1, "y": 0, "width": 5, "height": 5}})).is_err());
+    }
+
+    /// Blue and a green that pass as 3.5:1 are 2.6:1 to a deuteranope: a pair that collapses (#675).
+    #[test]
+    fn a_simulation_flags_a_pair_that_collapses() {
+        struct Pair;
+        impl Target for Pair {
+            fn capture(&mut self) -> Result<Frame, String> {
+                Ok(text(200, 120, [0, 0, 255], [0, 192, 64]))
+            }
+            fn scale(&mut self) -> Option<f64> {
+                Some(1.0)
+            }
+            fn set_appearance(&mut self, _: Mode) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let mut t = Pair;
+        let seen = run(&mut t, &json!({"simulate": "deuteranopia"})).expect("simulated");
+        assert_eq!((seen["simulate"].as_str(), seen["severity"].as_f64()), (Some("deuteranopia"), Some(1.0)));
+        let findings = seen["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f["collapsed"] == json!(true)), "{findings:?}");
+        let off = run(&mut t, &json!({})).expect("plain");
+        assert!(
+            off.get("simulate").is_none() && off["findings"].as_array().expect("findings").iter().all(|f| f.get("collapsed").is_none())
+        );
+        assert!(run(&mut t, &json!({"simulate": "red"})).is_err());
+        assert!(run(&mut t, &json!({"severity": 0.5})).expect_err("alone").contains("needs `simulate`"));
     }
 
     #[test]

@@ -465,6 +465,12 @@ enum Cmd {
         /// JPEG quality, 1-100 (default 80).
         #[arg(long)]
         quality: Option<u64>,
+        /// Show the screen as a viewer with this vision sees it: protanopia, deuteranopia, tritanopia, achromatopsia or blur.
+        #[arg(long)]
+        simulate: Option<String>,
+        /// How strongly `--simulate` applies, 0-1 (default 1).
+        #[arg(long, requires = "simulate")]
+        severity: Option<f64>,
     },
     /// The screen's safe area for its orientation now: insets and the cutout in pixels and
     /// points, and where they came from (os: Android's window manager; measured: what iOS
@@ -1948,7 +1954,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality } => {
+        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -1956,9 +1962,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 jpeg: format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("jpeg") || f.eq_ignore_ascii_case("jpg")),
             };
             let mut params = json!({"device": device, "display": display});
-            for (key, value) in
-                [("scale", json!(scale)), ("max_size", json!(max_size)), ("format", json!(format)), ("quality", json!(quality))]
-            {
+            for (key, value) in [
+                ("scale", json!(scale)),
+                ("max_size", json!(max_size)),
+                ("format", json!(format)),
+                ("quality", json!(quality)),
+                ("simulate", json!(simulate)),
+                ("severity", json!(severity)),
+            ] {
                 if !value.is_null() {
                     params[key] = value;
                 }
