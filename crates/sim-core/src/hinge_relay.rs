@@ -82,9 +82,50 @@ pub fn line(angle: f64) -> Result<String, String> {
     Ok(out)
 }
 
+/// What dropping a relay does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropAction {
+    /// The program ended on its own: nothing left.
+    Done,
+    /// Keep waiting for it to end.
+    Wait,
+    /// SIGKILL it.
+    Kill,
+}
+
+/// What to do while dropping a relay whose stdin is closed. A program that read a line and never
+/// answered is stuck (it keeps its virtual HID service and could dispatch a stale angle), so it
+/// is killed at once. Otherwise it is done once its writer has ended and its output is closed (it
+/// exited at EOF), and killed if that hasn't happened when the grace period is `waited`.
+pub fn drop_action(unanswered: bool, writer_ended: bool, answers_closed: bool, waited: bool) -> DropAction {
+    if unanswered {
+        DropAction::Kill
+    } else if writer_ended && answers_closed {
+        DropAction::Done
+    } else if waited {
+        DropAction::Kill
+    } else {
+        DropAction::Wait
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_kills_a_stuck_program_and_spares_one_that_exits() {
+        use DropAction::*;
+        for (writer, closed, waited) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
+            assert_eq!(drop_action(true, writer, closed, waited), Kill, "unanswered: at once");
+        }
+        assert_eq!(drop_action(false, true, true, false), Done);
+        assert_eq!(drop_action(false, true, true, true), Done, "exited in time");
+        assert_eq!(drop_action(false, false, false, false), Wait);
+        assert_eq!(drop_action(false, true, false, false), Wait, "EOF sent, still running");
+        assert_eq!(drop_action(false, true, false, true), Kill, "didn't exit at EOF");
+        assert_eq!(drop_action(false, false, true, true), Kill, "writer blocked");
+    }
 
     /// What `IOCFSerialize` wrote for 120° in the guest (iOS 27.2, d887's probe), with its NUL.
     const GUEST_120: &str = "<dict><key>type</key><string>range</string><key>value</key><integer size=\"64\">0x78</integer>\
