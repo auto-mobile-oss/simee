@@ -1047,7 +1047,7 @@ net_traffic() {
   net_owners
 }
 # One app's memory (`sim_android::mem`): a trimmed `smaps` of an app's process as root (with `noroot`
-# beside the script there is no `su`), `smaps_rollup`, and `dumpsys meminfo` as the documentation
+# beside the script there is no `su`) or through run-as (a second argument), `smaps_rollup`, and `dumpsys meminfo` as the documentation
 # prints it (pid 4400, `com.example.app:remote`, is not debuggable: no `--unreachable` scan, no heap dump).
 smaps_sample() {
   printf '%s\n' \
@@ -1069,7 +1069,7 @@ rollup_sample() {
 }
 proc_memory() {
   p=${1#f=/proc/}; p=${p%%;*}
-  if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+  if [ -z "$2" ] && [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
   case "$p" in 4321|4400|612) ;; *) echo "cat: /proc/$p/smaps: No such file or directory" >&2; exit 1;; esac
   smaps_sample; echo @rollup; rollup_sample
 }
@@ -1380,6 +1380,11 @@ shell)
     # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
     # the script, `hprof.sample` as its content) and its removal.
     "f=/proc/"*) proc_memory "$2";;
+    # The same read as the app's uid (#1815): `notdebuggable` beside the script makes run-as refuse.
+    "run-as "*" sh -c 'f=/proc/"*)
+      pkg=${2#run-as }; pkg=${pkg%% *}
+      if [ -e "$d/notdebuggable" ]; then echo "run-as: package not debuggable: $pkg" >&2; exit 1; fi
+      proc_memory "f=/proc/${2#*f=/proc/}" runas;;
     "getprop ro.debuggable") if [ -e "$d/noroot" ]; then echo 0; else echo 1; fi;;
     "getprop ro.build.type") if [ -e "$d/noroot" ]; then echo user; else echo userdebug; fi;;
     "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;

@@ -259,8 +259,15 @@ fn mem_vmmap_groups_the_apps_smaps_like_ios_regions() {
 fn mem_vmmap_without_root_names_what_would_allow_it() {
     let (mut s, root, adb, _emulator) = session("vmmap-noroot");
     adb.image("noroot");
-    let e = run(&mut s, "mem_vmmap", json!({"pid": 4321})).expect_err("no su");
+    // A debuggable app's process is read through `run-as` instead (#1815); a native one can't be.
+    let r = run(&mut s, "mem_vmmap", json!({"pid": 4321})).expect("run-as read on a user image");
+    assert!(r["regions"].as_array().is_some_and(|r| !r.is_empty()), "{r}");
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell run-as com.example.app sh -c 'f=/proc/4321;")));
+    let e = run(&mut s, "mem_vmmap", json!({"pid": 612})).expect_err("no su, no package");
     assert!(e.contains("ro.debuggable=0") && e.contains("google_apis") && e.contains("mem_meminfo"), "{e}");
+    adb.image("notdebuggable");
+    let e = run(&mut s, "mem_vmmap", json!({"pid": 4321})).expect_err("neither way");
+    assert!(e.contains("com.example.app isn't debuggable") && e.contains("google_apis_playstore"), "{e}");
     std::fs::remove_dir_all(root).ok();
 }
 
