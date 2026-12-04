@@ -2063,6 +2063,7 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     let mut run = |program: &str, args: &[String]| {
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
+    let note = kl::note(wanted);
     let (out, kept) = sim_core::locale::update_saved(&path, |saved| kl::apply(&mut run, wanted, saved));
     let out = out?;
     kept.map_err(|e| format!("keeping what the device's keyboards were ({}): {e}", path.display()))?;
@@ -2070,14 +2071,18 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
         d.post_notification(kl::CHANGED).map_err(err)?;
     }
     let known: Vec<&str> = kl::LAYOUTS.iter().map(|l| l.name).collect();
-    Ok(json!({
+    let mut answer = json!({
         "layout": out.layout,
         "input_source": out.input_source,
         "keyboards": out.keyboards,
         "previous": out.previous,
         "commands": out.commands,
         "known": known,
-    }))
+    });
+    if let Some(note) = note {
+        answer["note"] = json!(note);
+    }
+    Ok(answer)
 }
 
 /// `add_media` (#163): photos and videos from host files into the device's Photos library through
