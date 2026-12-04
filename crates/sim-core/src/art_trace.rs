@@ -362,7 +362,7 @@ fn close(t: &mut ThreadState, acc: &mut HashMap<u32, Acc>, wall: u64, cpu: u64) 
     }
 }
 
-/// How to rank [`Summary`]'s lists.
+/// How to rank [`Profile::top`]'s list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rank {
     Calls,
