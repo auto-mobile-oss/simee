@@ -65,9 +65,12 @@ const LIST: &str = "@simee-ca:list";
 const PROBE: &str = "@simee-ca:probe";
 
 /// What decides which store Conscrypt reads, as the shell user can see it: whether the guest has
-/// the APEX store, and `dalvik.vm.extra-opts`.
+/// the APEX store with files in it (Conscrypt's `TrustedCertificateStore` falls back to the
+/// system store when the APEX directory is missing or empty, #1819), and `dalvik.vm.extra-opts`.
 fn probe_command() -> String {
-    format!("echo {PROBE}; [ -d {APEX_STORE} ] && echo @simee-ca:apex; echo \"@simee-ca:opts $(getprop dalvik.vm.extra-opts)\"")
+    format!(
+        "echo {PROBE}; [ -n \"$(ls {APEX_STORE} 2>/dev/null)\" ] && echo @simee-ca:apex; echo \"@simee-ca:opts $(getprop dalvik.vm.extra-opts)\""
+    )
 }
 
 /// Reads `probe_command`'s output: the store Conscrypt reads when simee's tmpfs doesn't cover
@@ -154,13 +157,19 @@ pub fn parse_listing(out: &str) -> Result<Listing, String> {
 }
 
 impl Adb {
-    /// The guest's CA stores: the system store apps read, and the user store when it has `su`.
-    pub fn ca_listing(&self) -> Result<Listing, String> {
+    /// The store Conscrypt reads when simee's tmpfs doesn't cover the system store
+    /// ([`SYSTEM_STORE`] or [`APEX_STORE`]), from what the guest says ([`parse_probe`]).
+    pub fn conscrypt_store(&self) -> Result<&'static str, String> {
         let probe = self.run(&["shell", &probe_command()], self.deadlines.query)?.1;
-        let store = parse_probe(&probe).ok_or_else(|| {
+        parse_probe(&probe).ok_or_else(|| {
             let detail: Vec<&str> = probe.lines().filter(|l| !l.starts_with("@simee-ca:")).take(3).collect();
             format!("reading which CA store apps use: {}", if detail.is_empty() { "no answer".to_owned() } else { detail.join("; ") })
-        })?;
+        })
+    }
+
+    /// The guest's CA stores: the system store apps read, and the user store when it has `su`.
+    pub fn ca_listing(&self) -> Result<Listing, String> {
+        let store = self.conscrypt_store()?;
         let script = list_script(store);
         let command =
             format!("echo {LIST}; if su 0 true 2>/dev/null; then su 0 sh -c '{script}'; else echo {NO_ROOT}; sh -c '{script}'; fi");
@@ -261,7 +270,26 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(parse_probe("@simee-ca:probe\n"), None, "cut short");
         assert!(list_script(SYSTEM_STORE).contains("[ $O = 0 ] && S=/system/etc/security/cacerts;"));
         assert!(list_script(APEX_STORE).contains("[ $O = 0 ] && S=/apex/com.android.conscrypt/cacerts;"));
-        assert!(probe_command().contains("getprop dalvik.vm.extra-opts") && probe_command().contains(APEX_STORE));
+        assert!(probe_command().contains("getprop dalvik.vm.extra-opts"));
+        assert!(probe_command().contains("[ -n \"$(ls /apex/com.android.conscrypt/cacerts 2>/dev/null)\" ]"), "{}", probe_command());
+    }
+
+    /// #1819: an APEX directory with no files isn't the store Conscrypt reads: the listing shows
+    /// the system store, as it does when the directory has files and `system.certs.enabled` is on.
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_apex_directory_lists_the_system_store() {
+        let rig = crate::testing::AdbRig::new("certs-empty-apex");
+        let adb = rig.adb("emulator-5584");
+        rig.fake.ca_file("ca.img", "0297e8ef.0", ROOT.as_bytes());
+        rig.fake.ca_empty_dir("ca.apex");
+        assert_eq!(adb.conscrypt_store().expect("probe"), SYSTEM_STORE);
+        let l = adb.ca_listing().expect("list");
+        assert_eq!(l.system_dir, SYSTEM_STORE);
+        assert_eq!(l.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["0297e8ef.0"]);
+        // With a file in it, it is the store again.
+        rig.fake.ca_file("ca.apex", "1a2b3c4d.0", ROOT.as_bytes());
+        assert_eq!(adb.ca_listing().expect("list").system_dir, APEX_STORE);
     }
 
     #[test]

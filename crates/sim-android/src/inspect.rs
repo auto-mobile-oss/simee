@@ -105,6 +105,12 @@ fn in_app_namespaces(what: &str) -> String {
     )
 }
 
+/// The order [`Adb::trust_ca`] copies the two stores into its tmpfs: the store Conscrypt reads
+/// (`read`, [`sim_core::ca_trust::conscrypt_store`]) last, so its file wins a name both have.
+fn merge_order(read: &str) -> (&'static str, &'static str) {
+    if read == APEX_STORE { (SYSTEM_STORE, APEX_STORE) } else { (APEX_STORE, SYSTEM_STORE) }
+}
+
 /// What HTTPS inspection gives an Android guest (#873), decided before anything on it changes, so
 /// the caller can record the files before they are written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,11 +157,18 @@ impl Adb {
 
     /// Adds the CA `pem`, as the file `name` (`<subject_hash_old>.<n>`), to the guest's system CA
     /// stores until reboot or [`Adb::distrust_ca`], and lists it in [`ADDED`].
+    ///
+    /// The tmpfs holds both stores' files. Where a name is in both, the copy from the store
+    /// Conscrypt reads ([`Adb::conscrypt_store`]) wins: it goes in last, so with
+    /// `system.certs.enabled` on (a CA declared through the image, #713) an APEX file with the
+    /// declared CA's `<hash>.N` name never shadows it (#1819), and on a stock API 34+ image the
+    /// APEX store's copy still beats the system store's older one.
     pub fn trust_ca(&self, name: &str, pem: &str) -> Result<(), String> {
         if !valid_name(name) || !valid_pem(pem) {
             return Err("not a CA certificate simee can install".into());
         }
         let (store, apex) = (SYSTEM_STORE, APEX_STORE);
+        let (first, last) = merge_order(self.conscrypt_store()?);
         let bind = in_app_namespaces(&format!(
             "nsenter --mount=$NS -- sh -c \"grep -q \\\" {apex} \\\" /proc/self/mounts || mount --bind {store} {apex}\""
         ));
@@ -163,8 +176,7 @@ impl Adb {
             "T=/data/local/tmp/simee-ca; rm -rf $T; mkdir -p $T; \
              B=$(cat {BOOT_ID}); [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ] || rm -f {ADDED}; \
              grep -q \" {store} \" /proc/mounts || rm -f {ADDED}; \
-             cp {store}/* $T/ 2>/dev/null; \
-             [ -d {apex} ] && cp {apex}/* $T/ 2>/dev/null; \
+             for D in {first} {last}; do [ -d $D ] && cp $D/* $T/ 2>/dev/null; done; \
              printf \"%s\" \"{pem}\" > $T/{name}; \
              grep -q \" {store} \" /proc/mounts || mount -t tmpfs tmpfs {store} || exit 1; \
              cp $T/* {store}/ && chown root:root {store}/* && chmod 644 {store}/* && chcon u:object_r:system_file:s0 {store} {store}/* || exit 1; \
@@ -489,6 +501,41 @@ mod tests {
             remove.contains("if [ $stale = 0 ] && [ ! -s /data/local/tmp/simee-ca.added ]; then"),
             "the mounts go only with the last: {remove}"
         );
+    }
+
+    /// #1819: with `system.certs.enabled` on (a CA declared through the image), the tmpfs keeps
+    /// the system store's file where the APEX store has one of the same name, so an APEX
+    /// `<hash>.0` never shadows the declared CA; on a stock API 34+ image the APEX store's copy
+    /// wins instead, as Conscrypt read it.
+    #[test]
+    fn the_store_apps_read_wins_a_name_both_stores_have() {
+        let rig = AdbRig::new("inspect-merge");
+        let adb = rig.adb("emulator-5584");
+        let other = b"-----BEGIN CERTIFICATE-----\nAPEX\n-----END CERTIFICATE-----\n";
+        let installs =
+            |rig: &AdbRig| -> Vec<String> { rig.fake.calls().into_iter().filter(|c| c.contains("@simee-ca:install system")).collect() };
+        rig.fake.ca_file("ca.img", NAME, ROOT.as_bytes());
+        rig.fake.ca_file("ca.apex", NAME, other);
+        rig.fake.ca_file("ca.apex", "0a0b0c0d.0", other);
+        rig.fake.put("extra-opts", b"-Dsystem.certs.enabled=true");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        assert_eq!(rig.fake.ca_names("ca.ovl"), ["0297e8ef.0", "0a0b0c0d.0", "1a2b3c4d.0"], "both stores' files and simee's");
+        assert_eq!(rig.fake.ca_read("ca.ovl", NAME), ROOT.as_bytes(), "the declared CA stays");
+        // A second CA copies the tmpfs (already merged) and the APEX store again: still the declared CA.
+        adb.trust_ca("2b3c4d5e.0", PEM).expect("trust another");
+        assert_eq!(rig.fake.ca_read("ca.ovl", NAME), ROOT.as_bytes());
+        let apex_first = "for D in /apex/com.android.conscrypt/cacerts /system/etc/security/cacerts;";
+        assert!(installs(&rig).iter().all(|c| c.contains(apex_first)), "{:?}", installs(&rig));
+        adb.distrust_ca("1a2b3c4d.0").expect("distrust");
+        adb.distrust_ca("2b3c4d5e.0").expect("distrust");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty());
+        // As shipped: Conscrypt reads the APEX store, whose copy goes in last.
+        rig.fake.put("extra-opts", b"");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        assert_eq!(rig.fake.ca_read("ca.ovl", NAME), other);
+        let last = installs(&rig).pop().expect("install");
+        assert!(last.contains("for D in /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts;"), "{last}");
+        assert_scripts_parse(&rig);
     }
 
     #[test]

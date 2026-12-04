@@ -882,6 +882,19 @@ impl FakeAdb {
         std::fs::write(dir.join(name), bytes).expect("ca file");
     }
 
+    /// Makes the fake guest's store `store` an empty directory (`ca.apex`: an APEX store with no
+    /// files, which Conscrypt passes over).
+    pub fn ca_empty_dir(&self, store: &str) {
+        let dir = self.log.with_file_name(store);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("store");
+    }
+
+    /// The bytes of the file `name` in the fake guest's store `store` (empty when there is none).
+    pub fn ca_read(&self, store: &str, name: &str) -> Vec<u8> {
+        std::fs::read(self.log.with_file_name(store).join(name)).unwrap_or_default()
+    }
+
     /// The file names in the fake guest's store `store` (as [`FakeAdb::ca_file`] names them, or
     /// `ca.ovl`: simee's tmpfs), sorted.
     pub fn ca_names(&self, store: &str) -> Vec<String> {
@@ -1453,7 +1466,10 @@ shell)
     # tmpfs over it (with `ca.added` listing what simee added), `ca.user` the user store and
     # `ca.off` the system CAs turned off in Settings (`noroot`: no su, as a google_play image).
     # The guest has the APEX store unless `noapex` is there: `ca.apex` when it exists, else
-    # `ca.img` serves as both; `extra-opts` is `dalvik.vm.extra-opts`.
+    # `ca.img` serves as both; `extra-opts` is `dalvik.vm.extra-opts`. An empty `ca.apex` is an
+    # APEX directory with no files, which Conscrypt passes over (a probe that tests only `-d`
+    # takes it for the store). Installing into the system store copies the stores into the tmpfs
+    # in the order the script's `for D in <first> <last>;` names them, the later winning a name.
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
@@ -1467,7 +1483,17 @@ shell)
           "install system")
             bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
             [ "$(cat "$d/ca.added.boot" 2>/dev/null)" = "$bid" ] || rm -f "$d/ca.added"
-            if [ ! -d "$d/ca.ovl" ]; then mkdir -p "$d/ca.ovl"; cp "$d/ca.img/"* "$d/ca.ovl/" 2>/dev/null; rm -f "$d/ca.added"; fi
+            [ -d "$d/ca.ovl" ] || rm -f "$d/ca.added"
+            t="$d/ca.tmp"; rm -rf "$t"; mkdir -p "$t"
+            for p in $(printf '%s\n' "$cmd" | sed -n 's/.*for D in \([^;]*\); do.*/\1/p' | head -n 1); do
+              case "$p" in
+                /system/*) src="$d/ca.img"; [ -d "$d/ca.ovl" ] && src="$d/ca.ovl";;
+                /apex/*) src="$d/ca.apex";;
+                *) continue;;
+              esac
+              [ -d "$src" ] && cp "$src/"* "$t/" 2>/dev/null
+            done
+            rm -rf "$d/ca.ovl"; mv "$t" "$d/ca.ovl"
             printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
             grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added"
             echo "$bid" > "$d/ca.added.boot";;
@@ -1487,7 +1513,13 @@ shell)
       fi;;
     "echo @simee-ca:probe;"*)
       echo @simee-ca:probe
-      [ -e "$d/noapex" ] || echo @simee-ca:apex
+      if [ ! -e "$d/noapex" ]; then
+        case "$2" in
+          *'[ -n "$(ls /apex/com.android.conscrypt/cacerts 2>/dev/null)" ]'*)
+            if [ ! -d "$d/ca.apex" ] || [ -n "$(ls "$d/ca.apex")" ]; then echo @simee-ca:apex; fi;;
+          *) echo @simee-ca:apex;;
+        esac
+      fi
       echo "@simee-ca:opts $(cat "$d/extra-opts" 2>/dev/null)";;
     "echo @simee-ca:list;"*)
       echo @simee-ca:list
