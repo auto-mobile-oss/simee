@@ -366,6 +366,7 @@ fn the_methods_answer_through_a_target() {
 }
 
 /// A `db_query` answer without its `token`, which a real file's times make different every run.
+#[cfg(unix)]
 fn untokened(mut v: Value) -> Value {
     let token = v.as_object_mut().and_then(|o| o.remove("token"));
     assert!(token.is_some_and(|t| t.as_str().is_some_and(|t| t.starts_with("v1-"))), "a token: {v}");
