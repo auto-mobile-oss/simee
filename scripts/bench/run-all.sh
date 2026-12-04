@@ -67,6 +67,7 @@ ios-api-prefs-app|ios|ios-api.py --suite prefs-app|iOS app preferences (writes a
 ios-api-mem|ios|ios-api.py --suite mem|iOS memory tools
 host-paths|host|host-paths.sh|Emulator internals (device-free rows)
 build-times|host|build-times.sh|Build times (local)
+cargo-host|host|cargo-host.sh|Cloud agent hosts
 desktop-environment|host|environment.sh|Desktop: environment effects
 mcp-build|host|mcp-build.sh|MCP server
 EOF

@@ -177,6 +177,43 @@ minutes, a cold boot in 2.5 minutes instead of 16, and an idle device at 0.22 co
 after boot where the Hive worker never went idle. Its 15.7 GB against
 3.8 GiB is the obvious candidate cause (the Hive section names memory pressure as one), not tested.
 
+## Building and testing the workspace on a Hive worker VM (2026-12-04)
+
+The edit, build, test loop an agent runs on such a VM, measured by `scripts/bench/cargo-host.sh`
+(simee at c8260143, Rust 1.99.1 from `rust-toolchain.toml`, dependencies already fetched). It runs under
+the quiet-host gate with the agent idle, 3 rounds, each in an empty target directory:
+
+```bash
+scripts/bench/cargo-host.sh --rounds 3      # then: python3 -I scripts/bench/summarize.py check <result.json>
+```
+
+| Measure (median of 3, the rounds in brackets) | Wall s | CPU s |
+| --- | --- | --- |
+| Cold build, `cargo test --no-run` | 178.6 (181.2, 177.6, 178.6) | 630.4 (630.4, 637.7, 616.6) |
+| Warm incremental: the same after touching `sim-core`'s `lib.rs` | 95.5 (104.0, 93.5, 95.5) | 134.7 (131.3, 135.1, 134.7) |
+| Warm test run, `cargo test` (the unit tests; no device or hypervisor) | 172.8 (171.1, 172.9, 172.8) | 269.1 (269.1, 271.3, 269.1) |
+
+`summarize.py check` calls this result publishable (gate passed, 3 rounds, no measure over its noise
+budget). The VM: 4 vCPUs of an Intel Xeon at 2.2 GHz, Ubuntu 22.04, kernel 6.1.189, no `/dev/kvm`, no
+render node or Vulkan ICD (software rendering only), no binderfs (the container backend can't run),
+steal 0.01% since boot and 0.0% in the window. The workspace's tests need no GPU or hypervisor, so they run here.
+
+- **The VM was resized between two runs on the same day.** The first run of the script started on
+  3.8 GiB of memory and a 9.8 GB disk (what the 2026-11-28 section above describes); the run in
+  the table started 25 minutes later on 7.8 GiB and a 21 GB disk (`mem_gb` 7.8 in its host record, cgroup
+  limit 7.45 GB), with the same 4 vCPUs. That first run's medians were close (cold build 181.9 s wall, 628.8 CPU s;
+  incremental 91.1 s; test run 172.2 s), but it also timed a no-change rebuild, which at 0.5 s is
+  below the gate's resolution (IQR/p50 0.60 against a 0.15 budget), so `check` refused it, and the
+  script no longer records it. The table is the second run only; build time did not depend on the
+  memory it was given here.
+- **The incremental rebuild is not the 3 to 5 s that [benchmarks.md](../benchmarks.md#build-times-local)
+  measured on Apple silicon.** Touching `sim-core`'s `lib.rs` rebuilds its dependents and relinks every test
+  binary, 95 s here. That is a different machine, OS and rebuild (the Apple-silicon rows
+  are one-line edits), so none of it says which differences matter; no cause was investigated.
+- A 4.9 GB-free disk (the 9.8 GB layout) held one target directory of this build; the script deletes it after each round.
+- The cold build takes 3 minutes of an agent's session and its test run another 3. A session that
+  starts from a clean checkout pays both before its first result.
+
 ## What simee on such a host is good for
 
 - **Builds: yes.** A cold release build of `emu` is 46 s, and the rebuild after a source change
@@ -220,6 +257,10 @@ build and boot numbers are not from one session. The run that produced the boots
 profile at the end shows the same steal and 2.8 GB of free disk.
 
 ## Not measured
+
+- **Claude Code cloud sessions' build and test times.** `cargo-host.sh` ran only on the Hive worker.
+  A Claude session's fingerprint (above) is from 2026-11-30; run `scripts/bench/cargo-host.sh --rounds 3`
+  there, idle, and add a column.
 
 - **GitHub-hosted runners.** Not reachable from either session. Run `scripts/bench/cloud-host.sh`
   there (it detects `GITHUB_ACTIONS`) and add a column.
