@@ -2098,6 +2098,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = p.as_ref();
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
+    let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
     let _aboard = sim_core::park::before(method).reaches().then(|| {
@@ -2108,7 +2109,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
-    let result = routed(s, method, p);
+    let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref()));
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -2121,6 +2122,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
     }
+}
+
+/// `error`, when it is a plain `no device matches`, with the platforms and iOS device set the call
+/// searched, and the server's own set when that is another one (#1791).
+fn explain_no_match(error: &str, p: &Value, ios_set: Option<&str>) -> String {
+    let server_set = crate::default_device_set().ok().flatten();
+    let platform = opt_platform(p).ok().flatten();
+    sim_core::device::explain_no_match(error, &sim_core::device::Searched { platform, ios_set, server_set: server_set.as_deref() })
 }
 
 /// Tags the device `clone` or `import` made (`import`'s is its result's `device`) with who made
@@ -3983,7 +3992,7 @@ pub(crate) mod tests {
         // `platform` keeps the lookup off the simulator service, whose first start on a fresh
         // runner can outlast the test (#110).
         let missing = json!({"device": "no-such-device", "platform": "android", "x": 1, "y": 1});
-        assert_eq!(call(&mut s, "tap", &missing).expect_err("missing"), "no device matches `no-such-device`");
+        assert_eq!(call(&mut s, "tap", &missing).expect_err("missing"), "no device matches `no-such-device` (searched the Android AVDs)");
         call(&mut s, "delete", &json!({"device": "watch"})).expect("delete");
         assert_eq!(call(&mut s, "devices", &json!({"platform": "android"})).expect("devices").as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(root).ok();
@@ -4172,7 +4181,7 @@ pub(crate) mod tests {
         let before = crate::scene::snapshot();
         for q in ["booted", "iPhone 16"] {
             let e = call(&mut s, "scene_set", &json!({"device": q, "platform": "ios", "flip": true})).expect_err("none");
-            assert_eq!(e, format!("no device matches `{q}`"));
+            assert_eq!(e, format!("no device matches `{q}` (searched the iOS default device set)"));
         }
         assert_eq!(crate::scene::snapshot(), before);
     }
@@ -4208,7 +4217,7 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": avd})), Ok((Platform::Android, avd.to_owned())));
         assert!(resolve(&mut s, &json!({"device": udid, "platform": "android"})).is_err(), "no such AVD");
         // A mistyped UDID with AVDs around says "no device matches", not a platform mismatch.
-        let missing = format!("no device matches `{udid}`");
+        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs)");
         let err = call(&mut s, "boot_many", &json!({"devices": ["phone", udid]})).expect_err("mixed");
         assert_eq!(err, missing);
         let err = call(&mut s, "boot_many", &json!({"devices": [udid, "phone"]})).expect_err("mixed");
@@ -4446,7 +4455,7 @@ pub(crate) mod tests {
         // An unknown name with no `platform` would list every simulator too, and the simulator
         // service's first start on a fresh runner can outlast the test (#110).
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", "nope"], "platform": "android"})).expect_err("unknown");
-        assert_eq!(err, "no device matches `nope`");
+        assert_eq!(err, "no device matches `nope` (searched the Android AVDs)");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "settle": true})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");

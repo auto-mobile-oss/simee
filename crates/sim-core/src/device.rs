@@ -455,6 +455,44 @@ pub fn device_set(param: Option<&str>, env: Option<&str>) -> Result<Option<Strin
     }
 }
 
+/// Where a device lookup looked: what `explain_no_match` says when it found nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Searched<'a> {
+    /// The call's `platform`, if it named one; both platforms otherwise.
+    pub platform: Option<Platform>,
+    /// The iOS device set the call used (a directory), `None` for the default set.
+    pub ios_set: Option<&'a str>,
+    /// The set the server itself runs in (its `--set` or `$SIMEE_IOS_DEVICE_SET`), `None` for none.
+    pub server_set: Option<&'a str>,
+}
+
+/// `error` (a `no device matches `<query>`` answer) with where the lookup looked: the platforms
+/// and, for iOS, the device set (the default one, or its directory); and, when the server runs in
+/// another set than the call used, the `--set` that would search it (#1791). Any other message
+/// (or one already saying) is returned unchanged.
+pub fn explain_no_match(error: &str, searched: &Searched) -> String {
+    if !error.starts_with("no device matches `") || !error.ends_with('`') {
+        return error.to_owned();
+    }
+    let ios = match searched.ios_set {
+        Some(dir) => format!("the iOS device set `{dir}`"),
+        None => "the iOS default device set".to_owned(),
+    };
+    let places = match searched.platform {
+        Some(Platform::Ios) => ios,
+        Some(Platform::Android) => "the Android AVDs".to_owned(),
+        None => format!("{ios} and the Android AVDs"),
+    };
+    let mut out = format!("{error} (searched {places})");
+    if searched.platform != Some(Platform::Android)
+        && let Some(server) = searched.server_set
+        && searched.ios_set != Some(server)
+    {
+        out.push_str(&format!("; this server runs in the device set `{server}`: pass `--set {server}` (`set` in the API) to search it"));
+    }
+    out
+}
+
 impl Selection {
     fn or_ambiguous(self) -> Self {
         if self == Self::None { Self::Ambiguous } else { self }
@@ -810,5 +848,30 @@ mod tests {
         assert_eq!(select_any(&ds, &run, "emulator-5554"), Ok(2), "an AVD named like a serial is that AVD");
         assert_eq!(select_any(&ds, &run, "booted"), Err("no device is booted".to_owned()));
         assert_eq!(select_any(&[], &[], "booted"), Err("no device is booted".to_owned()));
+    }
+    #[test]
+    fn a_missing_device_says_where_it_looked() {
+        let e = "no device matches `ABC`";
+        let at = |platform, ios_set, server_set| explain_no_match(e, &Searched { platform, ios_set, server_set });
+        assert_eq!(at(None, None, None), "no device matches `ABC` (searched the iOS default device set and the Android AVDs)");
+        assert_eq!(at(Some(Platform::Ios), Some("/s/a"), Some("/s/a")), "no device matches `ABC` (searched the iOS device set `/s/a`)");
+        assert_eq!(at(Some(Platform::Android), None, Some("/s/a")), "no device matches `ABC` (searched the Android AVDs)");
+        let hint = at(Some(Platform::Ios), None, Some("/s/a"));
+        assert!(
+            hint.starts_with("no device matches `ABC` (searched the iOS default device set); ") && hint.contains("`--set /s/a`"),
+            "{hint}"
+        );
+        assert!(at(None, Some("/s/b"), Some("/s/a")).contains("`--set /s/a`"));
+        assert!(!at(None, None, None).contains("--set"));
+    }
+
+    #[test]
+    fn only_a_plain_no_match_error_is_explained() {
+        let s = Searched { platform: None, ios_set: None, server_set: None };
+        for other in ["boom", "no device matches `x` (the simulator service is unavailable)", "`x` matches several devices"] {
+            assert_eq!(explain_no_match(other, &s), other);
+        }
+        let once = explain_no_match("no device matches `x`", &s);
+        assert_eq!(explain_no_match(&once, &s), once);
     }
 }
