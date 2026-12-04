@@ -907,9 +907,22 @@ fn handle(s: &Shared, mut client: TcpStream) {
     crate::plain::serve(s, client, started);
 }
 
-/// Connects to `host:port`.
+/// The Android emulator's alias for the host's loopback, as a guest names it.
+pub(crate) const EMULATOR_HOST_ALIAS: &str = "10.0.2.2";
+
+/// Where the proxy dials for a host the device named. An Android guest reaches a dev server on
+/// the host at `10.0.2.2`, the emulator's alias for the host's loopback; the proxy runs on the
+/// host, where that address routes nowhere and the dial times out (#1873). So that alias is
+/// dialed at `127.0.0.1`. Only the dial changes: callers keep the name the guest sent for the
+/// Host header, SNI, profile rules and the logged flow.
+pub(crate) fn dial_host(host: &str) -> &str {
+    if host == EMULATOR_HOST_ALIAS { "127.0.0.1" } else { host }
+}
+
+/// Connects to `host:port`, with the emulator's host alias dialed on the host's loopback
+/// (`dial_host`).
 pub(crate) fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
-    (host, port).to_socket_addrs().and_then(|mut addrs| {
+    (dial_host(host), port).to_socket_addrs().and_then(|mut addrs| {
         let addr = addrs.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
         TcpStream::connect_timeout(&addr, Duration::from_secs(15))
     })
@@ -1984,6 +1997,53 @@ mod tests {
         assert_eq!(flows.last().map(|f| f.method.as_str()), Some("SOCKS"));
         assert!(flows[0].bytes_down >= 20_000);
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The emulator's host alias is dialed on the host's loopback; other names are untouched.
+    #[test]
+    fn the_emulator_host_alias_dials_loopback() {
+        assert_eq!(dial_host("10.0.2.2"), "127.0.0.1");
+        assert_eq!(dial_host("10.0.2.3"), "10.0.2.3");
+        assert_eq!(dial_host("example.com"), "example.com");
+    }
+
+    /// A guest's CONNECT to a dev server at `10.0.2.2` reaches a listener on the host's loopback,
+    /// and the flow keeps the name the guest sent (#1873).
+    #[test]
+    fn a_connect_to_the_emulator_host_alias_reaches_a_local_listener() {
+        let origin = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let origin_port = origin.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Some(mut s) = origin.incoming().flatten().next() {
+                let mut b = [0u8; 4];
+                if s.read_exact(&mut b).is_ok() {
+                    let _ = s.write_all(b"pong");
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sim-netshape-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
+        let mut c = TcpStream::connect(("127.0.0.1", proxy.port)).expect("connect");
+        c.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        c.write_all(format!("CONNECT 10.0.2.2:{origin_port} HTTP/1.1\r\n\r\n").as_bytes()).expect("connect line");
+        let mut head = [0u8; 39];
+        c.read_exact(&mut head).expect("an answer");
+        assert_eq!(&head[..], b"HTTP/1.1 200 Connection Established\r\n\r\n", "{}", String::from_utf8_lossy(&head));
+        c.write_all(b"ping").expect("ping");
+        let mut body = Vec::new();
+        c.read_to_end(&mut body).expect("body");
+        assert_eq!(body, b"pong");
+        drop(c);
+        let t = Instant::now();
+        while proxy.flows().is_empty() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let flows = proxy.flows();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].host, "10.0.2.2");
+        assert_eq!(flows[0].outcome, "ok");
         std::fs::remove_dir_all(dir).ok();
     }
 
