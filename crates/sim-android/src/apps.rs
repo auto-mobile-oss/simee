@@ -226,7 +226,7 @@ impl Adb {
     /// Times `runs` starts of the app of `kind` (#166) with `am start -W`, whose `TotalTime` is the
     /// logcat `Displayed` time. Cold stops the app first (`-S`). Warm and hot first start it, then
     /// before each timed start press Back (the activity finishes, the process lives) or Home (the
-    /// task goes to the background) and let the system settle for [`KEY_SETTLE`]. A start whose
+    /// task goes to the background) and let the system settle for `KEY_SETTLE`. A start whose
     /// `LaunchState` isn't the kind asked for (a warm start that found no process) is left out
     /// and named in `discarded`; the app is started again before the next one, and the call
     /// gives up after twice as many starts as `runs`.
