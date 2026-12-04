@@ -801,8 +801,11 @@ fn token_path() -> Option<PathBuf> {
 /// The auth token in the file at `path`, creating one like the stock emulator does when the file
 /// is missing. An empty file disables authentication.
 fn token_at(path: &std::path::Path) -> Option<String> {
-    match std::fs::read_to_string(path) {
+    match sim_core::hostfs::read_to_string_rewritten(path) {
         Ok(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+        // Only a missing file is made: any other error (a read racing a rewrite) must not replace
+        // a token another process is using.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => None,
         Err(_) => {
             let token = sim_core::entropy::hex(12).ok()?[..16].to_string();
             write_atomically(path, &token).ok()?;
@@ -1722,7 +1725,7 @@ mod tests {
             let (path, stop) = (path.clone(), stop.clone());
             std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    assert_eq!(std::fs::read_to_string(&path).expect("read").len(), 16, "never empty or partial");
+                    assert_eq!(sim_core::hostfs::read_to_string_rewritten(&path).expect("read").len(), 16, "never empty or partial");
                 }
             })
         };
