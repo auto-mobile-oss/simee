@@ -38,6 +38,12 @@ rcgen = { workspace = true, optional = true }
 aws-lc-rs = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
+# The inspection bench (#712, scripts/bench/proxy-tls.sh): a TLS origin and client need `inspect`'s
+# rustls and rcgen.
+[[example]]
+name = "proxy_bench_tls"
+required-features = ["inspect"]
+
 [dev-dependencies]
 
 [lints]

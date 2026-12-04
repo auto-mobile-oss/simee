@@ -220,7 +220,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
 | `input` | `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input`, `clipboard_get`, `clipboard_set` |
-| `observe` | `screen`, `safe_area`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
+| `observe` | `screen`, `safe_area`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `a11y_tree`, `a11y_element`, `logs`, `ui_updates`, `device_view` |
 | `settings` | `appearance`, `location`, `location_route`, `status_bar`, `clear_status_bar`, `content_size`, `display_density`, `locale`, `add_media`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `keyboard_layout`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain`, `db_list`, `db_tables`, `db_query`, `db_exec` |
@@ -260,7 +260,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
@@ -788,7 +788,10 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 - `/stream.avcc`, the device view's video, is the one path a page of another origin may read: it
   takes no bearer token but a ticket (`?t=`, 256 random bits) that a `device_view` call made
   through the client's policy, naming one device and holding that client's policy, kept 10 minutes
-  past its last use. It shows video only. `Host` is checked as above. At most 8 streams run at once,
+  past its last use and never past an hour in all. Where the server authenticates, the ticket is
+  bound to the token that made the call: every claim checks that token again (a rotated token file
+  or a revoked OAuth key ends it), and an open stream checks every second and ends with the reason.
+  It shows video only. `Host` is checked as above. At most 8 streams run at once,
   and a viewer whose write blocks for 2 s is dropped.
 - Framing is strict, so a proxy and this server can't read one request two ways: `Content-Length`
   is ASCII digits only, chunk sizes hex digits only, `Transfer-Encoding` at most once and exactly

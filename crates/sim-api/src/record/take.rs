@@ -16,10 +16,11 @@ use sim_core::clock::{ClockMap, GuestClock, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
+use sim_core::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
+use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
 use super::segments::Segmenter;
 use crate::transcode::Preset;
@@ -117,6 +118,8 @@ pub(super) struct Take {
     perf: Mutex<Option<(DiskSink, Vec<String>)>>,
     /// The log tap's sources (#1042), each with its `logs/<source>.jsonl`.
     logs: Mutex<Vec<(Tap, DiskSink)>>,
+    /// The device's audio (#1057), read into `audio/`.
+    audio: Mutex<Option<AudioTap>>,
     /// What maps an Android guest's monotonic stamps (the adb pair, #1043; none yet).
     guest: Mutex<GuestClock>,
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
@@ -190,6 +193,7 @@ impl Take {
             network: Mutex::default(),
             perf: Mutex::default(),
             logs: Mutex::default(),
+            audio: Mutex::default(),
             guest: Mutex::default(),
             finished: AtomicBool::new(false),
             worker: Mutex::default(),
@@ -427,6 +431,19 @@ impl Take {
                 }
                 Err(e) => self.warn(format!("error: logs: {e}")),
             }
+        }
+    }
+
+    /// Starts reading the device's audio into `audio/`. The manifest names the track (PCM at the
+    /// tap's rate) when the first buffer has made the directory, and the take's end closes it.
+    pub fn start_audio(&self, source: AudioSource) {
+        let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
+        let first = move |rate: u32| {
+            let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate)));
+        };
+        match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first) {
+            Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
+            Err(e) => self.warn(format!("error: audio: {e}")),
         }
     }
 
@@ -695,6 +712,10 @@ impl Take {
                 })
                 .collect()
         };
+        let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
+        if let Some(e) = audio.as_ref().and_then(|a| a.error.clone()) {
+            self.warn(format!("error: audio: {e}"));
+        }
         // The sink is closed before the window is read back and filled.
         let closing = self.perf.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some((mut sink, _)) = closing {
@@ -738,6 +759,9 @@ impl Take {
                 m.tracks.logs.push(track);
             }
             m.clock.snapshots = snapshots;
+            if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
+                m.audio = Some(pcm_track(rate));
+            }
             if let Some(track) = perf {
                 m.tracks.perf = Some(track);
             }
@@ -749,4 +773,9 @@ impl Take {
         });
         result.and(done)
     }
+}
+
+/// A live audio track: PCM segments at `rate` in `audio/`.
+fn pcm_track(rate: u32) -> Audio {
+    Audio { state: VideoState::Segments, codec: "pcm".into(), sample_rate: Some(rate), ..Audio::default() }
 }

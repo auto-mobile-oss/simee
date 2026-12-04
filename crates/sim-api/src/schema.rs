@@ -213,6 +213,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms"
         | "lines"
         | "clipboard_settle_ms" => Int,
+        // a11y_tree (#671)
+        "flat" | "interactive_only" => Bool,
+        "max_nodes" => Int,
         // wait_idle (#114)
         "quiet_ms" | "timeout_ms" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
@@ -829,6 +832,8 @@ mod tests {
                 p["platform"] = json!("android");
                 p
             })),
+            (_, "a11y_tree") => text(crate::a11y::options(p)),
+            (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),

@@ -16,10 +16,14 @@
 //! The lease is the holder's: `record_start` answers with a random `lease_token`, and only
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
+//!
+//! `record_start {audio: true}` also reads the device's audio into `audio/` ([`audio`], #1057):
+//! the recorder's own tap, beside whatever `audio_capture_*` runs.
 
 mod attach;
 #[cfg(test)]
 mod attach_tests;
+pub(crate) mod audio;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;
@@ -256,6 +260,8 @@ pub(crate) struct Options {
     preset: Preset,
     /// Whether to read the device's logs into the recording (#1042).
     logs: bool,
+    /// Whether to record the device's audio (#1057).
+    audio: bool,
 }
 
 impl Options {
@@ -296,6 +302,7 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
             Some(other) => return Err(format!("`transcode` is size, fast or off, not {other}")),
         },
         logs: opt_bool(p, "logs")?.unwrap_or(true),
+        audio: opt_bool(p, "audio")?.unwrap_or(false),
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
@@ -348,6 +355,9 @@ pub(crate) struct Recorders {
     /// What starts a device's log sources for a take that wants its logs (#1042): none until the
     /// live sources exist (#1043); a test's fakes.
     log_sources: std::sync::RwLock<Arc<logs::LogSources>>,
+    /// What starts a device's audio source for a take that asks for audio (#1057): the host's; a
+    /// test's fakes.
+    audio_sources: std::sync::RwLock<Arc<audio::AudioSources>>,
     /// The Android devices recorded here whose guest rotations become events (#1344).
     rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Whether this process outlives the call (a server, the desktop, `simee mcp`): only such a
@@ -438,6 +448,7 @@ impl Recorders {
             feeders: Mutex::default(),
             rings: Mutex::default(),
             log_sources: std::sync::RwLock::new(Arc::new(logs::no_sources)),
+            audio_sources: std::sync::RwLock::new(Arc::new(audio::host_sources)),
             rotations: Mutex::default(),
             long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
             #[cfg(test)]
@@ -452,6 +463,12 @@ impl Recorders {
     fn log_sources_for(&self, device: &str, platform: Platform) -> Result<Vec<logs::LogSource>, String> {
         let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
         sources(device, platform)
+    }
+
+    /// Starts a device's audio from now on (tests: fakes).
+    #[cfg(test)]
+    pub(crate) fn set_audio_sources(&self, sources: Arc<audio::AudioSources>) {
+        *self.audio_sources.write().unwrap_or_else(|p| p.into_inner()) = sources;
     }
 
     /// Starts a device's log sources from now on (tests: fakes).
@@ -639,6 +656,14 @@ impl Recorders {
         if target.platform == Platform::Ios && !cfg!(target_os = "macos") {
             return Err(format!("unsupported: {} is an iOS device, and iOS simulators run only on macOS", target.name));
         }
+        // Started before anything is written, so a host without the tap refuses the take whole (the
+        // same `Unavailable` the audio tools give); dropped on a later refusal, which ends it.
+        let audio = if options.audio {
+            let sources = self.audio_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
+            Some(sources(&target.udid, target.platform).map_err(|e| format!("audio: {e}"))?)
+        } else {
+            None
+        };
         self.recover_dead(&target.udid);
         self.make_room()?;
         let (origin_mono, origin_unix) = ((self.mono)(), (self.wall)());
@@ -743,6 +768,9 @@ impl Recorders {
         }
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
         self.watch_rotations(&target);
+        if let Some(source) = audio {
+            take.start_audio(source);
+        }
         if options.logs {
             match self.log_sources_for(&target.udid, target.platform) {
                 Ok(sources) => take.start_logs(sources),
@@ -760,6 +788,9 @@ impl Recorders {
             "max_size": config.max_size,
             "dir": take.dir,
         });
+        if options.audio {
+            started["audio"] = json!(true);
+        }
         if !shared {
             started["reason"] = json!("no other consumer is using this device's encoder yet");
         }

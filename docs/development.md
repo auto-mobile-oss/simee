@@ -230,7 +230,7 @@ measures, refuses with exit status 4 and a list of what is busy when the host st
 a host record beside its results. `--no-quiet-gate` skips the gate for a smoke run, and `run-all.sh
 --quiet` is the run whose numbers get published. The protocol, the record's fields and the noise
 budgets are in [research/bench-protocol.md](research/bench-protocol.md); its tests are
-`scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh`, `test-soft-host.sh` and `test-linux-history.sh`,
+`scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh`, `test-soft-host.sh`, `test-linux-history.sh` and `test-ui-updates.sh`,
 which need no device. `scripts/android-bench.sh` records `avd=`, `boot=` (first or warm, `BENCH_BOOT`) and `group=`
 (`BENCH_GROUP`) on each result line and marks a run `vcpu0_starved` (and `starved=yes`) when its
 `vcpu0_runs` is under half (`VCPU0_FRACTION`) the median of the other runs of the same kind, boot type
@@ -381,6 +381,37 @@ Fix what a linter reports rather than silencing it. A word spelled that way on p
 `# shellcheck disable=SCxxxx` directive on that line with a comment saying why. A file excluded
 in a config while another branch owns it carries a TODO naming that branch: drop the exclusion
 when it merges.
+
+
+## Recovering a corrupted target dir
+
+A truncated `.rmeta`, an interrupted incremental build or a full disk leaves a target dir that fails
+every later build with an error that looks like a broken change. `scripts/cargo-recover.sh` (#1770)
+runs a command, and if it fails with one of the signatures below, deletes only what that signature
+names and retries once. It prints `recovered: <signature> -> <action>` and exits with the first
+run's status if the retry fails too. An ordinary compile error matches nothing and is never retried.
+
+```bash
+scripts/cargo-recover.sh -- cargo build -p simee-core      # run, recover, retry once
+scripts/cargo-recover.sh --from-log build.log              # recover from a saved log, no run
+scripts/cargo-recover.sh --classify build.log              # what the log matches, nothing deleted
+```
+
+`--target-dir DIR` names the target dir (default `$CARGO_TARGET_DIR`, else `target`), `--dry-run`
+deletes nothing, and `--clean-all` also removes the whole target dir when a signature matched (never
+done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `scripts/check.sh` yet, so wrap a step's cargo command with it.
+
+| Signature in the log | What is deleted |
+| --- | --- |
+| `E0460` found possibly newer version of crate | the changed crate's and its dependent's files in `deps/` and `.fingerprint/` |
+| `E0786` found invalid metadata files | that crate's files in `deps/` and `.fingerprint/` |
+| `E0463` can't find crate, for a crate in `Cargo.lock` | the same (a crate not in the lock file is a real error) |
+| `rustc_incremental`, "decoding dep graph", "failed to write bytecode" | `incremental/<crate>-*` for the crate in "could not compile", else every `incremental/` |
+| rustdoc `invalid template` (#1507) | the `doc/` dirs |
+| `No space left on device` | every `incremental/` dir; free more disk if it fails again |
+
+Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
+test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
 
 ## Self-hosted macOS runners

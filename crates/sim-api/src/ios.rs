@@ -1748,6 +1748,32 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
+/// `a11y_tree` and `a11y_element` on a simulator (#671): the host's accessibility translator reads
+/// the frontmost app in points; the screen's width in pixels says the scale, so bounds come out
+/// in the space `tap` takes.
+struct A11yTarget<'a> {
+    s: &'a mut Session,
+    p: &'a Value,
+}
+
+impl crate::a11y::Target for A11yTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        if app.is_some() {
+            return Err("`app` isn't supported on iOS: the tree is the frontmost app's; launch it first".into());
+        }
+        let device = self.s.device(self.p)?;
+        let root = device.accessibility_tree().map_err(err)?;
+        let (width, _) = screen_size(self.s, self.p)?;
+        let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
+        let scale = f64::from(width) / points;
+        if !(0.5..=8.0).contains(&scale) {
+            return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
+        }
+        let tree = sim_core::a11y::ax::convert(&root, scale);
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+    }
+}
+
 /// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
 /// frame monitor started if it isn't running (on a thread of its own, with a backoff after a
 /// failure, so the pass never waits on one), and the last `window_s` seconds of the running ones
@@ -3752,6 +3778,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
         }
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
+        "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { s, p }, method, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
         "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),

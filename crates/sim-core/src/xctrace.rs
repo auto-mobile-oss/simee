@@ -80,6 +80,99 @@ pub fn record_args(template: &str, udid: &str, pid: i32, seconds: u64, output: &
         .collect()
 }
 
+/// A capture template, the same five names on both platforms (#668).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Template {
+    /// Android: sched, freq, gfx, view, am, wm, binder. iOS: Time Profiler and System Trace.
+    System,
+    /// Android: `android_startups`. iOS: App Launch.
+    AppLaunch,
+    /// Frame times. Android: the app's `Choreographer#doFrame` slices
+    /// ([`crate::choreographer`]). Not an Instruments template on a simulator.
+    Frames,
+    /// Android: callstack sampling. iOS: Time Profiler.
+    Cpu,
+    /// Android: heapprofd. iOS: Allocations.
+    Allocations,
+}
+
+impl Template {
+    pub const ALL: [Template; 5] = [Template::System, Template::AppLaunch, Template::Frames, Template::Cpu, Template::Allocations];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Template::System => "system",
+            Template::AppLaunch => "app_launch",
+            Template::Frames => "frames",
+            Template::Cpu => "cpu",
+            Template::Allocations => "allocations",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Template> {
+        Template::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+/// How `xctrace record` is asked for a template: the Instruments template it records with, extra
+/// instruments, and whether it launches the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IosTemplate {
+    /// The template `--template` names.
+    pub template: &'static str,
+    /// Instruments added with `--instrument` on top of `template`.
+    pub instruments: &'static [&'static str],
+    /// `--launch -- <bundle id>` instead of `--attach`: App Launch measures the launch itself.
+    pub launches: bool,
+    /// Roughly what a trace of this template weighs per second recorded, in MB, from the sizes
+    /// measured on an iOS 27.2 simulator with Xcode 27.2 (System Trace 136 MB for 3 s, App Launch
+    /// 210 MB for 5 s, Time Profiler 15 MB, Allocations 25 MB): the caller bounds `max_s` with it.
+    pub mb_per_second: u32,
+}
+
+/// The Instruments template for `template` on an iOS simulator, or why there is none (measured on
+/// Xcode 27.2 against an iOS 27.2 simulator, #668). `Frames` is refused: Animation Hitches answers
+/// `Hitches is not supported on this platform.` and saves a 616 KB stub; the frame monitor
+/// (`frames`, #665) is the way to frame times there.
+pub fn ios_template(template: Template) -> Result<IosTemplate, String> {
+    Ok(match template {
+        Template::System => IosTemplate { template: "System Trace", instruments: &["Time Profiler"], launches: false, mb_per_second: 45 },
+        Template::AppLaunch => IosTemplate { template: "App Launch", instruments: &[], launches: true, mb_per_second: 42 },
+        Template::Cpu => IosTemplate { template: "Time Profiler", instruments: &[], launches: false, mb_per_second: 5 },
+        Template::Allocations => IosTemplate { template: "Allocations", instruments: &[], launches: false, mb_per_second: 8 },
+        Template::Frames => {
+            return Err("the `frames` template is not available on an iOS simulator: Instruments' Animation Hitches answers \
+                 `Hitches is not supported on this platform.` (Xcode 27.2). Use the frame monitor (`frames`) for frame times"
+                .into());
+        }
+    })
+}
+
+/// The longest trace of `template` worth recording: `requested` seconds, at least 1, and no more
+/// than keeps a trace near 256 MB (System Trace and App Launch write 136 MB and 210 MB for a few
+/// seconds).
+pub fn ios_max_seconds(template: IosTemplate, requested: u64) -> u64 {
+    let cap = (256 / u64::from(template.mb_per_second.max(1))).max(1);
+    requested.clamp(1, cap)
+}
+
+/// `xctrace record`'s arguments for a template: `target` is the pid to attach to, or the bundle id
+/// to launch when the template launches (App Launch).
+pub fn template_record_args(t: IosTemplate, udid: &str, target: &str, seconds: u64, output: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["record", "--template", t.template].into_iter().map(str::to_owned).collect();
+    for i in t.instruments {
+        args.extend(["--instrument".to_owned(), (*i).to_owned()]);
+    }
+    args.extend(["--device".to_owned(), udid.to_owned(), "--time-limit".to_owned(), format!("{seconds}s")]);
+    args.extend(["--output".to_owned(), output.to_owned(), "--no-prompt".to_owned()]);
+    if t.launches {
+        args.extend(["--launch".to_owned(), "--".to_owned(), target.to_owned()]);
+    } else {
+        args.extend(["--attach".to_owned(), target.to_owned()]);
+    }
+    args
+}
+
 /// `xctrace export`'s arguments for one table of the first run.
 pub fn export_args(trace: &str, schema: &str, output: &str) -> Vec<String> {
     vec![
@@ -372,6 +465,34 @@ mod tests {
     /// (`xctrace record --instrument SwiftUI --all-processes`): macOS's NotificationCenter, pid 780.
     const UPDATES: &str = include_str!("../testdata/xctrace-swiftui-updates-xcode27.2.xml");
     const GROUPS: &str = include_str!("../testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
+
+    #[test]
+    fn templates_name_instruments_and_frames_is_refused_on_a_simulator() {
+        for t in Template::ALL {
+            assert_eq!(Template::parse(t.name()), Some(t));
+        }
+        assert_eq!(Template::parse("hitches"), None);
+        assert_eq!(ios_template(Template::AppLaunch).map(|t| (t.template, t.launches)), Ok(("App Launch", true)));
+        assert_eq!(ios_template(Template::Cpu).map(|t| t.template), Ok("Time Profiler"));
+        assert_eq!(ios_template(Template::Allocations).map(|t| t.template), Ok("Allocations"));
+        assert_eq!(ios_template(Template::System).map(|t| t.template), Ok("System Trace"));
+        let why = ios_template(Template::Frames).expect_err("refused");
+        assert!(why.contains("Hitches is not supported") && why.contains("frame monitor"), "{why}");
+    }
+
+    #[test]
+    fn heavy_templates_are_bounded_and_args_launch_or_attach() {
+        let system = ios_template(Template::System).expect("template");
+        assert!(ios_max_seconds(system, 30) < 30);
+        assert_eq!(ios_max_seconds(system, 3), 3);
+        assert_eq!(ios_max_seconds(ios_template(Template::Cpu).expect("template"), 30), 30);
+        assert_eq!(ios_max_seconds(system, 0), 1);
+        let launch = template_record_args(ios_template(Template::AppLaunch).expect("template"), "U", "com.x", 5, "o.trace");
+        assert_eq!(&launch[launch.len() - 3..], ["--launch", "--", "com.x"]);
+        let attach = template_record_args(system, "U", "42", 3, "o.trace");
+        assert!(attach.windows(2).any(|w| w == ["--instrument", "Time Profiler"]));
+        assert_eq!(&attach[attach.len() - 2..], ["--attach", "42"]);
+    }
 
     #[test]
     fn reads_xctrace_and_runtime_versions() {

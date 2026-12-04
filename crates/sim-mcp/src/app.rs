@@ -33,7 +33,52 @@ pub fn allow_stream(contents: &mut Value, origin: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+
+    /// The page's pure rules (between `<rules>` markers) run under node; SKIP without it unless
+    /// `SIMEE_REQUIRE_NODE` is set.
+    fn node(script: &str) -> Option<String> {
+        let (_, rest) = HTML.split_once("// <rules>")?;
+        let rules = rest.split_once("// </rules>")?.0;
+        let out = match Command::new("node").arg("-e").arg(format!("{rules}\n{script}")).output() {
+            Ok(out) => out,
+            Err(e) => {
+                assert!(std::env::var_os("SIMEE_REQUIRE_NODE").is_none(), "node is required: {e}");
+                eprintln!("SKIP: no node ({e})");
+                return None;
+            }
+        };
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    #[test]
+    fn a_rotated_stream_rescales_taps_by_the_new_picture_keeping_the_device_long_side() {
+        let script = "console.log(JSON.stringify([\
+            fitSize({width:1080,height:2400}, 2400, 1080),\
+            fitSize({width:1080,height:2400}, 540, 1200),\
+            fitSize({width:1080,height:2400}, 1200, 540),\
+            fitSize({width:1080,height:2400}, 1080, 2400),\
+            fitSize(null, 10, 10),\
+            fitSize({width:1080,height:2400}, 0, 0)]))";
+        let Some(got) = node(script) else { return };
+        assert_eq!(
+            got,
+            r#"[{"width":2400,"height":1080},{"width":1080,"height":2400},{"width":2400,"height":1080},{"width":1080,"height":2400},null,{"width":1080,"height":2400}]"#
+        );
+    }
+
+    #[test]
+    fn reconnects_back_off_and_are_capped_by_retries() {
+        let Some(got) = node("console.log(JSON.stringify([0,1,2,3,9].map(reconnectDelay)))") else { return };
+        assert_eq!(got, "[500,1000,2000,4000,8000]");
+        // The page counts every reconnect, backed-up decoder included, toward RETRIES.
+        let page = HTML;
+        assert!(page.contains("fail(run, 'the picture fell behind')"));
+        assert!(!page.contains("      startStream(run.url);\n      return;"), "no immediate reconnect");
+    }
 
     #[test]
     fn the_page_speaks_the_apps_protocol_and_the_tools_it_calls_exist() {

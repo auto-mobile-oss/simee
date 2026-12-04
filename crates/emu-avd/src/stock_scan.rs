@@ -16,17 +16,19 @@
 //! The decisions are pure: the caller reads the clock and passes it in, and the lock files are
 //! read by [`Signal::read`] alone.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a host-wide scan is reused when nothing it depends on changed.
 pub const SCAN_TTL: Duration = Duration::from_secs(2);
 
-/// One AVD's lock files as a lookup saw them: the AVD's name, and the modification time of its
+/// One AVD's lock files as a lookup saw them: the AVD's name and directory (a memo shared by
+/// several AVD homes never mistakes one home's AVD for another's), and the modification time of its
 /// `hardware-qemu.ini.lock` and `multiinstance.lock` (`None` where the file is missing).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockStamp {
     pub name: String,
+    pub dir: PathBuf,
     pub pid_lock: Option<SystemTime>,
     pub instance_lock: Option<SystemTime>,
 }
@@ -35,7 +37,12 @@ impl LockStamp {
     /// AVD `name`'s lock files in its directory `dir`, read now (two `stat`s).
     pub fn read(name: &str, dir: &Path) -> LockStamp {
         let mtime = |file: &str| std::fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok();
-        LockStamp { name: name.to_owned(), pid_lock: mtime("hardware-qemu.ini.lock"), instance_lock: mtime("multiinstance.lock") }
+        LockStamp {
+            name: name.to_owned(),
+            dir: dir.to_owned(),
+            pid_lock: mtime("hardware-qemu.ini.lock"),
+            instance_lock: mtime("multiinstance.lock"),
+        }
     }
 }
 
@@ -130,7 +137,12 @@ mod tests {
 
     fn stamp(name: &str, pid_lock: Option<u64>, instance_lock: Option<u64>) -> LockStamp {
         let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
-        LockStamp { name: name.into(), pid_lock: pid_lock.map(t), instance_lock: instance_lock.map(t) }
+        LockStamp {
+            name: name.into(),
+            dir: PathBuf::from("/avd").join(name),
+            pid_lock: pid_lock.map(t),
+            instance_lock: instance_lock.map(t),
+        }
     }
 
     /// A lookup the way the caller makes one: reuse when fresh, else scan `host` and report it.
@@ -240,7 +252,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emu-avd-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let none = LockStamp::read("a", &dir);
-        assert_eq!(none, LockStamp { name: "a".into(), pid_lock: None, instance_lock: None });
+        assert_eq!(none, LockStamp { name: "a".into(), dir: dir.clone(), pid_lock: None, instance_lock: None });
         std::fs::write(dir.join("multiinstance.lock"), b"").expect("lock");
         let ran = LockStamp::read("a", &dir);
         assert!(ran.pid_lock.is_none() && ran.instance_lock.is_some());

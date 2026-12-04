@@ -17,6 +17,7 @@
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
 
+mod a11y;
 mod android;
 mod android_car;
 mod android_clipboard;

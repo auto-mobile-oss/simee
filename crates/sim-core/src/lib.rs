@@ -1,6 +1,7 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
+pub mod a11y;
 pub mod adb_server;
 pub mod agtrace;
 pub mod android_image;
@@ -97,6 +98,7 @@ pub mod park;
 pub mod paste;
 pub mod pasteboard;
 // Not on wasm: the store is files on the host.
+pub mod choreographer;
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;
 pub mod perfetto;
@@ -122,6 +124,7 @@ pub mod route;
 pub mod runtime_label;
 pub mod safe_area;
 pub mod scene;
+pub mod screen_events;
 pub mod screen_hold;
 pub mod screenshot;
 pub mod scroll;
