@@ -1518,9 +1518,11 @@ mod tests {
             (Platform::Android, "pixel2", FormFactor::Phone, false),
             (Platform::Android, "xr", FormFactor::Vision, true),
             (Platform::Android, "glasses", FormFactor::Vision, true),
+            (Platform::Android, "glasses2", FormFactor::Vision, true),
             (Platform::Android, "wear", FormFactor::Watch, true),
         ]);
         rec.dev_mut("glasses").glasses = true;
+        rec.dev_mut("glasses2").glasses = true;
         Both { set, rec }
     }
 
@@ -2043,6 +2045,24 @@ mod tests {
         assert_eq!(gone["unlinked"], json!([id]));
         assert_eq!(on(&mut h, "links", json!({})).expect("links"), json!([]));
         assert!(h.rec.files.is_empty());
+    }
+
+    #[test]
+    fn a_phone_has_one_glasses_link_and_is_free_again_after_unlink() {
+        let mut h = both();
+        let first =
+            on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect("link")["link"]["id"].as_str().expect("id").to_string();
+        let e = on(&mut h, "link", json!({"devices": ["glasses2", "pixel"]})).expect_err("second glasses");
+        assert_eq!(e, format!("pixel is already linked to glasses ({first}): a phone has one glasses link; `unlink` it first"));
+        // The same pair again is the link itself; a headset (not glasses) and a watch are unaffected.
+        let again = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect("same pair")["link"]["id"].clone();
+        assert_eq!(again, first.as_str());
+        let headset = on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("headset")["link"].clone();
+        assert_eq!(headset["mechanism"], "net-forward");
+        // After unlink the phone takes other glasses.
+        on(&mut h, "unlink", json!({"link": first})).expect("unlink");
+        let second = on(&mut h, "link", json!({"devices": ["glasses2", "pixel"]})).expect("relink")["link"].clone();
+        assert_eq!(second["mechanism"], "bt-netsim");
     }
 
     #[test]

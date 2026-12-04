@@ -314,6 +314,19 @@ impl Record {
     }
 }
 
+/// The live glasses link (`bt-netsim`) that already holds `phone` with other glasses than `glasses`
+/// among `records`: a phone is in at most one glasses link, as stock has it. The same pair again
+/// is no conflict (`link` returns it as it is), and other kinds of links never are.
+pub fn glasses_phone_conflict<'a>(records: &'a [Record], phone: (Platform, &str), glasses: (Platform, &str)) -> Option<&'a Record> {
+    records.iter().find(|r| {
+        !r.is_tombstone()
+            && r.kind == LinkKind::HeadsetPhone.as_str()
+            && r.mechanism == BT_NETSIM
+            && r.has(phone.0, phone.1)
+            && !r.has(glasses.0, glasses.1)
+    })
+}
+
 /// The copies of several members' files as one list: one record per id, the highest `rev`'s, in
 /// the order each id was first seen.
 pub fn merge(copies: impl IntoIterator<Item = Record>) -> Vec<Record> {
@@ -1018,5 +1031,39 @@ mod tests {
         assert_eq!(by[&device_key(Platform::Ios, "udid-1")][0].state, "broken");
         assert_eq!(by.len(), 4, "a member of an unknown platform gets no entry: {by:?}");
         assert!(!by.contains_key(&device_key(Platform::Ios, "pixel")), "the platform is part of the key");
+    }
+
+    fn glasses_rec(id: &str, phone: &str, glasses: &str) -> Record {
+        Record {
+            id: id.into(),
+            kind: "headset-phone".into(),
+            mechanism: BT_NETSIM.into(),
+            rev: 1,
+            members: vec![rm("android", phone, "phone"), rm("android", glasses, "headset")],
+            params: Default::default(),
+            since: None,
+        }
+    }
+
+    #[test]
+    fn a_phone_is_in_at_most_one_glasses_link() {
+        let a = Platform::Android;
+        let first = glasses_rec("lnk-00000001", "pixel", "g1");
+        let all = [first.clone()];
+        assert_eq!(glasses_phone_conflict(&all, (a, "pixel"), (a, "g2")).map(|r| r.id.as_str()), Some("lnk-00000001"));
+        // The same pair again, ids in any case, is the link itself.
+        assert!(glasses_phone_conflict(&all, (a, "PIXEL"), (a, "G1")).is_none());
+        // Another phone is free; after an unlink (a tombstone) the phone is free again.
+        assert!(glasses_phone_conflict(&all, (a, "other"), (a, "g2")).is_none());
+        assert!(glasses_phone_conflict(&[first.tombstone()], (a, "pixel"), (a, "g2")).is_none());
+    }
+
+    #[test]
+    fn other_kinds_of_links_do_not_hold_a_phone_against_glasses() {
+        let a = Platform::Android;
+        let headset = Record { mechanism: NET_FORWARD.into(), ..glasses_rec("lnk-00000002", "pixel", "xr") };
+        let wear = Record { kind: "watch-phone".into(), ..glasses_rec("lnk-00000003", "pixel", "watch") };
+        let net = Record { kind: "network".into(), ..glasses_rec("lnk-00000004", "pixel", "x") };
+        assert!(glasses_phone_conflict(&[headset, wear, net], (a, "pixel"), (a, "g2")).is_none());
     }
 }
