@@ -139,6 +139,30 @@ fn store_info(store: &Value) -> Store {
     }
 }
 
+/// What a store's kind is called beside a name another store shares.
+fn kind_word(kind: &str) -> &str {
+    match kind {
+        "shared_preferences" => "SharedPreferences",
+        "datastore" => "DataStore",
+        "app_domain" => "app domain",
+        "app_group" => "app group",
+        k => k,
+    }
+}
+
+/// Each store's chip label: its name, and its kind after it where another store has the same
+/// name (Android's `shared_prefs/settings.xml` and `datastore/settings.preferences_pb` are both
+/// "settings"; #1870).
+pub fn chip_labels(stores: &[&Store]) -> Vec<String> {
+    stores
+        .iter()
+        .map(|s| {
+            let shared = stores.iter().filter(|o| o.name == s.name).count() > 1;
+            if shared && !s.kind.is_empty() { format!("{} · {}", s.name, kind_word(&s.kind)) } else { s.name.clone() }
+        })
+        .collect()
+}
+
 /// A `prefs_stores` answer.
 pub fn store_list(v: &Value) -> Vec<Store> {
     v.as_array().into_iter().flatten().map(store_info).filter(|s| !s.id.is_empty()).collect()
@@ -816,15 +840,19 @@ fn node_rows(out: &mut Vec<El>, n: Node<'_>, d: &Debug, t: Theme) {
             .fill(tok::accent(4, true).alpha(0.18))
             .child(text("changed").key(format!("{}-changed", n.stem)).font(type_::MONO_CAPTION).color(tok::accent(4, true)));
     }
-    if editing {
-        r = r.child(button("pref-edit-save", "Save", "Write the value (Enter)", t, commit)).child(button(
-            "pref-edit-cancel",
-            "Cancel",
-            "Leave it as it is (Esc)",
-            t,
-            |s| s.debug.prefs.editing = None,
-        ));
-    } else if top {
+    // Save and Cancel go on a line of their own under the field, so the field keeps the whole
+    // value column (#1870).
+    let actions = editing.then(|| {
+        row()
+            .key("pref-edit-actions")
+            .w_full()
+            .gap(6.0)
+            .pr(2.0)
+            .child(el().grow(1.0))
+            .child(button("pref-edit-save", "Save", "Write the value (Enter)", t, commit))
+            .child(button("pref-edit-cancel", "Cancel", "Leave it as it is (Esc)", t, |s| s.debug.prefs.editing = None))
+    });
+    if top && !editing {
         let tool = delete_tool(n.store, n.key, d.android);
         r = r.child(
             text("×")
@@ -841,6 +869,7 @@ fn node_rows(out: &mut Vec<El>, n: Node<'_>, d: &Debug, t: Theme) {
         );
     }
     out.push(r);
+    out.extend(actions);
     if container(n.ty) && open {
         let kids = children(n.value);
         if kids.is_empty() {
@@ -1017,9 +1046,9 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
         let mut picker = row().key("prefs-stores").w_full().gap(4.0).flex_wrap();
         picker =
             picker.child(chip("prefs-store-all".into(), "All stores", p.store.is_none(), t, |s: &mut State| s.debug.prefs.store = None));
-        for s in &all {
+        for (s, label) in all.iter().zip(chip_labels(&all)) {
             let (id, on) = (s.id.clone(), p.store.as_deref() == Some(s.id.as_str()));
-            picker = picker.child(chip(format!("prefs-store-pick-{}", slug(&s.id)), &s.name, on, t, move |st: &mut State| {
+            picker = picker.child(chip(format!("prefs-store-pick-{}", slug(&s.id)), &label, on, t, move |st: &mut State| {
                 st.debug.prefs.store = Some(id.clone())
             }));
         }
@@ -1084,8 +1113,9 @@ pub fn demo(d: &mut Debug, android: bool) {
         p.app = Some(app.into());
         p.cursor = Some("1:3".into());
         p.changes = 2;
-        let settings = json!({"id": "shared_prefs/settings.xml", "kind": "shared_preferences", "name": "settings.xml"});
-        let flags = json!({"id": "datastore/flags.preferences_pb", "kind": "datastore", "name": "flags.preferences_pb"});
+        // Named as the API names them: both files are "settings" (#1870).
+        let settings = json!({"id": "shared_prefs/settings.xml", "kind": "shared_preferences", "name": "settings"});
+        let flags = json!({"id": "datastore/settings.preferences_pb", "kind": "datastore", "name": "settings"});
         p.known = store_list(&json!([settings, flags]));
         p.stores = stores(&json!([
             {"store": settings, "values": {

@@ -716,3 +716,36 @@ fn a_feed_update_replaces_the_tree_and_keeps_open_nodes_open() {
     assert_eq!(texts(&rt, &format!("{ids}-0-value")), "c3");
     assert!(info(&rt, &format!("{ids}-1")).is_none(), "the old elements are gone");
 }
+
+/// Two Android stores the API names "settings" read apart by their kind (#1870).
+#[test]
+fn store_chips_with_one_name_say_their_kind() {
+    let listed = store_list(&json!([
+        {"id": "shared_prefs/settings.xml", "kind": "shared_preferences", "name": "settings"},
+        {"id": "datastore/settings.preferences_pb", "kind": "datastore", "name": "settings"},
+        {"id": "datastore/flags.preferences_pb", "kind": "datastore", "name": "flags"},
+    ]));
+    let all: Vec<&Store> = listed.iter().collect();
+    assert_eq!(chip_labels(&all), ["settings · SharedPreferences", "settings · DataStore", "flags"], "a unique name stays as it is");
+
+    let rt = window(android);
+    let xml = info(&rt, "prefs-store-pick-shared-prefs-settings-xml").and_then(|e| e.label).unwrap_or_default();
+    let pb = info(&rt, "prefs-store-pick-datastore-settings-preferences-pb").and_then(|e| e.label).unwrap_or_default();
+    assert!(xml.starts_with("settings") && pb.starts_with("settings"), "{xml} / {pb}");
+    assert_ne!(xml, pb, "the demo's two settings stores have chips told apart");
+}
+
+/// While editing, the field is as wide as the value it replaces, not squeezed by Save and Cancel
+/// (#1870: 53 pt against a 142 pt column).
+#[test]
+fn the_edit_field_fills_the_value_column() {
+    let mut rt = window(ios);
+    rt.poll = None;
+    let profile = stem(&rt, "profile");
+    let value = info(&rt, &format!("{profile}-1-value")).expect("profile.name").rect;
+    press(&mut rt, &format!("{profile}-1-value"));
+    let field = info(&rt, "pref-edit").expect("the field").rect;
+    assert!(field[2] >= value[2] - 0.5, "field {field:?} against the value column {value:?}");
+    let save = info(&rt, "pref-edit-save").expect("Save").rect;
+    assert!(save[1] >= field[1] + field[3] - 0.5, "Save {save:?} sits under the field {field:?}");
+}
