@@ -515,6 +515,10 @@ mod imp {
             }
             fn sleep(&mut self, d: Duration) {
                 self.now += d;
+                // The clock is virtual but the lock file is real: a child another test forks holds
+                // an inherited flock until its exec, so a lock retry must let real time pass or
+                // the whole virtual deadline is spent before that child has exec'd (#1844).
+                std::thread::sleep(d.min(Duration::from_millis(1)));
             }
         }
 
