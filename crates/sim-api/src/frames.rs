@@ -588,15 +588,40 @@ pub mod signposts {
     /// A running `log stream`: its output, and how to stop it.
     pub struct Stream {
         pub reader: Box<dyn Read + Send>,
-        pub stop: Box<dyn Fn() + Send>,
+        pub stop: Box<dyn Fn() + Send + Sync>,
+    }
+
+    /// What a stream's pump, its idle watchdog and `stop_all` share.
+    struct Ctl {
+        alive: AtomicBool,
+        /// Last call, ms since `epoch`.
+        used_ms: AtomicU64,
+        epoch: Instant,
+        stopped: AtomicBool,
+        stop: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl Ctl {
+        /// Marks the stream dead and stops it, once.
+        fn stop(&self) {
+            self.alive.store(false, Ordering::Relaxed);
+            if !self.stopped.swap(true, Ordering::AcqRel) {
+                (self.stop)();
+            }
+        }
+
+        fn idle_for(&self) -> Duration {
+            self.epoch.elapsed().saturating_sub(Duration::from_millis(self.used_ms.load(Ordering::Relaxed)))
+        }
+
+        fn touch(&self) {
+            self.used_ms.store(u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        }
     }
 
     struct Watch {
         tap: Arc<Mutex<Tap>>,
-        alive: Arc<AtomicBool>,
-        /// Last call, ms since `epoch`.
-        used_ms: Arc<AtomicU64>,
-        epoch: Instant,
+        ctl: Arc<Ctl>,
         started: Instant,
     }
 
@@ -609,29 +634,34 @@ pub mod signposts {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
     }
 
-    /// Reads `stream` into `tap` until it ends or [`IDLE`] passes without a call; then `alive` is
-    /// false and the stream is stopped.
-    fn pump(stream: Stream, tap: Arc<Mutex<Tap>>, alive: Arc<AtomicBool>, used_ms: Arc<AtomicU64>, epoch: Instant, idle: Duration) {
-        let mut reader = BufReader::new(stream.reader);
+    /// Reads `reader` into `tap` until it ends (the stream was stopped, or the device's `log` exited).
+    fn pump(reader: Box<dyn Read + Send>, tap: Arc<Mutex<Tap>>, ctl: Arc<Ctl>) {
+        let mut reader = BufReader::new(reader);
         let mut line = String::new();
         loop {
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    // Only a commit or sequence line is worth the lock.
-                    if line.contains("signpostEvent") {
-                        lock(&tap).push_line(&line);
-                    }
+                // Only a signpost line is worth the lock.
+                Ok(_) if line.contains("signpostEvent") => {
+                    lock(&tap).push_line(&line);
                 }
-            }
-            let idle_for = epoch.elapsed().saturating_sub(Duration::from_millis(used_ms.load(Ordering::Relaxed)));
-            if idle_for >= idle {
-                break;
+                Ok(_) => {}
             }
         }
-        alive.store(false, Ordering::Relaxed);
-        (stream.stop)();
+        ctl.stop();
+    }
+
+    /// Stops the stream after `idle` without a call, whether or not the device logs anything:
+    /// a quiet device sends no line for the pump to notice the time on.
+    fn watchdog(ctl: Arc<Ctl>, idle: Duration) {
+        let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
+        while ctl.alive.load(Ordering::Relaxed) {
+            std::thread::sleep(tick);
+            if ctl.idle_for() >= idle {
+                ctl.stop();
+            }
+        }
     }
 
     /// App `package` (process `pid`) on device `udid` over the last `window_s` seconds, as
@@ -660,24 +690,34 @@ pub mod signposts {
         warm_up: Duration,
         open: impl FnOnce() -> Result<Stream, String>,
     ) -> Result<Value, String> {
-        let (tap, used_ms, epoch, started, fresh) = {
+        let (tap, ctl, started, fresh) = {
             let mut w = lock(watches());
-            let running = w.get(udid).is_some_and(|w| w.alive.load(Ordering::Relaxed));
+            let running = w.get(udid).is_some_and(|w| w.ctl.alive.load(Ordering::Relaxed));
             if !running {
                 let stream = open()?;
-                let (tap, alive, used_ms, epoch) =
-                    (Arc::new(Mutex::new(Tap::default())), Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)), Instant::now());
-                let (t, a, u) = (tap.clone(), alive.clone(), used_ms.clone());
-                std::thread::Builder::new()
-                    .name(format!("signposts-{udid}"))
-                    .spawn(move || pump(stream, t, a, u, epoch, idle))
-                    .map_err(|e| format!("can't read the device's signposts: {e}"))?;
-                w.insert(udid.to_owned(), Watch { tap, alive, used_ms, epoch, started: epoch });
+                let tap = Arc::new(Mutex::new(Tap::default()));
+                let ctl = Arc::new(Ctl {
+                    alive: AtomicBool::new(true),
+                    used_ms: AtomicU64::new(0),
+                    epoch: Instant::now(),
+                    stopped: AtomicBool::new(false),
+                    stop: stream.stop,
+                });
+                let (t, c) = (tap.clone(), ctl.clone());
+                let reader = stream.reader;
+                std::thread::Builder::new().name(format!("signposts-{udid}")).spawn(move || pump(reader, t, c)).map_err(|e| {
+                    ctl.stop();
+                    format!("can't read the device's signposts: {e}")
+                })?;
+                let c = ctl.clone();
+                // Best effort: without it the stream still stops when its output ends.
+                let _ = std::thread::Builder::new().name(format!("signposts-idle-{udid}")).spawn(move || watchdog(c, idle));
+                w.insert(udid.to_owned(), Watch { tap, ctl, started: Instant::now() });
             }
             let watch = &w[udid];
-            (watch.tap.clone(), watch.used_ms.clone(), watch.epoch, watch.started, !running)
+            (watch.tap.clone(), watch.ctl.clone(), watch.started, !running)
         };
-        used_ms.store(u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        ctl.touch();
         if fresh {
             std::thread::sleep(warm_up.min(Duration::from_secs_f64(window_s)));
         }
@@ -690,12 +730,16 @@ pub mod signposts {
         Ok(json(udid, pid, window_s, started.elapsed(), &h))
     }
 
-    /// Stops every device's stream (the shutdown of `simee serve` and `simee mcp`): each pump
-    /// ends at its next line or when the device's `log` exits.
+    /// Stops every device's stream (the shutdown of `simee serve` and `simee mcp`).
     pub fn stop_all() {
-        for w in lock(watches()).values() {
-            w.alive.store(false, Ordering::Relaxed);
-            w.used_ms.store(0, Ordering::Relaxed);
+        stop_where(|_| true);
+    }
+
+    fn stop_where(which: impl Fn(&str) -> bool) {
+        for (udid, w) in lock(watches()).iter() {
+            if which(udid) {
+                w.ctl.stop();
+            }
         }
     }
 
@@ -749,6 +793,11 @@ pub mod signposts {
 
         /// A stream that gives `text`, then stays open until stopped (as a device's `log` does).
         fn held(text: String) -> Stream {
+            held_noting(text, Arc::new(AtomicBool::new(false)))
+        }
+
+        /// [`held`], setting `stopped` when it is stopped.
+        fn held_noting(text: String, stopped: Arc<AtomicBool>) -> Stream {
             struct Held(std::io::Cursor<Vec<u8>>, std::sync::mpsc::Receiver<()>);
             impl Read for Held {
                 fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -765,6 +814,7 @@ pub mod signposts {
             Stream {
                 reader: Box::new(Held(std::io::Cursor::new(text.into_bytes()), rx)),
                 stop: Box::new(move || {
+                    stopped.store(true, Ordering::SeqCst);
                     let _ = tx.send(());
                 }),
             }
@@ -826,7 +876,7 @@ pub mod signposts {
         }
 
         #[test]
-        fn a_stream_nobody_asks_about_stops_and_is_started_again() {
+        fn a_stream_that_ends_is_stopped_and_started_again() {
             let stopped = Arc::new(AtomicBool::new(false));
             let flag = stopped.clone();
             let open = move || {
@@ -836,10 +886,43 @@ pub mod signposts {
                 })
             };
             // The fake's output ends at once, as a device that shut down: the watch is dead.
-            let _ = frame_stats_with("udid-d", 1, "dev.x", 1.0, 60.0, Duration::ZERO, Duration::from_millis(100), open);
-            assert!(stopped.load(Ordering::SeqCst), "the stream was stopped when its output ended");
+            let _ = frame_stats_with("udid-d", 1, "dev.x", 1.0, 60.0, IDLE, Duration::from_millis(100), open);
+            assert!(wait_for(&stopped), "the stream was stopped when its output ended");
             let again = frame_stats_with("udid-d", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
             assert!(again.is_ok(), "a dead watch is replaced by a new stream");
+        }
+
+        fn wait_for(flag: &AtomicBool) -> bool {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !flag.load(Ordering::SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            flag.load(Ordering::SeqCst)
+        }
+
+        #[test]
+        fn a_quiet_stream_nobody_asks_about_is_stopped_by_the_watchdog() {
+            // A device that logs nothing: no line ever arrives for the pump to check the time on.
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ = frame_stats_with("udid-e", 1, "dev.x", 1.0, 60.0, Duration::from_millis(100), Duration::from_millis(10), move || {
+                Ok(held_noting(String::new(), flag))
+            });
+            assert!(wait_for(&stopped), "the idle stream was stopped");
+            let again = frame_stats_with("udid-e", 4242, "dev.x", 30.0, 60.0, IDLE, Duration::from_millis(300), || Ok(stream_of_now()));
+            assert!(again.is_ok(), "started again by the next call");
+        }
+
+        #[test]
+        fn stopping_a_device_stops_its_stream() {
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let _ = frame_stats_with("udid-f", 1, "dev.x", 1.0, 60.0, IDLE, Duration::from_millis(10), move || {
+                Ok(held_noting(String::new(), flag))
+            });
+            assert!(!stopped.load(Ordering::SeqCst), "a stream in use runs");
+            stop_where(|u| u == "udid-f");
+            assert!(wait_for(&stopped), "stop_all's path called the stream's stop");
         }
 
         #[test]
