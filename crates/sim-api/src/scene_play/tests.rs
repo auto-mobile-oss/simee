@@ -103,3 +103,35 @@ fn a_step_that_fails_names_itself_and_ends_the_run() {
     assert!(e.starts_with("step 2:") && e.contains("no device matches"), "{e}");
     assert_eq!(status(), json!({"running": false}), "a failed run is over");
 }
+
+#[test]
+fn a_run_started_after_a_stop_is_the_one_status_and_stop_see() {
+    let _g = fresh();
+    let long = json!({"script": [{"yaw": 10, "duration_ms": 10}, {"wait_ms": 8000}]});
+    let spawn = |v: Value| {
+        std::thread::spawn(move || {
+            let mut s = session();
+            dispatch(&mut s, "scene_play", &v)
+        })
+    };
+    let wait_done = |n: u64| {
+        while !(status()["running"] == true && status()["done"].as_u64() == Some(n)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let a = spawn(long.clone());
+    wait_done(1);
+    let mut s = session();
+    dispatch(&mut s, "scene_play", &json!({"stop": true})).expect("stop");
+    // B starts at once; A must end on its own token, not carry on under B's.
+    let b = spawn(long);
+    let a_out = a.join().expect("a").expect("a stopped");
+    assert_eq!(a_out["state"], "stopped");
+    wait_done(1);
+    assert_eq!(status()["running"], true, "B is still on after A ended");
+    let e = dispatch(&mut s, "scene_play", &json!({"script": [{"yaw": 1}]})).expect_err("third");
+    assert!(e.contains("is running"), "{e}");
+    dispatch(&mut s, "scene_play", &json!({"stop": true})).expect("stop b");
+    assert_eq!(b.join().expect("b").expect("b stopped")["state"], "stopped");
+    assert_eq!(status(), json!({"running": false}));
+}

@@ -10,6 +10,7 @@
 //! at the next step; the scene stays where it was. `scene_play {status: true}` says how far a run
 //! is.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ const SLICE_MS: u64 = 25;
 /// The run in progress: one per process, like the scene it drives.
 #[derive(Clone, Debug, PartialEq)]
 struct Run {
+    /// Which run this is: a run that finds another's id in the record has been replaced and ends.
+    id: u64,
     name: String,
     steps: usize,
     /// Steps whose calls have been made.
@@ -34,6 +37,7 @@ struct Run {
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn run_lock() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -50,15 +54,22 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if opt_bool(p, "dry_run")?.unwrap_or(false) {
         return Ok(describe(&plan, "planned", 0));
     }
+    let run_id;
     {
         let mut g = run_lock();
         if g.as_ref().is_some_and(|r| !r.stop) {
             return Err("a scene_play is running: `scene_play {stop: true}` ends it".into());
         }
-        *g = Some(Run { name: plan.name.clone(), steps: plan.steps, done: 0, total_ms: plan.total_ms, stop: false });
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        run_id = id;
+        *g = Some(Run { id, name: plan.name.clone(), steps: plan.steps, done: 0, total_ms: plan.total_ms, stop: false });
     }
-    let out = play(s, &plan, p);
-    *run_lock() = None;
+    let out = play(s, &plan, p, run_id);
+    // Only the run's own record: a newer run started after a `stop` keeps its.
+    let mut g = run_lock();
+    if g.as_ref().is_some_and(|r| r.id == run_id) {
+        *g = None;
+    }
     out
 }
 
@@ -118,12 +129,12 @@ fn inline(v: &Value) -> Result<Value, String> {
 }
 
 /// Makes each planned call at its time on one clock.
-fn play(s: &mut Session, plan: &Plan, p: &Value) -> Result<Value, String> {
+fn play(s: &mut Session, plan: &Plan, p: &Value, id: u64) -> Result<Value, String> {
     let start = Instant::now();
     let mut played = 0;
     let mut last_step = None;
     for a in &plan.actions {
-        if !wait_until(start, a.at_ms) {
+        if !wait_until(start, a.at_ms, id) {
             return Ok(describe(plan, "stopped", played));
         }
         let mut set = a.params.clone();
@@ -136,24 +147,24 @@ fn play(s: &mut Session, plan: &Plan, p: &Value) -> Result<Value, String> {
         played += 1;
         if last_step != Some(a.step) {
             last_step = Some(a.step);
-            if let Some(r) = run_lock().as_mut() {
+            if let Some(r) = run_lock().as_mut().filter(|r| r.id == id) {
                 r.done = a.step + 1;
             }
             crate::progress::call_step("playing", a.step as u64 + 1, plan.steps as u64, format!("step {} of {}", a.step + 1, plan.steps));
         }
     }
     // The last change takes until the plan's end to show.
-    if !wait_until(start, plan.total_ms) {
+    if !wait_until(start, plan.total_ms, id) {
         return Ok(describe(plan, "stopped", played));
     }
     Ok(describe(plan, "finished", played))
 }
 
-/// Sleeps until `at_ms` after `start`; false when the run was stopped or canceled meanwhile.
-fn wait_until(start: Instant, at_ms: u64) -> bool {
+/// Sleeps until `at_ms` after `start`; false when run `id` was stopped, replaced or canceled meanwhile.
+fn wait_until(start: Instant, at_ms: u64, id: u64) -> bool {
     let due = start + Duration::from_millis(at_ms);
     loop {
-        if crate::progress::call_canceled() || run_lock().as_ref().is_some_and(|r| r.stop) {
+        if crate::progress::call_canceled() || !run_lock().as_ref().is_some_and(|r| r.id == id && !r.stop) {
             return false;
         }
         let now = Instant::now();
