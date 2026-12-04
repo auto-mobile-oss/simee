@@ -168,6 +168,36 @@ fn live_checks_are_paced_and_unchanged_changes_nothing() {
     assert!(db.answered(Kind::Rows, 6, Some(APP), &json!({"columns": ["id"], "rows": [[1], [2]], "token": "t3"})));
 }
 
+/// A live check whose token moved (a commit, maybe only to the WAL) asks `db_list` again, so the
+/// file chip's sizes follow the rows; an unchanged check or a fresh read doesn't (#1865).
+#[test]
+fn a_moved_token_relists_the_files() {
+    let mut db = picked();
+    db.perform(Op::Table("orders".into()));
+    send(&mut db, Kind::Rows, 3);
+    assert!(db.answered(Kind::Rows, 3, Some(APP), &json!({"columns": ["id"], "rows": [[1]], "token": "t1"})));
+    assert!(db.take_asks().is_empty(), "a fresh read relists nothing");
+    db.due(0.0);
+    db.due(1.0);
+    send(&mut db, Kind::Rows, 4);
+    assert!(!db.answered(Kind::Rows, 4, Some(APP), &json!({"unchanged": true, "token": "t1"})));
+    assert!(db.take_asks().is_empty(), "unchanged: nothing relisted");
+    db.due(2.0);
+    send(&mut db, Kind::Rows, 5);
+    // Another table's commit: the same rows, but the WAL grew.
+    assert!(!db.answered(Kind::Rows, 5, Some(APP), &json!({"columns": ["id"], "rows": [[1]], "token": "t2"})));
+    let asks = send(&mut db, Kind::List, 6);
+    assert_eq!(asks.iter().map(|a| a.method).collect::<Vec<_>>(), ["db_list"]);
+    let grown = json!([{"path": SHOP, "name": "shop.db", "container": "data", "bytes": 8192, "wal_bytes": 32992}]);
+    assert!(db.answered(Kind::List, 6, Some(APP), &grown), "the chip redraws");
+    assert_eq!(db.files[0].wal_bytes, Some(32992));
+    assert!(db.rows.is_some() && db.path.as_deref() == Some(SHOP), "the rows and database stay");
+    // The same listing again: no redraw.
+    db.reload();
+    send(&mut db, Kind::List, 7);
+    assert!(!db.answered(Kind::List, 7, Some(APP), &grown));
+}
+
 #[test]
 fn a_cell_edit_is_one_bound_update() {
     let mut db = picked();
@@ -216,7 +246,7 @@ fn a_write_goes_ahead_of_the_reads_that_show_it() {
     db.take_asks();
     db.perform(Op::Exec { path: SHOP.into(), sql: "DELETE FROM orders".into(), params: json!({}) });
     let asks = db.take_asks();
-    assert_eq!(asks.iter().map(|a| a.method).collect::<Vec<_>>(), ["db_exec", "db_tables", "db_query"]);
+    assert_eq!(asks.iter().map(|a| a.method).collect::<Vec<_>>(), ["db_exec", "db_list", "db_tables", "db_query"]);
     db.sent(&asks[0], 9);
     assert!(db.answered(Kind::Exec, 9, Some(APP), &json!({"changes": 3, "app": "untouched", "running": true})));
     assert!(db.change.as_deref().is_some_and(|c| c.starts_with("Wrote: 3 rows changed")));
@@ -517,7 +547,10 @@ fn fake(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let token = if committed { "t2" } else { "t1" };
     match method {
         "apps" => Ok(json!([APP])),
-        "db_list" => Ok(json!([{"path": SHOP, "name": "shop.db", "container": "data", "bytes": 8192}])),
+        // The app's commits land in the WAL: its size grows, the main file's doesn't (#1865).
+        "db_list" => Ok(
+            json!([{"path": SHOP, "name": "shop.db", "container": "data", "bytes": 8192, "wal_bytes": if committed { 4120 } else { 0 }}]),
+        ),
         "db_tables" => Ok(orders()),
         "db_query" if p["sql"].as_str().is_some_and(|s| s.contains("bogus")) => Err("near \"bogus\": syntax error".into()),
         "db_query" if p["if_changed"] == token => Ok(json!({"unchanged": true, "token": token})),
@@ -583,7 +616,9 @@ fn through_the_worker() {
     assert!(pump(&mut d), "changed: redraw");
     assert_eq!(d.db.rows.as_ref().map(|r| r.rows.len()), Some(2));
     assert_eq!(d.db.token.as_deref(), Some("t2"));
-    methods();
+    // The file chip's WAL size follows the commit, with the rows (#1865).
+    assert_eq!(methods(), ["db_query", "db_list"]);
+    assert_eq!(d.db.files.first().and_then(|f| f.wal_bytes), Some(4120));
 
     // A query error is the box's.
     d.db.query = TextEdit::new("SELECT bogus");
@@ -602,7 +637,7 @@ fn through_the_worker() {
     d.perform("A", DebugAction::Db(exec));
     pump(&mut d);
     let calls: Vec<(String, Value)> = CALLS.lock().expect("calls").drain(..).collect();
-    assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["db_exec", "db_tables", "db_query"]);
+    assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["db_exec", "db_list", "db_tables", "db_query"]);
     assert_eq!((&calls[0].1["params"], &calls[0].1["bundle_id"]), (&json!({"1": 4, "2": 1}), &json!(APP)));
     assert!(d.db.change.as_deref().is_some_and(|c| c.starts_with("Wrote: 1 row changed")));
 }

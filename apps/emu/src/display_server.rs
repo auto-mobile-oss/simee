@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_hvf::SharedMap;
-use emu_vmm::display::{FrameStore, SharedSurface};
+use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface};
 use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
@@ -371,7 +371,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
     let mut ring_failed = false;
     // The rotation last told to a client that turns frames itself.
     let mut told: Option<Rotation> = None;
-    let mut stats = std::env::var_os("EMU_FRAME_STATS").is_some().then(Stats::default);
+    let mut stats = std::env::var_os("EMU_FRAME_STATS").is_some().then(|| Stats { counts: display.read_counts(), ..Stats::default() });
     while !wants.done.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         wants.passes.fetch_add(1, Ordering::Relaxed);
         if wants.max_width.load(Ordering::Relaxed) == 0 {
@@ -467,7 +467,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
         // capture's time and sleep overshoot then don't add up frame after frame (which made a
         // steady 60 Hz stream lag further each frame until one was dropped).
         tat = Some(tat.map_or(started, |t| t.max(started)) + interval);
-        if let Some(line) = stats.as_mut().and_then(|s| s.add(&frame, captured, done - started - captured)) {
+        if let Some(line) = stats.as_mut().and_then(|s| s.add(&frame, captured, done - started - captured, display.read_counts())) {
             eprintln!("emu: display: {line}");
         }
     }
@@ -475,17 +475,21 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
 
 /// `EMU_FRAME_STATS=1`: each stream reports, every [`Stats::EVERY`] frames, how long getting a
 /// frame (readback when it's new, then scaling it into the ring or the socket buffer) and sending
-/// it took, for measuring on a running guest.
+/// it took, for measuring on a running guest; and the display's frames, reads (every client's)
+/// and renderer readbacks meanwhile, which show whether clients share one readback a frame
+/// (#1643).
 #[derive(Default)]
 struct Stats {
     capture: Vec<f64>,
     send: Vec<f64>,
+    /// The display's counts at the last report (or the stream's start).
+    counts: ReadCounts,
 }
 
 impl Stats {
     const EVERY: usize = 100;
 
-    fn add(&mut self, frame: &Out, capture: Duration, send: Duration) -> Option<String> {
+    fn add(&mut self, frame: &Out, capture: Duration, send: Duration, counts: ReadCounts) -> Option<String> {
         self.capture.push(capture.as_secs_f64() * 1000.0);
         self.send.push(send.as_secs_f64() * 1000.0);
         if self.capture.len() < Self::EVERY {
@@ -502,15 +506,20 @@ impl Stats {
             v.clear();
             s
         };
+        let window = counts.since(self.counts);
+        self.counts = counts;
         Some(format!(
-            "{} frames of {}x{} (device {}x{}) by {how}: capture+scale {}; send {}",
+            "{} frames of {}x{} (device {}x{}) by {how}: capture+scale {}; send {}; display meanwhile: {} frames, {} reads, {} readbacks",
             Self::EVERY,
             header.width,
             header.height,
             header.device_width,
             header.device_height,
             summary(&mut self.capture),
-            summary(&mut self.send)
+            summary(&mut self.send),
+            window.frames,
+            window.reads,
+            window.readbacks
         ))
     }
 }
@@ -1714,15 +1723,23 @@ mod tests {
     fn frame_stats_report_every_hundred_frames() {
         let mut stats = Stats::default();
         let header = FrameHeader::new(2, 1, 4, 2, 1).expect("size");
+        // The store's counts when the stream started, and over the report's window two clients'
+        // reads of 100 frames, read back once each.
+        let start = ReadCounts { frames: 7, reads: 9, readbacks: 8 };
+        stats.counts = start;
         for i in 1..Stats::EVERY {
-            assert_eq!(stats.add(&Out::Socket(header), Duration::from_millis(i as u64), Duration::ZERO), None);
+            assert_eq!(stats.add(&Out::Socket(header), Duration::from_millis(i as u64), Duration::ZERO, start), None);
         }
-        let line = stats.add(&Out::Shared { header, slot: 0, announce: None }, Duration::from_millis(100), Duration::ZERO).expect("report");
+        let now = ReadCounts { frames: 107, reads: 209, readbacks: 108 };
+        let line =
+            stats.add(&Out::Shared { header, slot: 0, announce: None }, Duration::from_millis(100), Duration::ZERO, now).expect("report");
         assert_eq!(
             line,
-            "100 frames of 2x1 (device 4x2) by ring: capture+scale median 51.00 ms, max 100.00 ms; send median 0.00 ms, max 0.00 ms"
+            "100 frames of 2x1 (device 4x2) by ring: capture+scale median 51.00 ms, max 100.00 ms; send median 0.00 ms, max 0.00 ms; \
+             display meanwhile: 100 frames, 200 reads, 100 readbacks"
         );
         assert!(stats.capture.is_empty() && stats.send.is_empty(), "starts over");
+        assert_eq!(stats.counts, now, "the next report counts from here");
     }
 
     #[test]
