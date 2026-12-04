@@ -87,6 +87,21 @@ cargo check -p simee-core --target wasm32-unknown-unknown
 Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
 line naming the gate. CI's website `build` job builds the whole site.
 
+## Stale `desktop/` and `website/` lock files
+
+`desktop/` and `website/` are their own workspaces with their own `Cargo.lock`, and both link root
+crates. A dependency change in a root crate (a new line in `crates/emu-avd/Cargo.toml`) leaves
+their locks stale without touching either directory, and CI's `--locked` jobs then fail (#1636).
+`scripts/check.sh` and `cargo xtask check` run, on every push that builds (`--quick` too):
+
+```bash
+cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml   # and website/
+```
+
+It builds nothing (seconds warm; it needs the registry and the Rune git checkout like any cargo
+command there). On a failure they print a `fix:` line: run `cargo update --workspace --manifest-path
+desktop/Cargo.toml` (or any cargo build there) and commit the lock.
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
