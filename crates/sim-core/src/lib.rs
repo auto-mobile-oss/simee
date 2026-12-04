@@ -7,6 +7,9 @@ pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;
 pub mod androidmem;
+// Not on wasm: its metric names are the store's (perf), and the store is files on the host.
+#[cfg(not(target_family = "wasm"))]
+pub mod app_usage;
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;

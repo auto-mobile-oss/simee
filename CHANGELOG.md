@@ -112,6 +112,10 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   framerate HUD on the device canvas (#665, #667), `perf_check` budgets, baselines and
   regression checks (#670), and `simee serve` host load per CPU beside each device's series (#855).
   The sampler in `simee serve` is opt-in through `SIMEE_PERF_SAMPLE` (#1248).
+- Per-app CPU and memory (#666): `devices_usage` rows of an iOS simulator gain `apps`, and the
+  sampler under `SIMEE_PERF_SAMPLE` records each device's and each app's `cpu.pct`, `mem.footprint`
+  and `energy.w` (Android apps read from the guest's `/proc`, CPU and memory); `perf_series` takes
+  `app`.
 - Network inspection: an HTTPS inspector whose per-host simee CA is added to iOS and to
   Android's user store, so Chrome trusts it; it is in default builds (#182, #714, #873);
   `network_har` exports inspected requests as HAR 1.2 (#710, #852); mock rules answer, delay and

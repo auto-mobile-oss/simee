@@ -71,6 +71,9 @@ pub struct Proc {
     /// The executable's own path (the `KERN_PROCARGS2` record's, which a bare argv\[0\] doesn't
     /// show), read with argv.
     pub exe: String,
+    /// The bundle id when this is an iOS app: a child of a `launchd_sim` started under the label
+    /// `UIKitApplication:<bundle id>[…]` ([`sim_core::app_usage::app_of_procargs`]).
+    pub app: Option<String>,
 }
 
 /// Whether attribution reads the arguments of a process named `name`: the few that name a device.
@@ -93,6 +96,19 @@ pub struct Group {
     /// The `launchd_sim`, `emu` or qemu.
     pub root: i32,
     /// The root first, then its descendants (and a stock emulator's launchers).
+    pub pids: Vec<i32>,
+    /// An iOS device's apps (#666): each app process, a direct child of the `launchd_sim`, with
+    /// its own descendants. The pids are in `pids` too.
+    pub apps: Vec<AppGroup>,
+}
+
+/// One iOS app's processes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppGroup {
+    pub bundle_id: String,
+    /// The app's own process.
+    pub root: i32,
+    /// The root first, then its descendants.
     pub pids: Vec<i32>,
 }
 
@@ -153,13 +169,14 @@ pub fn attribute(procs: &[Proc]) -> Attribution {
         let pids = claim(p.pid, &mut claimed);
         if !pids.is_empty() {
             let id = udid_in(&p.argv).unwrap_or_else(|| format!("launchd_sim pid {}", p.pid));
-            devices.push(Group { kind: Kind::Simulator, id, root: p.pid, pids });
+            let apps = ios_apps(p.pid, &pids, &by_pid, &kids);
+            devices.push(Group { kind: Kind::Simulator, id, root: p.pid, pids, apps });
         }
     }
     for p in sorted.iter().filter(|p| p.name == "emu") {
         if let Some(avd) = avd_name(&p.argv).filter(|_| !claimed.contains(&p.pid)) {
             let pids = claim(p.pid, &mut claimed);
-            devices.push(Group { kind: Kind::Emu, id: avd, root: p.pid, pids });
+            devices.push(Group { kind: Kind::Emu, id: avd, root: p.pid, pids, apps: Vec::new() });
         }
     }
     // Stock qemus claim their own trees first, then their launchers (nearest first) claim
@@ -178,7 +195,13 @@ pub fn attribute(procs: &[Proc]) -> Attribution {
         let avd = own.or_else(|| launchers.iter().find_map(|l| avd_name(&l.argv)));
         let pids = claim(p.pid, &mut claimed);
         launchers_of.push((devices.len(), launchers.iter().map(|l| l.pid).collect()));
-        devices.push(Group { kind: Kind::Emulator, id: avd.unwrap_or_else(|| format!("{} pid {}", p.name, p.pid)), root: p.pid, pids });
+        devices.push(Group {
+            kind: Kind::Emulator,
+            id: avd.unwrap_or_else(|| format!("{} pid {}", p.name, p.pid)),
+            root: p.pid,
+            pids,
+            apps: Vec::new(),
+        });
     }
     for (i, launchers) in launchers_of {
         for l in launchers {
@@ -193,13 +216,35 @@ pub fn attribute(procs: &[Proc]) -> Attribution {
         }
         let pids = claim(p.pid, &mut claimed);
         let id = avd_name(&p.argv).unwrap_or_else(|| format!("emulator pid {}", p.pid));
-        devices.push(Group { kind: Kind::Emulator, id, root: p.pid, pids });
+        devices.push(Group { kind: Kind::Emulator, id, root: p.pid, pids, apps: Vec::new() });
     }
     let mut simee = Vec::new();
     for p in sorted.iter().filter(|p| SIMEE_NAMES.contains(&p.name.as_str()) || (p.name == "emu" && avd_name(&p.argv).is_none())) {
         simee.extend(claim(p.pid, &mut claimed));
     }
     Attribution { devices, simee }
+}
+
+/// The apps among a `launchd_sim`'s processes: the ones with a bundle id that it started itself,
+/// each with what it started, by pid.
+fn ios_apps(root: i32, pids: &[i32], by_pid: &HashMap<i32, &Proc>, kids: &HashMap<i32, Vec<i32>>) -> Vec<AppGroup> {
+    let mut apps: Vec<AppGroup> = pids
+        .iter()
+        .filter_map(|pid| by_pid.get(pid).filter(|p| p.ppid == root).and_then(|p| Some((p.pid, p.app.clone()?))))
+        .map(|(pid, bundle_id)| {
+            let mut sub = vec![pid];
+            let mut i = 0;
+            while i < sub.len() {
+                let more: Vec<i32> =
+                    kids.get(&sub[i]).map_or(&[][..], Vec::as_slice).iter().copied().filter(|c| !sub.contains(c)).collect();
+                sub.extend(more);
+                i += 1;
+            }
+            AppGroup { bundle_id, root: pid, pids: sub }
+        })
+        .collect();
+    apps.sort_by_key(|a| a.root);
+    apps
 }
 
 /// The AVD an emulator command line runs: `-avd NAME`, `-avd=NAME` or `@NAME` (after argv\[0\]).
@@ -387,6 +432,8 @@ struct Series {
     resident: u64,
     footprint: u64,
     energy: bool,
+    /// For an iOS app: the root pid of the device it runs on.
+    app_of: Option<i32>,
 }
 
 /// Group keys: a device's kind, root pid and the root's start time (so several instances of one
@@ -469,10 +516,13 @@ impl Tracker {
             .attribution
             .devices
             .iter()
-            .map(|g| ((Some(g.kind), g.root, start_of(g.root)), label(g), Some(g.root), &g.pids))
-            .chain(std::iter::once(((None, 0, 0), "simee".to_owned(), None, &o.attribution.simee)));
+            .map(|g| ((Some(g.kind), g.root, start_of(g.root)), label(g), Some(g.root), &g.pids, None))
+            .chain(o.attribution.devices.iter().flat_map(|g| {
+                g.apps.iter().map(|a| ((Some(g.kind), a.root, start_of(a.root)), a.bundle_id.clone(), Some(a.root), &a.pids, Some(g.root)))
+            }))
+            .chain(std::iter::once(((None, 0, 0), "simee".to_owned(), None, &o.attribution.simee, None)));
         let mut seen = HashSet::new();
-        for (key, id, root, pids) in groups {
+        for (key, id, root, pids, app_of) in groups {
             if !seen.insert(key) {
                 continue;
             }
@@ -503,7 +553,7 @@ impl Tracker {
             if dur.is_some() {
                 push(&mut s.steps, step);
             }
-            *s = Series { id, members, steps: std::mem::take(&mut s.steps), root, pids: n, resident, footprint, energy };
+            *s = Series { id, members, steps: std::mem::take(&mut s.steps), root, pids: n, resident, footprint, energy, app_of };
         }
         self.series.retain(|k, _| seen.contains(k));
         if let Some(d) = dur {
@@ -537,11 +587,24 @@ impl Tracker {
             disk_write_bytes_per_s: Rate::of(&s.steps, |w| per_s(w.written, w)),
             // nJ per ns is W.
             energy_w: s.energy.then(|| Rate::of(&s.steps, |w| Some(w.energy_nj? as f64 / w.dur_ns as f64))),
+            apps: Vec::new(),
         };
-        let mut devices: Vec<Usage> = self.series.iter().filter(|(k, _)| k.0.is_some()).map(|(k, s)| usage(k, s)).collect();
-        devices.sort_by(|a, b| {
+        let by_cost = |a: &Usage, b: &Usage| {
             b.cpu_pct.cost().total_cmp(&a.cpu_pct.cost()).then(b.footprint_bytes.cmp(&a.footprint_bytes)).then_with(|| a.id.cmp(&b.id))
-        });
+        };
+        let mut devices: Vec<Usage> =
+            self.series.iter().filter(|(k, s)| k.0.is_some() && s.app_of.is_none()).map(|(k, s)| usage(k, s)).collect();
+        for d in &mut devices {
+            let mut apps: Vec<Usage> = self
+                .series
+                .iter()
+                .filter(|(k, s)| k.0 == d.kind && s.app_of.is_some() && s.app_of == d.pid)
+                .map(|(k, s)| usage(k, s))
+                .collect();
+            apps.sort_by(by_cost);
+            d.apps = apps;
+        }
+        devices.sort_by(by_cost);
         let simee_key: Key = (None, 0, 0);
         let simee = self
             .series
@@ -594,6 +657,11 @@ pub struct Usage {
     pub disk_write_bytes_per_s: Rate,
     /// Watts, from the kernel's per-process energy counter; `None` where it has none.
     pub energy_w: Option<Rate>,
+    /// An iOS device's apps (#666), costliest first: each app's own processes, by bundle id. The
+    /// rows have the device's fields (`pid` is the app's). Android's apps are in the perf store
+    /// only (`SIMEE_PERF_SAMPLE`): reading them takes a guest call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<Usage>,
 }
 
 impl Usage {
@@ -609,6 +677,7 @@ impl Usage {
             disk_read_bytes_per_s: Rate::default(),
             disk_write_bytes_per_s: Rate::default(),
             energy_w: None,
+            apps: Vec::new(),
         }
     }
 }
@@ -654,7 +723,7 @@ const UNAVAILABLE: &str = "per-device attribution reads libproc, which only macO
 #[derive(Default)]
 pub struct Reader {
     #[cfg(target_os = "macos")]
-    argv: HashMap<i32, (u64, Vec<String>, String)>,
+    argv: HashMap<i32, (u64, Vec<String>, String, Option<String>)>,
 }
 
 impl Reader {
@@ -676,25 +745,36 @@ impl Reader {
         let table = procs::list();
         let mut read: HashMap<i32, Counters> = HashMap::new();
         let mut procs_out = Vec::with_capacity(table.len());
+        // A simulator's own children are read for the app label they were started under (#666).
+        let simulators: HashSet<i32> = table.iter().filter(|r| r.name() == "launchd_sim").map(|r| r.pid).collect();
         for row in &table {
             let name = row.name();
-            let (mut argv, mut exe) = (Vec::new(), String::new());
-            if wants_argv(name)
+            let (mut argv, mut exe, mut app) = (Vec::new(), String::new(), None);
+            let device_child = simulators.contains(&row.ppid);
+            if (wants_argv(name) || device_child)
                 && let Some(c) = procs::usage(row.pid).map(counters_of)
             {
-                (argv, exe) = match self.argv.get(&row.pid) {
-                    Some((start, a, e)) if *start == c.start_ns => (a.clone(), e.clone()),
+                (argv, exe, app) = match self.argv.get(&row.pid) {
+                    Some((start, a, e, app)) if *start == c.start_ns => (a.clone(), e.clone(), app.clone()),
                     _ => {
                         let b = procs::procargs(row.pid);
-                        let a = b.as_deref().map(argv_from_procargs).unwrap_or_default();
-                        let e = b.as_deref().map(exe_from_procargs).unwrap_or_default();
-                        self.argv.insert(row.pid, (c.start_ns, a.clone(), e.clone()));
-                        (a, e)
+                        // Only the processes that name a device keep their arguments.
+                        let (a, e) = if wants_argv(name) {
+                            (
+                                b.as_deref().map(argv_from_procargs).unwrap_or_default(),
+                                b.as_deref().map(exe_from_procargs).unwrap_or_default(),
+                            )
+                        } else {
+                            (Vec::new(), String::new())
+                        };
+                        let app = b.as_deref().filter(|_| device_child).and_then(sim_core::app_usage::app_of_procargs);
+                        self.argv.insert(row.pid, (c.start_ns, a.clone(), e.clone(), app.clone()));
+                        (a, e, app)
                     }
                 };
                 read.insert(row.pid, c);
             }
-            procs_out.push(Proc { pid: row.pid, ppid: row.ppid, name: name.to_owned(), argv, exe });
+            procs_out.push(Proc { pid: row.pid, ppid: row.ppid, name: name.to_owned(), argv, exe, app });
         }
         self.argv.retain(|pid, _| read.contains_key(pid));
         let attribution = attribute(&procs_out);
@@ -719,7 +799,7 @@ mod tests {
     use super::*;
 
     fn p(pid: i32, ppid: i32, name: &str, argv: &[&str]) -> Proc {
-        Proc { pid, ppid, name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), exe: String::new() }
+        Proc { pid, ppid, name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), ..Proc::default() }
     }
 
     const UDID: &str = "8B529975-BB5F-4ED5-8309-0FF04764BAE6";
@@ -822,6 +902,65 @@ mod tests {
         assert!(argv_from_procargs(b"\x01").is_empty());
     }
 
+    fn app(pid: i32, ppid: i32, name: &str, bundle: &str) -> Proc {
+        Proc { app: Some(bundle.into()), ..p(pid, ppid, name, &[]) }
+    }
+
+    #[test]
+    fn an_ios_app_is_a_labeled_child_of_launchd_sim_with_what_it_started() {
+        let table = [
+            p(100, 1, "launchd_sim", &["launchd_sim", &bootstrap(UDID)]),
+            p(101, 100, "SpringBoard", &[]),
+            app(110, 100, "Leaky", "dev.simee.leaky"),
+            p(111, 110, "Leaky Helper", &[]),
+            // An extension is the device's, not the app's; an app nested under SpringBoard is not
+            // a child of launchd_sim.
+            p(112, 100, "Leaky Widget", &[]),
+            app(120, 100, "Notes", "com.apple.mobilenotes"),
+            app(130, 101, "NotAChild", "x.y"),
+        ];
+        let a = attribute(&table);
+        let apps: Vec<(&str, i32, Vec<i32>)> = a.devices[0].apps.iter().map(|x| (x.bundle_id.as_str(), x.root, x.pids.clone())).collect();
+        assert_eq!(apps, [("dev.simee.leaky", 110, vec![110, 111]), ("com.apple.mobilenotes", 120, vec![120])]);
+        assert!(a.devices[0].pids.contains(&110), "an app's processes are the device's too");
+    }
+
+    #[test]
+    fn an_apps_row_rides_its_device_with_its_own_rates() {
+        let mut dev = sim(&[1, 2, 3]);
+        dev.apps = vec![AppGroup { bundle_id: "dev.simee.leaky".into(), root: 3, pids: vec![3] }];
+        let counters = |cpu3: u64, foot3: u64| {
+            [
+                (1, c(1, 0)),
+                (2, c(2, 0)),
+                (3, Counters { start_ns: 3, cpu_ns: cpu3, footprint_bytes: foot3, energy_nj: Some(cpu3), ..Counters::default() }),
+            ]
+        };
+        let mut t = Tracker::new(8);
+        t.update(obs(10, vec![dev.clone()], &counters(0, 13 << 20)));
+        t.update(obs(11, vec![dev], &counters(S1 / 4, 18 << 20)));
+        let r = t.report();
+        assert_eq!(r.devices.len(), 1, "an app is not a device: {:?}", r.devices);
+        assert_eq!(r.host.devices, 1);
+        let d = &r.devices[0];
+        assert_eq!((d.apps.len(), d.apps[0].id.as_str(), d.apps[0].pid), (1, "dev.simee.leaky", Some(3)));
+        let a = &d.apps[0];
+        assert_eq!((a.cpu_pct.s1, a.footprint_bytes), (Some(25.0), 18 << 20));
+        assert_eq!(a.energy_w.map(|e| e.s1), Some(Some(0.25)));
+        // The device's footprint still counts every process, the app's included.
+        assert_eq!(d.footprint_bytes, 20 + 20 + (18 << 20));
+    }
+
+    #[test]
+    fn an_app_that_goes_away_leaves_the_report() {
+        let mut dev = sim(&[1, 3]);
+        dev.apps = vec![AppGroup { bundle_id: "a.b".into(), root: 3, pids: vec![3] }];
+        let mut t = Tracker::new(8);
+        t.update(obs(10, vec![dev], &[(1, c(1, 0)), (3, c(3, 0))]));
+        t.update(obs(11, vec![sim(&[1])], &[(1, c(1, 0))]));
+        assert!(t.report().devices[0].apps.is_empty());
+    }
+
     fn c(start_ns: u64, cpu_ns: u64) -> Counters {
         Counters { start_ns, cpu_ns, resident_bytes: 10, footprint_bytes: 20, ..Counters::default() }
     }
@@ -836,7 +975,7 @@ mod tests {
     }
 
     fn sim(pids: &[i32]) -> Group {
-        Group { kind: Kind::Simulator, id: UDID.into(), root: pids[0], pids: pids.to_vec() }
+        Group { kind: Kind::Simulator, id: UDID.into(), root: pids[0], pids: pids.to_vec(), apps: vec![] }
     }
 
     #[test]
@@ -888,7 +1027,7 @@ mod tests {
     #[test]
     fn rows_sort_by_cost_and_the_host_shares_add_up() {
         let mut t = Tracker::new(4);
-        let stock = |pid| Group { kind: Kind::Emulator, id: "pixel".into(), root: pid, pids: vec![pid] };
+        let stock = |pid| Group { kind: Kind::Emulator, id: "pixel".into(), root: pid, pids: vec![pid], apps: vec![] };
         let ticks = |busy: u32, idle: u32| Some([busy, 0, idle, 0]);
         let mut o = obs(0, vec![sim(&[1]), stock(2)], &[(1, c(1, 0)), (2, c(1, 0)), (3, c(1, 0))]);
         o.attribution.simee = vec![3];
@@ -918,7 +1057,7 @@ mod tests {
     #[test]
     fn instances_of_one_avd_are_separate_rows_and_all_count_in_the_totals() {
         let mut t = Tracker::new(8);
-        let inst = |pid| Group { kind: Kind::Emu, id: "pixel_9".into(), root: pid, pids: vec![pid] };
+        let inst = |pid| Group { kind: Kind::Emu, id: "pixel_9".into(), root: pid, pids: vec![pid], apps: vec![] };
         let at = |s: u64, a: u64, b: u64| obs(s, vec![inst(10), inst(20)], &[(10, c(1, a)), (20, c(2, b))]);
         t.update(at(0, 0, 0));
         t.update(at(1, S1, S1 / 2));

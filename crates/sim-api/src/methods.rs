@@ -507,7 +507,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
     (
         "perf_series",
-        "device, metrics, from?, to?, last_s?, step_s?",
+        "device, metrics, app?, from?, to?, last_s?, step_s?",
         "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
     ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),

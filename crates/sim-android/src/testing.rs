@@ -1443,6 +1443,10 @@ shell)
     "am force-stop com.example.hang") echo $$ > "$(dirname "$0")/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     "ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE") ps_rows;;
+    # sim_core::app_usage::COMMAND: the process table, then uptime and `stat|statm` per process.
+    "ps -A -o PID,PPID,NAME; echo @stat;"*)
+      printf '  PID  PPID NAME\n  310     1 zygote64\n 4321   310 com.example.app\n@stat\n500.50\n'
+      printf '4321 (com.example.app) S 310 310 310 0 -1 0 0 0 0 0 90 30 0 0 20 0 30 0 1000 3000000000 30000 1|900000 30000 1 1 0 100 0\n';;
     "ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE; echo @packages; pm list packages")
       ps_rows; echo @packages; printf 'package:android\npackage:com.android.systemui\npackage:com.example.app\n';;
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;
