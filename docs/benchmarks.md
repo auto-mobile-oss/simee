@@ -1525,6 +1525,19 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
+  (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
+  frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /
+  `record_stop` latency, each arm (off, ring, ring without log taps, take at `max_size` 1280 and
+  at full size) idle and while swiping, against the same device with recording off, median of 3,
+  under the quiet-host protocol: `scripts/bench/record.sh --device <booted device> [--device-pid <emu or
+  simulator pid>]` (`--dry-run` prints the arms). The script exists and its arguments are tested
+  (`scripts/bench/test-record.sh`); no run has been made, so there are no numbers and the ring
+  stays off by default. Also not run, and not in the script yet: density under `farm_ceiling` with
+  N ringed devices, settle time of a device recording from boot, concurrent VideoToolbox sessions,
+  seek latency on segments and WebM at 1 s and 2 s GOPs, event-to-frame skew, transcode cost,
+  owner forwarding and the capture proxy, and OpenH264 cost per ringed device on Linux.
+
 - iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
   the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
   under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
