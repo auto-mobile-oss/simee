@@ -217,7 +217,10 @@ mod tests {
         w.start("d", target(10), Duration::from_millis(2), read, Box::new(|| Err("sample: not permitted".into()))).expect("start");
         let s = wait_for(&w, 1);
         assert_eq!((s["events"][0]["stack"].is_null(), s["events"][0]["error"].as_str()), (true, Some("sample: not permitted")));
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while w.status("d", 7, 0).expect("status")["watching"] == true && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(w.status("d", 7, 0).expect("status")["watching"], false);
         // An ended watch can be started again.
         w.start("d", target(10), Duration::from_millis(2), Box::new(|| None), Box::new(|| Ok(String::new()))).expect("restart");
