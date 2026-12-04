@@ -169,7 +169,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Storage, _) => &["panel-storage", "container-0"],
             (PaneId::Processes, _) => &["panel-processes", "process-0"],
             (PaneId::Preferences, _) => &["panel-preferences", "prefs-live", "prefs-apps", "prefs-stores", "prefs-recent-0"],
-            (PaneId::Database, _) => &["pane-empty-database", "pane-empty"],
+            (PaneId::Database, _) => &["panel-database", "db-apps", "db-files", "db-table-orders", "db-cell-0-1", "db-live"],
             (PaneId::Certificates, false) => &["panel-certificates", "certs-inspection", "certs-install", "cert-0-remove", "certs-system"],
             (PaneId::Certificates, true) => {
                 &["panel-certificates", "certs-scope-system", "certs-scope-user", "cert-0-remove", "certs-note-0"]
@@ -228,7 +228,8 @@ fn every_pane_builds_on_both_platforms() {
         rt.frame(0.0);
         info(&rt, "pane-empty-issue").and_then(|e| e.text)
     };
-    assert_eq!(issue(PaneId::Database, false).as_deref(), Some("Coming in #185"));
+    assert_eq!(issue(PaneId::Database, false), None, "the db methods exist (#1852)");
+    assert_eq!(issue(PaneId::Database, true), None);
     assert_eq!(issue(PaneId::Certificates, true), None, "the certificates API exists (#685)");
     assert_eq!(issue(PaneId::Memory, true).as_deref(), Some("Coming in #415"));
     assert_eq!(issue(PaneId::Memory, false), None, "iOS has the memory tools");

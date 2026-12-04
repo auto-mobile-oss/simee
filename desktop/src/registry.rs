@@ -87,7 +87,7 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Storage => "App containers",
         PaneId::Processes => "Processes, with CPU and memory",
         PaneId::Preferences => "Shared preferences, DataStore and user defaults, live: edit, add and delete keys",
-        PaneId::Database => "Apps' SQLite databases",
+        PaneId::Database => "Apps' SQLite databases, live: tables, paged rows, read-only queries, and writes that ask first",
         PaneId::Certificates => "Trusted CAs and simee's inspection CA",
         PaneId::Memory => "The memory tools",
         PaneId::Camera => "Each camera's linked source, with previews: link a webcam, a virtual camera or a pattern",

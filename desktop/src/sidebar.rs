@@ -805,8 +805,11 @@ fn preferences_body(s: &State, t: Theme) -> El {
         .child(crate::prefs_pane::preferences(&s.debug, t))
 }
 
-fn database_body(_: &State, t: Theme) -> El {
-    crate::data::database(t)
+fn database_body(s: &State, t: Theme) -> El {
+    if let Some(why) = why_empty(s, PaneId::Database) {
+        return no_device(PaneId::Database, &why, t);
+    }
+    col().w_full().gap(6.0).child(header(PaneId::Database, reload::<State>(&s.debug, t), t)).child(crate::database::database(&s.debug, t))
 }
 
 fn certificates_body(s: &State, t: Theme) -> El {
