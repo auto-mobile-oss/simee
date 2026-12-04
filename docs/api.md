@@ -1333,10 +1333,10 @@ alone.
   image's anonymous copy (`[anon:dalvik-/system/framework/boot.art]`) is `.art mmap`, as `dumpsys
   meminfo` counts it, a library's `[anon:.bss]` is `.so mmap`, the JIT's `[anon_shmem:…]` caches are
   `jit cache`, and the C library's and linker's own allocations (`linker_alloc`, `bionic_alloc_*`,
-  `cfi shadow`, property nodes) are `bionic`. Without root the call fails saying the image's
-  `ro.debuggable` and that a google_apis (userdebug) image allows it, `google_apis_playstore`
-  (user) doesn't (there the shell has no `su`: `/system/bin/sh: su: inaccessible or not found`);
-  `mem_meminfo` needs none, for any app on either image.
+  `cfi shadow`, property nodes) are `bionic`. It reads as root where the image allows it (google_apis, userdebug); where it doesn't
+  (`google_apis_playstore`, user: `/system/bin/sh: su: inaccessible or not found`) it reads a
+  debuggable app's process through `run-as <package>`. When both fail it says why each did and the
+  image's `ro.debuggable`; `mem_meminfo` needs neither, for any app on either image.
 - **`mem_meminfo`** (Android only): `dumpsys meminfo [-d] <pid>`: `categories` (`Native Heap`,
   `Dalvik Heap`, `.so mmap` … each with `pss_bytes`, `private_dirty_bytes`, `private_clean_bytes`
   and, as the release prints them, `swapped_dirty_bytes`, `rss_bytes` and the heap size, alloc and

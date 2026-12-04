@@ -37,7 +37,9 @@ pub enum Failed {
 
 /// Reads what a failed read printed.
 pub fn failed(text: &str) -> Failed {
-    if text.contains("No such file") {
+    // `run-as: couldn't stat <data dir>: No such file or directory` is the app's data directory
+    // missing, not the process gone.
+    if text.contains("No such file") && !text.contains("couldn't stat") {
         Failed::Gone
     } else if text.contains("not debuggable") {
         Failed::NotDebuggable
@@ -138,6 +140,7 @@ mod tests {
         assert_eq!(failed("run-as: unknown package: com.example.app"), Failed::UnknownPackage);
         assert_eq!(failed("cat: /proc/4321/smaps: No such file or directory"), Failed::Gone);
         assert_eq!(failed("cat: /proc/612/smaps: Permission denied"), Failed::Refused);
+        assert_eq!(failed("run-as: couldn't stat /data/user/0/com.example.app: No such file or directory"), Failed::Refused);
     }
 
     #[test]
