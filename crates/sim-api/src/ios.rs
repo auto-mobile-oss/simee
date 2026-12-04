@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_core::debug;
-use sim_core::device::{DeviceState, privacy_service};
+use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
 use sim_core::frame::encode_png;
@@ -3770,7 +3770,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "revoke" => false,
                 other => return Err(format!("unknown action `{other}`")),
             };
-            let service = privacy_service(need_str(p, "service")?).ok_or("unknown privacy service")?;
+            let name = need_str(p, "service")?;
+            let service = privacy_service(name).ok_or_else(|| unknown_privacy_service(name))?;
             ok(s.device(p)?.set_privacy(&service, need_str(p, "bundle_id")?, granted))
         }
         "push" => {

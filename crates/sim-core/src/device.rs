@@ -196,31 +196,42 @@ pub struct DeviceTypeInfo {
     pub form_factor: Option<FormFactor>,
 }
 
+/// iOS privacy services by the short names `xcrun simctl privacy` takes, each with its TCC
+/// service identifier (the part after `kTCCService`).
+pub const PRIVACY_SERVICES: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("calendar", "Calendar"),
+    ("contacts", "AddressBook"),
+    ("contacts-limited", "ContactsLimited"),
+    ("location", "Location"),
+    ("location-always", "LocationAlways"),
+    ("photos", "Photos"),
+    ("photos-add", "PhotosAdd"),
+    ("media-library", "MediaLibrary"),
+    ("microphone", "Microphone"),
+    ("camera", "Camera"),
+    ("motion", "Motion"),
+    ("reminders", "Reminders"),
+    ("siri", "Siri"),
+    ("speech", "SpeechRecognition"),
+    ("bluetooth", "BluetoothAlways"),
+    ("focus", "FocusStatus"),
+];
+
 /// Maps a short privacy service name (`photos`, `camera`, ...) to its TCC service identifier.
 /// Identifiers that already start with `kTCCService` pass through unchanged.
 pub fn privacy_service(name: &str) -> Option<String> {
     if name.starts_with("kTCCService") {
         return Some(name.to_owned());
     }
-    let id = match name {
-        "all" => "All",
-        "calendar" => "Calendar",
-        "contacts" => "AddressBook",
-        "contacts-limited" => "ContactsLimited",
-        "photos" => "Photos",
-        "photos-add" => "PhotosAdd",
-        "media-library" => "MediaLibrary",
-        "microphone" => "Microphone",
-        "camera" => "Camera",
-        "motion" => "Motion",
-        "reminders" => "Reminders",
-        "siri" => "Siri",
-        "speech" => "SpeechRecognition",
-        "bluetooth" => "BluetoothAlways",
-        "focus" => "FocusStatus",
-        _ => return None,
-    };
-    Some(format!("kTCCService{id}"))
+    PRIVACY_SERVICES.iter().find(|(short, _)| *short == name).map(|(_, id)| format!("kTCCService{id}"))
+}
+
+/// The error for a privacy service name [`privacy_service`] doesn't know: names it and lists
+/// the short names it takes.
+pub fn unknown_privacy_service(name: &str) -> String {
+    let names: Vec<&str> = PRIVACY_SERVICES.iter().map(|(short, _)| *short).collect();
+    format!("unknown privacy service `{name}` ({} or a kTCCService identifier)", names.join(", "))
 }
 
 /// How a user-supplied device reference matched.
@@ -713,6 +724,16 @@ mod tests {
         assert_eq!(privacy_service("contacts").as_deref(), Some("kTCCServiceAddressBook"));
         assert_eq!(privacy_service("kTCCServiceCamera").as_deref(), Some("kTCCServiceCamera"));
         assert_eq!(privacy_service("nope"), None);
+    }
+
+    #[test]
+    fn privacy_location_names_map() {
+        assert_eq!(privacy_service("location").as_deref(), Some("kTCCServiceLocation"));
+        assert_eq!(privacy_service("location-always").as_deref(), Some("kTCCServiceLocationAlways"));
+        let err = unknown_privacy_service("nope");
+        assert!(err.starts_with("unknown privacy service `nope`"), "{err}");
+        assert!(err.contains("location, location-always"), "{err}");
+        assert!(PRIVACY_SERVICES.iter().all(|(short, _)| err.contains(short)), "{err}");
     }
 
     #[test]

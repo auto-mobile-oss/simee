@@ -830,8 +830,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "privacy",
         "device, action(grant|revoke), service, bundle_id; iOS: set?",
-        "Privacy permission. Android: service is camera, microphone, location, location-always, contacts, calendar, photos, \
-         notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
+        "Privacy permission. iOS: service is one of `xcrun simctl privacy`'s names (all, calendar, contacts, contacts-limited, \
+         location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
+         bluetooth, focus) or a `kTCCService…` identifier; an unknown name errors with that list. Android: service is camera, \
+         microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, \
          app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
