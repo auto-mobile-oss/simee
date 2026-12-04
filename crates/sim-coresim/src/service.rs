@@ -736,6 +736,25 @@ impl Device {
         DeviceState::from_raw(unsafe { msg_send![&*self.obj, state] })
     }
 
+    /// The device launchd's environment variable `name` (what `launchctl getenv` prints), read
+    /// through the service with no spawn: about 1 ms where an in-device `launchctl` takes
+    /// hundreds. [`Error::Unavailable`] when the service lacks `getenv:error:`, so the caller
+    /// can fall back to a spawn; a name that isn't set is `Read::Unset`.
+    pub fn getenv(&self, name: &str) -> Result<sim_core::device_getenv::Read> {
+        rt::require(&self.obj, sel!(getenv:error:))?;
+        // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning an
+        // NSString, nil meaning the error is set (an unset name is ENOENT). `SimDevice` is a real object, not an I/O proxy.
+        let value: std::result::Result<Retained<NSString>, Retained<NSError>> =
+            unsafe { msg_send![&*self.obj, getenv: &*rt::nsstring(name), error: _] };
+        Ok(match value {
+            Ok(v) => sim_core::device_getenv::interpret(Some(v.to_string()), None),
+            Err(e) => {
+                let domain = e.domain().to_string();
+                sim_core::device_getenv::interpret(None, Some((&domain, e.code(), &e.localizedDescription().to_string())))
+            }
+        })
+    }
+
     /// When the device's current (or last) boot began, in seconds since the reference date; `None`
     /// when the service doesn't say. A reboot changes it.
     pub fn last_booted_at(&self) -> Option<f64> {

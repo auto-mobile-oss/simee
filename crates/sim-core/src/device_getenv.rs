@@ -1,0 +1,95 @@
+//! Reading a simulator launchd's environment without a spawn (#141): what the answer of
+//! `-[SimDevice getenv:error:]` means and when the in-device `launchctl getenv` is still needed.
+//!
+//! The service answers a set name with its value and an unset one with nil and an
+//! `NSPOSIXErrorDomain` error 2 (ENOENT), so "unset" is an error to map, never an empty string.
+
+/// `NSPOSIXErrorDomain`, the domain the service reports ENOENT in.
+pub const POSIX_DOMAIN: &str = "NSPOSIXErrorDomain";
+
+/// `ENOENT`.
+pub const ENOENT: isize = 2;
+
+/// What one `getenv:error:` call came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// The name is set, to this value.
+    Value(String),
+    /// The name isn't set in the device's launchd.
+    Unset,
+    /// The service failed for another reason (the message).
+    Failed(String),
+}
+
+/// A call's outcome: the value, or the error's domain, code and description when it had none.
+pub fn interpret(value: Option<String>, error: Option<(&str, isize, &str)>) -> Read {
+    match (value, error) {
+        (Some(v), _) => Read::Value(v),
+        (None, Some((POSIX_DOMAIN, ENOENT, _))) => Read::Unset,
+        (None, Some((domain, code, message))) => Read::Failed(format!("{message} ({domain} {code})")),
+        (None, None) => Read::Failed("the service answered neither a value nor an error".into()),
+    }
+}
+
+/// True when `DYLD_INSERT_LIBRARIES`' value (or `launchctl getenv`'s output) holds the network
+/// shaper: what `network_state`'s `injected` reports.
+pub fn shaper_inserted(value: &str) -> bool {
+    value.contains("netshape")
+}
+
+/// `network_state`'s `injected`: from `direct` (the service's read, `None` when the host's
+/// service lacks the call) and only then from `spawn` (the in-device `launchctl getenv`). A direct
+/// read that failed is not retried by spawning: it would answer the same device slower, and a
+/// failure reads as not injected, as a failed spawn does.
+pub fn injected(direct: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> bool) -> bool {
+    match direct() {
+        Some(Read::Value(v)) => shaper_inserted(&v),
+        Some(Read::Unset | Read::Failed(_)) => false,
+        None => spawn(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_wins() {
+        assert_eq!(interpret(Some("abc".into()), None), Read::Value("abc".into()));
+        assert_eq!(interpret(Some(String::new()), None), Read::Value(String::new()));
+    }
+
+    #[test]
+    fn enoent_is_unset() {
+        assert_eq!(interpret(None, Some((POSIX_DOMAIN, 2, "No such file"))), Read::Unset);
+    }
+
+    #[test]
+    fn other_errors_fail() {
+        assert!(matches!(interpret(None, Some((POSIX_DOMAIN, 13, "denied"))), Read::Failed(m) if m.contains("denied")));
+        assert!(matches!(interpret(None, Some(("SimError", 2, "x"))), Read::Failed(_)));
+        assert!(matches!(interpret(None, None), Read::Failed(_)));
+    }
+
+    #[test]
+    fn shaper_is_found_by_name() {
+        assert!(shaper_inserted("/a/libsimee_netshape-1.dylib:/b/cam.dylib"));
+        assert!(!shaper_inserted("/b/cam.dylib"));
+        assert!(!shaper_inserted(""));
+    }
+
+    #[test]
+    fn direct_answers_skip_the_spawn() {
+        let never = || -> bool { panic!("spawned") };
+        assert!(injected(|| Some(Read::Value("x/netshape.dylib".into())), never));
+        assert!(!injected(|| Some(Read::Value("cam.dylib".into())), never));
+        assert!(!injected(|| Some(Read::Unset), never));
+        assert!(!injected(|| Some(Read::Failed("e".into())), never));
+    }
+
+    #[test]
+    fn missing_selector_falls_back_to_the_spawn() {
+        assert!(injected(|| None, || true));
+        assert!(!injected(|| None, || false));
+    }
+}
