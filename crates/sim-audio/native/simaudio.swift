@@ -8,6 +8,13 @@
 //       device), following clients as they start and stop. --mute keeps the device silent on the
 //       host while capturing (a per-device null sink). Runs until stdin closes or SIGTERM, then
 //       writes a 16-bit stereo WAV (when --out is given) and prints JSON stats.
+//   simaudio tap --launchd <pid> --stream [--mute]
+//       The same tap for a recording (#1057): waits for the device's first audio client for as long
+//       as it runs, prints the started line (with the host timebase), then streams every buffer as
+//       a binary record on stdout: host ticks of its first sample (u64 LE, the IO proc's input
+//       AudioTimeStamp.mHostTime), frames (u32 LE), flags (u32 LE: 1 = the tap was rebuilt before
+//       it, 2 = the end), the sample rate of its tap (u32 LE: a rebuilt tap may run at another),
+//       then frames x 2 s16le samples. Ends with an end record and the stats line.
 import CoreAudio
 import Foundation
 
@@ -79,30 +86,64 @@ func devices() {
     })
 }
 
+let flagRebuilt: UInt32 = 1, flagEnd: UInt32 = 2
+
 final class Capture: @unchecked Sendable {
     let lock = NSLock()
     var pcm = Data()
     var frames = 0, sumSq = 0.0, peak: Float = 0
     let keep: Bool
-    init(keep: Bool) { self.keep = keep }
-    func add(_ list: UnsafeMutableAudioBufferListPointer) {
+    /// Stream mode: records waiting for the writer thread (the IO proc never writes to the pipe).
+    let stream: Bool
+    var pending = Data()
+    var rebuilt = false
+    var stopWriting = false
+    init(keep: Bool, stream: Bool) { self.keep = keep; self.stream = stream }
+    func add(_ list: UnsafeMutableAudioBufferListPointer, hostTime: UInt64, rate: Int) {
         lock.lock(); defer { lock.unlock() }
         // The tap aggregate delivers interleaved stereo float32 in one buffer.
         for b in list {
             guard let d = b.mData else { continue }
             let f = d.assumingMemoryBound(to: Float.self)
             let count = Int(b.mDataByteSize) / 4
-            frames += count / max(1, Int(b.mNumberChannels))
+            let channels = max(1, Int(b.mNumberChannels))
+            let n = count / channels
+            frames += n
+            if stream {
+                appendRecord(hostTime: hostTime, frames: n, flags: rebuilt ? flagRebuilt : 0, rate: rate)
+                rebuilt = false
+            }
             for i in 0 ..< count {
                 let v = max(-1, min(1, f[i]))
                 sumSq += Double(v * v)
                 peak = max(peak, abs(v))
-                if keep {
-                    var s = Int16(v * 32767).littleEndian
+                guard keep || stream else { continue }
+                var s = Int16(v * 32767).littleEndian
+                if !stream {
                     withUnsafeBytes(of: &s) { pcm.append(contentsOf: $0) }
+                    continue
+                }
+                // A record is stereo: a mono buffer doubles, channels past two are left out.
+                if channels > 2 && i % channels >= 2 { continue }
+                for _ in 0 ..< (channels == 1 ? 2 : 1) {
+                    withUnsafeBytes(of: &s) { pending.append(contentsOf: $0) }
                 }
             }
         }
+    }
+    func appendRecord(hostTime: UInt64, frames: Int, flags: UInt32, rate: Int) {
+        var t = hostTime.littleEndian, n = UInt32(frames).littleEndian, fl = flags.littleEndian, r = UInt32(rate).littleEndian
+        withUnsafeBytes(of: &t) { pending.append(contentsOf: $0) }
+        withUnsafeBytes(of: &n) { pending.append(contentsOf: $0) }
+        withUnsafeBytes(of: &fl) { pending.append(contentsOf: $0) }
+        withUnsafeBytes(of: &r) { pending.append(contentsOf: $0) }
+    }
+    /// Takes what is waiting to be written.
+    func drain() -> Data {
+        lock.lock(); defer { lock.unlock() }
+        let out = pending
+        pending = Data()
+        return out
     }
 }
 
@@ -119,16 +160,39 @@ func wav(_ pcm: Data, rate: Int, channels: Int) -> Data {
 
 /// The Core Audio process tap (`AudioHardwareCreateProcessTap`) is macOS 14.2+.
 @available(macOS 14.2, *)
-func tap(root: pid_t, out: String?, mute: Bool) {
-    // A tap needs at least one process; wait until the device has an audio client.
+func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
+    // Stop on stdin EOF or SIGTERM.
+    let stop = DispatchSemaphore(value: 0)
+    signal(SIGTERM, SIG_IGN)
+    let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    term.setEventHandler { stop.signal() }
+    term.resume()
+    Thread.detachNewThread {
+        while FileHandle.standardInput.availableData.count > 0 {}
+        stop.signal()
+    }
+    // A tap needs at least one process; wait until the device has an audio client. A recording
+    // waits for as long as it runs: its audio starts at the first buffer, whose time says so.
     var clients = deviceClients(root: root)
     let started = Date()
     while clients.isEmpty {
-        if Date().timeIntervalSince(started) > 30 { fail("no audio clients in the device within 30s (is it booted?)") }
-        Thread.sleep(forTimeInterval: 0.2)
+        if stream {
+            if stop.wait(timeout: .now() + 0.2) == .success {
+                json(["started": false])
+                fflush(stdout)
+                var end = Data(count: 20)
+                end[12] = UInt8(flagEnd)
+                FileHandle.standardOutput.write(end)
+                json(["frames": 0, "sample_rate": 0, "duration_ms": 0, "rms": 0.0, "peak": 0.0, "dbfs": -160])
+                return
+            }
+        } else {
+            if Date().timeIntervalSince(started) > 30 { fail("no audio clients in the device within 30s (is it booted?)") }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
         clients = deviceClients(root: root)
     }
-    let capture = Capture(keep: out != nil)
+    let capture = Capture(keep: out != nil, stream: stream)
     /// One tap + private aggregate + IO proc over `procs`. A running tap's process list can't be
     /// changed (kAudioDevicePermissionsError), so a change of clients rebuilds all three.
     final class Session {
@@ -157,37 +221,68 @@ func tap(root: pid_t, out: String?, mute: Bool) {
         ]
         guard AudioHardwareCreateAggregateDevice(agg as CFDictionary, &s.agg) == 0 else { s.stop(); return nil }
         s.rate = Int(prop(s.agg, kAudioDevicePropertyNominalSampleRate, Float64(48000)))
-        AudioDeviceCreateIOProcIDWithBlock(&s.proc, s.agg, nil) { _, input, _, _, _ in
-            capture.add(UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)))
+        // The input time is the buffer's first sample (mHostTime valid on every buffer, 32 ms
+        // before the callback runs on Apple silicon): a recording stamps it, never the callback.
+        let rate = s.rate
+        AudioDeviceCreateIOProcIDWithBlock(&s.proc, s.agg, nil) { _, input, inputTime, _, _ in
+            capture.add(UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)), hostTime: inputTime.pointee.mHostTime, rate: rate)
         }
         AudioDeviceStart(s.agg, s.proc)
         return s
     }
     guard var session = start(clients) else { fail("could not create a process tap (System Audio Recording permission?)") }
     let rate = session.rate
-    json(["started": true, "sample_rate": rate, "clients": clients.count])
-    fflush(stdout)
-
-    // Stop on stdin EOF or SIGTERM; meanwhile follow the device's audio clients.
-    let stop = DispatchSemaphore(value: 0)
-    signal(SIGTERM, SIG_IGN)
-    let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-    term.setEventHandler { stop.signal() }
-    term.resume()
-    Thread.detachNewThread {
-        while FileHandle.standardInput.availableData.count > 0 {}
-        stop.signal()
+    if stream {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        json(["started": true, "sample_rate": rate, "clients": clients.count, "stream": true, "channels": 2,
+              "timebase_numer": Int(tb.numer), "timebase_denom": Int(tb.denom)])
+    } else {
+        json(["started": true, "sample_rate": rate, "clients": clients.count])
     }
+    fflush(stdout)
+    // Stream mode: a writer thread empties the records every 20 ms, so the IO proc never blocks
+    // on the pipe.
+    let writerDone = DispatchSemaphore(value: 0)
+    if stream {
+        Thread.detachNewThread {
+            while true {
+                capture.lock.lock(); let last = capture.stopWriting; capture.lock.unlock()
+                let data = capture.drain()
+                if !data.isEmpty { FileHandle.standardOutput.write(data) }
+                if last { break }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            writerDone.signal()
+        }
+    }
+
+    // Meanwhile follow the device's audio clients.
     var current = Set(clients)
     while stop.wait(timeout: .now() + 0.5) == .timedOut {
         let now = Set(deviceClients(root: root))
         guard !now.isEmpty, now != current else { continue }
         current = now
         session.stop()
+        // Set before the new tap starts, so its first buffer carries it.
+        capture.lock.lock(); capture.rebuilt = true; capture.lock.unlock()
         if let next = start(Array(now)) { session = next }
-        if ProcessInfo.processInfo.environment["SIMAUDIO_DEBUG"] != nil { json(["retap": now.count]) }
+        // Stdout is the binary stream in stream mode: the debug line goes to stderr there.
+        if ProcessInfo.processInfo.environment["SIMAUDIO_DEBUG"] != nil {
+            if stream {
+                FileHandle.standardError.write(Data("{\"retap\":\(now.count)}\n".utf8))
+            } else {
+                json(["retap": now.count])
+            }
+        }
     }
     session.stop()
+    if stream {
+        capture.lock.lock(); capture.stopWriting = true; capture.lock.unlock()
+        writerDone.wait()
+        capture.lock.lock(); capture.appendRecord(hostTime: 0, frames: 0, flags: flagEnd, rate: 0); capture.lock.unlock()
+        FileHandle.standardOutput.write(capture.drain())
+    }
     capture.lock.lock()
     let samples = capture.frames * 2
     let rms = samples > 0 ? sqrt(capture.sumSq / Double(samples)) : 0
@@ -210,24 +305,26 @@ let a = CommandLine.arguments
 switch a.count > 1 ? a[1] : "" {
 case "devices": devices()
 case "tap":
-    var root: pid_t = 0, out: String?, mute = false
+    var root: pid_t = 0, out: String?, mute = false, stream = false
     var i = 2
     while i < a.count {
         switch a[i] {
         case "--launchd": i += 1; root = pid_t(a[i]) ?? 0
         case "--out": i += 1; out = a[i]
         case "--mute": mute = true
+        case "--stream": stream = true
         default: fail("unknown argument \(a[i])")
         }
         i += 1
     }
     guard root > 1 else { fail("--launchd <pid> is required") }
+    if stream && out != nil { fail("--stream and --out are separate modes") }
     if #available(macOS 14.2, *) {
-        tap(root: root, out: out, mute: mute)
+        tap(root: root, out: out, mute: mute, stream: stream)
     } else {
         let v = ProcessInfo.processInfo.operatingSystemVersion
         fail("audio capture needs macOS 14.2 or later (a Core Audio process tap, AudioHardwareCreateProcessTap); this Mac runs macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")
     }
 default:
-    fail("usage: simaudio devices | simaudio tap --launchd <pid> [--out file.wav] [--mute]")
+    fail("usage: simaudio devices | simaudio tap --launchd <pid> [--out file.wav | --stream] [--mute]")
 }

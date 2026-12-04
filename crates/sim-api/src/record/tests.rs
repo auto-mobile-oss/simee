@@ -2238,3 +2238,170 @@ mod log_tap {
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "error: logs: adb: not found"), "{stopped}");
     }
 }
+
+/// The audio tap in a take (#1057): a fake source's timestamped buffers into `audio/` and the
+/// manifest, with a missing buffer left a gap; no source without `audio`; a source that can't
+/// start refuses the take whole.
+mod audio_tap {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::mpsc::{Sender, channel};
+
+    use sim_audio::stream::Buffer;
+    use sim_core::recording::audio::{self, IndexLine};
+
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const BUF: usize = 512;
+
+    type Feed = Arc<Mutex<Option<Sender<Buffer>>>>;
+
+    /// Gives every take a source fed through the returned sender; how many were started.
+    fn fake_audio(rec: &Recorders) -> (Arc<AtomicUsize>, Feed) {
+        let (started, feed): (Arc<AtomicUsize>, Feed) = (Arc::default(), Arc::default());
+        let (count, slot) = (started.clone(), feed.clone());
+        rec.set_audio_sources(Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = channel();
+            *slot.lock().unwrap() = Some(tx);
+            let stop = slot.clone();
+            Ok(super::super::audio::AudioSource {
+                next: Box::new(move || Ok(rx.recv().ok())),
+                stop: Box::new(move || drop(stop.lock().unwrap().take())),
+            })
+        }));
+        (started, feed)
+    }
+
+    fn buffer(t_mono_ns: u64, value: i16) -> Buffer {
+        Buffer { t_mono_ns, sample_rate: RATE, pcm: vec![value; BUF * 2], discontinuity: false }
+    }
+
+    #[test]
+    fn a_takes_audio_lands_in_segments_on_the_recording_clock_with_gaps_kept() {
+        let rig = Rig::new();
+        let (started, feed) = fake_audio(&rig.rec);
+        let answer = rig.start(json!({"audio": true}));
+        assert_eq!(answer["audio"], true);
+        let id = id_of(&answer);
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        let step = audio::frames_to_ns(BUF as u64, RATE);
+        let t0 = origin + 100_000_000;
+        {
+            let guard = feed.lock().unwrap();
+            let tx = guard.as_ref().unwrap();
+            // Before the take: dropped. Then three buffers, one missing, two more.
+            tx.send(buffer(origin - 50_000_000, 9)).unwrap();
+            for i in [0u64, 1, 2, 4, 5] {
+                tx.send(buffer(t0 + i * step, 1000 + i as i16)).unwrap();
+            }
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(feed.lock().unwrap().is_none(), "the stop ended the source");
+        let track = stopped.audio.expect("an audio track");
+        assert_eq!((track.state, track.codec.as_str(), track.sample_rate), (VideoState::Segments, "pcm", Some(RATE)));
+        let dir = rig.dir("pixel", &id);
+        let lines = audio::read_index(&dir).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                IndexLine { seq: 0, t_ns: 100_000_000, samples: 3 * BUF as u64, rate: RATE },
+                IndexLine { seq: 1, t_ns: 100_000_000 + 4 * step, samples: 2 * BUF as u64, rate: RATE },
+            ]
+        );
+        assert_eq!(audio::gaps(&lines).len(), 1, "the missing buffer is a gap, not silence");
+        let first = std::fs::read(dir.join("audio").join(audio::segment_file(0))).unwrap();
+        assert_eq!(first.len(), 3 * BUF * audio::FRAME_BYTES);
+        assert_eq!(i16::from_le_bytes([first[0], first[1]]), 1000);
+        assert!(stopped.warnings.iter().all(|w| !w.contains("audio")), "{:?}", stopped.warnings);
+    }
+
+    /// Review of #1057: a tap rebuilt at 44.1 kHz mid-take is a segment of its own at that rate,
+    /// not a failed take and not 44.1 kHz samples labeled 48 kHz.
+    #[test]
+    fn a_rate_change_mid_take_is_a_segment_at_its_own_rate() {
+        let rig = Rig::new();
+        let (_, feed) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        {
+            let guard = feed.lock().unwrap();
+            let tx = guard.as_ref().unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 100_000_000, sample_rate: RATE, pcm: vec![1; 480 * 2], discontinuity: false }).unwrap();
+            tx.send(Buffer { t_mono_ns: origin + 110_000_000, sample_rate: 44_100, pcm: vec![2; 441 * 2], discontinuity: true }).unwrap();
+        }
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.warnings.iter().all(|w| !w.contains("audio")), "{:?}", stopped.warnings);
+        assert_eq!(stopped.audio.and_then(|a| a.sample_rate), Some(RATE), "the manifest names the first rate");
+        let lines = audio::read_index(&rig.dir("pixel", &id)).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                IndexLine { seq: 0, t_ns: 100_000_000, samples: 480, rate: RATE },
+                IndexLine { seq: 1, t_ns: 110_000_000, samples: 441, rate: 44_100 },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_audio_asked_starts_no_source_and_a_source_that_cannot_start_refuses_the_take() {
+        let rig = Rig::new();
+        let (started, _) = fake_audio(&rig.rec);
+        let id = id_of(&rig.start(json!({})));
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(rig.manifest(&id).audio.is_none());
+        assert!(!rig.dir("pixel", &id).join("audio").exists());
+        assert!(rig.call("record_start", json!({"audio": "yes"})).unwrap_err().contains("audio"));
+
+        rig.rec.set_audio_sources(Arc::new(|_, _| Err("audio capture needs macOS 14.2 or later".into())));
+        let err = rig.call("record_start", json!({"audio": true})).unwrap_err();
+        assert_eq!(err, "audio: audio capture needs macOS 14.2 or later");
+        let all = rig.call("recordings", json!({})).unwrap();
+        assert_eq!(all["recordings"].as_array().map(Vec::len), Some(1), "the refused take left nothing: {all}");
+    }
+
+    /// The host's own sources: an Android device's audio is #1058's.
+    #[test]
+    fn the_host_refuses_an_android_devices_audio_for_now() {
+        let rig = Rig::new();
+        let err = rig.call("record_start", json!({"audio": true})).unwrap_err();
+        assert!(err.starts_with("audio: unsupported:") && err.contains("#1058"), "{err}");
+    }
+
+    #[test]
+    fn a_source_that_fails_mid_take_is_a_warning_and_keeps_what_it_wrote() {
+        let rig = Rig::new();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let n = sent.clone();
+        rig.rec.set_audio_sources(Arc::new(move |_, _| {
+            let n = n.clone();
+            let origin = Arc::new(AtomicU64::new(0));
+            Ok(super::super::audio::AudioSource {
+                next: Box::new(move || {
+                    if origin.load(Ordering::SeqCst) == 0 {
+                        origin.store(sim_hostclock::mono_ns(), Ordering::SeqCst);
+                    }
+                    match n.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(Some(buffer(origin.load(Ordering::SeqCst), 7))),
+                        _ => Err("the audio helper's stream ended in a record".into()),
+                    }
+                }),
+                stop: Box::new(|| {}),
+            })
+        }));
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(
+            stopped.warnings.iter().any(|w| w == "error: audio: the audio helper's stream ended in a record"),
+            "{:?}",
+            stopped.warnings
+        );
+        assert_eq!(stopped.audio.and_then(|a| a.sample_rate), Some(RATE));
+        assert_eq!(audio::read_index(&rig.dir("pixel", &id)).unwrap().len(), 1);
+    }
+}
