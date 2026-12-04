@@ -369,14 +369,14 @@ fn the_methods_answer_through_a_target() {
 #[cfg(unix)]
 fn untokened(mut v: Value) -> Value {
     let token = v.as_object_mut().and_then(|o| o.remove("token"));
-    assert!(token.is_some_and(|t| t.as_str().is_some_and(|t| t.starts_with("v1-"))), "a token: {v}");
+    assert!(token.is_some_and(|t| t.as_str().is_some_and(|t| t.starts_with("v2-"))), "a token: {v}");
     v
 }
 
 /// The readings a script prints for a database whose WAL is `wal` bytes.
 fn stamp_lines(wal: u64) -> String {
     format!(
-        "simee-stamp:db 4096 2026-12-04 10:00:00.000000000 +0000\nsimee-stamp:wal {wal} 2026-12-04 10:00:0{}.000000000 +0000\n\
+        "simee-stamp:db 4096 7 2026-12-04 10:00:00.000000000 +0000\nsimee-stamp:wal {wal} 8 2026-12-04 10:00:0{}.000000000 +0000\n\
          simee-stamp:walhdr 123 32\n",
         wal % 10
     )
@@ -385,7 +385,9 @@ fn stamp_lines(wal: u64) -> String {
 #[test]
 fn the_script_stamps_a_read_before_sqlite3_opens_it_and_a_write_not_at_all() {
     assert!(STAMP.contains(&format!("{}db ", sim_core::db_stamp::STAMP_PREFIX)), "{STAMP}");
-    assert!(!STAMP.contains("-shm"), "readers write the -shm: it is no change");
+    // Readers write their read marks into the -shm past byte 96: only its 48-byte header is read.
+    assert!(STAMP.contains(r#"head -c 48 "$f-shm""#) && STAMP.matches("-shm").count() == 2, "{STAMP}");
+    assert!(STAMP.contains("'%s %i %y'") && STAMP.contains("'%z %i %Fm'"), "{STAMP}");
     let s = script(&Plan { snapshot: Some("t".into()), ..read_plan() }, "databases/n.db");
     let (stamp, copy, run) =
         (s.find("simee-stamp:db").expect("stamp"), s.find("cp \"$f\"").expect("copy"), s.find("{ sqlite3").expect("run"));

@@ -419,13 +419,15 @@ feed: re-read the store); only a caller waiting at the moment of the stop sees `
 **Database queries.** A subscribed `db` resource is polled through `db_query`'s change token
 ([api.md](api.md#app-databases-db_), "Changes"): its first read runs the query and keeps the
 `token` it answers; after that each second asks `db_query` with `if_changed: <token>`, which reads
-only the database's and its WAL's size and modification time and the WAL's header and answers
-`unchanged` while they are the same. When the app commits (a WAL append, a checkpoint, a WAL
+only the database's and its WAL's size, inode and modification time and the WAL's and the WAL
+index's headers and answers `unchanged` while they are the same. When the app commits (a WAL append, a checkpoint, a WAL
 restart) the poll runs the query and keeps the new token, and the update is sent only if the
 query's columns and rows differ from the last read. The server keeps nothing but that token and a
 hash of the rows per subscription; the API keeps nothing at all. A read that fails (the device
 stopped, the database is gone) drops the token and counts as a state, so its return is announced.
 On Android each poll is one `run-as` shell through adb, so the app must be a debuggable build.
+A connection's database subscriptions are polled one after another (on Android one adb exec
+each), so many on one connection stretch the round past a second.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

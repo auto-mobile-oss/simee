@@ -28,7 +28,8 @@
 //!   fetched objects) doesn't see a write from another process. On Android `stop_app: true` runs
 //!   `am force-stop` first, and the result says which (`app`).
 //! - **Changes** (the live view): every read answers a `token` ([`sim_core::db_stamp`]: the
-//!   database's and its WAL's size and modification time, and the WAL's header), read on the device
+//!   database's and its WAL's size, inode and modification time, the WAL's header and the WAL index's
+//!   header), read on the device
 //!   before `sqlite3` opens the file. `db_query {if_changed: <token>}` reads only those first
 //!   ([`stamp_script`]: a few `stat`s, no `sqlite3`) and answers `{unchanged: true, token}` when the
 //!   token is the same, so a poller (the MCP server's `db` resource subscriptions) costs one shell
@@ -400,14 +401,16 @@ done
 f="$t/db"
 "#;
 
-/// The script's change readings, with `$f` the database: its and its `-wal`'s size and
-/// modification time and the WAL header's `cksum`, as [`db_stamp::STAMP_PREFIX`] lines on stderr
-/// ([`DbStamp::parse`] reads them). The `-shm` is left out: readers write it too. GNU and toybox
-/// `stat -c`, BSD `stat -f`.
-pub const STAMP: &str = r#"st() { [ -e "$1" ] || { echo none; return; }; stat -c '%s %y' "$1" 2>/dev/null || stat -f '%z %Fm' "$1"; }
+/// The script's change readings, with `$f` the database: its and its `-wal`'s size, inode and
+/// modification time, the WAL header's `cksum` and the `cksum` of the `-shm`'s first 48 bytes
+/// (the WAL-index header, whose change counter and last frame move on every commit; the read marks
+/// readers write start at byte 96 and stay out), as [`db_stamp::STAMP_PREFIX`] lines on stderr
+/// ([`DbStamp::parse`] reads them). GNU and toybox `stat -c`, BSD `stat -f`.
+pub const STAMP: &str = r#"st() { [ -e "$1" ] || { echo none; return; }; stat -c '%s %i %y' "$1" 2>/dev/null || stat -f '%z %i %Fm' "$1"; }
 echo "simee-stamp:db $(st "$f")" >&2
 echo "simee-stamp:wal $(st "$f-wal")" >&2
 if [ -e "$f-wal" ]; then echo "simee-stamp:walhdr $(head -c 32 "$f-wal" | cksum)" >&2; fi
+if [ -e "$f-shm" ]; then echo "simee-stamp:shmhdr $(head -c 48 "$f-shm" | cksum)" >&2; fi
 "#;
 
 /// The start of every script: `$f` is `rel`, checked to be a regular file in the container (and
