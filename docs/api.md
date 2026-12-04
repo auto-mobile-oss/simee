@@ -1785,7 +1785,9 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   encoder per device"): beside a stream or another recording in this process it adds no encode. It
   takes the encoder's `fps` and `max_size`; `video` asking for others than the running encoder's is
   refused with what is in force (a recording must not silently change a stream's size). The GOP is
-  1 s, and `shared_encoder` says whether another consumer's encoder fed it.
+  1 s, and a take's `shared_encoder` says whether another consumer's encoder fed it; the ring's
+  (`record_ring`, and the manifests `record_save` writes) says whether its encoder has fed anything
+  else while it ran, and stays true once it has (#1814).
 - **Times.** Every `t` in a recording is nanoseconds from `clock.origin_mono_ns` in the manifest
   (the host's monotonic clock: `CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` elsewhere), so each is
   non-negative and readable without the clock section. A sample's time is its capture time: the

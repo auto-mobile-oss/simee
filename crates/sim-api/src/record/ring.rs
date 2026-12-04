@@ -36,7 +36,7 @@ use sim_core::recording::{
     Clock as RecordingClock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, OriginKind, PerfTrack, State, Transcode, Video,
     VideoState,
 };
-use sim_encode::hub::{RecvError, SubscriberConfig, Subscription, Want};
+use sim_encode::hub::{RecvError, Sharing, SubscriberConfig, Subscription, Want};
 use sim_encode::stream::AccessUnit;
 
 use super::logs::{self, LogSource, Tap};
@@ -91,7 +91,8 @@ pub(super) struct DeviceRing {
     mono: fn() -> u64,
     fps: u32,
     max_size: Option<u32>,
-    shared_encoder: bool,
+    /// Whether its encoder feeds anyone else (a stream or a take joined it), or has (#1814).
+    shared_encoder: Sharing,
     settings: Mutex<Settings>,
     held: Mutex<Held>,
     progress: Mutex<Progress>,
@@ -277,7 +278,7 @@ impl DeviceRing {
                 "units": p.units,
                 "keyframes": p.keyframes,
                 "dropped": p.dropped,
-                "shared_encoder": self.shared_encoder,
+                "shared_encoder": self.shared_encoder.is_shared(),
             },
         });
         let mut notes = lock(&self.log_notes).clone();
@@ -495,7 +496,7 @@ impl Recorders {
             mono: self.mono,
             fps: config.fps,
             max_size: config.max_size,
-            shared_encoder: sub.shared(),
+            shared_encoder: sub.sharing(),
             settings: Mutex::new(settings),
             held: Mutex::new(Held { ring: Ring::new(window(settings.seconds), settings.bytes), cutter: None }),
             progress: Mutex::default(),
@@ -659,7 +660,7 @@ impl Recorders {
                         keyframe_interval_ms: 1000,
                         bitrate_min_bps: None,
                         bytes: video.bytes,
-                        shared_encoder: ring.shared_encoder,
+                        shared_encoder: ring.shared_encoder.is_shared(),
                         transcode: Some(Transcode { preset: Preset::Size.as_str().into(), ..Transcode::default() }),
                         extra: Default::default(),
                     });
@@ -744,7 +745,7 @@ impl Recorders {
             mono: self.mono,
             fps: 30,
             max_size: Some(1280),
-            shared_encoder: false,
+            shared_encoder: Sharing::default(),
             settings: Mutex::new(settings),
             held: Mutex::new(Held { ring: Ring::new(window(60), DEFAULT_BUDGET), cutter: None }),
             progress: Mutex::default(),
