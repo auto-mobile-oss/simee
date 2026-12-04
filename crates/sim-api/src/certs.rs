@@ -291,16 +291,19 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                 ));
             }
             let mut removed = Vec::new();
+            let mut notes = Vec::new();
             for f in removable {
                 match f.store {
-                    Store::System => adb.distrust_ca(&f.name)?,
+                    // Another tool's mount over the store stays (#1837): the answer says so.
+                    Store::System => notes.extend(adb.distrust_ca(&f.name)?.map(str::to_owned)),
                     Store::User => adb.distrust_user_ca(&f.name)?,
                 }
                 removed.push(json!({"store": f.store.as_str(), "file": f.name}));
             }
             let mut out = json!({"removed": removed, "sha256": sha, "label": cert.label(), "subject": cert.subject});
-            if let Some(note) = inspection_note(&key, &sha) {
-                out["note"] = json!(note);
+            notes.extend(inspection_note(&key, &sha).map(|n| n.to_string()));
+            if !notes.is_empty() {
+                out["note"] = json!(notes.join("; "));
             }
             Ok(out)
         }

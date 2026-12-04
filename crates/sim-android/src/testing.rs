@@ -868,6 +868,21 @@ impl FakeAdb {
         let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
     }
 
+    /// Mounts another tool's tmpfs (source `source`) over the fake guest's APEX store, on top of
+    /// what is there.
+    pub fn ca_mount_apex(&self, source: &str) {
+        let path = self.log.with_file_name("ca.apexmounts");
+        let mut t = std::fs::read_to_string(&path).unwrap_or_default();
+        t.push_str(source);
+        t.push('\n');
+        std::fs::write(path, t).expect("apex mounts");
+    }
+
+    /// The mounts over the fake guest's APEX store, bottom to top, by source.
+    pub fn ca_apex_mounts(&self) -> Vec<String> {
+        std::fs::read_to_string(self.log.with_file_name("ca.apexmounts")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
     /// Whether the simee CA was left in the fake guest's Download folder (the manual path).
     pub fn ca_offered(&self) -> bool {
         self.log.with_file_name("ca.offered").exists()
@@ -1470,12 +1485,14 @@ shell)
     # APEX directory with no files, which Conscrypt passes over (a probe that tests only `-d`
     # takes it for the store). Installing into the system store copies the stores into the tmpfs
     # in the order the script's `for D in <first> <last>;` names them, the later winning a name.
+    # `ca.apexmounts` lists the mounts over the APEX store, bottom to top, by source (`simee-ca`
+    # for simee's bind, anything else another tool's).
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
     "cat /proc/sys/kernel/random/boot_id") cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001;;
     "echo @simee-ca:install "*|"echo @simee-ca:remove "*)
-      cmd="$2"; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
+      cmd="$2"; covered=0; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
       echo "@simee-ca:$mark"
       op=${mark%% *}; rest=${mark#* }; scope=${rest%% *}; name=${rest#* }
       if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
@@ -1496,7 +1513,16 @@ shell)
             rm -rf "$d/ca.ovl"; mv "$t" "$d/ca.ovl"
             printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
             grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added"
-            echo "$bid" > "$d/ca.added.boot";;
+            echo "$bid" > "$d/ca.added.boot"
+            # The APEX bind goes on top unless simee's is the top mount; a script that tests for
+            # any mount there binds only over none.
+            if [ ! -e "$d/noapex" ]; then
+              top=$(tail -n 1 "$d/ca.apexmounts" 2>/dev/null)
+              case "$cmd" in
+                *'| tail -n 1 | grep -q \"^simee-ca \" || mount --bind'*) [ "$top" = simee-ca ] || echo simee-ca >> "$d/ca.apexmounts";;
+                *) [ -s "$d/ca.apexmounts" ] || echo simee-ca >> "$d/ca.apexmounts";;
+              esac
+            fi;;
           "remove system")
             bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
             if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
@@ -1504,12 +1530,26 @@ shell)
             else
               [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
               if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
-              [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added" "$d/ca.added.boot"
+              if [ ! -s "$d/ca.added" ]; then
+                rm -rf "$d/ca.ovl" "$d/ca.added" "$d/ca.added.boot"
+                # A script that unmounts only simee's pops the top while it is simee's and reports
+                # what it left; one that unmounts every mount takes them all.
+                m="$d/ca.apexmounts"
+                case "$cmd" in
+                  *'| tail -n 1 | grep -q \"^simee-ca \"; do umount'*)
+                    while [ "$(tail -n 1 "$m" 2>/dev/null)" = simee-ca ]; do
+                      n=$(wc -l < "$m"); head -n $((n - 1)) "$m" > "$m.n"; mv "$m.n" "$m"
+                    done
+                    grep -vqx simee-ca "$m" 2>/dev/null && echo @simee-ca:foreign
+                    grep -qx simee-ca "$m" 2>/dev/null && echo @simee-ca:covered && covered=1;;
+                  *) rm -f "$m";;
+                esac
+              fi
             fi;;
           "install user") mkdir -p "$d/ca.user"; printf '%s\n' "$cmd" | ca_pem > "$d/ca.user/$name";;
           "remove user") rm -f "$d/ca.user/$name";;
         esac
-        echo @simee-ca:ok
+        [ "$covered" = 1 ] || echo @simee-ca:ok
       fi;;
     "echo @simee-ca:probe;"*)
       echo @simee-ca:probe
