@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
+use sim_core::androidmem::smaps_access::{self, AfterRoot, Image, RunAsFailure};
+
 use crate::apps::{Adb, failure};
 
 /// The process a memory tool reads.
@@ -35,9 +37,6 @@ pub struct Dumped {
 /// `Got IoException!` is what comes back, not a timeout of simee's.
 const UNREACHABLE_WAIT_S: u64 = 40;
 
-/// The line between `smaps` and `smaps_rollup` in one adb call.
-const ROLLUP_MARK: &str = "@rollup";
-
 impl Adb {
     /// The process `bundle_id` (an app's main process) or `pid` names, which must be running.
     pub fn mem_target(&self, bundle_id: Option<&str>, pid: Option<i64>) -> Result<Target, String> {
@@ -61,42 +60,43 @@ impl Adb {
 
     /// `/proc/<pid>/smaps` and, where the kernel has it, `smaps_rollup`, read as root (an app's
     /// files are its own uid's, and the shell may not read them): directly when adbd is root, else
-    /// through `su 0`.
-    pub fn smaps(&self, pid: i32, limit: Duration) -> Result<(String, Option<String>), String> {
-        let command = format!(
-            "f=/proc/{pid}; if [ \"$(id -u)\" = 0 ]; then s=; else s='su 0'; fi; $s cat $f/smaps || exit $?; echo {ROLLUP_MARK}; \
-             $s cat $f/smaps_rollup 2>/dev/null; true"
-        );
-        let (ok, text) = self.run(&["shell", &command], limit)?;
-        if !ok {
-            if text.contains("No such file") {
-                return Err(format!("pid {pid} is gone"));
-            }
-            return Err(self.smaps_refused(pid, &text));
+    /// through `su 0`. When that is refused and the process is `package`'s, it is read as the app's
+    /// own uid through `run-as <package>`, which a user (google_apis_playstore) image allows for a
+    /// debuggable app (#1815). The shell lines and the refusal are `sim_core::androidmem::smaps_access`.
+    pub fn smaps(&self, pid: i32, package: Option<&str>, limit: Duration) -> Result<(String, Option<String>), String> {
+        let (ok, text) = self.run(&["shell", &smaps_access::root_command(pid)], limit)?;
+        if ok {
+            return Ok(smaps_access::split_rollup(&text));
         }
-        let (smaps, rollup) = match text.split_once(&format!("\n{ROLLUP_MARK}\n")) {
-            Some((smaps, rollup)) => (smaps.to_owned(), Some(rollup.to_owned()).filter(|r| !r.trim().is_empty())),
-            None => (text.replace(&format!("\n{ROLLUP_MARK}"), ""), None),
+        let su_said = failure("su", &text);
+        let su_said = su_said.trim_start_matches("su failed: ");
+        let package = match smaps_access::after_root(&text, package) {
+            AfterRoot::Gone => return Err(format!("pid {pid} is gone")),
+            AfterRoot::Refuse => {
+                let [debuggable, build_type] = self.image_props();
+                return Err(smaps_access::refusal(pid, su_said, Image { debuggable: &debuggable, build_type: &build_type }, None));
+            }
+            AfterRoot::RunAs(package) => package,
         };
-        Ok((smaps, rollup))
+        crate::apps::package_name(package)?;
+        let (ok, said) = self.run(&["shell", &smaps_access::run_as_command(package, pid)], limit)?;
+        if ok {
+            return Ok(smaps_access::split_rollup(&said));
+        }
+        if smaps_access::failed(&said) == smaps_access::Failed::Gone {
+            return Err(format!("pid {pid} is gone"));
+        }
+        let last = failure("run-as", &said);
+        let last = last.trim_start_matches("run-as failed: ");
+        let [debuggable, build_type] = self.image_props();
+        let image = Image { debuggable: &debuggable, build_type: &build_type };
+        Err(smaps_access::refusal(pid, su_said, image, Some(RunAsFailure { package, said: last })))
     }
 
-    /// Why `smaps` was refused, with what the image is (`ro.debuggable`).
-    fn smaps_refused(&self, pid: i32, text: &str) -> String {
-        let prop =
-            |name: &str| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default();
-        let debuggable = prop("ro.debuggable");
-        format!(
-            "reading /proc/{pid}/smaps needs root, and `su 0` failed ({}); this image has ro.debuggable={} (ro.build.type {}). Another \
-             uid's /proc files are readable on a google_apis (userdebug) image, not a google_apis_playstore (user) one; `mem_meminfo` \
-             needs no root",
-            failure("su", text).trim_start_matches("su failed: "),
-            if debuggable.is_empty() { "unknown" } else { &debuggable },
-            match prop("ro.build.type").as_str() {
-                "" => "unknown".to_owned(),
-                t => t.to_owned(),
-            }
-        )
+    /// What the image says about root, for a refusal: `ro.debuggable` and `ro.build.type`.
+    fn image_props(&self) -> [String; 2] {
+        ["ro.debuggable", "ro.build.type"]
+            .map(|name| self.shell(&format!("getprop {name}"), self.deadlines.query).map(|v| v.trim().to_owned()).unwrap_or_default())
     }
 
     /// `dumpsys meminfo [-d] <pid>`: the report as printed, within `limit` (also dumpsys's own `-t`).
@@ -315,9 +315,9 @@ mod tests {
     #[test]
     fn smaps_comes_with_the_rollup_and_is_read_as_root() {
         let rig = AdbRig::new("smaps");
-        let (smaps, rollup) = quick(&rig).smaps(4321, Duration::from_secs(10)).expect("smaps");
+        let (smaps, rollup) = quick(&rig).smaps(4321, Some("com.example.app"), Duration::from_secs(10)).expect("smaps");
         assert!(smaps.contains("[anon:dalvik-main space"), "{smaps}");
-        assert!(!smaps.contains(ROLLUP_MARK));
+        assert!(!smaps.contains(smaps_access::ROLLUP_MARK));
         assert!(rollup.is_some_and(|r| r.contains("Pss_Anon")));
         let calls = rig.fake.calls();
         assert!(calls.iter().any(|c| c.starts_with("shell f=/proc/4321; if [ \"$(id -u)\" = 0 ]") && c.contains("su 0")), "{calls:?}");
@@ -327,11 +327,38 @@ mod tests {
     fn a_missing_pid_and_a_missing_su_are_told_apart() {
         let rig = AdbRig::new("smaps-refused");
         let adb = quick(&rig);
-        assert!(adb.smaps(999_999, Duration::from_secs(10)).is_err_and(|e| e == "pid 999999 is gone"));
+        assert!(adb.smaps(999_999, Some("com.example.app"), Duration::from_secs(10)).is_err_and(|e| e == "pid 999999 is gone"));
         rig.fake.image("noroot");
-        let e = adb.smaps(4321, Duration::from_secs(10)).expect_err("no su");
+        let e = adb.smaps(612, None, Duration::from_secs(10)).expect_err("no su, and a native process has no run-as");
         assert!(e.contains("needs root") && e.contains("ro.debuggable=0") && e.contains("google_apis"), "{e}");
-        assert!(e.contains("mem_meminfo"), "{e}");
+        assert!(e.contains("isn't an app's process") && e.contains("mem_meminfo"), "{e}");
+    }
+
+    #[test]
+    fn a_user_image_reads_a_debuggable_apps_smaps_through_run_as() {
+        let rig = AdbRig::new("smaps-runas");
+        rig.fake.image("noroot");
+        let (smaps, rollup) = quick(&rig).smaps(4321, Some("com.example.app"), Duration::from_secs(10)).expect("run-as read");
+        assert!(smaps.contains("[anon:dalvik-main space"), "{smaps}");
+        assert!(!smaps.contains("@rollup"));
+        assert!(rollup.is_some_and(|r| r.contains("Pss_Anon")));
+        let calls = rig.fake.calls();
+        let root = calls.iter().position(|c| c.starts_with("shell f=/proc/4321;")).expect("root tried first");
+        let run_as = calls.iter().position(|c| c.starts_with("shell run-as com.example.app sh -c 'f=/proc/4321;")).expect("then run-as");
+        assert!(root < run_as, "{calls:?}");
+    }
+
+    #[test]
+    fn a_user_image_and_an_app_that_isnt_debuggable_say_why_both_ways_failed() {
+        let rig = AdbRig::new("smaps-runas-refused");
+        rig.fake.image("noroot");
+        rig.fake.image("notdebuggable");
+        let adb = quick(&rig);
+        let e = adb.smaps(4321, Some("com.example.app"), Duration::from_secs(10)).expect_err("neither way");
+        assert!(e.contains("needs root or a debuggable app") && e.contains("com.example.app isn't debuggable"), "{e}");
+        assert!(e.contains("ro.debuggable=0 (ro.build.type user)") && e.contains("mem_meminfo"), "{e}");
+        assert!(adb.smaps(4321, Some("com.example.app; reboot"), Duration::from_secs(10)).is_err());
+        assert!(!rig.fake.calls().iter().any(|c| c.contains("reboot")), "a package name is checked before it reaches a shell");
     }
 
     #[test]

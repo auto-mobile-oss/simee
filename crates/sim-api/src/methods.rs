@@ -1047,7 +1047,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "mem_vmmap",
         "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, \
-         needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
+         as root on a google_apis image, else through `run-as <package>` for a debuggable app, as on a google_apis_playstore \
+         image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
          bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     (

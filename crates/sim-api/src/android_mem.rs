@@ -284,7 +284,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
     match method {
         "mem_vmmap" => {
             let t = target(android, d, p)?;
-            let (text, rollup) = d.adb(android)?.smaps(t.pid, opts.timeout)?;
+            let (text, rollup) = d.adb(android)?.smaps(t.pid, t.package.as_deref(), opts.timeout)?;
             let maps = smaps::parse(&text).map_err(|e| format!("mem_vmmap on pid {}: {e}", t.pid))?;
             let (regions, total) = smaps::vmmap(&maps);
             let mut m = header(&t);
