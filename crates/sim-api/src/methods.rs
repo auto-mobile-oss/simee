@@ -1352,10 +1352,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "certs",
         "device; iOS: set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
-         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee \
+         Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS), declared (Android: declared for the AVD's image, #713; null on iOS) and simee \
          (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
          trusted (iOS: null, its per-root trust settings aren't read). Android: the \
-         store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); \
+         store apps read (Android 14+: Conscrypt's APEX store, or `/system/etc/security/cacerts` when `dalvik.vm.extra-opts` sets \
+         `-Dsystem.certs.enabled=true`, as a CA declared through the image does) and the user store, which needs root (a google_apis image); \
          iOS: the roots added to the device's trust store, and its runtime's system roots",
     ),
     (

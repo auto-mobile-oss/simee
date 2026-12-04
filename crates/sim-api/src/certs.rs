@@ -144,6 +144,8 @@ pub(crate) fn entry(c: &Cert, store: Store, removable: bool, simee: &[String], n
         "added": removable,
         "file": null,
         "disabled": null,
+        // Whether simee declared it for the AVD's image (Android on emu, #713); null on iOS.
+        "declared": null,
         "simee": simee.iter().any(|s| s.eq_ignore_ascii_case(&c.sha256)),
     })
 }
@@ -201,6 +203,9 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
             let simee = simee_shas(&key);
             let now = now();
             let mut notes = Vec::new();
+            // The CAs declared for the AVD's image (`<avd>/simee/system-ca/`, #713, #1812).
+            let declared: Vec<Cert> = d.avd.as_ref().map(|a| emu_avd::system_ca::declared(&a.dir).0).unwrap_or_default();
+            let is_declared = |c: &Cert| declared.iter().any(|x| x.sha256.eq_ignore_ascii_case(&c.sha256));
             let mut unreadable = 0;
             let certs: Vec<Value> = l
                 .files
@@ -216,9 +221,13 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
                     if f.store == Store::System {
                         v["disabled"] = json!(l.disabled.contains(&f.name));
                     }
+                    v["declared"] = json!(f.store == Store::System && is_declared(&c));
                     Some(v)
                 })
                 .collect();
+            if let Some(avd) = d.avd.as_ref() {
+                notes.extend(declared_notes(&declared, &certs, &emu_avd::system_ca::dir(&avd.dir), &l.system_dir));
+            }
             if !l.root {
                 notes.push("the user store is root's and this image has no su (a google_play image): only system CAs are listed".into());
             }
@@ -297,6 +306,32 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
         }
         other => Err(format!("`{other}` isn't implemented for Android devices")),
     }
+}
+
+/// What `certs` says of the CAs declared for the AVD's image (in `dir`): which the listed rows
+/// (`certs`, from the store `store`) hold, and which aren't trusted yet (the guest booted before
+/// the declaration, or isn't on emu).
+fn declared_notes(declared: &[Cert], certs: &[Value], dir: &std::path::Path, store: &str) -> Vec<String> {
+    let listed =
+        |c: &Cert| certs.iter().any(|v| v["declared"] == true && v["sha256"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(&c.sha256)));
+    let mut notes = Vec::new();
+    for c in declared {
+        let file = dir.join(sim_core::ca_image::declared_name(&c.sha256));
+        if listed(c) {
+            notes.push(format!(
+                "`{}` is in the image's system store because simee declared it ({}): listed with declared: true",
+                c.label(),
+                file.display()
+            ));
+        } else {
+            notes.push(format!(
+                "`{}` is declared for the image ({}) but isn't in {store}, the store apps read now: it is trusted from the guest's next boot under emu",
+                c.label(),
+                file.display()
+            ));
+        }
+    }
+    notes
 }
 
 /// Where a CA might be that a listing couldn't see.
@@ -416,6 +451,45 @@ wpI3ow==
         assert!(
             run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope")
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #1812: on API 34+ with `system.certs.enabled` (what a CA declared through the image sets),
+    /// Conscrypt reads `/system/etc/security/cacerts`, so `certs` lists that store, with the
+    /// declared CA marked, not the APEX store. Without the option it is still the APEX store.
+    #[test]
+    fn android_lists_the_store_conscrypt_reads_and_marks_an_image_ca() {
+        let (mut s, root, adb, _emulator) = session("certs-image", "certimage");
+        let leaf_der = sim_core::cert::Cert::parse(LEAF.as_bytes()).expect("leaf").der;
+        let root_der = sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root").der;
+        // The APEX store has only the leaf; the image's system store has it and the declared CA.
+        adb.ca_file("ca.apex", "de2cfb10.0", &leaf_der);
+        adb.ca_file("ca.img", "de2cfb10.0", &leaf_der);
+        adb.ca_file("ca.img", "0297e8ef.0", &root_der);
+        emu_avd::system_ca::declare(&root.join("avd/certimage.avd"), ROOT).expect("declare");
+
+        // As shipped (no option): the APEX store, and a note that the declared CA isn't trusted yet.
+        let listed = run(&mut s, "certimage", "certs", json!({})).expect("certs");
+        assert_eq!((listed["system_store"].clone(), listed["system"].clone()), (json!("/apex/com.android.conscrypt/cacerts"), json!(1)));
+        let notes = listed["notes"].to_string();
+        assert!(notes.contains("Example Root CA") && notes.contains("next boot") && notes.contains("system-ca"), "{notes}");
+
+        // After the guest booted with simee-ca.rc: what #1812's device printed.
+        adb.put("extra-opts", b"  -Dsystem.certs.enabled=true");
+        let listed = run(&mut s, "certimage", "certs", json!({})).expect("certs");
+        assert_eq!(
+            (listed["system_store"].clone(), listed["system"].clone()),
+            (json!("/system/etc/security/cacerts"), json!(2)),
+            "{listed}"
+        );
+        let row = listed["certs"].as_array().expect("certs").iter().find(|c| c["sha256"] == ROOT_SHA).expect("the image CA is listed");
+        assert_eq!(
+            (row["store"].clone(), row["declared"].clone(), row["removable"].clone(), row["simee"].clone()),
+            (json!("system"), json!(true), json!(false), json!(false))
+        );
+        let other = listed["certs"].as_array().expect("certs").iter().find(|c| c["sha256"] != ROOT_SHA).expect("the leaf");
+        assert_eq!(other["declared"], json!(false));
+        assert!(listed["notes"].to_string().contains("because simee declared it"), "{listed}");
         std::fs::remove_dir_all(root).ok();
     }
 

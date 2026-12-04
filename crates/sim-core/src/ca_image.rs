@@ -35,8 +35,7 @@ pub const INIT_DIR: &str = "/system/etc/init";
 /// The init script an API 34+ image gets ([`rc_file`]).
 pub const RC_NAME: &str = "simee-ca.rc";
 
-/// The Java property that sends Conscrypt back to the system store on API 34+.
-pub const CERTS_ENABLED: &str = "system.certs.enabled";
+pub use crate::ca_trust::CERTS_ENABLED;
 
 /// A declaration's file name: the CA's SHA-256 (lowercase hex) and `.pem`.
 pub fn declared_name(sha256: &str) -> String {
