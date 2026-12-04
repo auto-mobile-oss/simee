@@ -3457,6 +3457,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 crate::links::put_links(&links, v);
                 if d.platform == Platform::Ios {
                     put_parked(v, parked.get(&d.udid).copied());
+                    if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                        v["displays"] = displays;
+                    }
                 }
             }
             Ok(out)

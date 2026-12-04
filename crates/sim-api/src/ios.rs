@@ -4274,6 +4274,22 @@ impl LogSource for DeviceLog<'_> {
     }
 }
 
+/// A phone's `displays` for `devices` ([`sim_core::framebuffer::phone_displays`]): its main screen
+/// when booted and the CarPlay screen, on once attached (the external port has a surface). `None`
+/// for a device CarPlay can't attach to.
+pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Option<Value> {
+    let plan = sim_core::carplay::device_plan(info).ok()?;
+    let plan_size = (plan.width, plan.height);
+    let (mut main, mut car) = (None, None);
+    if info.state == DeviceState::Booted
+        && let Ok(device) = s.ctx().and_then(|c| c.device(&info.udid).map_err(err))
+    {
+        main = device.display().and_then(|d| d.size()).ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
+        car = device.external_display().and_then(|d| d.size()).ok();
+    }
+    serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

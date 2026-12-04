@@ -39,6 +39,49 @@
             "device_type_id": {
               "type": "string"
             },
+            "displays": {
+              "items": {
+                "properties": {
+                  "height": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "scale": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "width": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "kind",
+                  "width",
+                  "height",
+                  "scale",
+                  "on"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "form_factor": {
               "type": [
                 "string",
