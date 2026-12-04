@@ -325,6 +325,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          desktop follows the scene, and its own drags and keys write back to it",
     ),
     (
+        "scene_play",
+        "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device?, devices?, dry_run?, stop?, status?; iOS: set?",
+        "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
+         flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
+         (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \
+         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `at_ms` (when it starts; else when the step before ends), \
+         `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: \
+         `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the \
+         way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, \
+         `flip` and `spin` steps are only drawn. The timing is the plan's alone (one clock from the first call), so a run records the same \
+         way twice; the desktop follows the scene and eases each change. `dry_run` returns the timeline without playing it; `status` says \
+         how far the run is, and `stop` ends it at its next step (the scene stays where it is). One run at a time per process",
+    ),
+    (
         "scene_describe",
         "device, width?(1280), height?(800), hinge?; iOS: set?",
         "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene \
@@ -1787,6 +1801,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // A point of that scene as the device pixel it lands on, and a tap there (#156).
     "scene_locate",
     "scene_tap",
+    // A scripted run of the scene: `scene_set` on a timeline (#254).
+    "scene_play",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -3382,6 +3398,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::environment::is_method(m) => crate::environment::call(s, m, p),
         // The device's body, finish and turn: resolved there.
         m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
+        "scene_play" => crate::scene_play::call(s, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -6158,6 +6175,10 @@ pub(crate) mod tests {
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),
+        (
+            "scene_play",
+            "wants a `script`, a `demo`, `stop` or `status`, none required alone, and plays on a clock: scene_play/tests.rs runs it",
+        ),
         ("shutdown", "signals the advertised process, which is this one"),
         ("delete", "refuses a running device before it reads parameters"),
         ("create", "its required parameters depend on `platform`, and it creates a device"),

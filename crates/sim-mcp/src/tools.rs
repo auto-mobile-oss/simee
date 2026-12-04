@@ -58,6 +58,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
     "ui_updates",
     "stream_start",
+    // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
+    "scene_play",
     // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
     "record_start",
     // Arming waits for the encoder's first IDR, as `record_start` does.

@@ -120,6 +120,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hinge" => Num,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // scene_play (#254): a script inline, by name a demo, the row's devices
+        "script" if method == "scene_play" => Doc,
+        "demo" => Str,
+        "dry_run" | "stop" | "status" if method == "scene_play" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)

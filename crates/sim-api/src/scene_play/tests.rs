@@ -1,0 +1,105 @@
+use super::*;
+use crate::methods::dispatch;
+
+fn session() -> Session {
+    let root = std::env::temp_dir().join(format!("sa-play-{}", std::process::id()));
+    Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") }))
+}
+
+/// The scene and the run are the process's: a test takes both, and starts from the default scene.
+fn fresh() -> MutexGuard<'static, ()> {
+    let g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *run_lock() = None;
+    crate::scene::call("scene_set", &json!({"reset": true}), None).expect("reset");
+    g
+}
+
+#[test]
+fn a_call_needs_a_script_or_a_demo_and_not_both() {
+    let _g = fresh();
+    let mut s = session();
+    let e = dispatch(&mut s, "scene_play", &json!({})).expect_err("none");
+    assert!(e.contains("give a `script` or a `demo`") && e.contains("foldable_tour"), "{e}");
+    let e = dispatch(&mut s, "scene_play", &json!({"demo": "phone_tour", "script": [{"yaw": 1}]})).expect_err("both");
+    assert!(e.contains("not both"), "{e}");
+    let e = dispatch(&mut s, "scene_play", &json!({"demo": "nope"})).expect_err("unknown");
+    assert!(e.contains("unknown demo `nope`"), "{e}");
+    let e = dispatch(&mut s, "scene_play", &json!({"script": [{"flip": true}]})).expect_err("no device");
+    assert!(e.contains("step 1:") && e.contains("are for a device"), "{e}");
+    let e = dispatch(&mut s, "scene_play", &json!({"script": "{nope"})).expect_err("bad json");
+    assert!(e.contains("not JSON"), "{e}");
+}
+
+#[test]
+fn a_dry_run_returns_the_timeline_and_changes_nothing() {
+    let _g = fresh();
+    let mut s = session();
+    let before = crate::scene::snapshot();
+    let out = dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "fold", "dry_run": true})).expect("dry");
+    assert_eq!(out["state"], "planned");
+    assert_eq!(out["devices"], json!(["fold"]));
+    let t = out["timeline"].as_array().expect("timeline");
+    assert_eq!(t.len() as u64, out["calls"].as_u64().expect("calls"));
+    assert_eq!(t[0]["at_ms"], 0);
+    assert_eq!(crate::scene::snapshot(), before);
+    // The same call plans the same way.
+    assert_eq!(out, dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "fold", "dry_run": true})).expect("again"));
+}
+
+#[test]
+fn a_script_plays_on_its_clock_and_leaves_the_scene_where_it_ends() {
+    let _g = fresh();
+    let mut s = session();
+    let script = json!([
+        {"view": "front", "duration_ms": 40},
+        {"yaw": 60, "duration_ms": 40},
+        {"zoom": 1, "with_previous": true, "duration_ms": 40},
+    ]);
+    let started = Instant::now();
+    let out = dispatch(&mut s, "scene_play", &json!({"script": script})).expect("play");
+    assert!(started.elapsed() >= Duration::from_millis(80), "waited out the timeline");
+    assert_eq!((out["state"].as_str(), out["played"].as_u64()), (Some("finished"), Some(3)));
+    let scene = crate::scene::snapshot();
+    assert_eq!((scene.camera.yaw, scene.camera.zoom), (60.0, 1.0));
+    assert_eq!(scene.duration_ms, Some(40));
+    assert_eq!(status(), json!({"running": false}), "the run is over");
+}
+
+#[test]
+fn a_run_can_be_watched_and_stopped_and_only_one_runs() {
+    let _g = fresh();
+    let player = std::thread::spawn(|| {
+        let mut s = session();
+        dispatch(&mut s, "scene_play", &json!({"script": [{"yaw": 10, "duration_ms": 10}, {"wait_ms": 8000}, {"yaw": 20}]}))
+    });
+    let mut s = session();
+    let seen = loop {
+        let st = status();
+        if st["running"] == true && st["done"].as_u64() == Some(1) {
+            break st;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((seen["steps"].as_u64(), seen["total_ms"].as_u64()), (Some(3), Some(9010)));
+    let e = dispatch(&mut s, "scene_play", &json!({"script": [{"yaw": 1}]})).expect_err("second");
+    assert!(e.contains("is running"), "{e}");
+    assert_eq!(dispatch(&mut s, "scene_play", &json!({"stop": true})).expect("stop")["stopped"], true);
+    let out = player.join().expect("player").expect("stopped run");
+    assert_eq!((out["state"].as_str(), out["played"].as_u64()), (Some("stopped"), Some(1)));
+    assert_eq!(crate::scene::snapshot().camera.yaw, 10.0, "the scene stays where it was");
+    assert_eq!(dispatch(&mut s, "scene_play", &json!({"stop": true})).expect("none")["stopped"], false);
+}
+
+#[test]
+fn a_step_that_fails_names_itself_and_ends_the_run() {
+    let _g = fresh();
+    let mut s = session();
+    let e = dispatch(
+        &mut s,
+        "scene_play",
+        &json!({"script": [{"yaw": 5, "duration_ms": 1}, {"flip": true, "device": "x1"}], "platform": "android"}),
+    )
+    .expect_err("no such device");
+    assert!(e.starts_with("step 2:") && e.contains("no device matches"), "{e}");
+    assert_eq!(status(), json!({"running": false}), "a failed run is over");
+}

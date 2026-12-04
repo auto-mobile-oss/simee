@@ -238,6 +238,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `scene_describe` | Android, iOS | device, width?(1280), height?(800), hinge?; iOS: set? | One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as `environment` reads it), `camera` and `turn` (as `scene_get`), `placement` (the screen the frame shows on, its face, the body's roll in quarter turns and the hinge angle), `screens` (each screen's pixels, ppi, size and `rect_mm` on the body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle, else the one `scene_set` keeps for the device. A running device's screen size picks the screen (a folded foldable's cover) and the roll (landscape) |
 | `scene_render` | Android, iOS | device, width?(1280), height?(800), hinge?, transparent?, frame?(true), path?; iOS: set? | A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. Studio light only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU |
 | `scene_locate` | Android, iOS | device, x, y, width?(1280), height?(800), hinge?; iOS: set? | Where a point of `scene_render`'s picture lands on the device's drawn screen (#156): `x` and `y` are pixels of the `width` x `height` slot from its top-left, cast as a ray through the drawn body as the desktop's pointer is, so a tilted, turned, spun or half-folded device needs no case of its own. Returns `on_screen`; on it, `uv` (0 to 1 across and down the upright frame), `x` and `y` (the device's pixels, what `tap` takes) and `screen` (its `width`, `height` and `display`). Off the screen, or on one turned away, edge on or behind another part of the body: `on_screen` false |
+| `scene_play` | Android, iOS | script?\|demo?(phone_tour\|foldable_tour\|dual_screen\|row), device?, devices?, dry_run?, stop?, status?; iOS: set? | A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `at_ms` (when it starts; else when the step before ends), `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, `flip` and `spin` steps are only drawn. The timing is the plan's alone (one clock from the first call), so a run records the same way twice; the desktop follows the scene and eases each change. `dry_run` returns the timeline without playing it; `status` says how far the run is, and `stop` ends it at its next step (the scene stays where it is). One run at a time per process |
 | `scene_tap` | Android, iOS | device, x, y, width?(1280), height?(800), hinge?, hold_ms?; iOS: set? | Taps the device where a point of `scene_render`'s picture lands on its drawn screen (#156): `scene_locate`'s pixel, then `tap` there, held `hold_ms`. Returns what `scene_locate` does. A point that isn't on the screen is refused and taps nothing |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
 | `profile` | Android, iOS | device, name(slim\|automobile; automobile: iOS), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd) |
@@ -2326,7 +2327,7 @@ beside the chart's points, so the bands cover those 15 minutes. Only absolute ru
 baseline rule is `not_evaluated`. The pane checks at most once a second, only while it is on
 screen, on a worker thread of its own. Headless scenes: `perf-breach`, `perf-pass`, `perf-records`.
 
-## The 3D view's scene (`scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_tap`)
+## The 3D view's scene (`scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_tap`, `scene_play`)
 
 The API owns the desktop's 3D view state (#156): the camera pose and each device's turn live in the
 process that serves the API (the desktop window serves it, so a client's `scene_set` is the window's
@@ -2400,7 +2401,43 @@ picture itself.
 <path>` writes the PNG; `simee scene locate <device> --x X --y Y` and `simee scene tap <device>
 --x X --y Y` locate and tap a point of it.
 
-Not yet: a render that matches the desktop's GPU pixels, and a multi-device layout (#156).
+### Scripted runs (`scene_play`, #254)
+
+`scene_play` plays a timeline of `scene_set` changes, so a device rotates, flips, folds to hinge
+angles and flips while it folds, the way a product demo does. The format and its planner are
+`sim_core::scene::timeline`, pure and tested without a window: the plan is a function of the script
+alone, and the runner makes each call at its planned time on one clock started at the first call,
+so a script plays, and records, the same way twice.
+
+```json
+{"name": "fold and flip", "device": "pixel-fold", "steps": [
+  {"view": "front", "duration_ms": 1000},
+  {"hinge": 180, "duration_ms": 2500},
+  {"flip": true, "duration_ms": 2500, "with_previous": true},
+  {"wait_ms": 400},
+  {"hinge": 0, "duration_ms": 2000}
+]}
+```
+
+- A step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`,
+  `spin`, `hinge` and `reset`, and `duration_ms` (default 1000, at most 10000; it is the call's
+  `duration_ms`, which the desktop eases over), `at_ms` (a start time), `with_previous` (starts
+  with the step before, so steps overlap), `wait_ms` (a pause) and `device`. Without `at_ms` or
+  `with_previous` a step starts when the one before it ends. At most 256 steps and ten minutes.
+- A `hinge` step folds the guest through `scene_set` (so the screen reflows and the posture
+  follows); camera, `flip` and `spin` steps are only drawn. A script names the device on a step,
+  the script or the call; steps of several devices take turns in one script.
+- `demo` plays a built-in script: `phone_tour` (front, three-quarter, a quarter turn, back and
+  front), `foldable_tour` (closed, tabletop 90°, flat 180° flipping as it opens, and back),
+  `dual_screen` (through the tent to 360° and back) and `row` (each of `devices` in turn).
+- `dry_run` returns the planned `timeline` without playing it, `status` says how far the run is and
+  `stop` ends it at its next step (canceling the task does the same); the scene stays where it
+  was. One run at a time per process. `scene_play` is a task for an MCP client that has them.
+- `simee call scene_play '{"demo": "phone_tour", "device": "<udid>"}'` plays one from the CLI.
+
+Not yet: a render that matches the desktop's GPU pixels, a multi-device layout (#156), per-step
+easing (the desktop eases every change itself), waiting on a device event (a posture applied)
+before the next step, and a play control in the desktop window (#254).
 
 ## Deprecated methods
 

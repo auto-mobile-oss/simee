@@ -16,6 +16,7 @@ pub mod describe;
 pub mod frame;
 pub mod pick;
 pub mod raster;
+pub mod timeline;
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
