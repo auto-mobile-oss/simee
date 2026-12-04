@@ -1,0 +1,86 @@
+--------- beginning of main
+   374.560578  3453  3453 D WM-DelayedWorkTracker: Scheduling work bd6f9d3a-c8f6-4450-9f32-3f89b2b01ca3
+   374.560722  2740  2740 I DialerCallerIdFeedbackDeletionWorker: com.android.dialer.calleridfeedback.impl.database.retention.CallerIdFeedbackDeletionWorker.startWork:60 startWork
+   374.560832  3453  3453 D WM-GreedyScheduler: Starting tracking for bd6f9d3a-c8f6-4450-9f32-3f89b2b01ca3
+   374.561001  2740  2740 D WM-WorkerWrapper: Starting work for com.google.apps.tiktok.contrib.work.TikTokListenableWorker
+   374.561235  2740  2896 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_STARTED, function parameters: [4dd410ca-978d-481c-8991-a855a9d55f38,com.android.dialer.calleridfeeback.impl.database.retention.CallerIdFeedbackDeletionWorker], return value: <empty>
+   374.561348  2740  2896 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_STARTED, function parameters: [27750893-7180-4f34-9a33-59836935d1b2,com.android.dialer.callscreen.impl.donation.scotty.CallScreenMetricsWorker], return value: <empty>
+   374.561426  2740  2896 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_FINISHED, function parameters: [4dd410ca-978d-481c-8991-a855a9d55f38,com.android.dialer.calleridfeeback.impl.database.retention.CallerIdFeedbackDeletionWorker], return value: Success
+   374.562318  1530  1530 D BoundBrokerSvc: onUnbind: Intent { act=com.google.android.gms.constellation.service.START xflg=0x4 pkg=com.google.android.gms }
+   374.564135  3453  4650 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+--------- beginning of system
+   374.564313   657  2292 W ProcessStats: Tracking association SourceState{871cd94 system/1000 ImpBg #5340} whose proc state 6 is better than process ProcessState{d8dee8 com.google.android.apps.messaging/10146 pkg=com.google.android.apps.messaging} proc state 14 (1 skipped)
+   374.564574  3453  4781 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+   374.564583  3453  4649 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+   374.565576  3453  4782 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+   374.565580  3453  3453 D WM-SystemJobService: onStartJob for WorkGenerationalId(workSpecId=bd6f9d3a-c8f6-4450-9f32-3f89b2b01ca3, generation=0)
+   374.565641  3453  4654 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+   374.566668  3453  3576 I Bugle   : BroadcastReceiverAsyncWorkTracker: Acknowledging broadcast of cump@977de8f
+   374.567458  2740  2740 I DialerCallScreenMetricsWorker: com.android.dialer.callscreen.impl.donation.scotty.CallScreenMetricsWorker.startWork:71 enter
+   374.567678  2740  2740 D WM-WorkerWrapper: Starting work for com.google.apps.tiktok.contrib.work.TikTokListenableWorker
+   374.567754  2740  2896 I DialerLoggingConsentCheckerImpl: com.google.android.dialershared.logging.consent.impl.LoggingConsentCheckerImpl.getConsent:72 timer stop with success, timer present: false
+   374.567837  2740  2896 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_STARTED, function parameters: [4a843f47-239d-4697-ba1a-be7c20c29761,com.android.dialer.xatu.impl.storage.postcall.XatuMetricsWorker], return value: <empty>
+   374.568018  2740  2740 I DialerXatuMetricsWorker: com.android.dialer.xatu.impl.storage.postcall.XatuMetricsWorker.startWork:67 enter
+   374.568177  2740  2740 D WM-WorkerWrapper: Starting work for com.google.apps.tiktok.contrib.work.TikTokListenableWorker
+   374.568187  3453  4651 W StateMachineV2: Can't send message 9 on a StateMachineV2 instance that has already quit.
+   374.568317  2740  2937 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_STARTED, function parameters: [fdd0d82c-43fe-4b22-9030-d26d75553742,com.android.dialer.dobby.impl.storage.postcall.DobbyMetricsWorker], return value: <empty>
+   374.569446  3453  4651 D WM-Processor: pst: processing WorkGenerationalId(workSpecId=bd6f9d3a-c8f6-4450-9f32-3f89b2b01ca3, generation=0)
+   374.569617  2740  2901 I DialerDobbyDonationsWorker: com.android.dialer.dobby.impl.feedback.upload.DobbyDonationsWorker$startWork$1.invokeSuspend:66 starting work
+   374.569828  2740  2901 I DialerLogcatLoggingBindings: com.android.dialer.logging.logcat.LogcatLoggingBindings.logImpression:54 Impression: DOBBY_DONATION_WORKER_START
+   374.569900  2740  2901 I DialerDobbyEnabledFn: com.android.dialer.dobby.enabledfn.DobbyEnabledFn.isEnabled:23 disabled by flag [CONTEXT ratelimit_period="1 MINUTES" skipped=1 ]
+   374.569918  2740  2901 I DialerDobbyDonationsWorker: com.android.dialer.dobby.impl.feedback.upload.DobbyDonationsWorker$startWork$1.invokeSuspend:69 Dobby is not enabled
+   374.570154  2740  2937 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_FINISHED, function parameters: [fdd0d82c-43fe-4b22-9030-d26d75553742,com.android.dialer.dobby.impl.storage.postcall.DobbyMetricsWorker], return value: Failure
+   374.570897  2740  2896 I DialerLoggingConsentCheckerImpl: com.google.android.dialershared.logging.consent.impl.LoggingConsentCheckerImpl.getConsent:72 timer stop with success, timer present: false
+   374.571359  2740  2896 I DialerSingletonScopedExternalsLogging: com.google.android.dialershared.externals.logging.SingletonScopedExternalsLogging.recordCallMethodInvocation:75 event: TIKTOK_WORK_EXECUTION_MONITOR_ON_WORK_FINISHED, function parameters: [27750893-7180-4f34-9a33-59836935d1b2,com.android.dialer.callscreen.impl.donation.scotty.CallScreenMetricsWorker], return value: Success
+   374.571594  2740  2901 D WM-ConstraintTracker: fkd: initial state = NetworkState(isConnected=true, isValidated=true, isMetered=true, isNotRoaming=true)
+   374.571603  2740  2901 D WM-NetworkStateTracker: Registering network callback
+   374.571791   657  2394 D ConnectivityService: requestNetwork for uid/pid:10142/2740 activeRequest: null callbackRequest: 181 [NetworkRequest [ REQUEST id=182, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10142 RequestorUid: 10142 RequestorPkg: com.google.android.dialer UnderlyingNetworks: Null] ]] callback flags: 0 order: 2147483647 isUidTracked: false declaredMethods: AVAIL|LOST|NC
+   374.571860  2740  2937 I DialerLoggingConsentCheckerImpl: com.google.android.dialershared.logging.consent.impl.LoggingConsentCheckerImpl.getConsent:72 timer stop with success, timer present: false
+   374.572343  2740  2937 I DialerLoggingConsentCheckerImpl: com.google.android.dialershared.logging.consent.impl.LoggingConsentCheckerImpl.getConsent:72 timer stop with success, timer present: false
+   374.572533   657   979 D ConnectivityService: NetReassign [182 : null → 100] [c 0] [a 0] [i 0]
+   374.682574   453  4793 I resolv  : GetAddrInfoHandler::run: {100 786532 100 983140 10144 0}
+   374.682682   453  4794 I resolv  : res_nmkquery: (QUERY, IN, A)
+   374.705824   453  4794 I resolv  : res_nsend: used send_dg 168 terrno: 0
+   374.705870   453  4794 I resolv  : doQuery: rcode=0, ancount=8, return value=168
+   374.998618  1430  1541 W GLSUser : [AppCertManager] Exception while requesting key: 
+   374.998618  1430  1541 W GLSUser : java.util.concurrent.ExecutionException: cilr: Parse Proto Exception with response code 400
+   374.998618  1430  1541 W GLSUser : 	at ggav.j(:com.google.android.gms@252635035@25.26.35 (260400-783060121):21)
+   374.998618  1430  1541 W GLSUser : 	at ggbe.u(:com.google.android.gms@252635035@25.26.35 (260400-783060121):71)
+   374.998618  1430  1541 W GLSUser : 	at ague.b(:com.google.android.gms@252635035@25.26.35 (260400-783060121):439)
+   374.998618  1430  1541 W GLSUser : 	at aguc.a(:com.google.android.gms@252635035@25.26.35 (260400-783060121):83)
+   374.998618  1430  1541 W GLSUser : 	at aguc.fy(:com.google.android.gms@252635035@25.26.35 (260400-783060121):16)
+   374.998618  1430  1541 W GLSUser : 	at uyw.onTransact(:com.google.android.gms@252635035@25.26.35 (260400-783060121):97)
+   374.998618  1430  1541 W GLSUser : 	at android.os.Binder.transact(Binder.java:1273)
+   374.998618  1430  1541 W GLSUser : 	at cacg.onTransact(:com.google.android.gms@252635035@25.26.35 (260400-783060121):10)
+   374.998618  1430  1541 W GLSUser : 	at android.os.Binder.transact(Binder.java:1273)
+   374.998618  1430  1541 W GLSUser : 	at bpxs.onTransact(:com.google.android.gms@252635035@25.26.35 (260400-783060121):157)
+   374.998618  1430  1541 W GLSUser : 	at android.os.Binder.execTransactInternal(Binder.java:1426)
+   374.998618  1430  1541 W GLSUser : 	at android.os.Binder.execTransact(Binder.java:1365)
+   374.998618  1430  1541 W GLSUser : Caused by: cilr: Parse Proto Exception with response code 400
+   374.998618  1430  1541 W GLSUser : 	at cimw.b(:com.google.android.gms@252635035@25.26.35 (260400-783060121):71)
+   374.998618  1430  1541 W GLSUser : 	at cipl.d(:com.google.android.gms@252635035@25.26.35 (260400-783060121):18)
+   374.998618  1430  1541 W GLSUser : 	at ciqc.onSucceeded(:com.google.android.gms@252635035@25.26.35 (260400-783060121):9)
+   374.998618  1430  1541 W GLSUser : 	at m1.ng.onSucceeded(:com.google.android.gms.dynamite_cronetdynamite@252635035@25.26.35 (260400-0):3)
+   374.998618  1430  1541 W GLSUser : 	at m1.md.run(:com.google.android.gms.dynamite_cronetdynamite@252635035@25.26.35 (260400-0):21)
+   374.998618  1430  1541 W GLSUser : 	at m1.lx.run(:com.google.android.gms.dynamite_cronetdynamite@252635035@25.26.35 (260400-0):31)
+   374.998618  1430  1541 W GLSUser : 	at azpf.c(:com.google.android.gms@252635035@25.26.35 (260400-783060121):50)
+   374.998618  1430  1541 W GLSUser : 	at azpf.run(:com.google.android.gms@252635035@25.26.35 (260400-783060121):70)
+   374.998618  1430  1541 W GLSUser : 	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1156)
+   374.998618  1430  1541 W GLSUser : 	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:651)
+   374.998618  1430  1541 W GLSUser : 	at azuw.run(:com.google.android.gms@252635035@25.26.35 (260400-783060121):8)
+   374.998618  1430  1541 W GLSUser : 	at java.lang.Thread.run(Thread.java:1119)
+   374.998618  1430  1541 W GLSUser : Caused by: gztp: Protocol message contained an invalid tag (zero).
+   374.998618  1430  1541 W GLSUser : 	at gzql.k(:com.google.android.gms@252635035@25.26.35 (260400-783060121):43)
+   374.998618  1430  1541 W GLSUser : 	at gzup.c(:com.google.android.gms@252635035@25.26.35 (260400-783060121):398)
+   374.998618  1430  1541 W GLSUser : 	at gzup.i(:com.google.android.gms@252635035@25.26.35 (260400-783060121):8)
+   374.998618  1430  1541 W GLSUser : 	at gzst.oo(:com.google.android.gms@252635035@25.26.35 (260400-783060121):23)
+   374.998618  1430  1541 W GLSUser : 	at gzso.g(:com.google.android.gms@252635035@25.26.35 (260400-783060121):3)
+   374.998618  1430  1541 W GLSUser : 	at gzqh.e(:com.google.android.gms@252635035@25.26.35 (260400-783060121):1)
+   374.998618  1430  1541 W GLSUser : 	at gzqh.d(:com.google.android.gms@252635035@25.26.35 (260400-783060121):3)
+   374.998618  1430  1541 W GLSUser : 	at gzqh.p(:com.google.android.gms@252635035@25.26.35 (260400-783060121):1)
+   374.998618  1430  1541 W GLSUser : 	at cimw.g(:com.google.android.gms@252635035@25.26.35 (260400-783060121):69)
+   374.998618  1430  1541 W GLSUser : 	at cimw.b(:com.google.android.gms@252635035@25.26.35 (260400-783060121):11)
+   374.998618  1430  1541 W GLSUser : 	... 11 more
+   374.998764  1430  1541 W GLSUser : [DeviceKeyStore] Cannot load key: Device key file not found.
+   375.000088   453  4796 I resolv  : GetAddrInfoHandler::run: {100 786532 100 983140 10144 0}
+   375.000257   453  4797 I resolv  : res_nmkquery: (QUERY, IN, A)

@@ -363,8 +363,8 @@ mod tests {
     // messages are invented.
     const MONO: &str = "  1234.567890   642   680 I WindowManager: Display id=0 rotation changed to 3 from 0";
     const EPOCH: &str = "1795000000.123456  4242  4243 E MyApp   : failed: code=7";
-    // The shape `log stream --style ndjson` prints (field names per Apple's `log(1)`; to be
-    // confirmed on a real runtime).
+    // The shape `log stream --style ndjson` prints (field names confirmed on iOS 27.2 by
+    // `real_ndjson_field_names_and_values`; values invented).
     const NDJSON: &str = r#"{"machTimestamp":123456789012,"timestamp":"2026-11-26 09:58:57.210123+0000","processID":321,"threadID":4096,"subsystem":"com.example.app","category":"net","messageType":"Error","eventMessage":"request failed","processImagePath":"/Applications/Example.app/Example"}"#;
 
     fn guest() -> GuestClock {
@@ -576,6 +576,57 @@ mod tests {
         }
         let ok = r#"{"timestamp":"2500-12-31 23:59:59.999999+0000","eventMessage":"x"}"#;
         assert!(parse_unified_ndjson(ok).is_some());
+    }
+
+    // Real output (#1042): `adb logcat -d -v threadtime,monotonic,usec` (and `epoch`) from an
+    // API 36 google_apis arm64 image under emu, and `simctl spawn <udid> log stream --style ndjson
+    // --level debug` from an iOS 27.2 simulator (Xcode 27.2, macOS 26.6), cut to lines naming no
+    // host user.
+    const REAL_MONO: &str = include_str!("../testdata/logcat-threadtime-monotonic-usec-api36.txt");
+    const REAL_EPOCH: &str = include_str!("../testdata/logcat-threadtime-epoch-usec-api36.txt");
+    const REAL_NDJSON: &str = include_str!("../testdata/log-stream-ndjson-ios27.2.ndjson");
+
+    #[test]
+    fn real_logcat_lines_parse_and_only_the_banners_are_skipped() {
+        for (text, fmt) in [(REAL_MONO, LogcatFormat::Monotonic), (REAL_EPOCH, LogcatFormat::Epoch)] {
+            for line in text.lines() {
+                let parsed = parse_logcat(line, fmt);
+                assert_eq!(parsed.is_none(), line.starts_with("---------"), "{line:?}");
+            }
+        }
+        let first = REAL_MONO.lines().find_map(|l| parse_logcat(l, LogcatFormat::Monotonic)).unwrap();
+        assert_eq!((first.lvl, first.tag.as_str(), first.pid, first.tid), ('D', "WM-DelayedWorkTracker", 3453, Some(3453)));
+        assert_eq!(first.stamp, Stamp::GuestMonotonic(374_560_578_000));
+        let epoch = REAL_EPOCH.lines().find_map(|l| parse_logcat(l, LogcatFormat::Epoch)).unwrap();
+        assert_eq!(epoch.stamp, Stamp::Wall(1_796_357_840_015_155_000));
+    }
+
+    #[test]
+    fn a_real_stack_trace_joins_into_one_message() {
+        let mut joiner = Joiner::default();
+        let mut messages: Vec<LogLine> =
+            REAL_MONO.lines().filter_map(|l| parse_logcat(l, LogcatFormat::Monotonic)).filter_map(|l| joiner.push(l)).collect();
+        messages.extend(joiner.flush());
+        let trace = messages.iter().find(|m| m.msg.starts_with("[AppCertManager] Exception")).unwrap();
+        assert_eq!((trace.tag.as_str(), trace.lvl, trace.msg.lines().count()), ("GLSUser", 'W', 39));
+        assert!(trace.msg.ends_with("\t... 11 more"), "{:?}", trace.msg);
+    }
+
+    #[test]
+    fn real_ndjson_field_names_and_values() {
+        let objects: Vec<Value> = REAL_NDJSON.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let parsed: Vec<LogLine> = REAL_NDJSON.lines().filter_map(parse_unified_ndjson).collect();
+        // Every log and activity event parses; the stream's closing `{"count":…,"finished":1}` doesn't.
+        assert_eq!(parsed.len(), objects.iter().filter(|o| o.get("eventType").is_some()).count());
+        assert!(objects.iter().any(|o| o.get("finished").is_some()));
+        assert!(parsed.iter().all(|l| matches!(l.stamp, Stamp::HostTicks(_)) && l.pid > 0 && l.tid.is_some()));
+        let button = parsed.iter().find(|l| l.msg.starts_with("performInitialButtonDownActions")).unwrap();
+        assert_eq!((button.lvl, button.tag.as_str()), ('I', "com.apple.SpringBoard.buttons:Home"));
+        assert!(parsed.iter().any(|l| l.lvl == 'D'));
+        // `timestamp` carries the host's zone as `±HHMM` (the fixture's zone is rewritten), which the fallback reads.
+        let ts = objects[0]["timestamp"].as_str().unwrap();
+        assert_eq!(ts.len(), "2026-12-03 20:17:31.683880+0100".len());
+        assert!(parse_unified_wall(ts).is_some(), "{ts}");
     }
 
     #[test]
