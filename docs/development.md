@@ -366,6 +366,37 @@ in a config while another branch owns it carries a TODO naming that branch: drop
 when it merges.
 
 
+## Recovering a corrupted target dir
+
+A truncated `.rmeta`, an interrupted incremental build or a full disk leaves a target dir that fails
+every later build with an error that looks like a broken change. `scripts/cargo-recover.sh` (#1770)
+runs a command, and if it fails with one of the signatures below, deletes only what that signature
+names and retries once. It prints `recovered: <signature> -> <action>` and exits with the first
+run's status if the retry fails too. An ordinary compile error matches nothing and is never retried.
+
+```bash
+scripts/cargo-recover.sh -- cargo build -p simee-core      # run, recover, retry once
+scripts/cargo-recover.sh --from-log build.log              # recover from a saved log, no run
+scripts/cargo-recover.sh --classify build.log              # what the log matches, nothing deleted
+```
+
+`--target-dir DIR` names the target dir (default `$CARGO_TARGET_DIR`, else `target`), `--dry-run`
+deletes nothing, and `--clean-all` also removes the whole target dir when a signature matched (never
+done otherwise). It is not wired into `scripts/check.sh` yet; wrap a step's cargo command with it.
+
+| Signature in the log | What is deleted |
+| --- | --- |
+| `E0460` found possibly newer version of crate | the changed crate's and its dependent's files in `deps/` and `.fingerprint/` |
+| `E0786` found invalid metadata files | that crate's files in `deps/` and `.fingerprint/` |
+| `E0463` can't find crate, for a crate in `Cargo.lock` | the same (a crate not in the lock file is a real error) |
+| `rustc_incremental`, "decoding dep graph", "failed to write bytecode" | `incremental/<crate>-*` for the crate in "could not compile", else every `incremental/` |
+| rustdoc `invalid template` (#1507) | the `doc/` dirs |
+| `No space left on device` | every `incremental/` dir; free more disk if it fails again |
+
+Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
+test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
+
+
 ## Self-hosted macOS runners
 
 CI's two macOS jobs, `lint-test` and `emu-desktop`, can run on the owner's Mac instead of GitHub's
