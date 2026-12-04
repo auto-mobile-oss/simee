@@ -1570,7 +1570,7 @@ and `limits` says why.
 One typed API over Android SharedPreferences and DataStore preferences and iOS user defaults,
 with no SDK in the app (`crates/sim-api/src/prefs.rs`). Both backends are implemented: iOS
 (`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
-below).
+below and [docs/android.md "App preferences"](android.md#app-preferences)).
 `defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
 `prefs_read` and `prefs_write`.
 
@@ -1639,8 +1639,9 @@ next `apply`/`commit` (SharedPreferences) or update (single-process DataStore), 
 under it. So an Android write can't promise `after_relaunch` to a running app: it stops the app,
 writes, and says whether it relaunched it.
 
-**On Android** the stores are files in the app's data dir, reached the way the app-file methods
-reach it: `run-as <package>` for a debuggable app, else root where the image has it (adbd root or
+**On Android** ([docs/android.md "App preferences"](android.md#app-preferences): what each method
+reaches, why a write stops the app, the feed, apps that aren't debuggable) the stores are files in
+the app's data dir, reached the way the app-file methods reach it: `run-as <package>` for a debuggable app, else root where the image has it (adbd root or
 `su 0`); `adb root` is never run for preferences, and a release app on a production image is
 refused with the reason. A SharedPreferences store is `shared_prefs/<name>.xml`, read and written
 as Android's `XmlUtils` does (`<null>`, `<double>` and the other elements Android's API never

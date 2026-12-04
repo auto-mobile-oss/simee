@@ -265,6 +265,78 @@ gave `höllo wörld` on 34 to 36, and `mixed ASCII then ` typed as ` then `. Wha
   of 10 each. The host was busy (1-minute load 50 to 110 on 16 CPUs) throughout.
 - `restore_clipboard: true` puts the old clip back on every level.
 
+## App preferences
+
+The `prefs_*` methods ([docs/api.md "App preferences"](api.md#app-preferences-prefs_)) read,
+write and watch an app's preferences with no SDK in the app. On Android they reach the files the
+app keeps in its data dir, over adb (`crates/sim-api/src/prefs/android.rs`):
+
+| Store | File in the app's data dir | Store id | Read and written as |
+| --- | --- | --- | --- |
+| SharedPreferences | `shared_prefs/<name>.xml` | `shared_prefs/<name>.xml` | Android's `XmlUtils` map, written as `FastXmlSerializer` writes it (`android/xml.rs`) |
+| DataStore preferences | `files/datastore/<name>.preferences_pb` | `datastore/<name>.preferences_pb` | Jetpack DataStore's `PreferenceMap` protobuf, with no schema compiler (`android/datastore.rs`) |
+
+- `prefs_stores` lists the files of both kinds that the app has. Any other file (a Proto
+  DataStore's `<name>.pb`, a database) isn't a preference store here.
+- `prefs_read` reads each file's bytes back through one adb shell in the data dir and parses them
+  on the host. While `<name>.xml.bak` exists, a SharedPreferences store reads as the backup,
+  since that is what the app loads: Android renames the file to `.bak` while it rewrites it and
+  restores it after a crash. What a map can hold that no type here holds exactly (`<null>`,
+  `<double>`, the arrays and nested maps `XmlUtils` knows, a DataStore `Value` with nothing set)
+  reads as `unsupported`, and a write keeps it as it was, so editing one key never drops another
+  the app reads. Android 12's binary XML (`ABX`) is used for system files, never an app's
+  preferences, and is refused by name.
+- `prefs_write`, `prefs_delete` and `prefs_batch` change one store; a batch is checked whole and
+  written once.
+- `prefs_watch` follows the app's stores (or one) as described below.
+
+**Why a write stops the app.** A running app keeps its preferences in memory and writes the
+whole copy back on its next `apply`/`commit` (or DataStore update), over a write made under it.
+Each of its other processes (`<package>:<name>`, a sync service) does the same. So a write that
+changes something, while any of the app's processes runs, goes in this order:
+
+1. Stop the app with `am force-stop`, which ends every process of it. When its processes can't
+   be listed, the app is stopped whatever runs.
+2. Read the store again, since the app's last write may have landed after the first read.
+3. Apply the ops and write the file atomically: a temp file beside it, renamed over it, with the
+   owner, mode and SELinux label the file had.
+4. Remove a stale `<name>.xml.bak`, which the app would otherwise restore over the write.
+5. Launch the app again if its main process was running (`app: "relaunched"`). A background
+   process alone isn't restarted: it starts again when the app or the system asks for it. When
+   the launch fails, the answer is `app: "stopped"` with a note, and the app reads the new values
+   when it next starts.
+
+A value the file can't take is refused before anything is stopped. A write that changes nothing
+(a delete of a key that isn't there, a value the key already has) touches neither the file nor the
+app (`app: "untouched"`). `visible` is always `now` on Android: the app either wasn't running or was
+stopped, and reads the new file when it starts.
+
+**How the feed polls.** `prefs_watch` keeps one adb shell open in the app's data dir and polls it
+every 250 ms (`POLL` in `prefs/android.rs`). Each poll is one script: the `cksum` of every store
+file, backups first, with no file read back. Only the stores whose checksum moved are read and
+diffed key by key. A file that doesn't parse, or that went away between its checksum and its read
+(a write caught halfway), is read again on the next poll. A store one poll doesn't find is
+reported removed only when the next poll doesn't find it either, since a write in progress can
+rename it away for a moment. When the shell ends, the feed opens one new shell; when that fails
+too (the device stopped), the feed ends.
+
+**Apps that aren't debuggable.** Every call reaches the data dir the way the app-file methods
+do (`sim_android::files`), trying these in order:
+
+1. `run-as <package>`, which runs as the app's own uid. Android allows it only for a debuggable
+   app, so a debug build works on any image, Play Store images included.
+2. Root, for an app that isn't debuggable: adbd already running as root, or `su 0`. Both exist
+   only on userdebug and eng system images, such as `google_apis`, not on the production
+   `google_apis_playstore` images. `su 0` leaves adbd and the forwards through it alone.
+
+The preferences methods never run `adb root`, unlike the file methods' `root: true`: it restarts
+adbd, which drops the device's adb forwards and open shells. Through root, reads, writes and the
+feed work as they do through `run-as`. A write keeps the file's owner, mode and SELinux label, so
+the app can still read a file root wrote. A release app on a production image is refused, and the
+error gives why each way failed (`run-as: package not debuggable`, no root) and what would work: a
+debuggable build of the app, or a userdebug or eng system image (`google_apis`, not
+`google_apis_playstore`).
+
 ## Benchmarks
 
 `scripts/android-bench.sh` boots an AVD the same way under either emulator and measures it. The
