@@ -414,6 +414,7 @@ impl Segment<'_> {
                 answers: H1::new("http", 0),
                 gone: false,
                 client_closed: false,
+                writing: false,
                 ending: false,
                 asked_close: false,
                 progress: Instant::now(),
@@ -459,6 +460,9 @@ struct State {
     gone: bool,
     /// The client's side was closed: nothing more goes to it.
     client_closed: bool,
+    /// Bytes counted as a response are on their way to the client ([`Relay::to_device`]): the
+    /// relay's answer waits for them, so nothing closes the client's side under them.
+    writing: bool,
     /// The up direction is ending the segment: the down direction leaves the client alone.
     ending: bool,
     /// A request sent asked for the connection to close after it.
@@ -599,9 +603,13 @@ impl Relay<'_> {
             // nothing more is routed on this connection.
             st.client_closed = true;
         }
+        // Counted above, but still on their way to the client until the write below: `answers`
+        // waits for that, so nothing closes the client's side under the bytes.
+        st.writing = true;
         drop(st);
-        self.changed.notify_all();
         let ok = (&*self.client).write_all(&b[..placed]).is_ok();
+        self.state().writing = false;
+        self.changed.notify_all();
         if refused {
             let _ = self.client.shutdown(Shutdown::Both);
             let _ = self.upstream.shutdown(Shutdown::Both);
@@ -659,11 +667,11 @@ impl Relay<'_> {
         Up::Ended
     }
 
-    /// Waits until every request sent has its response relayed, the upstream went away, the
-    /// counter stopped, or nothing reached the client for [`ANSWER_IDLE`].
+    /// Waits until every request sent has its response relayed (written to the client, too), the
+    /// upstream went away, the counter stopped, or nothing reached the client for [`ANSWER_IDLE`].
     fn answers(&self) -> Answers {
         let mut st = self.state();
-        while st.answers.waiting() > 0 && !st.gone && !st.answers.stopped() && !st.client_closed {
+        while st.writing || (st.answers.waiting() > 0 && !st.gone && !st.answers.stopped() && !st.client_closed) {
             let Some(left) = (st.progress + ANSWER_IDLE).checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
                 return Answers::Failed;
             };
