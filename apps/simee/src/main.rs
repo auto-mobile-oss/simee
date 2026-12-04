@@ -7,6 +7,7 @@
 //! otherwise (and always for `boot`, see `sim_api::IN_CALLER`) they run in this process. The
 //! output is the same either way.
 
+mod a11y_cli;
 mod autostart;
 mod doctor;
 mod mcp_install;
@@ -68,6 +69,27 @@ enum SceneAction {
 enum SettleCpu {
     All,
     Foreground,
+}
+
+/// How `boot` and `boot_many` heed the host's admission verdict (the API's `admission`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum AdmissionMode {
+    /// Boot regardless; the verdict is only reported (the API's default).
+    Ignore,
+    /// Fail fast, booting nothing, when the host can't take the boot.
+    Refuse,
+    /// Queue behind earlier boots until the host can take it (bounded by `--admission-timeout`).
+    Wait,
+}
+
+impl AdmissionMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ignore => "ignore",
+            Self::Refuse => "refuse",
+            Self::Wait => "wait",
+        }
+    }
 }
 
 /// `simee vision`'s arguments, a struct of their own for the reason `UiUpdatesArgs` gives.
@@ -284,6 +306,13 @@ enum Cmd {
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
         companions: bool,
+        /// What to do when the host lacks headroom: `ignore` (the default: boot and report it),
+        /// `refuse` (fail fast, booting nothing) or `wait` (queue until it fits).
+        #[arg(long, value_enum)]
+        admission: Option<AdmissionMode>,
+        /// Seconds `--admission wait` waits for headroom (default 600).
+        #[arg(long, value_name = "SECONDS", requires = "admission")]
+        admission_timeout: Option<u64>,
     },
     /// Boot several devices of one platform, a few at a time, and print each one's timings.
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
@@ -318,6 +347,13 @@ enum Cmd {
         /// iOS: park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
         #[arg(long, value_name = "N")]
         park_spare: Option<u64>,
+        /// What to do when the host lacks headroom: `ignore` (the default: boot and report it),
+        /// `refuse` (fail fast, booting nothing) or `wait` (queue until it fits).
+        #[arg(long, value_enum)]
+        admission: Option<AdmissionMode>,
+        /// Seconds `--admission wait` waits for headroom (default 600).
+        #[arg(long, value_name = "SECONDS", requires = "admission")]
+        admission_timeout: Option<u64>,
         /// Print the result as JSON.
         #[arg(long)]
         json: bool,
@@ -390,6 +426,28 @@ enum Cmd {
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
     Export { device: String, to: String },
+    /// Pack one app into a portable bundle (a .tar file, else a new directory): `--include` names
+    /// the parts (binary, data, prefs, external; default binary and data). Android: the APKs and
+    /// the data directory as tar with owner and mode, over run-as or root (`--root` lets it run
+    /// `adb root`); iOS: the app, its data container and its groups. Prints the bundle's path, parts
+    /// and size.
+    AppExport {
+        device: String,
+        bundle_id: String,
+        to: String,
+        #[arg(long, value_delimiter = ',')]
+        include: Vec<String>,
+        #[arg(long)]
+        root: bool,
+    },
+    /// Put an app bundle into a device of its platform: installs the binary when the bundle has
+    /// one, replaces the app's data (Android: owner and SELinux label fixed for this device).
+    AppImport {
+        device: String,
+        from: String,
+        #[arg(long)]
+        root: bool,
+    },
     /// Create device `name` from a bundle, on the platform the bundle names; prints its UDID (an
     /// AVD's name). Android: its system image found by content; iOS: its runtime by identifier
     /// and build. Its apps see the exported device (Android: ro.serialno, android_id; iOS: the
@@ -877,6 +935,13 @@ enum Cmd {
     Certs {
         #[command(subcommand)]
         command: CertsCmd,
+    },
+    /// A device's accessibility tree, read from the host with nothing installed in the device or
+    /// the app: `tree` prints each element's role, label, bounds and state in reading order;
+    /// `element` names the one at a screen pixel
+    A11y {
+        #[command(subcommand)]
+        command: a11y_cli::A11yCmd,
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
     /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
@@ -1691,6 +1756,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             camera_back,
             camera_front,
             companions,
+            admission,
+            admission_timeout,
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
@@ -1715,6 +1782,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if companions {
                 params["companions"] = json!(true);
             }
+            set_admission(&mut params, admission, admission_timeout);
             for (key, source) in [("camera_back", camera_back), ("camera_front", camera_front)] {
                 if let Some(source) = source {
                     params[key] = json!(camera_source(&source));
@@ -1746,6 +1814,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             profile,
             first_port,
             park_spare,
+            admission,
+            admission_timeout,
             json,
         } => {
             let mut params = json!({"devices": devices, "concurrency": concurrency, "timeout_s": timeout});
@@ -1763,6 +1833,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     params[key] = v;
                 }
             }
+            set_admission(&mut params, admission, admission_timeout);
             let r = call("boot_many", params)?;
             print_boot_many(&r, devices.len(), json, out, err)?;
         }
@@ -1876,6 +1947,40 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let caches = items(&r["left_out"]).len();
             if caches > 0 {
                 writeln!(err, "simee: left out the contents of {caches} cache and tmp directories")?;
+            }
+        }
+        Cmd::AppExport { device, bundle_id, to, include, root } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id, "to": absolute(&to)});
+            if !include.is_empty() {
+                params["include"] = json!(include);
+            }
+            if root {
+                params["root"] = json!(true);
+            }
+            let r = call("app_export", params)?;
+            let kinds: Vec<String> = items(&r["parts"]).iter().map(|p| format!("{}={}", text(&p["kind"]), p["bytes"])).collect();
+            writeln!(
+                out,
+                "{} access={} {} bundle_bytes={}",
+                text(&r["to"]),
+                text(&r["access"]),
+                kinds.join(" "),
+                r["summary"]["bundle_bytes"]
+            )?;
+            for d in items(&r["dropped"]) {
+                writeln!(err, "simee: left out {}", text(d))?;
+            }
+        }
+        Cmd::AppImport { device, from, root } => {
+            let mut params = json!({"device": device, "from": absolute(&from)});
+            if root {
+                params["root"] = json!(true);
+            }
+            let r = call("app_import", params)?;
+            let applied: Vec<String> = items(&r["applied"]).iter().map(text).collect();
+            writeln!(out, "{} applied={} installed={}", text(&r["bundle_id"]), applied.join(","), r["installed"])?;
+            for d in items(&r["skipped"]) {
+                writeln!(err, "simee: skipped {}", text(d))?;
             }
         }
         Cmd::Import { from, name, allow_mismatch, created_by } => {
@@ -2207,6 +2312,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
+        Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => {
@@ -2596,6 +2702,16 @@ fn boot_line(d: &Value) -> String {
         line.push_str(&format!(" profile_s={}", p["took_s"]));
     }
     line
+}
+
+/// The API's `admission` and `admission_timeout_s`, each only when given.
+fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Option<u64>) {
+    if let Some(mode) = mode {
+        params["admission"] = json!(mode.name());
+    }
+    if let Some(t) = timeout {
+        params["admission_timeout_s"] = json!(t);
+    }
 }
 
 /// `boot-many`'s output for result `r` of `n` devices: a line per device and a summary (or the
@@ -3543,6 +3659,8 @@ mod tests {
             "clone",
             "export",
             "import",
+            "app_export",
+            "app_import",
             "ui_updates",
             "certs",
             "cert_install",
@@ -4273,6 +4391,33 @@ mod tests {
     #[cfg(unix)]
     type Seen<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
 
+    /// #207: `--admission` and `--admission-timeout` on `boot` and `boot-many` reach the call's params as
+    /// the API's `admission` and `admission_timeout_s`, and are absent unless given.
+    #[test]
+    fn admission_flags_reach_boot_and_boot_many() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["boot", "a", "--admission", "wait"]), Ok(Cmd::Boot { admission: Some(AdmissionMode::Wait), .. })));
+        assert!(matches!(
+            parse(&["boot-many", "a", "--admission", "refuse"]),
+            Ok(Cmd::BootMany { admission: Some(AdmissionMode::Refuse), .. })
+        ));
+        assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { admission: None, admission_timeout: None, .. })), "the API's default");
+        assert!(parse(&["boot", "a", "--admission", "sometimes"]).is_err());
+        assert!(parse(&["boot", "a", "--admission-timeout", "5"]).is_err(), "a timeout needs a mode");
+        // `boot` and `boot_many` run in the caller (`sim_api::IN_CALLER`), so no server sees the
+        // params: they are checked where the arms build them.
+        let mut p = json!({"device": "a"});
+        set_admission(&mut p, None, None);
+        assert_eq!(p, json!({"device": "a"}), "absent unless given");
+        set_admission(&mut p, Some(AdmissionMode::Wait), Some(30));
+        assert_eq!(p, json!({"device": "a", "admission": "wait", "admission_timeout_s": 30}));
+        for (mode, name) in [(AdmissionMode::Ignore, "ignore"), (AdmissionMode::Refuse, "refuse")] {
+            let mut p = json!({});
+            set_admission(&mut p, Some(mode), None);
+            assert_eq!(p, json!({"admission": name}));
+        }
+    }
+
     /// #409: the device set is this command's, said on every call: `--set`, else this process's
     /// `SIMEE_IOS_DEVICE_SET` (made absolute), else the default set (`""`). A server with another
     /// set in its environment never picks the set (it would be the owner's default set).
@@ -4362,7 +4507,7 @@ mod tests {
         let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
-        assert_eq!(err.to_string(), "no device matches `nope`");
+        assert_eq!(err.to_string(), "no device matches `nope` (searched the Android AVDs)");
         assert!(seen.lock().expect("lock").is_empty(), "boot doesn't even handshake");
         assert_eq!(transport.call("devices", json!({"platform": "android"})).expect("devices"), json!([]));
         assert_eq!(*seen.lock().expect("lock"), ["identity", "devices"]);

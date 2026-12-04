@@ -68,11 +68,19 @@ struct Known {
 /// The clock a scan's age is read on.
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
-/// Stock emulators found by earlier lookups, shared by every clone of one [`crate::Android`].
+/// Stock emulators found by earlier lookups, shared by every clone of an [`crate::Android`] and,
+/// through [`shared`], by every one made with [`crate::Android::new`].
 pub struct StockCache {
     host: Arc<dyn Host>,
     known: Mutex<Known>,
     now: Clock,
+}
+
+/// The process's one cache over the real host: every connection and session of a server asks
+/// through it, so a call on a new connection reuses what the last one learned (#256).
+pub fn shared() -> Arc<StockCache> {
+    static SHARED: std::sync::OnceLock<Arc<StockCache>> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| Arc::new(StockCache::new(Arc::new(crate::host::Native)))).clone()
 }
 
 impl std::fmt::Debug for StockCache {
@@ -326,6 +334,35 @@ mod tests {
         let t0 = std::time::Instant::now();
         let tick = tick.clone();
         StockCache::with_clock(host.clone(), Box::new(move || t0 + std::time::Duration::from_millis(tick.load(Ordering::SeqCst))))
+    }
+
+    #[test]
+    fn androids_sharing_a_cache_share_one_host_scan() {
+        let (_home, env) = home("shared", &["ro"]);
+        std::fs::write(env.avd_home.join("ro.avd/multiinstance.lock"), b"").expect("lock");
+        let host = Arc::new(FakeHost::default());
+        host.qemu(900_001, 7, "ro", Some(5556));
+        let stock = Arc::new(cache(&host));
+        // One `Android` a connection, as a server makes them.
+        let first = crate::Android::with_stock(env.clone(), stock.clone());
+        let found = first.running();
+        assert!(found.iter().any(|r| r.avd_name == "ro" && r.pid == 900_001), "{found:?}");
+        assert_eq!(host.scans.load(Ordering::SeqCst), 1);
+        for _ in 0..3 {
+            let next = crate::Android::with_stock(env.clone(), stock.clone());
+            assert_eq!(next.running(), found);
+        }
+        assert_eq!(host.scans.load(Ordering::SeqCst), 1, "later connections reuse the scan");
+        // A new emulator's lock is seen by the next call at once; a stopped one is gone.
+        host.qemu(900_002, 8, "ro", Some(5558));
+        host.procs.lock().expect("procs").remove(&900_001);
+        assert!(crate::Android::with_stock(env, stock).running().is_empty());
+    }
+
+    #[test]
+    fn the_process_wide_cache_is_one_cache() {
+        assert!(Arc::ptr_eq(&shared(), &shared()));
+        assert!(Arc::ptr_eq(&crate::Android::default().stock, &crate::Android::from_env().stock));
     }
 
     #[test]

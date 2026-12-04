@@ -1748,6 +1748,32 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
+/// `a11y_tree` and `a11y_element` on a simulator (#671): the host's accessibility translator reads
+/// the frontmost app in points; the screen's width in pixels says the scale, so bounds come out
+/// in the space `tap` takes.
+struct A11yTarget<'a> {
+    s: &'a mut Session,
+    p: &'a Value,
+}
+
+impl crate::a11y::Target for A11yTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        if app.is_some() {
+            return Err("`app` isn't supported on iOS: the tree is the frontmost app's; launch it first".into());
+        }
+        let device = self.s.device(self.p)?;
+        let root = device.accessibility_tree().map_err(err)?;
+        let (width, _) = screen_size(self.s, self.p)?;
+        let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
+        let scale = f64::from(width) / points;
+        if !(0.5..=8.0).contains(&scale) {
+            return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
+        }
+        let tree = sim_core::a11y::ax::convert(&root, scale);
+        Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
+    }
+}
+
 /// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
 /// frame monitor started if it isn't running (on a thread of its own, with a backoff after a
 /// failure, so the pass never waits on one), and the last `window_s` seconds of the running ones
@@ -3568,6 +3594,44 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The simulator behind `app_export` and `app_import`'s host side.
+struct AppControl(Device);
+
+impl crate::app_bundle::Control for AppControl {
+    fn install(&self, app: &Path) -> Result<(), String> {
+        self.0.install(&app.to_string_lossy()).map_err(err)
+    }
+
+    fn launch(&self, bundle_id: &str) -> Result<(), String> {
+        self.0.launch(bundle_id).map(|_| ()).map_err(err)
+    }
+
+    fn terminate(&self, bundle_id: &str) -> Result<(), String> {
+        self.0.terminate(bundle_id).map_err(err)
+    }
+}
+
+/// `app_export` and `app_import` of one app of an iOS simulator (#174): its containers on the
+/// host, through `sim_bundle::app_ios`.
+fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    use crate::app_bundle::{Files, export_json, import_json, include_param};
+    let device = s.device(p)?;
+    let udid = device.info().udid;
+    let control = AppControl(device);
+    let svc = sim_coresim::Bundles(s.ctx()?);
+    if method == "app_export" {
+        let (id, to) = (need_str(p, "bundle_id")?, need_str(p, "to")?);
+        let include = include_param(p, sim_core::platform::Platform::Ios)?;
+        let ex = sim_bundle::app_ios::export(&svc, &Files(&control), &udid, id, include, Path::new(to), &sim_bundle::Options::default())
+            .map_err(err)?;
+        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out);
+    }
+    let from = need_str(p, "from")?;
+    let reader = sim_bundle::Reader::open(Path::new(from)).map_err(err)?;
+    let done = sim_bundle::app_ios::import(&svc, &Files(&control), reader, &udid).map_err(err)?;
+    Ok(import_json(&udid, from, &done.manifest, &done.applied, &done.skipped, done.installed, None))
+}
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
@@ -3710,6 +3774,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }))
         }
         "import" => import(s, p),
+        "app_export" | "app_import" => app_bundle(s, method, p),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
         "shutdown" | "erase" => {
             let d = s.device(p)?;
@@ -3752,6 +3817,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
         }
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
+        "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { s, p }, method, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
         "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),
@@ -4073,11 +4139,18 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_state" => {
             let udid = s.device(p)?.info().udid;
             let port = with_proxies(|m| m.get(&udid).map(|px| px.port));
-            let inject = s
-                .device(p)?
-                .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
-                .map(|o| o.stdout.contains("netshape"))
-                .unwrap_or(false);
+            let device = s.device(p)?;
+            // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
+            // host's service lacks it.
+            let inject = sim_core::device_getenv::injected(
+                || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+                || {
+                    device
+                        .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
+                        .map(|o| sim_core::device_getenv::shaper_inserted(&o.stdout))
+                        .unwrap_or(false)
+                },
+            );
             let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);

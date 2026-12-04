@@ -9,6 +9,7 @@
 //! An AVD's name is its identifier (the `udid` of its [`DeviceInfo`]): AVD names are unique within
 //! an AVD home, and Android has no other stable id for a device that isn't running.
 
+pub mod a11y;
 pub mod apps;
 pub mod audio;
 pub mod certs;
@@ -21,6 +22,7 @@ pub mod dhu;
 pub mod display;
 pub mod files;
 pub mod forward;
+pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod listing;
@@ -274,7 +276,13 @@ impl Android {
     }
 
     pub fn new(env: Env) -> Self {
-        Android::with_host(env, std::sync::Arc::new(host::Native))
+        Android::with_stock(env, listing::shared())
+    }
+
+    /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
+    /// holds it (every `Android` of [`Android::new`] shares the process's one).
+    pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
+        Android { env, running_dir: emu_avd::running_dir(), stock }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
@@ -1958,26 +1966,41 @@ impl Device {
     /// Empties the focused field: Ctrl+A, then Delete (`None`: Ctrl+A needs no check); before API
     /// 34, whose keyboard has no Ctrl, the Alt chord of [`textedit::ALL_WITHOUT_CTRL`], then
     /// Backspace ([`textedit::clear_events`]), which a field that keeps no key-extended selection
-    /// ignores (#1831). There is no cheap read of the focused field's text here (a uiautomator
-    /// dump takes seconds), so below API 34 the answer is [`ClearOutcome::Unverified`], whose
-    /// warning the caller passes on.
+    /// ignores (#1831). Below API 34 it then reads the focused field back with a uiautomator dump
+    /// (`focused_text`) and finishes with [`textedit::clear_rest`]'s line deletes; a field
+    /// it can't read (no adb, no dump, a password field) is [`ClearOutcome::Unverified`], whose
+    /// warning the caller passes on, as is a [`ClearOutcome::Kept`].
     pub fn clear_text(&self, android: &Android) -> Result<Option<ClearOutcome>, String> {
-        self.clear_text_reading(android, None)
+        // Found on the first read: with Ctrl (API 34+) there is none, and no adb is looked up.
+        let adb = std::cell::OnceCell::new();
+        let mut read = || {
+            adb.get_or_init(|| self.adb(android)).as_ref().map_err(|e| format!("no adb to read it with: {e}")).and_then(Self::focused_text)
+        };
+        self.clear_text_reading(android, &mut read)
+    }
+
+    /// The focused field's text, from a `uiautomator dump` and the input method's EditorInfo
+    /// ([`textedit::android_focused_text_command`], [`textedit::focused_text`]): about 2 s on API
+    /// 33, which is why only a no-Ctrl `clear` reads it. The dump's file is this call's own.
+    fn focused_text(adb: &apps::Adb) -> Result<String, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let file = format!("/data/local/tmp/simee-clear-{}-{n}.xml", std::process::id());
+        textedit::focused_text(&adb.shell(&textedit::android_focused_text_command(&file), adb.deadlines.query)?)
     }
 
     /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line
-    /// deletes when `read` reads the focused field's text back.
+    /// deletes, `read` reading the focused field's text back (never called with Ctrl).
     fn clear_text_reading(
         &self,
         android: &Android,
-        read: Option<&mut dyn FnMut() -> Result<String, String>>,
+        read: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<Option<ClearOutcome>, String> {
         let ctrl = sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
         self.key_events(&textedit::clear_events(ctrl))?;
         if ctrl {
             return Ok(None);
         }
-        let Some(read) = read else { return Ok(Some(ClearOutcome::Unverified)) };
         textedit::clear_rest(read, || self.key_events(&textedit::LINE_DELETE)).map(Some)
     }
 
@@ -3225,6 +3248,8 @@ mod tests {
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         fake.console.lock().expect("log").clear();
         assert_eq!(d.clear_text(&f.android), Ok(None), "Ctrl+A needs no read-back");
+        let adb_log = std::fs::read_to_string(f.root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
+        assert!(!adb_log.contains("uiautomator"), "API 36: no read, so no adb call for one: {adb_log}");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:29:1");
         assert_eq!(log[1], "event send EV_KEY:30:1");
@@ -3254,7 +3279,8 @@ mod tests {
         let _adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "old");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        assert_eq!(d.clear_text(&f.android), Ok(Some(ClearOutcome::Unverified)), "no cheap read-back: a warning, not null");
+        let Ok(Some(ClearOutcome::Unverified { why })) = d.clear_text(&f.android) else { panic!("no dump: a warning, not null") };
+        assert!(why.contains("null root node"), "uiautomator's reason is kept: {why}");
         // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, Backspace: 4 + 4 + 6 + 6 + 2 reports.
         let log = wait_for(&fake.console, 22);
         let codes = sent_codes(&log);
@@ -3276,10 +3302,43 @@ mod tests {
         let backspaces = || fake.console.lock().expect("log").iter().filter(|l| *l == "event send EV_KEY:14:1").count();
         fake.console.lock().expect("log").clear();
         let mut read = || Ok(lines[..lines.len().saturating_sub(backspaces().saturating_sub(1))].concat());
-        assert_eq!(d.clear_text_reading(&f.android, Some(&mut read)), Ok(Some(ClearOutcome::Emptied { presses: 3 })));
+        assert_eq!(d.clear_text_reading(&f.android, &mut read), Ok(Some(ClearOutcome::Emptied { presses: 3 })));
         assert_eq!(backspaces(), 4, "the chord's Backspace and 3 line deletes");
         let codes = sent_codes(&fake.console.lock().expect("log"));
         assert_eq!(codes[codes.len() - 6..], [KEY_ALT, 106, 106, 14, 14, KEY_ALT], "Alt+Right, Alt+Backspace");
+    }
+
+    #[test]
+    fn below_api_34_clear_reads_the_focused_field_back_through_uiautomator() {
+        let f = fixture("alt-read");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("api 33");
+        let _adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "old");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        let dump = |text: &str| {
+            let node = format!(
+                r#"<node index="0" text="{text}" class="android.widget.EditText" focused="true" password="false" bounds="[0,0][9,9]" />"#
+            );
+            std::fs::write(
+                f.root.join("sdk/platform-tools/ui.dump"),
+                format!("<?xml version='1.0' ?><hierarchy rotation=\"0\">{node}</hierarchy>\n@simee:ime\n  mCurrentTextBoxAttribute:\n    hintText=To label=null\n"),
+            )
+            .expect("dump");
+        };
+        dump("To");
+        assert_eq!(d.clear_text(&f.android), Ok(Some(ClearOutcome::Emptied { presses: 0 })), "the hint shows: empty, no line delete");
+        assert!(
+            std::fs::read_to_string(f.root.join("sdk/platform-tools/adb.log"))
+                .expect("adb log")
+                .contains("uiautomator dump /data/local/tmp/simee-clear-")
+        );
+        fake.console.lock().expect("log").clear();
+        dump("abc");
+        let kept = d.clear_text(&f.android).expect("clear").expect("an outcome");
+        assert_eq!(kept, ClearOutcome::Kept { text: "abc".into(), presses: 1 }, "one line delete that changed nothing, then stop");
+        assert!(kept.warning().expect("warns").contains("kept 3 characters"));
+        let backspaces = fake.console.lock().expect("log").iter().filter(|l| *l == "event send EV_KEY:14:1").count();
+        assert_eq!(backspaces, 2, "the chord's Backspace and one line delete");
     }
 
     #[test]

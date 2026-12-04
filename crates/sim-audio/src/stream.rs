@@ -1,0 +1,252 @@
+//! The tap helper's stream mode (`simaudio tap --stream`, #1057): every buffer of a device's
+//! audio with the host time of its first sample, for a recording.
+//!
+//! The helper prints one JSON line (`started`, `sample_rate`, `timebase_numer`/`timebase_denom`,
+//! or `error`), then binary records: host ticks (u64 LE, the IO proc's input
+//! `AudioTimeStamp.mHostTime`), frames (u32 LE), flags (u32 LE, [`FLAG_REBUILT`], [`FLAG_END`]),
+//! the rate of the tap that made it (u32 LE: a tap rebuilt when the device's clients change may
+//! run at another), then frames x 2 interleaved s16le samples. After the end record it prints its stats line.
+//! [`StreamReader`] reads that from any `BufRead` (the helper's stdout, a test's bytes) and turns
+//! ticks into `CLOCK_UPTIME_RAW` nanoseconds with the timebase, the clock a recording is on
+//! (`sim_hostclock::mono_ns`).
+
+use std::io::{BufRead, Read};
+
+use serde_json::Value;
+use sim_core::clock::Timebase;
+
+/// The tap was rebuilt before this buffer (the device's audio clients changed): its sample count
+/// restarted, so it never continues the buffer before it.
+pub const FLAG_REBUILT: u32 = 1;
+/// The last record: nothing follows but the stats line.
+pub const FLAG_END: u32 = 2;
+/// Channels in a record.
+pub const CHANNELS: usize = 2;
+/// A record larger than this is a corrupt stream, not a buffer (the tap's are 512 frames).
+const MAX_FRAMES: u32 = 1 << 20;
+
+/// One buffer of a device's audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Buffer {
+    /// Its first sample's time, host monotonic nanoseconds (`CLOCK_UPTIME_RAW`).
+    pub t_mono_ns: u64,
+    pub sample_rate: u32,
+    /// Interleaved stereo s16.
+    pub pcm: Vec<i16>,
+    /// The source's own count restarted before it ([`FLAG_REBUILT`]).
+    pub discontinuity: bool,
+}
+
+/// What the started line says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub sample_rate: u32,
+    pub timebase: Timebase,
+}
+
+/// Bytes before a record's samples.
+const RECORD_HEAD: usize = 20;
+
+/// One binary record, as the helper writes it (tests and fakes write streams with it).
+pub fn encode_record(host_ticks: u64, flags: u32, rate: u32, pcm: &[i16]) -> Vec<u8> {
+    let frames = u32::try_from(pcm.len() / CHANNELS).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(RECORD_HEAD + pcm.len() * 2);
+    out.extend_from_slice(&host_ticks.to_le_bytes());
+    out.extend_from_slice(&frames.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
+
+/// The started line a stream begins with.
+pub fn encode_header(header: Header) -> String {
+    format!(
+        "{{\"started\":true,\"stream\":true,\"channels\":2,\"sample_rate\":{},\"timebase_numer\":{},\"timebase_denom\":{}}}\n",
+        header.sample_rate, header.timebase.numer, header.timebase.denom
+    )
+}
+
+/// Reads a stream: the started line on the first [`StreamReader::next_buffer`], then a buffer a call.
+pub struct StreamReader<R> {
+    r: R,
+    header: Option<Header>,
+    ended: bool,
+}
+
+impl<R: BufRead> StreamReader<R> {
+    pub fn new(r: R) -> StreamReader<R> {
+        StreamReader { r, header: None, ended: false }
+    }
+
+    /// The started line, once read.
+    pub fn header(&self) -> Option<Header> {
+        self.header
+    }
+
+    /// The next buffer; `None` at the end record, or when the helper ended before it started
+    /// (stopped while it waited for the device's first audio client). Blocks until one comes.
+    pub fn next_buffer(&mut self) -> Result<Option<Buffer>, String> {
+        if self.ended {
+            return Ok(None);
+        }
+        let header = match self.header {
+            Some(h) => h,
+            None => match self.read_header()? {
+                Some(h) => h,
+                None => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+            },
+        };
+        let mut head = [0u8; RECORD_HEAD];
+        match read_exact_or_eof(&mut self.r, &mut head)? {
+            0 => return Err("the audio helper's stream ended without its end record".into()),
+            RECORD_HEAD => {}
+            _ => return Err("the audio helper's stream ended in a record".into()),
+        }
+        let ticks = u64::from_le_bytes(head[0..8].try_into().unwrap_or_default());
+        let frames = u32::from_le_bytes(head[8..12].try_into().unwrap_or_default());
+        let flags = u32::from_le_bytes(head[12..16].try_into().unwrap_or_default());
+        let rate = u32::from_le_bytes(head[16..20].try_into().unwrap_or_default());
+        if flags & FLAG_END != 0 {
+            self.ended = true;
+            return Ok(None);
+        }
+        if frames > MAX_FRAMES {
+            return Err(format!("the audio helper's stream is corrupt: a record of {frames} frames"));
+        }
+        let mut bytes = vec![0u8; frames as usize * CHANNELS * 2];
+        if read_exact_or_eof(&mut self.r, &mut bytes)? != bytes.len() {
+            return Err("the audio helper's stream ended in a record".into());
+        }
+        let pcm = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        Ok(Some(Buffer {
+            t_mono_ns: ticks_to_ns(ticks, header.timebase),
+            // The record's own tap's rate; the started line's when it has none.
+            sample_rate: if rate > 0 { rate } else { header.sample_rate },
+            pcm,
+            discontinuity: flags & FLAG_REBUILT != 0,
+        }))
+    }
+
+    /// The stats line after the end record (frames, duration_ms, rms, peak, dbfs).
+    pub fn stats(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        self.r.read_line(&mut line).ok()?;
+        serde_json::from_str(&line).ok()
+    }
+
+    fn read_header(&mut self) -> Result<Option<Header>, String> {
+        let mut line = String::new();
+        self.r.read_line(&mut line).map_err(|e| format!("audio helper: {e}"))?;
+        if line.is_empty() {
+            return Err("the audio helper ended before it started".into());
+        }
+        let v: Value = serde_json::from_str(&line).map_err(|_| format!("audio helper failed to start: {}", line.trim()))?;
+        if let Some(e) = v.get("error").and_then(Value::as_str) {
+            return Err(e.to_owned());
+        }
+        if v.get("started").and_then(Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        let num = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        let header = match (num("sample_rate"), num("timebase_numer"), num("timebase_denom")) {
+            (Some(rate), Some(numer), Some(denom)) if rate > 0 && numer > 0 && denom > 0 => {
+                Header { sample_rate: rate, timebase: Timebase { numer, denom } }
+            }
+            _ => return Err(format!("the audio helper's started line has no sample rate or timebase: {}", line.trim())),
+        };
+        self.header = Some(header);
+        Ok(Some(header))
+    }
+}
+
+/// Host ticks to nanoseconds (`mach_absolute_time` x numer / denom, as `CLOCK_UPTIME_RAW` is).
+pub fn ticks_to_ns(ticks: u64, tb: Timebase) -> u64 {
+    let ns = u128::from(ticks) * u128::from(tb.numer) / u128::from(tb.denom.max(1));
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+/// Fills `buf`, or as much as there is before the end: the bytes read.
+fn read_exact_or_eof(r: &mut impl Read, buf: &mut [u8]) -> Result<usize, String> {
+    let mut got = 0;
+    while got < buf.len() {
+        match r.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("audio helper: {e}")),
+        }
+    }
+    Ok(got)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const APPLE: Timebase = Timebase { numer: 125, denom: 3 };
+
+    fn stream(records: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = encode_header(Header { sample_rate: 48_000, timebase: APPLE }).into_bytes();
+        for r in records {
+            out.extend_from_slice(r);
+        }
+        out
+    }
+
+    /// The cadence the host check saw (#1057): 512 frames a buffer, 256,000 ticks of a 24 MHz
+    /// timebase apart, which is 10.667 ms.
+    #[test]
+    fn records_read_back_with_ticks_on_the_host_clock() {
+        let pcm: Vec<i16> = (0..1024).map(|i| i as i16).collect();
+        let mut bytes = stream(&[
+            encode_record(24_000_000, 0, 48_000, &pcm),
+            encode_record(24_256_000, FLAG_REBUILT, 44_100, &pcm),
+            encode_record(0, FLAG_END, 0, &[]),
+        ]);
+        bytes.extend_from_slice(b"{\"frames\":1024,\"peak\":0.5}\n");
+        let mut r = StreamReader::new(&bytes[..]);
+        let a = r.next_buffer().unwrap().unwrap();
+        assert_eq!(r.header(), Some(Header { sample_rate: 48_000, timebase: APPLE }));
+        assert_eq!((a.t_mono_ns, a.sample_rate, a.discontinuity), (1_000_000_000, 48_000, false));
+        assert_eq!(a.pcm, pcm);
+        let b = r.next_buffer().unwrap().unwrap();
+        assert_eq!(b.t_mono_ns - a.t_mono_ns, 10_666_666, "256,000 ticks");
+        assert!(b.discontinuity);
+        assert_eq!(b.sample_rate, 44_100, "a rebuilt tap's rate is the record's, not the started line's");
+        assert_eq!(r.next_buffer().unwrap(), None);
+        assert_eq!(r.next_buffer().unwrap(), None, "ended stays ended");
+        assert_eq!(r.stats().unwrap()["frames"], 1024);
+    }
+
+    #[test]
+    fn an_error_line_a_stop_before_start_and_a_torn_stream() {
+        let mut r = StreamReader::new(&b"{\"error\":\"audio capture needs macOS 14.2 or later\"}\n"[..]);
+        assert_eq!(r.next_buffer().unwrap_err(), "audio capture needs macOS 14.2 or later");
+        // Stopped while waiting for a client: no buffers, not an error.
+        let mut r = StreamReader::new(&b"{\"started\":false}\n"[..]);
+        assert_eq!(r.next_buffer().unwrap(), None);
+        let mut r = StreamReader::new(&b""[..]);
+        assert!(r.next_buffer().unwrap_err().contains("before it started"));
+        let mut bytes = stream(&[encode_record(1, 0, 48_000, &[1, 2, 3, 4])]);
+        bytes.truncate(bytes.len() - 3);
+        let mut r = StreamReader::new(&bytes[..]);
+        assert!(r.next_buffer().unwrap_err().contains("ended in a record"));
+        let empty = stream(&[]);
+        let mut r = StreamReader::new(&empty[..]);
+        assert!(r.next_buffer().unwrap_err().contains("without its end record"));
+        let mut huge = stream(&[]);
+        huge.extend_from_slice(&1u64.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge.extend_from_slice(&0u32.to_le_bytes());
+        huge.extend_from_slice(&0u32.to_le_bytes());
+        assert!(StreamReader::new(&huge[..]).next_buffer().unwrap_err().contains("corrupt"));
+        let mut r = StreamReader::new(&b"{\"started\":true,\"sample_rate\":48000}\n"[..]);
+        assert!(r.next_buffer().unwrap_err().contains("timebase"));
+    }
+}

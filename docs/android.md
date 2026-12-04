@@ -584,7 +584,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
   forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
   screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps
-  its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
+  its refresh rate, and one whose screen isn't the created 720x1280@320, or was given by `-create-avd -lcd` (recorded as `simee.lcd.chosen=yes`, even at 720x1280@320), keeps its screen. Only
   phone images are shrunk. Only software mode reads `-profile` at boot: a boot on the hypervisor
   (Apple silicon, arm64 Linux) gives the guest the AVD's own display, accepts `-profile full` and
   refuses `-profile software-lite` with what to do instead (#1681). The AVD's files are not touched, so an existing AVD boots at the

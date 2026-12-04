@@ -426,6 +426,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          name, form factor and system image or runtime); the link itself doesn't travel. Returns sizes, the identity and the secrets inventory",
     ),
     (
+        "app_export",
+        "device, bundle_id, to, include?; iOS: set?; Android: root?",
+        "Pack one app into a portable bundle at `to` (a .tar file, else a new directory; the device bundle's format with `app` in \
+         its manifest): the parts `include` names (a list of binary, data, prefs, external; default binary and data; `keychain` is \
+         refused with the reason). Android (`bundle_id` is the package; `package` is accepted too): binary is the APK set \
+         (`pm path`, base and splits), data the app's data directory and external its `sdcard/Android/data` directory, as `tar` \
+         with each file's owner and mode in its headers, caches and the `lib` link left out, any link that leaves the app's files \
+         and any path a bundle can't hold dropped and listed in `dropped`; prefs only `shared_prefs`. The files are reached with \
+         `run-as` for a debuggable app, otherwise as root (adbd's, `su 0`, or `adb root` only with `root: true`); a release app \
+         on an image with no root is refused, and the answer's `access` says which way was used. At most 512 MiB a part. iOS: \
+         the app's bundle container (the signed .app), data container and the group containers it is entitled to, as the \
+         device lays them out, less each container's Library/Caches and tmp contents and its metadata file; prefs is \
+         Library/Preferences alone; a system app has no binary to export. Needs no shut-down device; stop the app first for a \
+         consistent copy (a file that changes while it is read fails the export). The bundle's `secrets` lists each part that can \
+         hold sign-in state, each excludable by leaving it out of `include`. Returns the parts, version, access, sizes and `dropped`",
+    ),
+    (
+        "app_import",
+        "device, from; iOS: set?; Android: root?",
+        "Put the app a bundle `app_export` wrote into this device, of the same platform: the app is stopped, its binary installed \
+         when the bundle has one (Android: `adb install-multiple -r`, so the signature check stands; iOS: `simctl install` on a \
+         booted device), its data replaced and its preferences laid over. Android: each part is read back through the same \
+         gate as the export (a path or link that leaves the app's files is dropped and listed in `skipped`), the data directory is \
+         emptied but for `lib`, the tar unpacked as `run-as` or root, then, as root, every file given the destination's own uid \
+         (the uid differs per device) and relabeled with `restorecon`; refuses a device whose API level is older than the \
+         export's, and an app that is neither in the bundle nor installed. iOS: finds the destination's own containers by the \
+         identifier in their metadata (a container's UUID belongs to its device), starts the app once when it has no data \
+         container yet, replaces what is in each, keeps the device's metadata files, and skips a group container the device \
+         doesn't have yet (`skipped`); refuses an older iOS than the export's. Returns what was applied, skipped and installed",
+    ),
+    (
         "import",
         "from, name, created_by?; iOS: set?; Android: allow_mismatch?(false)",
         "Create device `name` from a bundle `export` wrote, on the platform its manifest names (`platform` only checks it). \
@@ -507,7 +538,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The performance store (#664, perf.rs): history by device id, not resolved against running devices.
     (
         "perf_series",
-        "device, metrics, from?, to?, last_s?, step_s?",
+        "device, metrics, app?, from?, to?, last_s?, step_s?",
         "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
     ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
@@ -634,13 +665,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, lease_s?(120), keep?, logs?(true); iOS: set?",
+        "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); iOS: set?",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
          and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
+         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). audio (default false; iOS) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus) through a process tap of its own, beside any \
+         audio_capture_start; macOS 14.2 or later, as the audio tools, and an Android device's audio is #1058. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
          ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
          OpenH264 in a build with `--features openh264` (Android devices only)",
     ),
@@ -752,6 +785,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1)",
     ),
     (
+        "a11y_tree",
+        "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?",
+        "The screen's accessibility tree, read from the host with no agent in the device or the app (#671): each element has id (its path, `0.2.1`), \
+         role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), \
+         label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, \
+         heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order \
+         where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is \
+         trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has \
+         no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app through the host's accessibility translator (about 3 s the first \
+         time in a process, about 10 ms after) and needs the simulator service; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
+         running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
+    ),
+    (
+        "a11y_element",
+        "device, x, y, display?(main), app?; iOS: set?",
+        "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
+         element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
+         element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
+    ),
+    (
         "tap",
         "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
@@ -804,7 +857,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode \
-         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it can't read the field back, so the answer carries a `warning` that a field keeping no key-extended selection (a chips or recipient field, #1831) may have kept its text",
+         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831)",
     ),
     ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     (
@@ -1362,9 +1415,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
          always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
          /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze and battery saver \
-         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails. trim_memory \
-         (`am send-trim-memory` to bundle_id or pid at trim_level) and kill (`am kill`: a background app's processes) act \
-         once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
+         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and \
+         `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only \
+         running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
+         processes; an app still running afterwards is an error saying it is in the foreground) act once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
@@ -1801,6 +1855,9 @@ const ALL_PLATFORMS: &[&str] = &[
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
     "export",
     "import",
+    // One app out of a device and into another (#174).
+    "app_export",
+    "app_import",
     "shutdown",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
@@ -1847,6 +1904,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_export",
     "recording_delete",
     "contrast_check",
+    "a11y_tree",
+    "a11y_element",
     "tap",
     "swipe",
     "scroll",
@@ -2108,6 +2167,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = p.as_ref();
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
+    let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
     let _aboard = sim_core::park::before(method).reaches().then(|| {
@@ -2118,7 +2178,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
-    let result = routed(s, method, p);
+    let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref()));
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -2131,6 +2191,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
     }
+}
+
+/// `error`, when it is a plain `no device matches`, with the platforms and iOS device set the call
+/// searched, and the server's own set when that is another one (#1791).
+fn explain_no_match(error: &str, p: &Value, ios_set: Option<&str>) -> String {
+    let server_set = crate::default_device_set().ok().flatten();
+    let platform = opt_platform(p).ok().flatten();
+    sim_core::device::explain_no_match(error, &sim_core::device::Searched { platform, ios_set, server_set: server_set.as_deref() })
 }
 
 /// Tags the device `clone` or `import` made (`import`'s is its result's `device`) with who made
@@ -3993,7 +4061,7 @@ pub(crate) mod tests {
         // `platform` keeps the lookup off the simulator service, whose first start on a fresh
         // runner can outlast the test (#110).
         let missing = json!({"device": "no-such-device", "platform": "android", "x": 1, "y": 1});
-        assert_eq!(call(&mut s, "tap", &missing).expect_err("missing"), "no device matches `no-such-device`");
+        assert_eq!(call(&mut s, "tap", &missing).expect_err("missing"), "no device matches `no-such-device` (searched the Android AVDs)");
         call(&mut s, "delete", &json!({"device": "watch"})).expect("delete");
         assert_eq!(call(&mut s, "devices", &json!({"platform": "android"})).expect("devices").as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(root).ok();
@@ -4182,7 +4250,7 @@ pub(crate) mod tests {
         let before = crate::scene::snapshot();
         for q in ["booted", "iPhone 16"] {
             let e = call(&mut s, "scene_set", &json!({"device": q, "platform": "ios", "flip": true})).expect_err("none");
-            assert_eq!(e, format!("no device matches `{q}`"));
+            assert_eq!(e, format!("no device matches `{q}` (searched the iOS default device set)"));
         }
         assert_eq!(crate::scene::snapshot(), before);
     }
@@ -4218,7 +4286,7 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": avd})), Ok((Platform::Android, avd.to_owned())));
         assert!(resolve(&mut s, &json!({"device": udid, "platform": "android"})).is_err(), "no such AVD");
         // A mistyped UDID with AVDs around says "no device matches", not a platform mismatch.
-        let missing = format!("no device matches `{udid}`");
+        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs)");
         let err = call(&mut s, "boot_many", &json!({"devices": ["phone", udid]})).expect_err("mixed");
         assert_eq!(err, missing);
         let err = call(&mut s, "boot_many", &json!({"devices": [udid, "phone"]})).expect_err("mixed");
@@ -4456,7 +4524,7 @@ pub(crate) mod tests {
         // An unknown name with no `platform` would list every simulator too, and the simulator
         // service's first start on a fresh runner can outlast the test (#110).
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", "nope"], "platform": "android"})).expect_err("unknown");
-        assert_eq!(err, "no device matches `nope`");
+        assert_eq!(err, "no device matches `nope` (searched the Android AVDs)");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "settle": true})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");

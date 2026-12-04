@@ -57,7 +57,7 @@ mod tests {
         let devices: Vec<Group> = ids
             .iter()
             .enumerate()
-            .map(|(i, (kind, id))| Group { kind: *kind, id: (*id).into(), root: i as i32 + 1, pids: vec![i as i32 + 1] })
+            .map(|(i, (kind, id))| Group { kind: *kind, id: (*id).into(), root: i as i32 + 1, pids: vec![i as i32 + 1], apps: vec![] })
             .collect();
         let at = |s: u64| Observation {
             at_ns: s * 1_000_000_000,

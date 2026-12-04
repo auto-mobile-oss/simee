@@ -262,6 +262,9 @@ impl Exiting for Forced<'_> {
 }
 
 fn main() -> ExitCode {
+    // Before any thread starts: a shell-started process has no role, and the kernel flattens
+    // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
+    emu_hvf::host::set_foreground_role();
     match real_main() {
         Ok(code) => code,
         Err(e) => {
@@ -281,7 +284,7 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
         spec = spec.with_profile(profile)?;
     }
     if let Some(lcd) = opts.lcd {
-        spec.lcd = lcd;
+        spec = spec.with_lcd(lcd);
     }
     if let Some(c) = opts.cores {
         spec.cores = c;

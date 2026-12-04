@@ -74,7 +74,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // cleared at the end, its file left in the app's code cache for the next one); the trace
         // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
         // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
-        "ui_updates" => Read,
+        "ui_updates" | "a11y_tree" | "a11y_element" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -212,9 +212,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "console"
         | "audio_capture_start"
         | "kill"
+        | "app_export"
         | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
-        | "defaults_write" => Destroy,
+        | "defaults_write" | "app_import" => Destroy,
         _ => return None,
     })
 }
@@ -354,7 +355,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "ui_updates" => Observe,
+        | "ui_updates" | "a11y_tree" | "a11y_element" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
@@ -375,7 +376,7 @@ pub fn group(method: &str) -> Option<Group> {
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
-        | "reset_keychain" => Files,
+        | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
         "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,

@@ -1525,6 +1525,37 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
+  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
+  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
+  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
+  TLS origin, median of 3 rounds under the quiet-host protocol:
+  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
+  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
+  so nothing is published and there is no row yet.
+
+- The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
+  (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
+  frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /
+  `record_stop` latency, each arm (off, ring, ring without log taps, take at `max_size` 1280 and
+  at full size) idle and while swiping, against the same device with recording off, median of 3,
+  under the quiet-host protocol: `scripts/bench/record.sh --device <booted device> [--device-pid <emu or
+  simulator pid>]` (`--dry-run` prints the arms). The script exists and its arguments are tested
+  (`scripts/bench/test-record.sh`); no run has been made, so there are no numbers and the ring
+  stays off by default. Also not run, and not in the script yet: density under `farm_ceiling` with
+  N ringed devices, settle time of a device recording from boot, concurrent VideoToolbox sessions,
+  seek latency on segments and WebM at 1 s and 2 s GOPs, event-to-frame skew, transcode cost,
+  owner forwarding and the capture proxy, and OpenH264 cost per ringed device on Linux.
+
+- The shared encoder (#1039): one `sim_encode::hub::Hub` serving a stream, a recorder and the ring
+  against an encoder per consumer, on the same synthetic screen: encoder sessions, encode calls,
+  process CPU, and each consumer's frame pacing (gap between access units, share of gaps over 1.5
+  frames, units lost). Only ungated smoke runs exist (2026-12-04, a 4 vCPU Linux VM, 3 s per arm:
+  nothing is published). The macOS VideoToolbox arm and the end-to-end `stream_start` latency rows
+  of "Encode cost" with and without the hub are the local gate in #1039 and not run yet. Under the
+  quiet-host protocol, 3 rounds: `scripts/bench/hub.sh --consumers "1 3"` (`--dry-run` prints the
+  plan).
+
 - iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
   the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
   under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
@@ -1538,13 +1569,26 @@ Claims that would belong in the README once someone runs them:
   (API 36) was refused by the quiet gate (other lanes' emulators and simulators were running), so
   its numbers stay out of the tables; it was the whole method's first run, not a result.
 
+- Android app lifecycle (#157): `install`, `launch` (cold, and `restart: false` on the running
+  app), `open_url`, `terminate` and `uninstall` through `simee serve` against `adb install` and
+  `am`/`pm` (`am start -W -S`, `am force-stop`), median of 3 cycles per round, 3 rounds, on an
+  emu-booted API 36 `google_apis` phone: `python3 -I scripts/bench/android-lifecycle.py --device
+  <avd> --serial emulator-<port>`. It builds its test app in a temporary directory from
+  `scripts/bench/android-lifecycle-app/` with the SDK's tools. Not run under the quiet-host
+  protocol yet, so there are no values. A smoke run on 2026-12-04 put every simee call near 350 to
+  400 ms (the floor is an adb spawn); that is not a result.
+
 - Android `prefs_watch` latency (#179): from a debuggable app's SharedPreferences `apply()` and its
   DataStore `edit` to the feed's event, median and p90 of 20 writes 1.3 s apart, 3 rounds, on an
   emu-booted API 36 `google_apis` phone. Guest write times come from the app's log, mapped onto the
   host clock through the tightest of 9 bracketed `adb shell date` reads. The 2026-12-04 run on an
   M3 Max was refused by the quiet gate (other lanes' emulators and a simulator were running, and the
   host was on battery), so its numbers stay out of the tables; the feed missed none of the 120
-  writes. The method needs a repository script and test app before it can be a row.
+  writes. Run it with `python3 -I scripts/bench/android-prefs.py --device <avd> --serial
+  emulator-<port>` (it builds and installs the test app in `scripts/bench/android-prefs-app/`, whose
+  DataStore is a stand-in writing the same `.preferences_pb` file, as the real library is a Maven
+  download); it also times `prefs_write` until the relaunched app has the value. Then
+  `python3 -I scripts/bench/summarize.py check <result.json>`. Not yet run on a quiet host.
 
 - An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
   in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
@@ -1660,10 +1704,23 @@ Claims that would belong in the README once someone runs them:
   idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
   protocol; and any vCPU stall while the guest reports free pages during settle.
 
-- What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
-  cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
-  the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
-  "Overhead"). Neither is a publishable row.
+- What `ui_updates` costs the app it measures, per source (#1241): the SwiftUI tracer
+  (`launch {ui_trace}`, `source: "trace"`), the Compose trace source and the Compose inspector.
+  The app's CPU and frame rate or frame time with the source off, idle or after its window, and
+  recording; the trace bytes per second (iOS: the kept `.ag-trace`; the Android result carries no
+  capture size); and the call's wall time beyond its window. Both scripts are written and
+  smoke-tested for their plan and call helper only (`scripts/bench/test-ui-updates.sh`); neither has
+  run on a device under the quiet-host protocol, so there is no row. iOS (a Mac):
+  `scripts/bench/ui-updates-ios.sh --rounds 3`; Android (an Apple silicon Mac or a KVM host, after
+  `gradle assemble` in `docs/research/compose-trace/sample`): `scripts/bench/ui-updates-android.sh
+  --rounds 3`; each result goes through `python3 -I scripts/bench/summarize.py check <result.json>`
+  before a row is written. SwiftUI trace level 3 (skips and causes, #733, #735) is not in the iOS
+  script, since `ui_updates` starts level 1. The figures in
+  [research/swiftui-updates.md](research/swiftui-updates.md) (host load 35 to 130),
+  [research/compose-trace.md](research/compose-trace.md) "Overhead" (one trace section 0.7 µs under
+  capture against 0.02 µs without; per-composable tracing +3% to +37% on the median recomposition
+  pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
+  3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
 - Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
   (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each

@@ -148,6 +148,8 @@ simee launch <device> <app> --malloc-stack-logging  # allocation stacks recorded
                                               # stacks (Android: a userdebug image, root)
 simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
+simee app-export <device> <app> app.tar [--include binary,data,prefs,external] [--root]   # one app: binary, data, preferences
+simee app-import <device> app.tar [--root]     # into a device of the same platform (docs/api.md "App bundles")
 simee storage [--platform ios] [--kind device]  # disk used by devices, images, runtimes, goldens, recordings
 simee reclaim --unused 14d [--kind device]   # a plan: what it would delete and free; deletes nothing
 simee reclaim --broken --run                 # plan, ask once, delete (docs/storage.md)

@@ -167,6 +167,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `framebuffer.rs` (which framebuffer port is an Apple device's main display),
   - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101),
   - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More),
+  - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer),
   - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes"),
   - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line),
   - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154),
@@ -175,7 +176,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `mark/` (the simee mark: the cut, its light, colors and motion states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
   - `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path)
   - and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
-  - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer; the raw reading is injected, callers pass `sim_hostclock::mono_ns`),
+  - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`),
   - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows),
   - `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047),
   - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere),
@@ -203,7 +204,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037),
   - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap),
   - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time),
-  - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's),
+  - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's),
+  - `choreographer.rs` (Android frames from a Perfetto trace's `Choreographer#doFrame` slices, no `trace_processor_shell`: the emulator emits no FrameTimeline; counts over the refresh budget, percentiles, the worst; #668),
   - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app),
   - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames),
   - `wav.rs` (a captured WAV read back: its level and strongest tone),
@@ -272,17 +274,18 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
   tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
   Docs: `docs/streaming.md` "Chromium playback tests".
+- `crates/sim-bundle` — portable device bundles: manifest, LZ4 chunks, directory or tar (`lib.rs`, `manifest.rs`), the iOS data directory (`ios.rs`), and one app's bundle (#174): `app.rs` (what `include` takes, the manifest's `app`, the platform and API checks), `apptar.rs` (the filter every Android app tar passes both ways: no escaping paths or links, owner and mode kept) and `app_ios.rs` (an iOS app's containers found by their metadata, replaced on import; the host's plist reads, installs and launches behind `Host`).
 - `crates/sim-android` — the Android backend's client: AVDs as labeled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `mem.rs` (one app's smaps,
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`), `mem.rs` (one app's smaps,
   meminfo, unreachable scan and `am dumpheap` over adb),
   `wear_debug.rs` (a Play Store phone set up for account-free Wear pairing in one `emu -debug-boot`,
   then a normal boot; #424), `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
   `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
-  started and stopped by broadcast, `perfetto` over `adb exec-out`), `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
+  started and stopped by broadcast, `perfetto` over `adb exec-out`), `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043), `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file or shared memory object mapped shared: the display server's frame ring), `SharedView` (a client's read-only mapping of one) and `shm` (`shm_open` through rustix). `GuestRam`, `SharedMap` and
   `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
@@ -350,6 +353,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `tooling_cleanup` (`tooling/cleanup.rs`: the dry-run plan and its `plan_token`, then only that plan's candidates, each re-checked before it goes; compaction punches holes through `emu-sparse`; the plan's data and token are `sim_core::tooling_cleanup`; iOS is #864's follow-up),
   - `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`),
   - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834),
+  - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`),
   - the iOS backend's methods (`ios.rs`; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139),
   - `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods;
     - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);

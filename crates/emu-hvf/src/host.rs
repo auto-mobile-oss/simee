@@ -283,6 +283,67 @@ pub fn set_timer_latency_tier0() {
     }
 }
 
+/// `TASK_FOREGROUND_APPLICATION` from `<mach/task_policy.h>`, the task role that lets a
+/// UserInteractive class hold.
+#[cfg(target_os = "macos")]
+const TASK_FOREGROUND_APPLICATION: libc::c_int = 1;
+#[cfg(target_os = "macos")]
+const TASK_CATEGORY_POLICY: libc::c_uint = 1;
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct TaskCategoryPolicy {
+    role: libc::c_int,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    static mach_task_self_: libc::mach_port_t;
+    fn task_policy_set(task: libc::mach_port_t, flavor: libc::c_uint, info: *mut libc::c_int, count: libc::c_uint) -> libc::c_int;
+    fn task_policy_get(
+        task: libc::mach_port_t,
+        flavor: libc::c_uint,
+        info: *mut libc::c_int,
+        count: *mut libc::c_uint,
+        get_default: *mut libc::c_int,
+    ) -> libc::c_int;
+}
+
+/// Gives this process the foreground application role (`task_policy_set` with
+/// `TASK_CATEGORY_POLICY`), unprivileged. Without a role (a process started from a shell), the
+/// kernel flattens UserInteractive and UserInitiated requests to the default priority (31); with
+/// it UserInteractive holds at 47 and UserInitiated at 37 (#1641). Call it before starting
+/// threads. Returns whether the kernel accepted it; always false off macOS.
+pub fn set_foreground_role() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut policy = TaskCategoryPolicy { role: TASK_FOREGROUND_APPLICATION };
+        // SAFETY: `mach_task_self_` is this task's own port, set once at process start; the info pointer references a live
+        // local of one integer, the size TASK_CATEGORY_POLICY's count of 1 names.
+        let rc = unsafe { task_policy_set(mach_task_self_, TASK_CATEGORY_POLICY, (&raw mut policy).cast(), 1) };
+        rc == 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Whether this process has the foreground application role; `None` if the kernel won't say, and
+/// always `None` off macOS.
+pub fn foreground_role() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut policy = TaskCategoryPolicy { role: 0 };
+        let mut count: libc::c_uint = 1;
+        let mut default: libc::c_int = 0;
+        // SAFETY: the task is this process's own port; every pointer references a live local, and
+        // `count` is the one integer TASK_CATEGORY_POLICY returns.
+        let rc = unsafe { task_policy_get(mach_task_self_, TASK_CATEGORY_POLICY, (&raw mut policy).cast(), &mut count, &mut default) };
+        (rc == 0).then_some(policy.role == TASK_FOREGROUND_APPLICATION)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// The calling thread's requested QoS class; `None` for `QOS_CLASS_DEFAULT`, unspecified, or off
 /// macOS.
 pub fn qos() -> Option<Qos> {
@@ -327,6 +388,13 @@ pub fn process_alive(pid: u32) -> bool {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn foreground_role_applies_and_reads_back() {
+        let applied = set_foreground_role();
+        assert_eq!(applied, cfg!(target_os = "macos"));
+        assert_eq!(foreground_role(), cfg!(target_os = "macos").then_some(true));
+    }
 
     /// A thread's QoS reads back, and a thread it spawns afterwards does NOT inherit it (it starts
     /// at QOS_CLASS_DEFAULT): device workers started from a vCPU thread must set their own.

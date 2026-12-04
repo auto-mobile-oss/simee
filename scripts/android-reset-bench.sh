@@ -45,6 +45,7 @@ trap 'stop; [ -n "${LOG:-}" ] && cp "$log" "$LOG"; rm -rf "$work"' EXIT
 
 start() {
   : > "$log"
+  # Mac-only: a hypervisor boot always uses the AVD's own display, so no -profile is needed.
   "$emu" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot-save -verbose > "$log" 2>&1 &
   pid=$!
   echo "emu pid=$pid" >&2

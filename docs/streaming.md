@@ -815,7 +815,7 @@ an IDR the server asked for when it joined.
   never sees the bearer token. A `device_view` call over HTTP returns `stream.url`, with a ticket
   of 256 random bits naming that one device; the ticket holds the calling client's policy-guarded
   backend, so opening the stream is checked against the same policy as a `screenshot` of the
-  device. A ticket lasts 10 minutes unused (using it keeps it), and at most 64 are kept. It shows
+  device. A ticket lasts 10 minutes unused (using it keeps it) and one hour at most, is bound to the credential of the call that made it (checked on every claim and, every second, while the stream runs), and at most 64 are kept. The view backs off (0.5 s, doubling) when its decoder falls behind, counts those reconnects toward its 3 retries, and then polls screenshots. It shows
   video only: input still goes through the tools. The stream answers any `Origin`
   (`Access-Control-Allow-Origin: *`; a ticket is no ambient credential, so another page gains
   nothing without one) and checks `Host` as the MCP endpoint does (DNS rebinding). A browser's

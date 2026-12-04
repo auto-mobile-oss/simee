@@ -87,6 +87,21 @@ cargo check -p simee-core --target wasm32-unknown-unknown
 Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
 line naming the gate. CI's website `build` job builds the whole site.
 
+## Stale `desktop/` and `website/` lock files
+
+`desktop/` and `website/` are their own workspaces with their own `Cargo.lock`, and both link root
+crates. A dependency change in a root crate (a new line in `crates/emu-avd/Cargo.toml`) leaves
+their locks stale without touching either directory, and CI's `--locked` jobs then fail (#1636).
+`scripts/check.sh` and `cargo xtask check` run, on every push that builds (`--quick` too):
+
+```bash
+cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml   # and website/
+```
+
+It builds nothing (seconds warm; it needs the registry and the Rune git checkout like any cargo
+command there). On a failure they print a `fix:` line: run `cargo update --workspace --manifest-path
+desktop/Cargo.toml` (or any cargo build there) and commit the lock.
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
@@ -127,6 +142,8 @@ equal to the script's.
 | `emu-gfxstream` | not built: no renderer loads | [#249](https://github.com/kaeawc/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
 | `desktop/` | not built | [#250](https://github.com/kaeawc/simee/issues/250) |
+
+A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/kaeawc/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
 Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional file I/O,
 `stat` fields, permission modes, process groups) and `sim_core::net` (Unix sockets) name the type
@@ -213,7 +230,7 @@ measures, refuses with exit status 4 and a list of what is busy when the host st
 a host record beside its results. `--no-quiet-gate` skips the gate for a smoke run, and `run-all.sh
 --quiet` is the run whose numbers get published. The protocol, the record's fields and the noise
 budgets are in [research/bench-protocol.md](research/bench-protocol.md); its tests are
-`scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh`, `test-soft-host.sh` and `test-linux-history.sh`,
+`scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh`, `test-soft-host.sh`, `test-linux-history.sh` and `test-ui-updates.sh`,
 which need no device. `scripts/android-bench.sh` records `avd=`, `boot=` (first or warm, `BENCH_BOOT`) and `group=`
 (`BENCH_GROUP`) on each result line and marks a run `vcpu0_starved` (and `starved=yes`) when its
 `vcpu0_runs` is under half (`VCPU0_FRACTION`) the median of the other runs of the same kind, boot type
@@ -364,6 +381,37 @@ Fix what a linter reports rather than silencing it. A word spelled that way on p
 `# shellcheck disable=SCxxxx` directive on that line with a comment saying why. A file excluded
 in a config while another branch owns it carries a TODO naming that branch: drop the exclusion
 when it merges.
+
+
+## Recovering a corrupted target dir
+
+A truncated `.rmeta`, an interrupted incremental build or a full disk leaves a target dir that fails
+every later build with an error that looks like a broken change. `scripts/cargo-recover.sh` (#1770)
+runs a command, and if it fails with one of the signatures below, deletes only what that signature
+names and retries once. It prints `recovered: <signature> -> <action>` and exits with the first
+run's status if the retry fails too. An ordinary compile error matches nothing and is never retried.
+
+```bash
+scripts/cargo-recover.sh -- cargo build -p simee-core      # run, recover, retry once
+scripts/cargo-recover.sh --from-log build.log              # recover from a saved log, no run
+scripts/cargo-recover.sh --classify build.log              # what the log matches, nothing deleted
+```
+
+`--target-dir DIR` names the target dir (default `$CARGO_TARGET_DIR`, else `target`), `--dry-run`
+deletes nothing, and `--clean-all` also removes the whole target dir when a signature matched (never
+done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `scripts/check.sh` yet, so wrap a step's cargo command with it.
+
+| Signature in the log | What is deleted |
+| --- | --- |
+| `E0460` found possibly newer version of crate | the changed crate's and its dependent's files in `deps/` and `.fingerprint/` |
+| `E0786` found invalid metadata files | that crate's files in `deps/` and `.fingerprint/` |
+| `E0463` can't find crate, for a crate in `Cargo.lock` | the same (a crate not in the lock file is a real error) |
+| `rustc_incremental`, "decoding dep graph", "failed to write bytecode" | `incremental/<crate>-*` for the crate in "could not compile", else every `incremental/` |
+| rustdoc `invalid template` (#1507) | the `doc/` dirs |
+| `No space left on device` | every `incremental/` dir; free more disk if it fails again |
+
+Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
+test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
 
 ## Self-hosted macOS runners

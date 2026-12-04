@@ -459,6 +459,20 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
+/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671).
+struct A11yTarget<'a> {
+    android: &'a sim_android::Android,
+    d: &'a sim_android::Device,
+}
+
+impl crate::a11y::Target for A11yTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        let mut tree = self.d.adb(self.android)?.a11y_tree()?;
+        crate::a11y::select_app(&mut tree, app)?;
+        Ok(crate::a11y::Reading { tree, source: "uiautomator", scale: None })
+    }
+}
+
 /// The guest's processes as a settle wait reads them: each one's CPU (all of it counts as
 /// foreground: Android has no QoS split a probe can read, and a guest's background work still
 /// costs the host its vCPU time), with "SpringBoard running" read as the framework up:
@@ -607,6 +621,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
         },
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
+        "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
         "swipe" => null(d.play(&swipe_samples(p)?)),
         // Planned touch drags (#1243), as on iOS: emu's display-socket wheel is the rotary encoder,
@@ -690,6 +705,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "install" | "uninstall" | "launch" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
+        m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
         m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),

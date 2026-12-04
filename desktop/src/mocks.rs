@@ -15,7 +15,7 @@ use rune::{El, TextEdit, col, row, text};
 use serde_json::{Value, json};
 
 use crate::debug::DebugAction;
-use crate::requests::{Request, Streams, body_text};
+use crate::requests::{Request, Streams};
 
 /// What the question says before a rule set goes live: it changes what the device's apps are
 /// answered, and `network_mock`'s Danger class asks first.
@@ -32,9 +32,35 @@ const LINES: (usize, usize) = (2, 6);
 /// in view and the request table keeps its place (#1204).
 const FIELDS_MAX_H: f32 = 300.0;
 
-/// Headers a prefilled answer leaves out: the proxy sets the framing itself, and a captured body
-/// is already decoded.
-const FRAMING: [&str; 5] = ["content-length", "transfer-encoding", "content-encoding", "connection", "keep-alive"];
+/// Headers a prefilled answer leaves out: the proxy sets the framing itself, a captured body is
+/// already decoded, and the rest describe the one response the origin gave (when, how old, which
+/// version), not what a rule should answer.
+const FRAMING: [&str; 15] = [
+    "content-length",
+    "transfer-encoding",
+    "content-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "content-range",
+    "date",
+    "age",
+    "etag",
+    "last-modified",
+    "via",
+];
+
+/// Whether `file` is simee's own rules file (`inspect/mocks/<device>.json`, where `network_mock`
+/// writes the rules it is given), which the editor saves to and so isn't a file to warn about.
+fn is_own_file(file: &str) -> bool {
+    let mut parts = std::path::Path::new(file).components().rev().skip(1);
+    let dir = parts.next().and_then(|c| c.as_os_str().to_str());
+    let parent = parts.next().and_then(|c| c.as_os_str().to_str());
+    (parent, dir) == (Some("inspect"), Some("mocks"))
+}
 
 /// The mock rules of the device on the stage, and the form being filled.
 #[derive(Default)]
@@ -130,7 +156,7 @@ impl Mocks {
     pub fn listed(&mut self, v: &Value) {
         self.rules = v["rules"].as_array().cloned().unwrap_or_default();
         self.loaded = true;
-        self.file = v["file"].as_str().map(str::to_owned);
+        self.file = v["file"].as_str().filter(|f| !is_own_file(f)).map(str::to_owned);
         self.error = v["error"].as_str().map(str::to_owned);
     }
 
@@ -272,10 +298,14 @@ impl Editor {
             .collect::<Vec<_>>()
             .join("\n");
         let (body, note) = match r.response_body.as_ref() {
-            Some(b) => match body_text(b) {
+            // As captured, byte for byte: the Response tab's pretty-printing is for reading.
+            Some(b) => match sim_core::http_body::decode_body(b.content_type.as_deref(), &b.bytes(), b.truncated) {
                 Some(t) if !b.truncated => (t, None),
                 Some(t) => (t, Some("The captured body was cut short: edit it before saving".to_owned())),
-                None => (String::new(), Some("The captured body is binary: it isn't copied".to_owned())),
+                None if sim_core::http_body::kind(b.content_type.as_deref()) == sim_core::http_body::Kind::Binary => {
+                    (String::new(), Some("The captured body is binary: it isn't copied".to_owned()))
+                }
+                None => (String::new(), Some("The captured body isn't readable as text in its charset: it isn't copied".to_owned())),
             },
             None => (String::new(), Some("Select the request's Response tab first to copy its body".to_owned())),
         };
@@ -351,6 +381,17 @@ pub fn apply_tool(about: String, rules: Vec<Value>, expect: Vec<Value>) -> crate
     let mut tool =
         crate::tools::Tool::new("network_mock", "mock-apply", "Set mock rules").about(about).acts(DebugAction::MockSet(rules, expect));
     (tool.destructive, tool.consequence) = (true, CHANGES_TRAFFIC);
+    tool
+}
+
+/// What Remove's question says: the opposite of [`CHANGES_TRAFFIC`].
+pub const REMOVES_ANSWERS: &str = "Requests this rule answered go to the server again, and the device's open connections close.";
+
+/// The question before a rule is removed, with Yes setting `rules` (the list without it) if the
+/// proxy still follows `expect`.
+pub fn remove_tool(id: &str, rules: Vec<Value>, expect: Vec<Value>) -> crate::tools::Tool {
+    let mut tool = apply_tool(format!("Remove mock rule {id}"), rules, expect);
+    tool.consequence = REMOVES_ANSWERS;
     tool
 }
 
@@ -532,7 +573,7 @@ pub fn view<S: Streams>(m: &Mocks, t: Theme) -> El {
                         return;
                     }
                     let (set, basis) = (mocks.without(&remove_id), mocks.rules.clone());
-                    s.ask_first(apply_tool(format!("Remove mock rule {remove_id}"), set, basis));
+                    s.ask_first(remove_tool(&remove_id, set, basis));
                 })),
         );
     }
@@ -695,5 +736,99 @@ mod tests {
         assert_eq!(summary(&r), "GET h.com/x → 500 · 30 ms");
         assert_eq!(summary(&json!({"id": "b", "respond": {}})), "any */* → 200");
         assert_eq!(summary(&json!({"id": "c", "rewrite_request": {"path": "/y"}})), "any */* → rewrite");
+    }
+
+    /// A request answered with `body`, as the editor sees it once its bodies are loaded.
+    fn answered(headers: &[(&str, &str)], body: Option<sim_netshape::capture::Body>) -> Request {
+        use sim_netshape::proxy::Flow;
+        let flow = Flow {
+            seq: 7,
+            method: "GET".into(),
+            host: "h.com".into(),
+            path: Some("/x?q=1".into()),
+            status: Some(200),
+            inspect: Some("decrypted".into()),
+            response_headers: headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect(),
+            ..Flow::default()
+        };
+        let mut st = crate::requests::Stream::default();
+        st.merge_flows(std::slice::from_ref(&flow));
+        let id = st.selection().map_or_else(|| 0, |r| r.id);
+        st.select(if id == 0 { 1 } else { id });
+        let seq = st.selection().and_then(Request::seq).unwrap_or(7);
+        st.attach_bodies(seq, Ok(Some(&Flow { response_body: body, ..flow })));
+        st.selection().cloned().expect("selected")
+    }
+
+    fn body(content_type: &str, data: &str) -> sim_netshape::capture::Body {
+        sim_netshape::capture::Body {
+            content_type: Some(content_type.into()),
+            size: data.len() as u64,
+            encoding: "utf8".into(),
+            data: data.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_json_body_is_copied_as_captured_not_pretty_printed() {
+        let raw = r#"{"z":1,"a":[1,2]}"#;
+        let e = Editor::from_request(&answered(&[], Some(body("application/json", raw))));
+        assert_eq!(e.body.text, raw);
+        assert_eq!(e.rule().unwrap()["respond"]["body"], raw);
+    }
+
+    #[test]
+    fn a_rule_from_a_response_leaves_its_per_response_headers() {
+        let hs = [
+            ("Date", "Fri, 04 Dec 2026 10:00:00 GMT"),
+            ("Content-Length", "17"),
+            ("Transfer-Encoding", "chunked"),
+            ("Connection", "close"),
+            ("ETag", "\"abc\""),
+            ("Last-Modified", "Thu, 03 Dec 2026 10:00:00 GMT"),
+            ("Age", "12"),
+            ("Content-Type", "application/json"),
+            ("Cache-Control", "no-store"),
+        ];
+        let e = Editor::from_request(&answered(&hs, None));
+        assert_eq!(e.headers.text, "Content-Type: application/json\nCache-Control: no-store");
+    }
+
+    #[test]
+    fn html_is_text_and_only_real_binary_is_called_binary() {
+        let html = Editor::from_request(&answered(&[], Some(body("text/html; charset=utf-8", "<p>hi</p>"))));
+        assert_eq!((html.body.text.as_str(), html.note), ("<p>hi</p>", None));
+        let mut bad = body("text/html", "");
+        bad.encoding = "base64".into();
+        bad.data = "/////w==".into();
+        let e = Editor::from_request(&answered(&[], Some(bad)));
+        assert!(e.body.text.is_empty() && e.note.as_deref().is_some_and(|n| !n.contains("binary")), "{:?}", e.note);
+        let mut png = body("image/png", "");
+        png.encoding = "base64".into();
+        png.data = "iVBORw0KGgo=".into();
+        let e = Editor::from_request(&answered(&[], Some(png)));
+        assert!(e.note.as_deref().is_some_and(|n| n.contains("binary")));
+    }
+
+    #[test]
+    fn simees_own_rules_file_is_not_warned_about() {
+        let mut m = Mocks::default();
+        m.listed(&json!({"rules": [], "file": "/home/u/.simee/inspect/mocks/DEV-1.json"}));
+        assert_eq!(m.file, None);
+        m.listed(&json!({"rules": [], "file": "/home/u/rules/mocks/DEV-1.json"}));
+        assert_eq!(m.file.as_deref(), Some("/home/u/rules/mocks/DEV-1.json"), "another file named mocks");
+        m.listed(&json!({"rules": [], "file": "/tmp/mine.json"}));
+        assert!(m.file.is_some());
+    }
+
+    #[test]
+    fn removing_asks_with_its_own_wording() {
+        let tool = remove_tool("a", vec![], vec![json!({"id": "a"})]);
+        assert!(tool.destructive && tool.about.contains("Remove mock rule a"));
+        assert_eq!(tool.consequence, REMOVES_ANSWERS);
+        assert_ne!(tool.consequence, CHANGES_TRAFFIC);
+        assert!(!tool.question().contains("get these answers"));
+        assert_eq!(tool.id, "network_mock");
     }
 }

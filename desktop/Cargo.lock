@@ -4019,6 +4019,7 @@ dependencies = [
  "base64 0.23.1",
  "png 0.18.1",
  "sha2",
+ "simee-bundle",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",

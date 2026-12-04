@@ -825,7 +825,7 @@ fn find_container(base: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// The app groups the app in `bundle` (its bundle container) is entitled to.
-fn groups_of(bundle: &Path) -> Vec<String> {
+pub(crate) fn groups_of(bundle: &Path) -> Vec<String> {
     let Some(app) =
         std::fs::read_dir(bundle).ok().and_then(|it| it.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app")))
     else {

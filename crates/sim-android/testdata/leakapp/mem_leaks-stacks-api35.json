@@ -1,0 +1,611 @@
+{
+  "abi": "arm64",
+  "leak_count": 86,
+  "leaked_bytes": 442568,
+  "leaks": [
+    {
+      "bytes": 8192,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7262b2e8d0",
+          "size": 8192
+        }
+      ],
+      "similar_bytes": 229376,
+      "similar_count": 28,
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x00000000000040d0",
+          "image": "/data/app/~~Pfi1aCueimxO6okEstQRBA==/com.rl01.leak-1nUhH_HmxL25B9DYzJdUWA==/lib/arm64/libleak.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000000409c",
+          "image": "/data/app/~~Pfi1aCueimxO6okEstQRBA==/com.rl01.leak-1nUhH_HmxL25B9DYzJdUWA==/lib/arm64/libleak.so",
+          "symbol": "Java_com_rl01_leak_MainActivity_leakB"
+        },
+        {
+          "address": "0x0000000000378f70",
+          "image": "/apex/com.android.art/lib64/libart.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000077e408",
+          "image": "/apex/com.android.art/lib64/libart.so",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 4096,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x72d2b371d0",
+          "size": 4096
+        }
+      ],
+      "similar_bytes": 200704,
+      "similar_count": 49,
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x000000000000405c",
+          "image": "/data/app/~~Pfi1aCueimxO6okEstQRBA==/com.rl01.leak-1nUhH_HmxL25B9DYzJdUWA==/lib/arm64/libleak.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000004028",
+          "image": "/data/app/~~Pfi1aCueimxO6okEstQRBA==/com.rl01.leak-1nUhH_HmxL25B9DYzJdUWA==/lib/arm64/libleak.so",
+          "symbol": "Java_com_rl01_leak_MainActivity_leakA"
+        },
+        {
+          "address": "0x0000000000378f70",
+          "image": "/apex/com.android.art/lib64/libart.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000077e408",
+          "image": "/apex/com.android.art/lib64/libart.so",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 128,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7252b8ccd0",
+          "size": 128
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000050164",
+          "image": "/system/lib64/libEGL_angle.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x00000000003735c4",
+          "image": "/system/lib64/libGLESv2_angle.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000497cec",
+          "image": "/system/lib64/libGLESv2_angle.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000004604b4",
+          "image": "/system/lib64/libGLESv2_angle.so",
+          "symbol": "EGL_GetProcAddress"
+        },
+        {
+          "address": "0x000000000002b8b8",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000002b438",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000021530",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000021824",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": "eglGetDisplay"
+        },
+        {
+          "address": "0x00000000005ccbf4",
+          "image": "/system/lib64/libhwui.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000006c354",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000005efc4",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 32,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7202b3e680",
+          "size": 32
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000050164",
+          "image": "/system/lib64/libEGL_angle.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x0000000000497cdc",
+          "image": "/system/lib64/libGLESv2_angle.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000004604b4",
+          "image": "/system/lib64/libGLESv2_angle.so",
+          "symbol": "EGL_GetProcAddress"
+        },
+        {
+          "address": "0x000000000002b8b8",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000002b438",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000021530",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000021824",
+          "image": "/system/lib64/libEGL.so",
+          "symbol": "eglGetDisplay"
+        },
+        {
+          "address": "0x00000000005ccbf4",
+          "image": "/system/lib64/libhwui.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000006c354",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000005efc4",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 8,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7362b1b110",
+          "size": 8
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000087ff0",
+          "image": "/system/lib64/libc++.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x000000000001ebd4",
+          "image": "/system/lib64/libcodec2_aidl_client.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e85ac",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000155ce8",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000154788",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000004c004",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 8,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7362b1b130",
+          "size": 8
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000087ff0",
+          "image": "/system/lib64/libc++.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x0000000000055c88",
+          "image": "/system/lib64/libcodec2_vndk.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e85ac",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000155ce8",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000154788",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000004c004",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 8,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7362b1b510",
+          "size": 8
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000087ff0",
+          "image": "/system/lib64/libc++.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x00000000000b8760",
+          "image": "/system/lib64/libsfplugin_ccodec.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e85ac",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000155ce8",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000154788",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000004c004",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 8,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7362b1b5d0",
+          "size": 8
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000087ff0",
+          "image": "/system/lib64/libc++.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x0000000000013d8c",
+          "image": "/system/lib64/libcodec2_hal_common.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e85ac",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000155ce8",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000154788",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000004c004",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        }
+      ]
+    },
+    {
+      "bytes": 8,
+      "count": 1,
+      "instances": [
+        {
+          "address": "0x7362b1b650",
+          "size": 8
+        }
+      ],
+      "stack": [
+        {
+          "address": "0x000000000004561c",
+          "image": "/apex/com.android.runtime/lib64/bionic/libc.so",
+          "symbol": "malloc"
+        },
+        {
+          "address": "0x0000000000087ff0",
+          "image": "/system/lib64/libc++.so",
+          "symbol": "operator new(unsigned long)"
+        },
+        {
+          "address": "0x00000000000b871c",
+          "image": "/system/lib64/libsfplugin_ccodec.so",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e85ac",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x00000000000e8354",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000155ce8",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x0000000000154788",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        },
+        {
+          "address": "0x000000000004c004",
+          "image": "/apex/com.android.runtime/bin/linker64",
+          "symbol": ""
+        }
+      ]
+    }
+  ],
+  "listed_count": 86,
+  "note": "leaks are grouped by allocation stack; a frame's `symbol` is empty where the report names no function, and its address and `image` still say where it is",
+  "package": "com.rl01.leak",
+  "pid": 5237,
+  "process": "com.rl01.leak",
+  "stacks": true,
+  "truncated": false
+}

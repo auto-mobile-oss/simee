@@ -458,6 +458,12 @@ impl Avd {
         self.get("disk.dataPartition.size").and_then(parse_disk_size).unwrap_or(6 << 30)
     }
 
+    /// Whether the user chose this AVD's screen (`-create-avd -lcd`: [`NewAvd::with_lcd`]), so a
+    /// screen equal to the created default is still theirs. AVDs without the marker are unknown.
+    pub fn lcd_chosen(&self) -> bool {
+        self.flag(LCD_CHOSEN_KEY)
+    }
+
     pub fn lcd(&self) -> (u32, u32, u32) {
         let n = |k: &str, d: u32| self.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
         (n("hw.lcd.width", 1080), n("hw.lcd.height", 2400), n("hw.lcd.density", 420))
@@ -619,6 +625,9 @@ impl Avd {
     }
 }
 
+/// The `config.ini` key recording that the user chose the screen size ([`Avd::lcd_chosen`]).
+pub const LCD_CHOSEN_KEY: &str = "simee.lcd.chosen";
+
 /// The named AVD profiles `emu -create-avd -profile NAME` takes ([`NewAvd::with_profile`]).
 pub const PROFILES: [&str; 1] = ["software-lite"];
 
@@ -686,6 +695,15 @@ impl NewAvd {
             extra: Vec::new(),
             boot_props: Vec::new(),
         }
+    }
+
+    /// The AVD with the screen the user asked for, recorded as theirs ([`Avd::lcd_chosen`]) so
+    /// software mode's headless default doesn't shrink it, even if it equals the created default.
+    pub fn with_lcd(mut self, lcd: (u32, u32, u32)) -> NewAvd {
+        self.lcd = lcd;
+        self.extra.retain(|(k, _)| k != LCD_CHOSEN_KEY);
+        self.extra.push((LCD_CHOSEN_KEY.to_owned(), "yes".to_owned()));
+        self
     }
 
     /// The AVD with profile `name` applied ([`PROFILES`]).
@@ -1835,6 +1853,23 @@ mod tests {
             ["VirtioDualModeMouse", "XrModeUI", "VirtioMouse"].map(|f| made.image_feature(f)),
             [Some(true), Some(false), Some(false)]
         );
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_chosen_screen_is_recorded_and_survives_a_load() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-chosen-{}", std::process::id()));
+        let sdk = tmp.join("sdk");
+        let sys = "system-images/android-36/default/x86_64";
+        std::fs::create_dir_all(sdk.join(sys)).expect("mkdir");
+        std::fs::write(sdk.join(sys).join("kernel-ranchu"), b"k").expect("write");
+        let env = Env { sdk_root: Some(sdk), avd_home: tmp.join("avd") };
+        env.create_avd(&NewAvd::for_image("plain", sys)).expect("create plain");
+        env.create_avd(&NewAvd::for_image("chosen", sys).with_lcd((720, 1280, 320))).expect("create chosen");
+        let (plain, chosen) = (env.load("plain").expect("plain"), env.load("chosen").expect("chosen"));
+        assert_eq!((plain.lcd(), chosen.lcd()), ((720, 1280, 320), (720, 1280, 320)));
+        assert!(!plain.lcd_chosen(), "no -lcd: nothing recorded");
+        assert!(chosen.lcd_chosen());
         let _ = std::fs::remove_dir_all(tmp);
     }
 

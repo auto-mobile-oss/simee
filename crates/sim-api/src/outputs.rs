@@ -368,6 +368,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             version: string, build: string}, dropped: [string], extracted: object, exported_as: string, guest_identity?: object,
             note?: string, resume?: string, relink_hints: [@link_hint]}",
     ),
+    (
+        "app_export",
+        "{device: string, bundle_id: string, to: string, version?: string|null, build?: string|null, access: string,
+            parts: [{kind: string, path: string, layout: string, name?: string, files: number, bytes: number}], summary: object,
+            identity: object, secrets: [object], dropped: [string], left_out?: [string]}",
+    ),
+    (
+        "app_import",
+        "{device: string, bundle_id: string, from: string, applied: [string], skipped: [string], installed: boolean, uid?: number,
+            exported_from: string, version?: string|null, build?: string|null}",
+    ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null"),
     ("erase", "null"),
@@ -500,6 +511,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "contrast_check",
         r#"{failing: number, scale: number, scale_source: "param"|"device"|"assumed", width?: number, height?: number, png?: string,
             path?: string, checked?: number, findings?: [@finding], appearances?: {*: object}, restored?: "light"|"dark"}"#,
+    ),
+    (
+        "a11y_tree",
+        "{source: \"ax\"|\"uiautomator\", read_ms: number, nodes: number, total: number, truncated: number, scale?: number, tree?: object, elements?: [object]}",
+    ),
+    (
+        "a11y_element",
+        "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
     ("tap", "null"),
     ("swipe", "null"),

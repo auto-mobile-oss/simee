@@ -35,6 +35,7 @@ fn header() -> Manifest {
         files: Vec::new(),
         tree: Vec::new(),
         links: Vec::new(),
+        app: None,
     }
 }
 
