@@ -363,7 +363,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms?, stop?; iOS: set? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: true with a cursor ends its feed now) |
 | `db_list` | Android, iOS | device, bundle_id; iOS: set? | An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through run-as (a debuggable build) |
 | `db_tables` | Android, iOS | device, bundle_id, path, snapshot?; iOS: set? | A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, read as db_query reads |
-| `db_query` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?; iOS: set? | Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most limit rows (500 unless asked), {columns, rows, row_count, truncated}. params binds ?1 or :name ({"1": v}, {"name": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a consistent copy of the database and its WAL instead |
+| `db_query` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set? | Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({"1": v}, {"name": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a poller re-reads only after the app commits |
 | `db_exec` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000); iOS: set?; Android: stop_app? | Write with `sqlite3`: {changes, columns, rows (what RETURNING gave), app, running, through, note}. It goes through SQLite's own locking beside the running app, which reads the rows on its next query but whose caches (Room observers, Core Data objects) don't see it; Android stop_app: true runs am force-stop first |
 | `crash_reports` | Android, iOS | device; iOS: set?; Android: bundle_id? | Crash reports for this device, newest first: iOS entries are host file paths, Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's |
 | `info` | Android, iOS | device; iOS: set? | Paths and identity, with the device's links |
@@ -1719,8 +1719,8 @@ with `..`, or that a symlink takes out of the container is refused.
 **Tables.** `db_tables {device, bundle_id, path}` answers each table and view (not SQLite's own)
 as `{name, type, sql, columns: [{name, type, not_null, default, pk}]}`.
 
-**Reads.** `db_query {device, bundle_id, path, sql, params?, limit?}` answers
-`{columns, rows, row_count, truncated}`: `columns` in the result's order (a duplicate name kept),
+**Reads.** `db_query {device, bundle_id, path, sql, params?, limit?, if_changed?}` answers
+`{columns, rows, row_count, truncated, token}`: `columns` in the result's order (a duplicate name kept),
 each row an array in that order, at most `limit` rows (500 unless asked, at most 10000;
 `truncated` says there were more). `sqlite3`'s output goes through `head`, so a query over a large
 table stops once the limit is passed. A query that returns no rows has no `columns` (sqlite3
@@ -1747,6 +1747,23 @@ its bytes, so select `hex(column)` for its exact bytes.
   pasting into the SQL: `{"1": 5}` is `?1`, `{"name": "x"}` is `:name`, and a key may carry its
   own prefix. A value is null, a boolean (1 or 0), a number, a string, or `{"base64": …}` for a
   blob.
+
+**Changes (the live view).** Every `db_query` answer carries a `token`: the database's and its
+`-wal`'s size, inode and modification time, a checksum of the WAL's 32-byte header and one of the
+`-shm`'s first 48 bytes (the WAL index's header, which moves on every commit), read on the device
+before `sqlite3` opens the file (so a commit during the read moves the next token). Pass it back
+as `if_changed` with the same `path` and `sql`: it covers the files, not the query, so a token
+from another query or database answers `unchanged` just as well. While those readings are the same, the call runs only a few `stat`s (no `sqlite3`) and
+answers `{unchanged: true, token}`; once the app commits (a WAL append, a checkpoint, a WAL
+restart, or a rollback-journal write to the main file) it reads as usual and answers the new
+token. Nothing is kept between calls, so any number of pollers cost nothing while they don't
+poll. The token says the files changed, not that the query's rows did: a commit to another table
+moves it too. Only the `-shm`'s header is covered: readers (`db_query` itself) write their read
+marks past it, at byte 96. A database replaced by a rename changes its inode. SQLite's
+`PRAGMA data_version` isn't used, since it counts changes one connection saw and every call is
+its own connection. `token` is `null` when the system can't read the files' times (no `stat`), and
+then `if_changed` always reads. The MCP server's
+[`simee://devices/{device}/db/…` resource](mcp.md#resources) is a subscription built on this.
 
 **Writes.** `db_exec {device, bundle_id, path, sql, params?}` runs the SQL against the live
 database and answers `{changes, columns, rows, truncated, app, running, through, note}`:

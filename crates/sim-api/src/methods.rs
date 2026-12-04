@@ -1175,11 +1175,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "db_query",
-        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?; iOS: set?",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?",
         "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated}. params binds ?1 or :name ({\"1\": v}, {\"name\": v}; \
-         a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a \
-         consistent copy of the database and its WAL instead",
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+         {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
+         reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
+         and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
+         poller re-reads only after the app commits",
     ),
     (
         "db_exec",

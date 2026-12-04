@@ -12,6 +12,11 @@
 //! counted by the feed itself, not the URI: the API keys a feed by the resolved device, so
 //! `booted` and the device's UDID naming one store share it.
 //!
+//! A database query (`simee://devices/{device}/db/…`) is polled through its change token: each
+//! second `db_query` with `if_changed` stamps the database's files on the device (a few `stat`s)
+//! and runs the query only when the app committed since; the query's rows, not the token, decide
+//! whether it is announced, so a commit to another table says nothing.
+//!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
 //! thread and makes no reads), sleeps until its next read is due, and stops when dropped.
 
@@ -77,7 +82,7 @@ impl Pace {
     fn of(&self, uri: &str) -> Duration {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
-            Some(Target::Logs(_) | Target::Network(_)) => self.logs,
+            Some(Target::Logs(_) | Target::Network(_) | Target::Db(_)) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
         }
@@ -131,6 +136,9 @@ struct Item {
     fed: bool,
     /// The feed this item holds in [`Holds`] (the id its cursor carries), while it has one.
     held: Option<u64>,
+    /// A database resource's change token from its last read; `None` until read, and again while
+    /// it can't be (each poll then queries).
+    token: Option<String>,
 }
 
 /// How many subscriptions in this process follow each preferences feed, across watchers
@@ -260,7 +268,18 @@ impl Schedule {
                 continue;
             }
             let period = key.as_deref().map_or(self.pace.state, |u| self.pace.of(u));
-            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None, feed: None, fed: false, held: None });
+            self.items.push(Item {
+                uri: key,
+                names,
+                period,
+                due: now,
+                seen: None,
+                cursor: None,
+                feed: None,
+                fed: false,
+                held: None,
+                token: None,
+            });
         }
     }
 
@@ -292,6 +311,8 @@ impl Schedule {
                 item.cursor = polled.map(|(cursor, _)| cursor);
                 reset = polled.is_some_and(|(_, change)| change == resources::Change::Reset);
                 polled.is_some_and(|(_, change)| change.changed())
+            } else if let Some(Target::Db(q)) = &target {
+                db_step(item, backend, q)
             } else {
                 let print = match &item.uri {
                     Some(uri) => resources::fingerprint(backend, uri),
@@ -337,6 +358,26 @@ fn prefs_step(item: &mut Item, backend: &dyn Backend, device: &str, bundle_id: &
     let changed = stale || item.seen.is_some_and(|before| before != print);
     item.seen = Some(print);
     (changed, stale)
+}
+
+/// One poll of a database resource: whether its query's rows changed. An unchanged token is no
+/// change and reads nothing; a read is compared with the last by its rows; a failed one drops the
+/// token (the next poll queries) and counts as a state, as any unreadable resource does.
+fn db_step(item: &mut Item, backend: &dyn Backend, q: &resources::DbQuery) -> bool {
+    let print = match resources::db_poll(backend, q, item.token.as_deref()) {
+        Some(resources::DbPoll::Unchanged) => return false,
+        Some(resources::DbPoll::Read { print, token }) => {
+            item.token = token;
+            Some(print)
+        }
+        None => {
+            item.token = None;
+            None
+        }
+    };
+    let changed = item.seen.is_some_and(|before| before != print);
+    item.seen = Some(print);
+    changed
 }
 
 impl Drop for Schedule {
@@ -608,6 +649,59 @@ mod tests {
 
     fn prefs_resets(run: &Stepped) -> usize {
         run.sent.iter().filter(|(_, m, p)| m == "notifications/resources/updated" && p["_meta"]["simee/reset"] == true).count()
+    }
+
+    const DB: &str = "simee://devices/phone/db/com.a/n.db?sql=SELECT%20count%28%2A%29%20FROM%20t";
+
+    #[test]
+    fn a_database_query_is_polled_by_its_token_and_announced_when_its_rows_change() {
+        let fake = Fake::with_devices();
+        let rows =
+            |n: u32, token: &str| Ok(json!({"columns": ["count(*)"], "rows": [[n]], "row_count": 1, "truncated": false, "token": token}));
+        fake.answer("db_query", rows(3, "v1-a"));
+        fake.answer_with_param("db_query", "if_changed", Ok(json!({"unchanged": true, "token": "v1-a"})));
+        let mut run = Stepped::new(Pace::default(), spec(&[DB], false));
+        run.run(&fake, 5000, |t| match t {
+            // The app inserts a row at 1.5 s: the next poll's stamp moved, so it queries.
+            1500 => fake.answer_with_param("db_query", "if_changed", rows(4, "v1-b")),
+            // It commits to another table at 2.5 s: a new token, the same count, nothing said.
+            2500 => fake.answer_with_param("db_query", "if_changed", rows(4, "v1-c")),
+            3500 => fake.answer_with_param("db_query", "if_changed", Ok(json!({"unchanged": true, "token": "v1-c"}))),
+            _ => {}
+        });
+        assert_eq!(run.updates(DB), [2000]);
+        let polls = fake.called("db_query");
+        // A baseline read, then a poll a second, each with the token the last read answered.
+        assert_eq!(polls.len(), 6, "{polls:?}");
+        assert!(polls[0].get("if_changed").is_none());
+        let tokens: Vec<&Value> = polls[1..].iter().map(|p| &p["if_changed"]).collect();
+        assert_eq!(tokens, [&json!("v1-a"), &json!("v1-a"), &json!("v1-b"), &json!("v1-c"), &json!("v1-c")]);
+        assert!(polls.iter().all(|p| p["sql"] == "SELECT count(*) FROM t" && p[sim_api::PASSIVE] == true), "{polls:?}");
+    }
+
+    #[test]
+    fn a_database_that_cant_be_read_drops_its_token_and_its_return_is_announced() {
+        let fake = Fake::with_devices();
+        fake.answer("db_query", Ok(json!({"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": false, "token": "v1-a"})));
+        fake.answer_with_param("db_query", "if_changed", Ok(json!({"unchanged": true, "token": "v1-a"})));
+        let mut run = Stepped::new(Pace::default(), spec(&[DB], false));
+        run.run(&fake, 3000, |t| match t {
+            // The device stops at 0.5 s and is back at 1.5 s.
+            500 => {
+                fake.answer("db_query", Err("device isn't running".into()));
+                fake.answer_with_param("db_query", "if_changed", Err("device isn't running".into()));
+            }
+            1500 => {
+                fake.answer("db_query", Ok(json!({"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": false, "token": "v1-a"})));
+                fake.answer_with_param("db_query", "if_changed", Ok(json!({"unchanged": true, "token": "v1-a"})));
+            }
+            _ => {}
+        });
+        // Unreadable is a state (announced at 1 s), and its end too (2 s), read without a token.
+        assert_eq!(run.updates(DB), [1000, 2000]);
+        let polls = fake.called("db_query");
+        assert!(polls[2].get("if_changed").is_none(), "{polls:?}");
+        assert_eq!(polls[3]["if_changed"], "v1-a");
     }
 
     #[test]
