@@ -6,11 +6,13 @@ use sim_host::usage::{Kind, Report};
 
 /// Where per-process samples come from.
 ///
-/// SEAM (#1101): the real measurement needs a Mac: which processes are a device's (its
-/// `launchd_sim` and descendants, plus the shared simulator services each device adds) and, for
-/// each, `proc_pid_rusage`/`footprint` split into private memory and the shared regions it maps
-/// (the dyld shared cache, runtime frameworks, read from its VM regions). It is a later local
-/// lane; until then [`HostSampler`] answers `None` and a simulator's row is its footprint as read.
+/// What a sampler must read (the 2026-12-04 note on #1101): per process of a simulator's
+/// `launchd_sim` tree (`ios/park.rs` finds it), `ri_phys_footprint` from `proc_pid_rusage`
+/// (`private_bytes`; sim-host's `usage` already sums it into `footprint_bytes`, which equals
+/// `footprint`'s total and adds up across devices) and, informationally, the clean shared regions
+/// (the dyld cache, frameworks) read once per runtime build, never `footprint -j` over a whole
+/// tree per sample (8 s for 295 pids). Admission needs only the footprint, so until the shared
+/// regions are wanted [`HostSampler`] answers `None` and a simulator's row is its footprint as read.
 pub trait Sampler {
     /// Samples for the processes of the simulators `udids` (uppercase), `None` when they can't
     /// be read.
@@ -82,7 +84,7 @@ mod tests {
         let r = report(&[(Kind::Simulator, "aa"), (Kind::Simulator, "bb"), (Kind::Emu, "fold")]);
         let fake = Fake(Some(vec![proc("AA", 100), proc("BB", 200)]));
         let a = accounting(&r, &fake, "macos");
-        assert_eq!((a.devices["AA"].footprint_bytes, a.devices["BB"].footprint_bytes, a.host_bytes), (400, 500, 900));
+        assert_eq!((a.devices["AA"].footprint_bytes, a.devices["BB"].footprint_bytes, a.host_bytes), (100, 200, 300));
         assert_eq!(accounting(&r, &fake, "linux"), Accounting::default());
         assert_eq!(accounting(&r, &HostSampler, "macos"), Accounting::default(), "the seam reads nothing yet");
         assert_eq!(accounting(&report(&[(Kind::Emu, "fold")]), &fake, "macos"), Accounting::default(), "no simulator running");

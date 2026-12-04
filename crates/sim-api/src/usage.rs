@@ -64,10 +64,12 @@ pub(crate) fn host_ios_memory(report: &Report) -> Accounting {
 /// ([`sim_core::memory::single_count`]), the host's `devices_footprint_bytes` with it. The row
 /// says what it took off in `guest_ram_resident_bytes` (null: unmeasured, footprint as read).
 ///
-/// A simulator row measured in `ios_memory` (#1101) takes its `footprint_bytes` from it: the
-/// device's own memory plus its share of the regions its processes map with other devices'
-/// (counted once on the host), with `private_bytes` and `shared_bytes` beside it. An unmeasured
-/// simulator keeps the footprint as read.
+/// A simulator row's `resident_bytes` is null (#1101): RSS counts the shared dyld cache in every
+/// process, so it exceeds the host's memory; `host.devices_resident_bytes` leaves it out. Its
+/// `footprint_bytes` is the sum of its processes' `phys_footprint`, which already adds up across
+/// devices. A row measured in `ios_memory` also reports `private_bytes` and `shared_bytes`, the
+/// clean shared regions it maps (informational, not in the footprint); an unmeasured simulator
+/// keeps the footprint as read.
 pub(crate) fn rows(
     report: &Report,
     ios: &[DeviceInfo],
@@ -79,6 +81,7 @@ pub(crate) fn rows(
     let mut v = serde_json::to_value(report).map_err(|e| e.to_string())?;
     let Some(rows) = v.get_mut("devices").and_then(Value::as_array_mut) else { return Ok(v) };
     let mut devices_footprint = report.host.devices_footprint_bytes;
+    let mut devices_resident = report.host.devices_resident_bytes;
     for (row, d) in rows.iter_mut().zip(&report.devices) {
         let Some(kind) = d.kind else { continue };
         let info = match kind {
@@ -89,6 +92,12 @@ pub(crate) fn rows(
         row["platform"] = json!(kind.platform());
         row["form_factor"] = json!(info.as_ref().and_then(|i| i.form_factor));
         row["sub_platform"] = json!(info.as_ref().and_then(|i| i.sub_platform));
+        if kind == Kind::Simulator {
+            // A simulator's RSS counts the dyld shared cache once per process (43-47 GB for a
+            // 3 GB device): not a measure of the device, so it is null and out of the host sum.
+            devices_resident = devices_resident.saturating_sub(d.resident_bytes);
+            row["resident_bytes"] = Value::Null;
+        }
         if let Some(m) = (kind == Kind::Simulator).then(|| ios_memory.devices.get(&d.id.to_uppercase())).flatten() {
             devices_footprint = devices_footprint - d.footprint_bytes + m.footprint_bytes;
             row["footprint_bytes"] = json!(m.footprint_bytes);
@@ -104,6 +113,7 @@ pub(crate) fn rows(
         }
     }
     v["host"]["devices_footprint_bytes"] = json!(devices_footprint);
+    v["host"]["devices_resident_bytes"] = json!(devices_resident);
     Ok(v)
 }
 
@@ -278,11 +288,12 @@ mod tests {
         let by = |id: &str| v["devices"].as_array().expect("devices").iter().find(|d| d["id"] == id).expect(id).clone();
         assert_eq!(
             (by("aa")["footprint_bytes"].as_u64(), by("aa")["shared_bytes"].as_u64(), by("aa")["private_bytes"].as_u64()),
-            (Some(400), Some(600), Some(100))
+            (Some(100), Some(600), Some(100))
         );
-        assert_eq!(by("bb")["footprint_bytes"], 500);
+        assert_eq!(by("bb")["footprint_bytes"], 200);
+        assert!(by("aa")["resident_bytes"].is_null() && by("cc")["resident_bytes"].is_null(), "no RSS for a simulator");
         assert_eq!(by("cc")["footprint_bytes"], 1000, "unmeasured: as read");
         assert!(by("cc").get("shared_bytes").is_none());
-        assert_eq!(v["host"]["devices_footprint_bytes"], 1900, "the host total follows the rows: 400 + 500 measured, 1000 as read");
+        assert_eq!(v["host"]["devices_footprint_bytes"], 1300, "the host total follows the rows: 100 + 200 measured, 1000 as read");
     }
 }

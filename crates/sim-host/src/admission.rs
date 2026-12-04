@@ -44,8 +44,12 @@ pub struct Cost {
 ///   memory 2.8 GB ("Android farm": host memory used per device); booting memory 3764 MB (a cold
 ///   boot's peak RSS, "Android boot, API 36"); booting CPU 250% of a core (docs/farm-android.md:
 ///   each guest holds 2 to 3 of its 4 cores while it boots).
-/// - iOS (iPhone 17, iOS 27.2, default profile): idle and booting memory 2176 MB ("iOS farm":
-///   footprint per device); booting CPU 280% of a core (docs/farm.md: 131 CPU-s in the 46.8 s
+/// - iOS (iPhone 17, iOS 27.2, default profile): idle memory 2900 MB and booting memory 3500 MB
+///   (`footprint`'s total over the device's `launchd_sim` tree: 2.87 to 2.94 GB about nine
+///   minutes after boot, 3.5 GB after launching four stock apps; 3.1 to 3.3 GB on two other
+///   devices. Smoke numbers on a loaded host, from the 2026-12-04 note on #1101, replacing the
+///   older "iOS farm" 2176 MB, which was low against every one of them; a quiet-host row is
+///   still to measure, and the slim profile idles at 1158 MB); booting CPU 280% of a core (docs/farm.md: 131 CPU-s in the 46.8 s
 ///   until one clone settled); idle 10% of a core, the settle rule's limit (a settled device is
 ///   under it; idle CPU itself is not measured yet).
 pub fn seed(platform: Platform, form_factor: FormFactor) -> Cost {
@@ -60,8 +64,8 @@ pub fn seed(platform: Platform, form_factor: FormFactor) -> Cost {
         Platform::Ios => Cost {
             idle_cpu_pct: 10.0,
             boot_cpu_pct: 280.0,
-            idle_memory_bytes: 2176 * MB,
-            boot_memory_bytes: 2176 * MB,
+            idle_memory_bytes: 2900 * MB,
+            boot_memory_bytes: 3500 * MB,
             source: "docs/benchmarks.md (an iPhone 17, default profile)".into(),
         },
     };
@@ -679,7 +683,7 @@ mod tests {
         let a = seed(Platform::Android, FormFactor::Phone);
         assert_eq!((a.idle_cpu_pct, a.boot_cpu_pct, a.idle_memory_bytes, a.boot_memory_bytes), (5.9, 250.0, 2800 * MB, 3764 * MB));
         let i = seed(Platform::Ios, FormFactor::Phone);
-        assert_eq!((i.idle_cpu_pct, i.boot_cpu_pct, i.idle_memory_bytes, i.boot_memory_bytes), (10.0, 280.0, 2176 * MB, 2176 * MB));
+        assert_eq!((i.idle_cpu_pct, i.boot_cpu_pct, i.idle_memory_bytes, i.boot_memory_bytes), (10.0, 280.0, 2900 * MB, 3500 * MB));
         assert!(a.source.contains("docs/benchmarks.md") && !a.source.contains("isn't measured"));
         let watch = seed(Platform::Ios, FormFactor::Watch);
         assert_eq!(watch.boot_memory_bytes, i.boot_memory_bytes);
@@ -749,7 +753,7 @@ mod tests {
                 items(2, Ios, Some(Phone)),
                 Verdict::Admit,
                 2,
-                "2 more iOS phone devices would take memory used from 30% to 55%",
+                "2 more iOS phone devices would take memory used from 30% to 71%",
             ),
             // The host's own verdict holds: nothing is admissible, and its reason is listed.
             (host(64, 59.0, false, 16, 2.0, Some(ThermalState::Serious)), items(1, Android, Some(Phone)), Verdict::Hold, 0, "thermal: "),
@@ -778,7 +782,7 @@ mod tests {
             [(Platform::Android, Some(FormFactor::Phone), 2), (Platform::Ios, Some(FormFactor::Tablet), 1)]
         );
         assert_eq!((p.boot_cpu_pct, p.idle_cpu_pct), (780.0, 21.8));
-        assert_eq!((p.boot_memory_bytes, p.idle_memory_bytes), ((2 * 3764 + 2176) * MB, (2 * 2800 + 2176) * MB));
+        assert_eq!((p.boot_memory_bytes, p.idle_memory_bytes), ((2 * 3764 + 3500) * MB, (2 * 2800 + 2900) * MB));
         assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 24.0 }));
         let avail = p.memory_available_bytes.expect("Linux");
         assert_eq!(avail.now - avail.after, p.boot_memory_bytes as f64);
@@ -805,10 +809,10 @@ mod tests {
         e.observe(ios, phone, Some(3.0), 1158 * MB);
         let c = e.cost(ios, phone);
         let blend = |seed: f64, seen: f64| seen + (seed - seen) * (1.0 - WEIGHT).powi(MIN_SAMPLES as i32);
-        let mem = blend(2176.0, 1158.0) * 1e6;
+        let mem = blend(2900.0, 1158.0) * 1e6;
         assert!((c.idle_memory_bytes as f64 - mem).abs() < 1e3, "{} vs {mem}", c.idle_memory_bytes);
-        assert!(c.idle_memory_bytes > 1158 * MB && c.idle_memory_bytes < 2176 * MB, "between the device and the seed");
-        assert_eq!(c.boot_memory_bytes, c.idle_memory_bytes, "iOS boots at its idle footprint");
+        assert!(c.idle_memory_bytes > 1158 * MB && c.idle_memory_bytes < 2900 * MB, "between the device and the seed");
+        assert!((c.boot_memory_bytes as f64 / c.idle_memory_bytes as f64 - 3500.0 / 2900.0).abs() < 1e-3, "booting keeps the seed's ratio");
         assert!((c.idle_cpu_pct - (blend(10.0, 3.0) * 10.0).round() / 10.0).abs() < 1e-9, "{}", c.idle_cpu_pct);
         assert_eq!(c.boot_cpu_pct, 280.0);
         assert!(c.source.starts_with("this host: 3 samples of idle iOS phone devices blended with"), "{}", c.source);
