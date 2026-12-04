@@ -4362,7 +4362,7 @@ mod tests {
         let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
-        assert_eq!(err.to_string(), "no device matches `nope`");
+        assert_eq!(err.to_string(), "no device matches `nope` (searched the Android AVDs)");
         assert!(seen.lock().expect("lock").is_empty(), "boot doesn't even handshake");
         assert_eq!(transport.call("devices", json!({"platform": "android"})).expect("devices"), json!([]));
         assert_eq!(*seen.lock().expect("lock"), ["identity", "devices"]);
