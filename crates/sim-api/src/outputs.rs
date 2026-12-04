@@ -652,6 +652,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "mem_history",
         "{...@mem, events: [{event: string, start: string, end: string, size: number|null, stack: [@frame]}], address: string}",
     ),
+    (
+        "hang_watch",
+        "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms: number, at_ms: number, stack: string|null, error: string|null}]}",
+    ),
     ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),
     ("read", "{bytes: number, base64: string, text: string|null}"),

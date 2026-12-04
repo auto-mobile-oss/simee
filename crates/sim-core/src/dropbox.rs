@@ -173,10 +173,37 @@ fn entry(header: &str, body: &[&str]) -> Option<Entry> {
     if e.summary.is_none() {
         e.summary = match kind {
             Kind::Native => body.iter().find(|l| l.starts_with("signal ")).map(|l| l.trim().to_owned()),
-            Kind::Crash | Kind::Anr => body[headers..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_owned),
+            Kind::Crash => body[headers..].iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_owned),
+            Kind::Anr => anr_subject(&body[headers..]),
         };
     }
     Some(e)
+}
+
+/// How far into an ANR's text its `Subject:` or `Reason:` line is looked for: newer images start
+/// the text with the pressure dumps (`----- Output from /proc/pressure/memory -----`) and put the
+/// subject after them.
+const ANR_SUBJECT_WINDOW: usize = 4096;
+
+/// An ANR's summary when its headers had no `Subject`: the first `Subject:` (else `Reason:`) line in
+/// the first [`ANR_SUBJECT_WINDOW`] bytes of the text after them, else its first non-empty line.
+fn anr_subject(rest: &[&str]) -> Option<String> {
+    let mut seen = 0;
+    let mut reason = None;
+    for line in rest {
+        if seen >= ANR_SUBJECT_WINDOW {
+            break;
+        }
+        seen += line.len() + 1;
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("Subject:") {
+            return Some(v.trim().to_owned());
+        }
+        if reason.is_none() {
+            reason = line.strip_prefix("Reason:").map(|v| v.trim().to_owned());
+        }
+    }
+    reason.or_else(|| rest.iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_owned))
 }
 
 /// `YYYY-MM-DD`.
@@ -381,6 +408,26 @@ Abort message: 'boom'
             (tombstone.process.as_deref(), tombstone.pid, tombstone.package.as_deref(), tombstone.summary.as_deref()),
             (Some("/system/bin/mediaserver"), Some(777), None, Some("signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------"))
         );
+    }
+
+    #[test]
+    fn an_android_16_anr_that_starts_with_pressure_dumps_is_summed_up_by_its_subject() {
+        let out = "========================================\n2026-12-04 10:00:00.000 data_app_anr (text, 900 bytes)\nProcess: dev.rl13.hang\nPID: 5569\n\n\
+                   ----- Output from /proc/pressure/memory -----\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n----- End output from /proc/pressure/memory -----\n\n\
+                   Subject: Input dispatching timed out (dev.rl13.hang/dev.rl13.hang.MainActivity, Waited 5000ms)\n\n\"main\" prio=5 tid=1 Runnable\n";
+        let anr = &parse(out)[0];
+        assert_eq!(anr.summary.as_deref(), Some("Input dispatching timed out (dev.rl13.hang/dev.rl13.hang.MainActivity, Waited 5000ms)"));
+        // `Reason:` stands in; no subject at all keeps the first line.
+        let reason = out.replace("Subject:", "Reason:");
+        assert_eq!(
+            parse(&reason)[0].summary.as_deref(),
+            Some("Input dispatching timed out (dev.rl13.hang/dev.rl13.hang.MainActivity, Waited 5000ms)")
+        );
+        let none = out.replace("Subject:", "Other:");
+        assert_eq!(parse(&none)[0].summary.as_deref(), Some("----- Output from /proc/pressure/memory -----"));
+        // A subject past the window is not looked for.
+        let far = out.replace("some avg10", &format!("{}some avg10", "x\n".repeat(3000)));
+        assert_eq!(parse(&far)[0].summary.as_deref(), Some("----- Output from /proc/pressure/memory -----"));
     }
 
     #[test]

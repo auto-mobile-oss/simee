@@ -202,6 +202,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hold_ms"
         | "duration_ms"
         | "timeout_s"
+        | "threshold_ms"
         | "settle_timeout_s"
         | "concurrency"
         | "first_port"

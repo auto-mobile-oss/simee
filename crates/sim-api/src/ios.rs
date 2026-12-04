@@ -661,6 +661,42 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
 }
 
+static HANG_WATCHES: std::sync::LazyLock<crate::ios_hang::Watches> = std::sync::LazyLock::new(Default::default);
+
+/// How long `sample` may take to capture a stalled main thread (a cold symbol cache can take 10 s).
+const HANG_SAMPLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// `hang_watch` (#184): `start` polls the app's main thread through libproc (microseconds a poll)
+/// and, once it has been busy for `threshold_ms`, captures its stack with the host's `sample`;
+/// `status` lists the events since `since`; `stop` ends the watch and answers its events.
+fn hang_watch(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let udid = s.device(p)?.info().udid;
+    let pid_param = || p.get("pid").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+    match str_param(p, "action").unwrap_or("start") {
+        "start" => {
+            let pid = app_pid(&device_tree(&udid)?, p)?;
+            let (threshold_ms, interval) = crate::ios_hang::plan(p.get("threshold_ms").and_then(Value::as_i64))?;
+            let target = crate::ios_hang::Target { pid, bundle_id: str_param(p, "bundle_id").map(str::to_owned), threshold_ms };
+            let read = Box::new(move || sim_coresim::procs::main_thread(pid).map(|t| (t.running, t.cpu_permille)));
+            let capture = Box::new(move || {
+                let out = crate::memtools::run("/usr/bin/sample", &[pid.to_string(), "1".into(), "10".into()], HANG_SAMPLE_DEADLINE)?;
+                let main = sim_core::hang::main_thread_stack(&out.stdout);
+                Ok(if main.is_empty() { out.stdout } else { main })
+            });
+            HANG_WATCHES.start(&udid, target, interval, read, capture)
+        }
+        action @ ("status" | "stop") => {
+            let pid = HANG_WATCHES.resolve(&udid, pid_param(), str_param(p, "bundle_id"))?;
+            if action == "stop" {
+                HANG_WATCHES.stop(&udid, pid)
+            } else {
+                HANG_WATCHES.status(&udid, pid, crate::params::opt_u64(p, "since").unwrap_or(0))
+            }
+        }
+        other => Err(format!("unknown action `{other}`: start, status or stop")),
+    }
+}
+
 /// `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`: the host's tool on one app of the device,
 /// within `timeout_s`.
 fn mem_tool(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -4035,6 +4071,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "traffic" => serde_json::to_value(sim_debug::net::traffic(&device_tree(&s.device(p)?.info().udid)?)?).map_err(err),
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => mem_tool(s, method, p),
+        "hang_watch" => hang_watch(s, p),
         "ui_updates" => ui_updates(s, p),
         "containers" => {
             let root = s.device(p)?.data_path();

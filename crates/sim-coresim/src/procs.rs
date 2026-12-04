@@ -370,6 +370,39 @@ fn cpu_usage(pid: i32, threads: usize) -> u32 {
     total
 }
 
+/// The scheduler's reading of a process's main thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MainThread {
+    /// On a CPU or runnable (`TH_STATE_RUNNING`).
+    pub running: bool,
+    /// `pth_cpu_usage`, thousandths of a core.
+    pub cpu_permille: u32,
+}
+
+/// `pid`'s main thread: its first thread, the one with the lowest handle (the thread id the
+/// kernel gave it at exec). `None` when the process or its thread is gone. Two `proc_pidinfo`
+/// calls and no allocation beyond the handle list: cheap enough to poll once a second.
+pub fn main_thread(pid: i32) -> Option<MainThread> {
+    let mut handles = [0u64; 256];
+    let bytes = size_of_val(&handles) as i32;
+    // SAFETY: `handles` is a writable buffer of `bytes` bytes; the kernel writes whole thread
+    // handles into it and returns how many bytes it wrote.
+    let n = unsafe { libc::proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, handles.as_mut_ptr().cast(), bytes) };
+    let count = usize::try_from(n).ok()? / size_of::<u64>();
+    let handle = *handles[..count.min(handles.len())].iter().min()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_threadinfo>::zeroed();
+    let size = size_of::<libc::proc_threadinfo>() as i32;
+    // SAFETY: `info` is a writable proc_threadinfo, `size` bytes, what this flavor fills for the
+    // thread `handle` names.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTHREADINFO, handle, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; plain data.
+    let info = unsafe { info.assume_init() };
+    Some(MainThread { running: info.pth_run_state == libc::TH_STATE_RUNNING, cpu_permille: info.pth_cpu_usage.max(0) as u32 })
+}
+
 /// `PROC_PIDLISTTHREADS` (`sys/proc_info.h`; libc doesn't name it).
 const PROC_PIDLISTTHREADS: i32 = 6;
 
