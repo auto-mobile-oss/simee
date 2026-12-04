@@ -634,13 +634,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, lease_s?(120), keep?, logs?(true); iOS: set?",
+        "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); iOS: set?",
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
          and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
+         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). audio (default false; iOS) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus) through a process tap of its own, beside any \
+         audio_capture_start; macOS 14.2 or later, as the audio tools, and an Android device's audio is #1058. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
          ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
          OpenH264 in a build with `--features openh264` (Android devices only)",
     ),

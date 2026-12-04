@@ -24,12 +24,13 @@ impl Drop for Temp {
 }
 
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
-/// `$0.out` to the output. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
+/// `$0.out` to the output, and keeps a copy of an `audio.pcm` input as `$0.pcm`. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
 /// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for that many tenths of a second.
 /// [`sim_android::testing::write_script`] adds the `#!/bin/sh` line.
 const FAKE: &str = r#"me="$0"
 for last; do :; done
 echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
+for a; do case "$a" in *audio.pcm) cp "$a" "$me.pcm";; esac; done
 echo "out_time_us=500000"
 echo $$ > "$me.pid"
 if [ -f "$me.gate" ]; then
@@ -141,7 +142,7 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
-fn plan<'a>(preset: Preset, audio: Option<&'a [&'a str]>) -> Plan<'a> {
+fn plan<'a>(preset: Preset, audio: Option<AudioIn<'a>>) -> Plan<'a> {
     Plan {
         preset,
         input: Input::File(Path::new("/w/run-0.mp4")),
@@ -192,12 +193,71 @@ fn the_frame_time_option_is_the_one_the_probe_found() {
 
 #[test]
 fn audio_uses_the_encoder_found_and_concat_lists_are_read_unsafe() {
-    let audio = ["-i", "/a.pcm", "-c:a", "opus", "-strict", "experimental"];
-    let mut p = plan(Preset::Fast, Some(&audio));
+    let encoder = ["-c:a", "opus", "-strict", "experimental"];
+    let audio = AudioIn { pcm: Path::new("/w/audio.pcm"), rate: 48_000, encoder: &encoder };
+    let mut p = plan(Preset::Fast, Some(audio));
     let a = args(&p, 1).join(" ");
     assert!(a.contains("-c:a opus -strict experimental -b:a 48k -vbr on -application audio -f webm"), "{a}");
     p.input = Input::Concat(Path::new("/w/list.ffconcat"));
     assert!(args(&p, 1).join(" ").contains("-f concat -safe 0 -i /w/list.ffconcat"));
+}
+
+/// #1057: the audio is a second input, raw PCM at the recording's rate, read only by the pass
+/// that writes the WebM (the first pass of two encodes video into null) and mapped beside the
+/// video. No `-itsoffset`: the assembly already starts it at the video's first frame.
+#[test]
+fn the_audio_is_a_raw_pcm_input_of_the_last_pass_only() {
+    let encoder = ["-c:a", "libopus"];
+    let audio = AudioIn { pcm: Path::new("/w/audio.pcm"), rate: 44_100, encoder: &encoder };
+    let p = plan(Preset::Size, Some(audio));
+    let first = args(&p, 1).join(" ");
+    assert!(!first.contains("audio.pcm") && first.ends_with("-an -f null -"), "{first}");
+    let last = args(&p, 2).join(" ");
+    assert!(last.contains("-i /w/run-0.mp4 -f s16le -ar 44100 -ac 2 -i /w/audio.pcm -map 0:v:0 "), "{last}");
+    assert!(last.ends_with("-map 1:a:0 -c:a libopus -b:a 48k -vbr on -application audio -f webm /r/video.webm.part"), "{last}");
+    assert!(!last.contains("-an") && !last.contains("-itsoffset"), "{last}");
+}
+
+/// #1057: a recording with live audio is muxed from its segments, placed by `t_ns` from the
+/// video's first frame (`offset_ns`) with its gap silent, and the commit replaces `audio/` too.
+#[test]
+fn a_recordings_audio_segments_go_into_the_webm_by_their_time() {
+    use sim_core::recording::audio::{self as pcm_track, Writer};
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let origin = rig.manifest("dev", &id).clock.origin_mono_ns;
+    let rate = 48_000;
+    let buf = |v: i16| vec![v; 480 * 2];
+    let step = pcm_track::frames_to_ns(480, rate);
+    let mut w = Writer::create(&dir, origin, rate).unwrap();
+    // 10 ms buffers from 1 s; a 50 ms hole after the second.
+    w.push(origin + 1_000_000_000, rate, &buf(100), false).unwrap();
+    w.push(origin + 1_000_000_000 + step, rate, &buf(100), false).unwrap();
+    w.push(origin + 1_000_000_000 + 2 * step + 50_000_000, rate, &buf(-100), false).unwrap();
+    w.finish().unwrap();
+    rig.store
+        .update("dev", &id, |m| {
+            m.video.as_mut().unwrap().offset_ns = 500_000_000;
+            m.audio = Some(Audio { state: VideoState::Segments, codec: "pcm".into(), sample_rate: Some(rate), ..Audio::default() });
+        })
+        .unwrap();
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+    let starts: Vec<_> = rig.log().into_iter().filter(|l| l.starts_with("start")).collect();
+    assert!(!starts[0].contains("audio.pcm"), "{starts:?}");
+    assert!(starts[1].contains("-f s16le -ar 48000 -ac 2 -i ") && starts[1].contains("-map 1:a:0 -c:a libopus"), "{starts:?}");
+    let pcm = fs::read(format!("{}.pcm", rig.script.display())).unwrap();
+    let left = |frame: usize| i16::from_le_bytes([pcm[frame * 4], pcm[frame * 4 + 1]]);
+    // 0.5 s of silence (1 s less offset_ns), 20 ms of the first segment, 50 ms of gap, 10 ms more.
+    assert_eq!((left(0), left(23_999)), (0, 0));
+    assert_eq!((left(24_000), left(24_959)), (100, 100));
+    assert_eq!((left(24_960), left(27_359)), (0, 0), "the gap is silent in the WebM");
+    assert_eq!(left(27_360), -100);
+    assert_eq!(pcm.len(), (27_360 + 480) * 4, "nothing made up past the last segment");
+    let m = rig.manifest("dev", &id);
+    let a = m.audio.unwrap();
+    assert_eq!((a.state, a.codec.as_str(), a.bitrate_bps, a.sample_rate), (VideoState::Webm, "opus", 48_000, None));
+    assert!(!dir.join("audio").exists(), "the WebM replaces audio/ too");
 }
 
 #[test]
@@ -839,4 +899,98 @@ fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
     });
     assert!(retake_lock(rig.store.root()).unwrap().is_some());
     releaser.join().unwrap();
+}
+
+/// A recording with `n` 10 ms buffers of audio at `rate` from 1 s, its manifest's audio as a
+/// crash's recovery leaves it (no rate).
+fn with_audio(rig: &Rig, rate: u32, n: u64) -> (String, PathBuf) {
+    use sim_core::recording::audio::Writer;
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let origin = rig.manifest("dev", &id).clock.origin_mono_ns;
+    let frames = (rate / 100) as usize;
+    let mut w = Writer::create(&dir, origin, rate).unwrap();
+    for i in 0..n {
+        // Two seconds apart from the second on, so each buffer is a segment of its own.
+        let t = origin + 1_000_000_000 + i * 2_000_000_000;
+        w.push(t, rate, &vec![50; frames * 2], false).unwrap();
+    }
+    w.finish().unwrap();
+    rig.store
+        .update("dev", &id, |m| m.audio = Some(Audio { state: VideoState::Segments, codec: "pcm".into(), ..Audio::default() }))
+        .unwrap();
+    (id, dir)
+}
+
+/// Review of #1057: a recovered manifest has no rate; the index lines carry it, so a 44.1 kHz
+/// take is read at 44.1 kHz, not 48.
+#[test]
+fn the_rate_comes_from_the_index_not_the_manifest() {
+    let rig = Rig::new();
+    let (id, _) = with_audio(&rig, 44_100, 1);
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let starts: Vec<_> = rig.log().into_iter().filter(|l| l.starts_with("start")).collect();
+    assert!(starts[1].contains("-f s16le -ar 44100 -ac 2 -i "), "{starts:?}");
+}
+
+/// Review of #1057: a lost segment is a gap (silence in the WebM, a warning), not a failed video.
+#[test]
+fn a_missing_audio_segment_is_a_gap_and_the_video_still_commits() {
+    let rig = Rig::new();
+    let (id, dir) = with_audio(&rig, 48_000, 2);
+    fs::remove_file(dir.join("audio").join(sim_core::recording::audio::segment_file(0))).unwrap();
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Webm));
+    assert!(m.warnings.contains(&"audio_gaps:segments_missing:0".to_owned()), "{:?}", m.warnings);
+    assert!(!dir.join("audio").exists());
+}
+
+/// Re-review of #1057: audio that can't be read for a reason that may pass (here a directory
+/// where the index, or a segment, should be: an I/O error, not a missing file) never fails the
+/// video, and is kept, `audio/` and the manifest's entry both, for a later transcode.
+#[test]
+fn audio_that_cannot_be_read_is_kept_and_the_video_commits() {
+    for (what, warning) in [("index", "audio_kept:audio/index.jsonl:"), ("segment", "audio_kept:audio: seg-000000.pcm:")] {
+        let rig = Rig::new();
+        let (id, dir) = with_audio(&rig, 48_000, 1);
+        let path = match what {
+            "index" => dir.join(sim_core::recording::audio::INDEX),
+            _ => dir.join("audio").join(sim_core::recording::audio::segment_file(0)),
+        };
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed, "{what}");
+        let m = rig.manifest("dev", &id);
+        assert_eq!(m.video.unwrap().state, VideoState::Webm, "{what}");
+        assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Segments), "{what}: the entry stays");
+        assert!(m.warnings.iter().any(|w| w.starts_with(warning)), "{what}: {:?}", m.warnings);
+        assert!(dir.join("audio").is_dir(), "{what}: audio/ stays");
+        let starts: Vec<_> = rig.log().into_iter().filter(|l| l.starts_with("start")).collect();
+        assert!(starts.iter().all(|l| !l.contains("audio.pcm") && l.contains("-an")), "{what}: {starts:?}");
+    }
+}
+
+/// Review of #1057: audio with nothing in it never fails the video: the WebM commits without it,
+/// `audio/` goes and the manifest no longer claims live audio.
+#[test]
+fn gone_or_empty_audio_is_dropped_and_the_video_commits() {
+    // Every segment lost: nothing to mux, said once.
+    let rig = Rig::new();
+    let (id, dir) = with_audio(&rig, 48_000, 1);
+    fs::remove_file(dir.join("audio").join(sim_core::recording::audio::segment_file(0))).unwrap();
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.audio, None);
+    assert_eq!(m.warnings, vec!["audio_dropped:segments_missing:0".to_owned()]);
+
+    // An empty index: no warning, and the same consistent end.
+    let rig = Rig::new();
+    let (id, dir) = with_audio(&rig, 48_000, 0);
+    assert!(dir.join("audio").is_dir());
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.audio, None);
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert!(!dir.join("audio").exists());
 }

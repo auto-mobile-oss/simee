@@ -8,13 +8,19 @@
 //!   `<data>/var/run/simulatoraudio/audiosettings.plist` when an audio client starts.
 //!
 //! Capture needs the System Audio Recording permission for the app that runs simee.
+//!
+//! A recording's audio track (#1057) is the same tap in stream mode ([`start_stream`],
+//! [`stream`]): every buffer with the host time of its first sample.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sim_core::plist::Scalar;
+
+pub mod stream;
 
 /// The helper's Swift source.
 pub const HELPER_SOURCE: &str = include_str!("../native/simaudio.swift");
@@ -123,6 +129,64 @@ pub fn set_volume(data_path: &Path, level: u8) -> Result<(), String> {
 pub fn set_route(data_path: &Path, output: bool, uid: &str) -> Result<(), String> {
     let uid = if uid == "default" { HOST_DEFAULT_UID } else { uid };
     replace(data_path, if output { "sim_output_device_uid" } else { "sim_input_device_uid" }, Scalar::String(uid.to_owned()))
+}
+
+/// Whether this host has the process tap: the same `Unavailable` text the audio tools give.
+pub fn available() -> Result<(), String> {
+    sim_core::support::check("audio_capture", host_macos())
+}
+
+/// Starts a streaming tap of the device whose `launchd_sim` is `launchd_pid` (a recording's own,
+/// independent of any [`Capture`]). Returns at once: the helper waits for the device's first
+/// audio client for as long as it runs, so the reader's first [`stream::StreamReader::next_buffer`]
+/// blocks until then. With `mute`, the device is silent on the host meanwhile.
+pub fn start_stream(launchd_pid: i32, mute: bool) -> Result<(stream::StreamReader<BufReader<ChildStdout>>, StreamStop), String> {
+    available()?;
+    let mut cmd = Command::new(helper()?);
+    cmd.args(["tap", "--stream", "--launchd", &launchd_pid.to_string()]);
+    if mute {
+        cmd.arg("--mute");
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let stdin = child.stdin.take();
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("no helper stdout".into());
+    };
+    Ok((stream::StreamReader::new(BufReader::new(stdout)), StreamStop { child, stdin }))
+}
+
+/// Ends a streaming tap: EOF on its stdin (it writes its end record and stats), then, past the
+/// grace, a kill of that one child.
+pub struct StreamStop {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl StreamStop {
+    /// Asks the helper to end and waits up to `grace` for it, then kills it.
+    pub fn stop(mut self, grace: Duration) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for StreamStop {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 /// A running tap of one device's audio output.
@@ -240,6 +304,29 @@ mod tests {
             let v = host_macos().expect("SystemVersion.plist");
             assert_eq!(sim_core::support::check("audio_capture", Some(v)).is_ok(), v >= floor);
         }
+    }
+
+    /// The stream mode stamps each buffer with the IO proc's input time (the buffer's first sample,
+    /// 32 ms before the callback on Apple silicon), never the callback's own clock, and writes the
+    /// flags the reader knows.
+    #[test]
+    fn the_stream_mode_stamps_the_input_time_and_shares_the_readers_flags() {
+        assert!(HELPER_SOURCE.contains("case \"--stream\": stream = true"));
+        assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime"));
+        assert!(!HELPER_SOURCE.contains("mach_absolute_time()"), "no stamp at callback time");
+        assert!(HELPER_SOURCE.contains(&format!(
+            "let flagRebuilt: UInt32 = {}, flagEnd: UInt32 = {}",
+            stream::FLAG_REBUILT,
+            stream::FLAG_END
+        )));
+        assert!(HELPER_SOURCE.contains("\"timebase_numer\": Int(tb.numer), \"timebase_denom\": Int(tb.denom)"));
+        // Review of #1057: each record carries its tap's rate; the rebuild flag is set before the
+        // new tap starts; a debug line never lands in the binary stream.
+        assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime, rate: rate)"));
+        let rebuilt = HELPER_SOURCE.find("capture.rebuilt = true").expect("rebuilt");
+        let restart = HELPER_SOURCE.find("if let next = start(Array(now))").expect("restart");
+        assert!(rebuilt < restart, "the flag is set before the new tap starts");
+        assert!(HELPER_SOURCE.contains("FileHandle.standardError.write(Data(\"{\\\"retap\\\""));
     }
 
     #[test]
