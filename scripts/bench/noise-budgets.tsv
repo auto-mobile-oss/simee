@@ -17,6 +17,8 @@ loopback *	0.25
 *failures*	-
 *shown (*	-
 *janky*	0.50
+# ui-updates-*.sh: the call's time beyond its window is a few tens of ms of app and host scheduling.
+*call extra wall*	0.30
 *% of frames*	0.50
 *governor steps*	-
 *gpu samples*	-
