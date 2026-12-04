@@ -878,6 +878,14 @@ impl FakeAdb {
         std::fs::write(path, t).expect("apex mounts");
     }
 
+    /// Unmounts the top mount over the fake guest's APEX store (another tool's going away).
+    pub fn ca_unmount_apex(&self) {
+        let mut mounts = self.ca_apex_mounts();
+        mounts.pop();
+        let t: String = mounts.iter().map(|m| format!("{m}\n")).collect();
+        std::fs::write(self.log.with_file_name("ca.apexmounts"), t).expect("apex mounts");
+    }
+
     /// Mounts another tool's tmpfs (source `source`) over the fake guest's system store, on top
     /// of simee's.
     pub fn ca_mount_system(&self, source: &str) {
@@ -952,6 +960,16 @@ impl FakeAdb {
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
 # The PEM block in a CA install script (inside its `printf "%s" "..."`).
+# Whether a remove script that checks the stores first would refuse: it is the last CA and the
+# APEX stack has one of simee's mounts (`simee-ca`, or `$2` for an older simee's) under another.
+ca_covered_first() {
+  case "$1" in *'s/( ($R))+ $/ /'*) ;; *) return 1;; esac
+  if [ -s "$d/ca.added" ] && grep -vqx "$3" "$d/ca.added"; then return 1; fi
+  P=simee-ca; [ "$2" = tmpfs ] && P="simee-ca|tmpfs"
+  L=" $(echo $(cat "$d/ca.apexmounts" 2>/dev/null)) "
+  echo "$L" | sed -E "s/( ($P))+ \$/ /" | grep -Eq " ($P) "
+}
+
 ca_pem() {
   sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' |
     sed 's/^.*-----BEGIN CERTIFICATE-----/-----BEGIN CERTIFICATE-----/; s/-----END CERTIFICATE-----.*$/-----END CERTIFICATE-----/'
@@ -1575,6 +1593,10 @@ shell)
                 echo @simee-ca:covered; fail=1
               elif [ $new = 1 ] && [ -d "$d/ca.ovl" ] && [ "$src" = tmpfs ] && [ "$R" = simee-ca ] && [ -e "$d/ca.ovl/$name" ]; then
                 echo @simee-ca:blocked; fail=1
+              elif ca_covered_first "$cmd" "$R" "$name"; then
+                # A script that checks every store before the first change (#1846) refuses a
+                # last removal whose APEX stack has simee's bind under another, changing nothing.
+                echo @simee-ca:covered; fail=1
               else
               [ -d "$d/ca.ovl" ] && [ ! -s "$sys" ] && rm -f "$d/ca.ovl/$name"
               if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi

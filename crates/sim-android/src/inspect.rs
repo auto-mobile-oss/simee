@@ -87,6 +87,16 @@ fn legacy_test(name: Option<&str>) -> String {
     )
 }
 
+/// A shell line (needs `$R`, simee's sources) that sets `left=1` when the mounts over `path` in
+/// the mounts file `mounts` hold one of simee's under another's: `$L` is the stack's sources,
+/// bottom to top, and with simee's at the top stripped none of simee's may remain (#1846).
+fn stack_check(mounts: &str, path: &str) -> String {
+    format!(
+        "L=\" $(echo $(grep \" {path} \" {mounts} 2>/dev/null | cut -d\" \" -f1)) \"; \
+         echo \"$L\" | sed -E \"s/( ($R))+ $/ /\" | grep -Eq \" ($R) \" && left=1"
+    )
+}
+
 /// What `cert_remove` says when [`Adb::distrust_ca`] left another tool's mount in place.
 pub const FOREIGN_NOTE: &str = "another mount over the system CA store (not simee's) was left in place: simee unmounts only its own";
 
@@ -281,20 +291,35 @@ impl Adb {
              grep -q \"^{src} {store} \" /proc/mounts && left=1; \
              grep \" {store} \" /proc/mounts | grep -vq \"^{src} \" && foreign=1"
         );
+        // Before anything changes, when this removal would take the mounts (the last CA): a
+        // store whose stack holds one of simee's mounts under another's (in any namespace, for
+        // the APEX store) can't be cleared from the top, so nothing is touched (#1846). `$L` is
+        // a stack's sources, bottom to top; with simee's at the top stripped, none may remain.
+        let cover = format!(
+            "for C in /proc/[0-9]*; do \
+               grep -Eq \"^($R) {apex} \" $C/mounts 2>/dev/null || continue; \
+               {}; \
+             done; \
+             {}",
+            stack_check("$C/mounts", apex),
+            stack_check("/proc/mounts", store)
+        );
         let legacy = legacy_test(Some(name));
-        // The list changes only once the top check passed: a CA simee can't take out stays
-        // listed, so a retry still knows it as simee's.
+        // The list and the store change only once every check passed: a CA simee can't take
+        // out stays listed and in place, so a retry still knows it as simee's.
         let script = format!(
-            "left=0; foreign=0; stale=0; top=0; blocked=0; R={src}; B=$(cat {BOOT_ID}); \
+            "left=0; foreign=0; stale=0; top=0; blocked=0; last=0; R={src}; B=$(cat {BOOT_ID}); \
              if [ -f {ADDED} ] && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" != \"$B\" ]; then stale=1; rm -f {ADDED} {ADDED_BOOT}; fi; \
              {legacy} && R=\"{LEGACY_SOURCES}\"; \
              grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \" && top=1; \
-             if [ $stale = 0 ] && [ $top = 1 ]; then rm -f {store}/{name}; \
-             elif [ $stale = 0 ] && grep -q \" {store} \" /proc/mounts; then \
+             if [ $stale = 0 ] && [ $top = 0 ] && grep -q \" {store} \" /proc/mounts; then \
                if grep -q \"^{src} {store} \" /proc/mounts; then left=1; elif [ -e {store}/{name} ]; then blocked=1; fi; \
              fi; \
+             if [ $stale = 0 ] && {{ [ ! -s {ADDED} ] || ! grep -vqx {name} {ADDED}; }}; then last=1; fi; \
+             if [ $last = 1 ] && [ $left = 0 ] && [ $blocked = 0 ]; then {cover}; fi; \
+             [ $stale = 0 ] && [ $top = 1 ] && [ $left = 0 ] && rm -f {store}/{name}; \
              if [ -f {ADDED} ] && [ $left = 0 ] && [ $blocked = 0 ]; then grep -vx {name} {ADDED} > {ADDED}.n; mv {ADDED}.n {ADDED}; fi; \
-             if [ $stale = 0 ] && [ $left = 0 ] && [ $blocked = 0 ] && [ ! -s {ADDED} ]; then \
+             if [ $last = 1 ] && [ $left = 0 ] && [ $blocked = 0 ]; then \
                {unbind}; \
                n=0; while [ $n -lt 8 ] && grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \"; do \
                  umount {store} || break; n=$((n+1)); \
@@ -587,7 +612,7 @@ mod tests {
         let remove = calls.iter().find(|c| c.contains("@simee-ca:remove system 1a2b3c4d.0")).expect("remove");
         assert!(remove.contains("grep -vx 1a2b3c4d.0 /data/local/tmp/simee-ca.added"), "{remove}");
         assert!(
-            remove.contains("if [ $stale = 0 ] && [ $left = 0 ] && [ $blocked = 0 ] && [ ! -s /data/local/tmp/simee-ca.added ]; then"),
+            remove.contains("if [ $stale = 0 ] && { [ ! -s /data/local/tmp/simee-ca.added ] || ! grep -vqx 1a2b3c4d.0 /data/local/tmp/simee-ca.added; }; then last=1; fi"),
             "the mounts go only with the last: {remove}"
         );
     }
@@ -685,6 +710,81 @@ mod tests {
         let err = adb.distrust_ca("1a2b3c4d.0").expect_err("covered");
         assert!(err.contains("another mount covers simee's"), "{err}");
         assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca", "tmpfs"], "both stay");
+        assert_scripts_parse(&rig);
+    }
+
+    /// #1846: a foreign mount over simee's APEX bind is found before anything changes: the
+    /// tmpfs over the system store, its copy of the CA and the list all stay, and once the
+    /// other mount goes a retry takes everything.
+    #[test]
+    fn a_refusal_over_the_apex_store_changes_nothing_and_a_retry_finishes() {
+        let rig = AdbRig::new("inspect-covered-apex");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_mount_apex("tmpfs");
+        let err = adb.distrust_ca("1a2b3c4d.0").expect_err("covered");
+        assert!(err.contains("another mount covers simee's") && err.contains(super::APEX_STORE), "{err}");
+        assert_eq!(rig.fake.ca_added(), ["1a2b3c4d.0"], "the list is unchanged");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&"1a2b3c4d.0".to_owned()), "the system-store tmpfs and the CA stay");
+        assert!(adb.trusts_ca("1a2b3c4d.0").expect("trusts"));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca", "tmpfs"], "both stay");
+        let remove = rig.fake.calls().into_iter().rfind(|c| c.contains("@simee-ca:remove system")).expect("remove");
+        let (check, unmount) = (remove.find("sed -E").expect("the stack check"), remove.find("umount").expect("an unmount"));
+        assert!(check < unmount && check < remove.find("grep -vx").expect("the list edit"), "checks come first: {remove}");
+        assert!(
+            remove.contains("[ $stale = 0 ] && [ $top = 1 ] && [ $left = 0 ] && rm -f /system/etc/security/cacerts/1a2b3c4d.0"),
+            "the CA file goes only after the checks: {remove}"
+        );
+        // The other mount goes: a retry finds the CA still listed and removes everything.
+        rig.fake.ca_unmount_apex();
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("retry"), None);
+        assert!(rig.fake.ca_apex_mounts().is_empty(), "the bind went");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty() && !rig.fake.ca_trusted(), "and the tmpfs and the list");
+        assert!(!adb.trusts_ca("1a2b3c4d.0").expect("trusts"));
+        assert_scripts_parse(&rig);
+    }
+
+    /// #1846: with a CA left after this one, the mounts stay, so a foreign mount over the APEX
+    /// bind doesn't stop removing the file.
+    #[test]
+    fn a_covered_bind_does_not_stop_a_remove_that_keeps_the_mounts() {
+        let rig = AdbRig::new("inspect-covered-apex-not-last");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        adb.trust_ca("2b3c4d5e.0", PEM).expect("trust another");
+        rig.fake.ca_mount_apex("tmpfs");
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("distrust one"), None);
+        assert_eq!(rig.fake.ca_added(), ["2b3c4d5e.0"]);
+        assert!(!adb.trusts_ca("1a2b3c4d.0").expect("trusts") && adb.trusts_ca("2b3c4d5e.0").expect("trusts"));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca", "tmpfs"]);
+    }
+
+    /// The stack check, run by a real shell over `/proc/mounts`-shaped lines: simee's mounts at
+    /// the top of a stack pass (another's beneath is fine); one of simee's under another's fails.
+    #[cfg(unix)]
+    #[test]
+    fn the_stack_check_finds_simees_mount_under_another() {
+        let dir = std::env::temp_dir().join(format!("simee-stack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mounts = dir.join("mounts");
+        let path = super::APEX_STORE;
+        let check = |r: &str, sources: &[&str]| -> bool {
+            let lines: String = sources.iter().map(|s| format!("{s} {path} tmpfs rw 0 0\n")).collect();
+            std::fs::write(&mounts, format!("/dev/root / ext4 ro 0 0\n{lines}")).expect("mounts");
+            let script = format!("left=0; R=\"{r}\"; {}; echo $left", super::stack_check(&mounts.display().to_string(), path));
+            let out = std::process::Command::new("/bin/sh").args(["-c", &script]).output().expect("sh");
+            String::from_utf8_lossy(&out.stdout).trim() == "1"
+        };
+        assert!(!check("simee-ca", &["simee-ca"]));
+        assert!(!check("simee-ca", &["tmpfs", "simee-ca"]), "another beneath");
+        assert!(!check("simee-ca", &["simee-ca", "simee-ca"]));
+        assert!(!check("simee-ca", &[]));
+        assert!(check("simee-ca", &["simee-ca", "tmpfs"]), "covered");
+        assert!(check("simee-ca", &["simee-ca", "tmpfs", "simee-ca"]), "covered beneath the top");
+        assert!(!check("simee-ca|tmpfs", &["tmpfs", "simee-ca"]), "an older simee's beneath its own");
+        assert!(check("simee-ca|tmpfs", &["tmpfs", "other", "simee-ca"]));
+        assert!(!check("simee-ca", &["simee-cab", "simee-ca"]), "whole names only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #1837: what an older simee installed this boot (its tmpfs and binds under the source
