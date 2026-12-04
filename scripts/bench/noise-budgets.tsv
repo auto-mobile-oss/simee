@@ -4,7 +4,7 @@
 # the left column is a glob over the measure's name, lowercased; `-` means the measure is a count
 # or a verdict that has no spread to budget. scripts/bench/summarize.py; docs/research/bench-protocol.md.
 # BENCH_NOISE_BUDGET=0.2 replaces every budget, for a run where the host can't be made quieter.
-# proxy.sh: sub-millisecond loopback timings scatter with thread scheduling more than a device's do.
+# proxy.sh, proxy-tls.sh: sub-millisecond loopback timings scatter with thread scheduling more than a device's do.
 loopback *p95*	0.35
 loopback *	0.25
 *p99*	0.30
