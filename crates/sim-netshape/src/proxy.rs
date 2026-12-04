@@ -7,8 +7,8 @@
 //! With an inspector set (`Proxy::set_inspector`, the `inspect` feature), `CONNECT` tunnels are
 //! decrypted with the host's simee CA and each HTTP/1.1 or HTTP/2 request in them is logged as its
 //! own flow, with its status, URL, headers and (up to the inspector's limit) bodies; plain HTTP
-//! requests are logged the same way. Without one, nothing is decrypted or read past the first
-//! request line.
+//! requests are logged the same way. Without one, nothing is decrypted, and of plain HTTP only
+//! each request's head is read, to send it to the origin it names (`crate::plain`, #1823).
 //!
 //! # Overhead budget (#208)
 //!
@@ -375,7 +375,7 @@ impl Shared {
     }
 
     /// [`Shared::pace`] at a rate the caller already looked up (0: unlimited).
-    fn pace_at(&self, bytes: usize, up: bool, kbps: u32) {
+    pub(crate) fn pace_at(&self, bytes: usize, up: bool, kbps: u32) {
         if kbps == 0 || bytes == 0 {
             return;
         }
@@ -513,7 +513,7 @@ impl Shared {
 
     /// The body limit while inspection is on (what says to watch plain HTTP requests too), and
     /// the inspector's generation.
-    fn capture_limit(&self) -> (Option<usize>, u64) {
+    pub(crate) fn capture_limit(&self) -> (Option<usize>, u64) {
         #[cfg(feature = "inspect")]
         {
             let (i, generation) = self.inspector_now();
@@ -832,26 +832,6 @@ impl Drop for Proxy {
     }
 }
 
-/// Reads the request head (through the blank line). Returns the head and any bytes read past it.
-fn read_head(stream: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
-    loop {
-        let n = stream.read(&mut chunk)?;
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before request"));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let rest = buf.split_off(end + 4);
-            return Ok((String::from_utf8_lossy(&buf).into_owned(), rest));
-        }
-        if buf.len() > 64 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "request head too large"));
-        }
-    }
-}
-
 /// Splits `host:port` (IPv6 in brackets), with a default port.
 pub fn split_host(authority: &str, default_port: u16) -> (String, u16) {
     if let Some(rest) = authority.strip_prefix('[')
@@ -912,15 +892,6 @@ fn socks5_request(client: &mut TcpStream) -> io::Result<(String, u16)> {
     Ok((host, u16::from_be_bytes(port)))
 }
 
-/// What the proxy does with a connection once its target is known.
-enum Ask {
-    /// `CONNECT` (or SOCKS): a tunnel, decrypted when inspection is on.
-    Tunnel,
-    /// A plain HTTP request: the rewritten request to send, and the client's own bytes (its
-    /// head as sent and what followed) for the watcher.
-    Plain { forward: Vec<u8>, seen: Vec<u8> },
-}
-
 fn handle(s: &Shared, mut client: TcpStream) {
     s.connections.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
@@ -930,40 +901,10 @@ fn handle(s: &Shared, mut client: TcpStream) {
     }
     if first[0] == 5 {
         let Ok((host, port)) = socks5_request(&mut client) else { return };
-        return connect_and_tunnel(s, client, started, "SOCKS".into(), host, port, Ask::Tunnel, Vec::new());
+        return connect_and_tunnel(s, client, started, "SOCKS".into(), host, port, Vec::new());
     }
-    let Ok((head, rest)) = read_head(&mut client) else { return };
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().unwrap_or_default().to_owned();
-    let mut parts = request_line.split_whitespace();
-    let (method, target, version) = (
-        parts.next().unwrap_or_default().to_owned(),
-        parts.next().unwrap_or_default().to_owned(),
-        parts.next().unwrap_or("HTTP/1.1").to_owned(),
-    );
-    if method.eq_ignore_ascii_case("CONNECT") {
-        let (h, p) = split_host(&target, 443);
-        return connect_and_tunnel(s, client, started, method, h, p, Ask::Tunnel, rest);
-    }
-    let Some((h, p, path)) = split_uri(&target) else {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
-        return;
-    };
-    // Re-issue the request to the origin in origin form, dropping proxy-only headers.
-    let mut out = format!("{method} {path} {version}\r\n");
-    for line in lines.filter(|l| !l.is_empty()) {
-        let lower = line.to_ascii_lowercase();
-        if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:") {
-            out.push_str(line);
-            out.push_str("\r\n");
-        }
-    }
-    out.push_str("\r\n");
-    let mut forward = out.into_bytes();
-    forward.extend_from_slice(&rest);
-    let mut seen = head.into_bytes();
-    seen.extend_from_slice(&rest);
-    connect_and_tunnel(s, client, started, method, h, p, Ask::Plain { forward, seen }, Vec::new());
+    // `CONNECT`, or plain requests routed one by one (#1823).
+    crate::plain::serve(s, client, started);
 }
 
 /// Connects to `host:port`.
@@ -975,16 +916,15 @@ pub(crate) fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
 }
 
 /// Applies the host's profile, connects upstream, answers the client and tunnels (or, with
-/// inspection on, decrypts or watches). `rest` is what the client sent past a `CONNECT` head.
-#[allow(clippy::too_many_arguments)]
-fn connect_and_tunnel(
+/// inspection on, decrypts). `rest` is what the client sent past a `CONNECT` head. Plain HTTP
+/// goes through `crate::plain` instead.
+pub(crate) fn connect_and_tunnel(
     s: &Shared,
     mut client: TcpStream,
     started: Instant,
     method: String,
     host: String,
     port: u16,
-    ask: Ask,
     rest: Vec<u8>,
 ) {
     let socks = method == "SOCKS";
@@ -1021,66 +961,26 @@ fn connect_and_tunnel(
             return;
         }
     };
-    let (limit, generation) = s.capture_limit();
-    // Mock rules act on a plain request only while inspection watches it: the mocker sends the
-    // request on, or answers it.
-    // Breakpoints (#709) do likewise.
-    let mocking = limit.is_some() && matches!(ask, Ask::Plain { .. }) && (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty());
-    let ready = match &ask {
-        Ask::Tunnel if socks => client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
-        Ask::Tunnel => client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n"),
-        Ask::Plain { .. } if mocking => Ok(()),
-        Ask::Plain { forward, .. } => upstream.write_all(forward),
+    let ready = if socks {
+        client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+    } else {
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
     };
     if ready.is_err() {
         return;
     }
-    match ask {
-        Ask::Tunnel => {
-            #[cfg(feature = "inspect")]
-            if let (Some(inspector), generation) = s.inspector_now() {
-                return crate::mitm::intercept(s, &inspector, generation, client, upstream, started, flow, rest);
-            }
-            if !rest.is_empty() && upstream.write_all(&rest).is_err() {
-                return;
-            }
-            let (up, down) = tunnel(s, client, upstream, &host, None);
-            flow.bytes_up = up + rest.len() as u64;
-            flow.bytes_down = down;
-            flow.millis = started.elapsed().as_millis() as u64;
-            s.record(flow);
-        }
-        Ask::Plain { forward, seen } => {
-            let Some(limit) = limit else {
-                let (up, down) = tunnel(s, client, upstream, &host, None);
-                flow.bytes_up = up + forward.len() as u64;
-                flow.bytes_down = down;
-                flow.millis = started.elapsed().as_millis() as u64;
-                return s.record(flow);
-            };
-            // Inspection on: each request on the connection is its own flow, until it goes off.
-            let Some(_live) = s.live(generation, &[&client, &upstream]) else { return };
-            let mut w = crate::h1::H1::new("http", limit).with_budget(s.budget.clone());
-            let _ = w.client(&seen, started);
-            let watch = Watch::new(Box::new(w), &host, port, "plain", generation).with_origin(&flow);
-            let (up, down) = if mocking {
-                let m = Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(crate::breakpoint::Source::Live(
-                    s.breakpoints.clone(),
-                ))));
-                tunnel_mocked(s, client, upstream, &host, &watch, &m, &forward)
-            } else {
-                tunnel(s, client, upstream, &host, Some(&watch))
-            };
-            if watch.finish(s, Instant::now()) == 0 && !watch.stale(s) {
-                flow.bytes_up = up + forward.len() as u64;
-                flow.bytes_down = down;
-                flow.millis = started.elapsed().as_millis() as u64;
-                flow.inspect = Some("plain".into());
-                flow.inspect_note = Some("no HTTP request was read on this connection".into());
-                s.record(flow);
-            }
-        }
+    #[cfg(feature = "inspect")]
+    if let (Some(inspector), generation) = s.inspector_now() {
+        return crate::mitm::intercept(s, &inspector, generation, client, upstream, started, flow, rest);
     }
+    if !rest.is_empty() && upstream.write_all(&rest).is_err() {
+        return;
+    }
+    let (up, down) = tunnel(s, client, upstream, &host, None);
+    flow.bytes_up = up + rest.len() as u64;
+    flow.bytes_down = down;
+    flow.millis = started.elapsed().as_millis() as u64;
+    s.record(flow);
 }
 
 /// A watcher on one connection and what its flows are logged as.
@@ -1170,7 +1070,7 @@ impl Watch {
 
 /// A relay's first read size, and the one it keeps while its direction is rate-limited, so the
 /// pacing sleeps stay short and even. Most connections move little and never grow past it.
-const RELAY_MIN: usize = 16 * 1024;
+pub(crate) const RELAY_MIN: usize = 16 * 1024;
 
 /// The largest read an unlimited relay grows to. Each read and write is a system call: at 16 KiB
 /// a bulk transfer made eight times the calls of the direct path, and was the proxy's top cost
@@ -1180,7 +1080,7 @@ const RELAY_MAX: usize = 256 * 1024;
 /// The relay's next read size after a read of `n` bytes into `len`: double while reads fill it
 /// and the direction is unlimited (`kbps` 0), up to [`RELAY_MAX`]; back to [`RELAY_MIN`] once a
 /// rate applies.
-fn relay_size(len: usize, n: usize, kbps: u32) -> usize {
+pub(crate) fn relay_size(len: usize, n: usize, kbps: u32) -> usize {
     if kbps != 0 {
         RELAY_MIN
     } else if n == len {
@@ -1236,7 +1136,7 @@ const OUTBOX_ROOM: usize = 1 << 20;
 
 /// The longest a relay holds the device side open for answers a rule's delay holds back: the
 /// longest delay a rule may have, and a margin to write the answer.
-const HOLD_BOUND: Duration = Duration::from_millis(crate::mock::MAX_DELAY_MS + 5_000);
+pub(crate) const HOLD_BOUND: Duration = Duration::from_millis(crate::mock::MAX_DELAY_MS + 5_000);
 
 /// What the mocker made for the device and hasn't been written yet, in the order made.
 #[derive(Default)]
@@ -1575,72 +1475,6 @@ pub(crate) enum Later {
     Hold(Arc<crate::breakpoint::Hold>),
 }
 
-/// [`tunnel`] for a plain HTTP connection mock rules apply to: `first` is the request already
-/// read (in origin form), which the mocker sends on or answers.
-pub(crate) fn tunnel_mocked(
-    s: &Shared,
-    client: TcpStream,
-    upstream: TcpStream,
-    host: &str,
-    watch: &Watch,
-    mocking: &Mocking,
-    first: &[u8],
-) -> (u64, u64) {
-    let _ = client.set_nodelay(true);
-    let _ = upstream.set_nodelay(true);
-    let (Ok(mut client_rd), Ok(mut upstream_rd)) = (client.try_clone(), upstream.try_clone()) else { return (0, 0) };
-    let dev = Mutex::new(client);
-    let org = Mutex::new(upstream);
-    let write = |m: &Mutex<TcpStream>, b: &[u8]| m.lock().is_ok_and(|mut w| w.write_all(b).is_ok());
-    let to_dev = |b: &[u8]| write(&dev, b);
-    let to_org = |b: &[u8]| write(&org, b);
-    let end = |m: &Mutex<TcpStream>, how: Shutdown| {
-        if let Ok(w) = m.lock() {
-            let _ = w.shutdown(how);
-        }
-    };
-    let last_up = AtomicBool::new(true);
-    std::thread::scope(|scope| {
-        let up = scope.spawn(|| {
-            let mut total = 0u64;
-            let mut go = mocking.up(s, host, Some(watch), first, &to_dev, &to_org, &|_| {});
-            let mut buf = [0u8; 16 * 1024];
-            while go {
-                let n = match client_rd.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                watch.feed(s, true, &buf[..n], Instant::now());
-                turnaround(s, host, true, &last_up);
-                total += n as u64;
-                go = mocking.up(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_| {});
-            }
-            end(&org, if go { Shutdown::Write } else { Shutdown::Both });
-            if !go {
-                end(&dev, Shutdown::Both);
-            }
-            total
-        });
-        let mut total = 0u64;
-        let mut buf = [0u8; 16 * 1024];
-        let mut go = true;
-        while go {
-            let n = match upstream_rd.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            turnaround(s, host, false, &last_up);
-            total += n as u64;
-            go = mocking.down(s, host, Some(watch), &buf[..n], &to_dev, &to_org, &|_| {});
-        }
-        if go {
-            mocking.settle();
-        }
-        end(&dev, if go { Shutdown::Write } else { Shutdown::Both });
-        (up.join().unwrap_or(0), total)
-    })
-}
-
 /// The profile's latency, once per turn from request to response.
 pub(crate) fn turnaround(s: &Shared, host: &str, up: bool, last_up: &AtomicBool) {
     if !up && last_up.swap(false, Ordering::Relaxed) {
@@ -1651,7 +1485,7 @@ pub(crate) fn turnaround(s: &Shared, host: &str, up: bool, last_up: &AtomicBool)
 }
 
 /// A cheap percent roll (0..100) without a rand dependency.
-fn fastrand_percent() -> u32 {
+pub(crate) fn fastrand_percent() -> u32 {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let mut x = u64::from(nanos) ^ 0x9e37_79b9_7f4a_7c15;
     x ^= x >> 33;
