@@ -16,7 +16,9 @@
 //!   any cell while a fresh read of the rows is out. A table's pages are ordered by its key.
 //! - **Live:** while the pane is on screen, the rows shown are asked again at most every
 //!   [`INTERVAL`] with `if_changed` and the last `token`, one call at a time; an `unchanged` answer
-//!   (or the same rows again) changes nothing and doesn't redraw ([`Db::answered`]).
+//!   (or the same rows again) changes nothing and doesn't redraw ([`Db::answered`]). An answer
+//!   whose token moved asks `db_list` again too, so the file chip's sizes (the WAL's, which an
+//!   app's commits grow) follow the rows (#1865).
 //!
 //! The model queues what it needs ([`Db::take_asks`]); [`crate::debug::Debug`] sends each on the
 //! slow lane and says which submission it was ([`Db::sent`]), so only the newest answer of each
@@ -450,7 +452,9 @@ impl Db {
                 self.change = None;
                 self.error = None;
                 self.ask(Kind::Exec, "db_exec", json!({"path": path, "sql": sql, "params": params}));
-                // Behind it on the same lane: what the write did to the tables and the rows shown.
+                // Behind it on the same lane: what the write did to the files' sizes, the tables
+                // and the rows shown.
+                self.ask(Kind::List, "db_list", json!({}));
                 self.ask(Kind::Tables, "db_tables", json!({"path": path}));
                 self.ask_rows(false);
             }
@@ -547,7 +551,12 @@ impl Db {
         }
         match kind {
             Kind::List => {
-                self.files = files(v);
+                let found = files(v);
+                // The same listing again (a relist after a commit that moved no size): no redraw.
+                if self.listed && self.error.is_none() && found == self.files {
+                    return false;
+                }
+                self.files = found;
                 self.listed = true;
                 self.error = None;
                 if let Some(path) = &self.path
@@ -579,6 +588,11 @@ impl Db {
             }
             Kind::Rows => {
                 if let Some(t) = v["token"].as_str() {
+                    // The database changed since the last answer (maybe only its WAL): the file
+                    // chip's sizes are `db_list`'s, so it is asked again beside the rows (#1865).
+                    if self.token.as_deref().is_some_and(|old| old != t) {
+                        self.ask(Kind::List, "db_list", json!({}));
+                    }
                     self.token = Some(t.to_owned());
                 }
                 if v["unchanged"] == true {
