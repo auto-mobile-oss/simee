@@ -17,13 +17,20 @@
 //! as do a request head past 64 KiB (431), one that can't be read (400) and a body that could be
 //! framed two ways (400): a byte the proxy can't place never goes to an upstream it might not be
 //! meant for.
+//!
+//! A breakpoint holding a request (#709) keeps the client's direction from reading the client, so
+//! each segment's breakpoints go through a [`breakpoint::Conn`] whose reader takes the client's
+//! side while a request is held (#1835): a client that closes then ends the hold at once, as over
+//! decrypted HTTP/1.1 (`mitm.rs`'s `take_over`), and what it pipelined meanwhile is kept, in
+//! order, for the requests after it.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::breakpoint;
 use crate::capture::{Watcher, header};
 use crate::h1::{Framing, H1, body_step, framing, take_head};
 use crate::proxy::{Flow, Mocking, Shared, Watch, connect_and_tunnel, dial, split_host, split_uri, turnaround};
@@ -129,10 +136,43 @@ impl Request {
     }
 }
 
+/// The most the reader takes from the client during one hold: past it, the client waits (its
+/// bytes stay in the socket) and a client that goes away then is noticed when the hold ends.
+const STASH_MAX: usize = 256 * 1024;
+
+/// How often the reader, waiting for the client, looks whether its hold ended: it gives the
+/// client's side back about this long after a release.
+const READER_POLL: Duration = Duration::from_millis(50);
+
 /// The client connection's reading side and what was read from it but not yet sent on.
 struct Client {
     rd: TcpStream,
     buf: Vec<u8>,
+    /// The client closed its side, or a read failed.
+    eof: bool,
+    /// The segment's breakpoint connection and its reader's stash, while it has one.
+    side: Option<Side>,
+}
+
+/// A segment's breakpoint connection (#1835): its reader reads the client while a held request
+/// keeps the client's direction from it, into `stash`.
+struct Side {
+    conn: Arc<breakpoint::Conn>,
+    stash: Arc<Mutex<Stash>>,
+}
+
+/// What the reader took from the client while it had the client's side, for the requests after.
+#[derive(Default)]
+struct Stash {
+    bytes: Vec<u8>,
+    /// The client closed its side, or a read failed.
+    eof: bool,
+}
+
+impl Stash {
+    fn of(m: &Mutex<Stash>) -> MutexGuard<'_, Stash> {
+        m.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 /// How reading a request head went.
@@ -149,16 +189,41 @@ enum Got {
 }
 
 impl Client {
-    /// Reads more; false once the client closed or a read failed.
+    /// Reads more; false once the client closed or a read failed. What the reader took during a
+    /// hold comes first: it was read after everything in `buf`.
     fn fill(&mut self) -> bool {
+        if let Some(side) = &self.side {
+            side.conn.wait_resumed();
+            let mut st = Stash::of(&side.stash);
+            self.eof |= st.eof;
+            if !st.bytes.is_empty() {
+                self.buf.append(&mut st.bytes);
+                return true;
+            }
+        }
+        if self.eof {
+            return false;
+        }
         let mut chunk = [0u8; 16 * 1024];
         match self.rd.read(&mut chunk) {
-            Ok(0) | Err(_) => false,
+            Ok(0) | Err(_) => {
+                self.eof = true;
+                false
+            }
             Ok(n) => {
                 self.buf.extend_from_slice(&chunk[..n]);
                 true
             }
         }
+    }
+
+    /// The segment is over: its connection ends, and what its reader took stays for the next.
+    fn end_side(&mut self) {
+        let Some(side) = self.side.take() else { return };
+        side.conn.shut();
+        let mut st = Stash::of(&side.stash);
+        self.buf.append(&mut st.bytes);
+        self.eof |= st.eof;
     }
 
     fn head(&mut self) -> Got {
@@ -210,7 +275,7 @@ fn fields_well_formed(raw: &[u8]) -> bool {
 /// are routed one by one.
 pub(crate) fn serve(s: &Shared, client: TcpStream, started: Instant) {
     let Ok(rd) = client.try_clone() else { return };
-    let mut reader = Client { rd, buf: Vec::new() };
+    let mut reader = Client { rd, buf: Vec::new(), eof: false, side: None };
     let mut req = match reader.head() {
         Got::Head(r) => r,
         Got::Closed | Got::Failed => return,
@@ -299,8 +364,13 @@ impl Segment<'_> {
             let w = H1::new("http", limit).with_budget(s.budget.clone());
             Watch::new(Box::new(w), &self.host, self.port, "plain", generation).with_origin(&flow)
         });
+        // The segment's breakpoints say when the client goes away, so what they hold ends then;
+        // a held request stops the client's direction reading, so a reader takes over meanwhile
+        // (#1824, #1835).
         let mocking = (limit.is_some() && (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty())).then(|| {
-            Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(crate::breakpoint::Source::Live(s.breakpoints.clone()))))
+            let conn = breakpoint::Conn::new(s.breakpoints.clone(), true);
+            reader.side = Some(Side { conn: conn.clone(), stash: Arc::default() });
+            Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(breakpoint::Source::Conn(conn))))
         });
         let relay = Relay {
             s,
@@ -310,6 +380,7 @@ impl Segment<'_> {
             upstream: &upstream,
             watch: watch.as_ref(),
             mocking: mocking.as_ref(),
+            conn: reader.side.as_ref().map(|s| s.conn.clone()),
             dev: Mutex::new(()),
             org: Mutex::new(()),
             state: Mutex::new(State {
@@ -324,6 +395,7 @@ impl Segment<'_> {
             last_up: AtomicBool::new(true),
         };
         let (next, up, down) = relay.run(reader, first, path);
+        reader.end_side();
         drop(live);
         match &watch {
             None => {
@@ -396,6 +468,8 @@ struct Relay<'a> {
     upstream: &'a TcpStream,
     watch: Option<&'a Watch>,
     mocking: Option<&'a Mocking>,
+    /// The segment's breakpoint connection, when its breakpoints can hold.
+    conn: Option<Arc<breakpoint::Conn>>,
     /// Held while writing to the client, and to the upstream (both directions may, mocking).
     dev: Mutex<()>,
     org: Mutex<()>,
@@ -414,10 +488,29 @@ impl Relay<'_> {
     fn run(&self, reader: &mut Client, first: Request, path: String) -> (Option<Request>, u64, u64) {
         let _ = self.client.set_nodelay(true);
         let _ = self.upstream.set_nodelay(true);
+        let side = reader.side.as_ref().map(|s| (s.conn.clone(), s.stash.clone()));
+        let reader_rd = side.as_ref().and_then(|_| self.client.try_clone().ok());
         std::thread::scope(|scope| {
-            let up = scope.spawn(|| self.up(reader, first, path));
+            if let (Some((conn, stash)), Some(rd)) = (&side, reader_rd) {
+                scope.spawn(move || take_over(conn, stash, rd));
+            }
+            let up = scope.spawn(|| {
+                let (how, total) = self.up(reader, first, path);
+                // The client is done with the connection: what it holds ends (#1824).
+                if let (Up::Done, Some(conn)) = (&how, &self.conn) {
+                    if let Some(w) = self.watch {
+                        self.mark_held(w);
+                    }
+                    conn.closed(breakpoint::CLOSED);
+                }
+                (how, total)
+            });
             let down = self.down();
             let (next, up) = up.join().unwrap_or((Up::Done, 0));
+            // Both directions are done: the reader ends with the segment's connection.
+            if let Some((conn, _)) = &side {
+                conn.shut();
+            }
             (
                 match next {
                     Up::Next(r) => Some(r),
@@ -490,6 +583,7 @@ impl Relay<'_> {
     fn send(&self, seen: &[u8], out: &[u8]) -> bool {
         let s = self.s;
         if let Some(w) = self.watch {
+            self.mark_held(w);
             w.feed(s, true, seen, Instant::now());
         }
         turnaround(s, self.host, true, &self.last_up);
@@ -499,6 +593,14 @@ impl Relay<'_> {
                 s.pace(out.len(), true, self.host);
                 self.to_origin(out)
             }
+        }
+    }
+
+    /// Marks the flows of holds the segment opened that are still undecided, before the watcher
+    /// sees more of the client's bytes: a flow that ends while held says so.
+    fn mark_held(&self, w: &Watch) {
+        if let Some(conn) = &self.conn {
+            conn.mark_opened(|key, note| w.mark(key, crate::capture::Mark::Held(note)));
         }
     }
 
@@ -705,4 +807,51 @@ impl Relay<'_> {
         self.changed.notify_all();
         total
     }
+}
+
+/// Reads the client while a held request keeps the client's direction from it (it waits for its
+/// holds in its own thread), so a client that closes meanwhile ends the hold at once (#1835).
+/// What it reads goes into the stash, in order, for the requests after; the client's direction
+/// waits for the reader to give the side back before it reads again, so one reads at a time.
+fn take_over(conn: &breakpoint::Conn, stash: &Mutex<Stash>, mut rd: TcpStream) {
+    let mut buf = vec![0u8; 16 * 1024];
+    while let Some(hold) = conn.next_stalled() {
+        // The client's direction reads nothing while the reader has its side, so the timeout,
+        // which the socket's clones share, is the reader's alone until it gives the side back.
+        let _ = rd.set_read_timeout(Some(READER_POLL));
+        // A hold that ended before the reader took it (the next pipelined request was held and
+        // let go meanwhile) goes straight back.
+        while !hold.ended() {
+            match rd.read(&mut buf) {
+                Ok(0) => {
+                    gone(conn, stash);
+                    break;
+                }
+                Ok(n) => {
+                    let mut st = Stash::of(stash);
+                    st.bytes.extend_from_slice(&buf[..n]);
+                    if st.bytes.len() >= STASH_MAX {
+                        break;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => {
+                    gone(conn, stash);
+                    break;
+                }
+            }
+        }
+        let _ = rd.set_read_timeout(None);
+        conn.resumed();
+    }
+}
+
+/// The client went away while the reader had its side: what the segment holds ends now.
+fn gone(conn: &breakpoint::Conn, stash: &Mutex<Stash>) {
+    Stash::of(stash).eof = true;
+    conn.closed(breakpoint::CLOSED);
 }

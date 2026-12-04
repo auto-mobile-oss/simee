@@ -158,14 +158,11 @@ impl Breakpoints {
 }
 
 /// Where a connection's relay reads its breakpoints: the proxy's registry, read afresh at each
-/// request or response (so clearing or replacing the rules reaches connections already open), or,
-/// in tests, a fixed list.
+/// request or response (so clearing or replacing the rules reaches connections already open), for
+/// one connection that says when its app goes away (#1824); or, in tests, a fixed list.
 #[derive(Clone)]
 pub(crate) enum Source {
     Fixed(Arc<Breakpoints>),
-    Live(Arc<Registry>),
-    /// The registry's, for one connection that says when its app goes away (#1824).
-    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     Conn(Arc<Conn>),
 }
 
@@ -192,7 +189,6 @@ impl Source {
     pub fn find(&self, stage: Stage, r: &Request<'_>) -> Option<Breakpoint> {
         match self {
             Source::Fixed(b) => b.find(stage, r).cloned(),
-            Source::Live(reg) => reg.rules().find(stage, r).cloned(),
             Source::Conn(c) => c.reg.rules().find(stage, r).map(|b| Breakpoint { id: format!("{}{CONN_TAG}{}", b.id, c.id), ..b.clone() }),
         }
     }
