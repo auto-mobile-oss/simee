@@ -142,12 +142,19 @@ pub fn android_paste_command() -> String {
 /// them with Alt as `fullScroll`), so Alt+Down then Shift+Alt+Up selected nothing and the
 /// Backspace after deleted one character. The popup's `ListView` takes Left and Right only with
 /// no modifier (`handleHorizontalFocusWithinListItem`), so Alt+Left and Alt+Right reach the text.
-/// Hence the order: Alt+Right puts the caret, the selection's anchor, at the end of its line
-/// (the end of a one-line field's text); Alt+Down moves it on to the end of a multi-line text;
-/// Shift+Alt+Up extends the selection to the start of the text; Shift+Alt+Left extends it to the
-/// start of the line its moving end is on, a no-op once Up reached the start, and the step that
-/// selects a one-line dropdown field's text whole when its popup kept Up and Down. A multi-line
-/// field whose popup shows (`MultiAutoCompleteTextView`) gets only the caret's line.
+/// Hence the order: Alt+Right puts the caret, the selection's anchor, at the end of its screen
+/// line (Alt+Left and Right are the layout's line ends, so wrapped text has several screen lines
+/// per paragraph); Alt+Down moves it on to the end of a multi-line text; Shift+Alt+Up extends the
+/// selection to the start of the text; Shift+Alt+Left extends it to the start of the screen line
+/// its moving end is on, a no-op once Up reached the start, and the step that selects a one-line
+/// dropdown field's text whole when its popup kept Up and Down. A multi-line field whose popup
+/// shows (`MultiAutoCompleteTextView`) gets only the caret's screen line.
+///
+/// Some fields keep no key-extended selection at all, so no select-then-delete chord clears them:
+/// Google Messages' Start chat (a chips/recipient `MultiAutoCompleteTextView`) on API 33 drops a
+/// Shift+arrow selection even from adb's own key combos, and this chord leaves the caret at the
+/// start, so its Backspace deletes nothing (#1831's device check). [`clear_rest`] finishes those
+/// with [`LINE_DELETE`] where the field can be read back.
 pub const ALL_WITHOUT_CTRL: [(bool, u32); 4] = [(false, KEY_RIGHT), (false, KEY_DOWN), (true, KEY_UP), (true, KEY_LEFT)];
 
 /// Empties the focused field: Ctrl+A then Delete, or with no Ctrl (`ctrl` false) the selection
@@ -156,6 +163,76 @@ pub fn clear_events(ctrl: bool) -> Vec<KeyEvent> {
     let mut out = select_events(Extent::All, 1, ctrl).unwrap_or_default();
     tap(&mut out, if ctrl { KEY_DELETE } else { KEY_BACKSPACE });
     out
+}
+
+/// The most [`LINE_DELETE`] presses [`clear_rest`] makes: each empties one screen line, and a
+/// recipient field or a short note is a few, so this bounds a field that never empties.
+pub const MAX_LINE_DELETES: u32 = 16;
+
+/// Delete one screen line with no Ctrl: Alt+Right (to the end of the caret's screen line), then
+/// Alt+Backspace, which AOSP's `BaseKeyListener` takes as delete to the line's start. It needs no
+/// selection, so it empties a field that keeps none (#1831), one screen line per press. A press on
+/// an empty chips field can delete the previous chip, so [`clear_rest`] never presses past empty.
+pub const LINE_DELETE: [KeyEvent; 6] = [
+    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Down },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Up },
+    KeyEvent { usage: KEY_BACKSPACE, direction: Direction::Down },
+    KeyEvent { usage: KEY_BACKSPACE, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up },
+];
+
+/// What a `clear` with no Ctrl left in the field, after [`clear_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClearOutcome {
+    /// The field read back empty after `presses` [`LINE_DELETE`]s (0: the chord did it).
+    Emptied { presses: u32 },
+    /// The field still held `text` after `presses`: the bound, or a press that changed nothing.
+    Kept { text: String, presses: u32 },
+    /// The field couldn't be read back, so whether the chord emptied it is unknown.
+    Unverified,
+}
+
+impl ClearOutcome {
+    /// What a caller tells the user, or `None` when the field is known to be empty.
+    pub fn warning(&self) -> Option<String> {
+        const WHY: &str = "below API 34 `clear` selects with Alt and Shift arrows, and a field that keeps no key-extended selection (a chips or recipient field such as Google Messages' Start chat, #1831) ignores it";
+        match self {
+            Self::Emptied { .. } => None,
+            Self::Kept { text, presses } => Some(format!(
+                "the field kept {} characters after `clear` and {presses} line deletes (Alt+Backspace): {WHY}; the new text was typed after them",
+                text.chars().count()
+            )),
+            Self::Unverified => Some(format!(
+                "`clear` couldn't read the field back, so it may have kept its text: {WHY}; check the screen, and clear such a field another way before typing"
+            )),
+        }
+    }
+}
+
+/// Finishes a `clear` the select chord may not have done: reads the field (`read`) and, while it
+/// isn't empty, presses [`LINE_DELETE`] (`press`), at most [`MAX_LINE_DELETES`] times. It reads
+/// before every press, so it never presses on an empty field (a chips field's Backspace then
+/// deletes the previous chip), and it stops when a press changed nothing.
+pub fn clear_rest(
+    mut read: impl FnMut() -> Result<String, String>,
+    mut press: impl FnMut() -> Result<(), String>,
+) -> Result<ClearOutcome, String> {
+    let mut text = read()?;
+    let mut presses = 0;
+    while !text.is_empty() {
+        if presses == MAX_LINE_DELETES {
+            return Ok(ClearOutcome::Kept { text, presses });
+        }
+        press()?;
+        presses += 1;
+        let after = read()?;
+        if after == text {
+            return Ok(ClearOutcome::Kept { text, presses });
+        }
+        text = after;
+    }
+    Ok(ClearOutcome::Emptied { presses })
 }
 
 /// The key reports that extend the selection by `count` steps of `extent` (`count` is ignored
@@ -408,6 +485,76 @@ mod tests {
             ctrl_a,
             "unknown level: the Alt form"
         );
+    }
+
+    /// A chips field as #1831's device check found it: it keeps no selection, and each
+    /// [`LINE_DELETE`] empties its last screen line; one on an empty field deletes a chip.
+    struct Chips {
+        lines: Vec<String>,
+        chips: u32,
+        reads: u32,
+    }
+
+    impl Chips {
+        fn new(lines: &[&str]) -> Self {
+            Self { lines: lines.iter().map(|&l| l.to_owned()).collect(), chips: 1, reads: 0 }
+        }
+        fn run(&mut self) -> Result<ClearOutcome, String> {
+            let cell = std::cell::RefCell::new(self);
+            clear_rest(
+                || {
+                    let mut f = cell.borrow_mut();
+                    f.reads += 1;
+                    Ok(f.lines.concat())
+                },
+                || {
+                    let mut f = cell.borrow_mut();
+                    if f.lines.pop().is_none() {
+                        f.chips -= 1;
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn clear_rest_deletes_a_screen_line_a_press_and_stops_when_empty() {
+        let mut f = Chips::new(&[]);
+        assert_eq!(f.run(), Ok(ClearOutcome::Emptied { presses: 0 }), "the chord emptied it");
+        assert_eq!((f.chips, f.reads), (1, 1), "no press on an empty field: the chip stays");
+        let mut f = Chips::new(&["abc"]);
+        assert_eq!(f.run(), Ok(ClearOutcome::Emptied { presses: 1 }));
+        assert_eq!(f.chips, 1);
+        let mut f = Chips::new(&["someone@exampl", "e-subdomain.ex", "ample.com"]);
+        assert_eq!(f.run(), Ok(ClearOutcome::Emptied { presses: 3 }), "a recipient wrapped to 3 screen lines");
+        assert_eq!(f.chips, 1, "never a press past empty");
+        assert_eq!(ClearOutcome::Emptied { presses: 3 }.warning(), None);
+        assert_eq!(LINE_DELETE.iter().filter(|e| e.usage == KEY_BACKSPACE).count(), 2, "one Backspace tap");
+    }
+
+    #[test]
+    fn clear_rest_is_bounded_and_stops_when_a_press_changes_nothing() {
+        let long: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
+        let mut f = Chips::new(&long.iter().map(String::as_str).collect::<Vec<_>>());
+        let Ok(ClearOutcome::Kept { text, presses }) = f.run() else { panic!("bounded") };
+        assert_eq!(presses, MAX_LINE_DELETES);
+        assert_eq!(f.lines.len(), 40 - MAX_LINE_DELETES as usize);
+        assert_eq!(text, f.lines.concat());
+        let mut presses = 0;
+        let stuck = clear_rest(
+            || Ok("abc".into()),
+            || {
+                presses += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(stuck, Ok(ClearOutcome::Kept { text: "abc".into(), presses: 1 }));
+        assert_eq!(presses, 1, "no second press when the first changed nothing");
+        let warning = stuck.expect("kept").warning().expect("warns");
+        assert!(warning.contains("kept 3 characters") && warning.contains("#1831"), "{warning}");
+        assert!(ClearOutcome::Unverified.warning().expect("warns").contains("may have kept its text"));
+        assert_eq!(clear_rest(|| Err("no dump".into()), || Ok(())), Err("no dump".into()));
     }
 
     #[test]

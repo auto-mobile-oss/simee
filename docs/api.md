@@ -296,7 +296,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `drag_path` | Android, iOS | device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000) |
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms?; iOS: set?, repair? | Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10) |
-| `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses and doesn't read the field back: if a field ignores the chord, the old text stays and `type` still succeeds (check the screen; below API 34 the chord avoids Up and Down alone, which a dropdown keeps, #1831) |
+| `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it can't read the field back, so the answer carries a `warning` that a field keeping no key-extended selection (a chips or recipient field, #1831) may have kept its text |
 | `key` | Android, iOS | device, usage; iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart) |
 | `repair_input` | iOS | device, set? | Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: legacy\|dtuhidd\|unknown, note?}) and elapsed_ms |
 | `open_url` | Android, iOS | device, url; iOS: set? | Open a URL (Android: `am start -a VIEW`) |
@@ -456,11 +456,15 @@ other text (accents, other scripts, emoji).
   replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, `clear` is that then
-  Backspace, a line end is Shift+Alt+Left or Right, and word steps are refused. A field with a dropdown
-  (AutoCompleteTextView) keeps Up and Down while its popup shows, so the Left and Right steps are what select a
-  one-line field's text there; a multi-line field whose popup shows gets only the caret's line (#1831,
-  `sim_core::textedit::ALL_WITHOUT_CTRL`). `clear` doesn't read the field back (that would take a uiautomator dump,
-  seconds per call), so a field that ignores the chord keeps its text and the call still succeeds.
+  Backspace, a line end (a screen line: wrapped text has several) is Shift+Alt+Left or Right, and word steps are
+  refused. A field with a dropdown (AutoCompleteTextView) keeps Up and Down while its popup shows, so the Left and
+  Right steps are what select a one-line field's text there; a multi-line field whose popup shows gets only the
+  caret's screen line (#1831, `sim_core::textedit::ALL_WITHOUT_CTRL`). Some fields keep no key-extended selection
+  at all (Google Messages' Start chat, a chips/recipient field, on API 33), so no select-then-delete chord clears
+  them: Alt+Backspace (`sim_core::textedit::LINE_DELETE`) does, one screen line per press, but a press on an empty
+  chips field deletes the previous chip, so it is only safe while the field can be read back. Reading it would take
+  a uiautomator dump, seconds per call, so below API 34 `clear` doesn't, and `type` answers
+  `{"warning": "...may have kept its text..."}` instead of null: check the screen.
 - The app sees a paste: no IME composing events and no per-character `TextWatcher` calls.
 - iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme
   clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an
