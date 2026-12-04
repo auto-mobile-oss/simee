@@ -133,6 +133,16 @@ remove() { # path...: delete under the target dir only
   done
 }
 
+# collect: read lines from stdin into `paths` (bash 3.2 on macOS has no mapfile).
+collect() {
+  local p
+  paths=()
+  while IFS= read -r p; do
+    [[ -n $p ]] && paths+=("$p")
+  done
+  return 0
+}
+
 # recover FILE: apply the actions for what the log matches; returns 0 when something was recovered.
 recover() {
   local f=$1 did=1 sig kind crate paths action
@@ -140,40 +150,40 @@ recover() {
     [[ -n $sig ]] || continue
     case $kind in
       crate)
-        mapfile -t paths < <(crate_files "$crate")
-        remove "${paths[@]}"
+        collect < <(crate_files "$crate")
+        remove ${paths[@]+"${paths[@]}"}
         action="delete $crate's artifacts in $target (${#paths[@]} paths)"
         ;;
       incremental)
         if [[ -n $crate ]]; then
-          mapfile -t paths < <({
+          collect < <({
             compgen -G "$target/*/incremental/${crate//-/_}-*" || true
             compgen -G "$target/*/*/incremental/${crate//-/_}-*" || true
           } | sort -u)
           action="delete incremental/$crate-* (${#paths[@]} dirs)"
         else
-          mapfile -t paths < <({
+          collect < <({
             compgen -G "$target/*/incremental" || true
             compgen -G "$target/*/*/incremental" || true
           } | sort -u)
           action="delete every incremental/ dir (${#paths[@]} dirs)"
         fi
-        remove "${paths[@]}"
+        remove ${paths[@]+"${paths[@]}"}
         ;;
       doc)
-        mapfile -t paths < <({
+        collect < <({
           compgen -G "$target/doc" || true
           compgen -G "$target/*/doc" || true
         } | sort -u)
-        remove "${paths[@]}"
+        remove ${paths[@]+"${paths[@]}"}
         action="delete the doc/ dirs (${#paths[@]} dirs)"
         ;;
       disk)
-        mapfile -t paths < <({
+        collect < <({
           compgen -G "$target/*/incremental" || true
           compgen -G "$target/*/*/incremental" || true
         } | sort -u)
-        remove "${paths[@]}"
+        remove ${paths[@]+"${paths[@]}"}
         action="delete every incremental/ dir (${#paths[@]} dirs); free more disk if it fails again"
         ;;
       *) continue ;;

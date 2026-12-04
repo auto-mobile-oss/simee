@@ -382,7 +382,7 @@ scripts/cargo-recover.sh --classify build.log              # what the log matche
 
 `--target-dir DIR` names the target dir (default `$CARGO_TARGET_DIR`, else `target`), `--dry-run`
 deletes nothing, and `--clean-all` also removes the whole target dir when a signature matched (never
-done otherwise). It is not wired into `scripts/check.sh` yet; wrap a step's cargo command with it.
+done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `scripts/check.sh` yet, so wrap a step's cargo command with it.
 
 | Signature in the log | What is deleted |
 | --- | --- |
