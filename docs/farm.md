@@ -150,7 +150,7 @@ that has done its first boot skips the data migration and indexing storm.
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 74 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 80 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 ~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
@@ -290,6 +290,13 @@ healthd was off already), StatusKitAgent (Focus status sharing: 2.8 CPU-s on 18.
 after 20 s), avatarsd (Memoji), modelcatalogd and familynotification: 74 jobs in all. In the
 first 120 s a clone then used 86 CPU-s on iOS 27.2 (96 processes) and 40 on 18.6, with no CPU after
 15 s beyond trustd and the kept daemons' trickle (N=1 each).
+Six more jobs (#199's 2026-12-04 check of a slim clone, iOS 27.2, N=1, host load 3-20) make it 80:
+remotemanagementd (MDM; its subscribers used about 3.5 CPU-s in the first 3 minutes), ScreenTimeSettingsAgent
+(1.8 CPU-s), AppSSODaemon, GSSCred and finhealthd (about 0.8 together) and healthcontentd. That is about
+6 to 8 CPU-s of a slim clone's first 13 minutes, mostly after the settle point: the settle time (a
+foreground-CPU threshold) doesn't move, the background CPU and memory per device do. The tables below
+and the 62-against-74 benchmark are the 74-job profile's; a before/after row for 80 waits for a device run
+of `scripts/bench/ios-slim.sh`.
 
 Kept though heavy, because app flows reach them: donotdisturbd and liveactivitiesd (notification
 delivery, Live Activities), AuthenticationServicesAgent, callservicesd, calaccessd (EventKit),
