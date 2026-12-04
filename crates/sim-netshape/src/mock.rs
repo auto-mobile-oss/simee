@@ -524,6 +524,12 @@ pub(crate) trait Mocker: Send {
     fn release(&mut self, _stream: u32) -> Vec<u8> {
         Vec::new()
     }
+    /// The origin closed its side: what the device still needs before the answers to come
+    /// (HTTP/2: a server preface the origin never sent, and the answers waiting for it; #1811).
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    fn origin_closed(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
     /// Goes on after a hold of `stage` on exchange `key` ended (#709): `edit` is the rule that
     /// applies the caller's edit, none when it went on as it was.
     fn resume_hold(&mut self, _stage: crate::breakpoint::Stage, _key: u32, _edit: Option<Rule>, _rules: &Rules) -> Out {

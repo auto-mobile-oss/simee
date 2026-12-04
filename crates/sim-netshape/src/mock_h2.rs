@@ -11,6 +11,10 @@
 //! - A response rewrite changes the status and fields; one that replaces the body ends the stream
 //!   to the device with the new body and drops (and acknowledges to the origin) the origin's.
 //!
+//! - Nothing simee makes reaches the device before the origin's first frame: a server's preface
+//!   (its SETTINGS) must come first (RFC 9113 §3.4), and curl and Safari give up on a connection
+//!   whose first frame is anything else (#1811). An answer ready earlier waits for it.
+//!
 //! Not covered: the device's connection window is assumed large enough for the origin's DATA in
 //! flight plus a mock's (apps' HTTP/2 stacks open it to megabytes); a mock body sent while the
 //! origin fills the window could overrun a peer that keeps the 64 KiB default.
@@ -26,6 +30,7 @@ const DATA: u8 = 0;
 const HEADERS: u8 = 1;
 const PRIORITY: u8 = 2;
 const RST_STREAM: u8 = 3;
+const SETTINGS: u8 = 4;
 const PUSH_PROMISE: u8 = 5;
 const WINDOW_UPDATE: u8 = 8;
 const CONTINUATION: u8 = 9;
@@ -279,6 +284,10 @@ pub(crate) struct MockH2 {
     /// The request a breakpoint holds: the device's frames are not read further meanwhile, so no
     /// later stream opens at the origin first (stream ids only go up).
     hold: Option<HeldReq>,
+    /// The origin's first frame (its preface) has gone to the device.
+    down_open: bool,
+    /// Bytes simee made for the device before that, sent right after it.
+    early: Vec<u8>,
 }
 
 impl Default for MockH2 {
@@ -293,6 +302,8 @@ impl Default for MockH2 {
             failed: false,
             bps: Source::default(),
             hold: None,
+            down_open: false,
+            early: Vec::new(),
         }
     }
 }
@@ -305,6 +316,14 @@ impl MockH2 {
     /// A mocker for a connection that meets `bps` too.
     pub fn with_breakpoints(bps: impl Into<Source>) -> Self {
         MockH2 { bps: bps.into(), ..MockH2::default() }
+    }
+
+    /// Holds what `out` has for the device until the origin's preface has gone first.
+    fn gate(&mut self, mut out: Out) -> Out {
+        if !self.down_open {
+            self.early.append(&mut out.device);
+        }
+        out
     }
 
     fn fail(&mut self, why: &'static str, out: &mut Out) {
@@ -520,6 +539,10 @@ impl MockH2 {
                 _ if held => self.hold_event(stream, Event::Frame { kind, flags, payload }),
                 _ => self.down_frame(kind, flags, stream, &payload, out),
             }
+            if !self.down_open {
+                self.down_open = true;
+                out.device.append(&mut self.early);
+            }
         }
     }
 
@@ -624,7 +647,7 @@ impl Mocker for MockH2 {
         }
         self.up.buf.extend_from_slice(data);
         self.run_up(rules, &mut out);
-        out
+        self.gate(out)
     }
 
     fn resume(&mut self, rules: &Rules) -> Out {
@@ -633,7 +656,7 @@ impl Mocker for MockH2 {
             out.origin = held;
         }
         self.run_up(rules, &mut out);
-        out
+        self.gate(out)
     }
 
     fn server(&mut self, data: &[u8]) -> Out {
@@ -673,6 +696,18 @@ impl Mocker for MockH2 {
                 }
             }
         }
+        self.gate(out)
+    }
+
+    fn origin_closed(&mut self) -> Vec<u8> {
+        // Answers made or still due need a preface the origin will never send now: simee's own,
+        // an empty SETTINGS (every setting at its default).
+        if self.down_open || (self.early.is_empty() && !self.streams.values().any(|s| s.mocked)) {
+            return Vec::new();
+        }
+        self.down_open = true;
+        let mut out = frame(SETTINGS, 0, 0, &[]);
+        out.append(&mut self.early);
         out
     }
 
@@ -681,7 +716,8 @@ impl Mocker for MockH2 {
         let Some((frames, _)) = st.later.take() else { return Vec::new() };
         st.answered = true;
         self.tidy(stream);
-        frames
+        let out = self.gate(Out { device: frames, ..Out::default() });
+        out.device
     }
 }
 
@@ -723,6 +759,7 @@ mod tests {
     fn an_answered_stream_never_opens_upstream_and_its_credit_comes_back() {
         let r = rules(json!([{"id": "items", "match": {"path": "/items"}, "respond": {"status": 200, "body": {"items": []}}}]));
         let mut m = MockH2::default();
+        assert_eq!(frames(&m.server(&frame(4, 0, 0, &[])).device).len(), 1, "the origin's preface");
         let mut c = PREFACE.to_vec();
         c.extend(frame(4, 0, 0, &[]));
         // An indexed literal: it enters the device's table, which only the decoder here sees.
@@ -763,6 +800,92 @@ mod tests {
         assert!(m.streams.is_empty(), "the stream is done");
     }
 
+    /// curl's and Safari's order (#1811): the client preface, SETTINGS and the request in one
+    /// write, before the origin has said anything. The server preface (SETTINGS) must be the
+    /// device's first frame (RFC 9113 §3.4), so the answer waits for the origin's.
+    #[test]
+    fn an_answer_never_reaches_the_device_before_the_origins_preface() {
+        let r = rules(json!([{"id": "m", "match": {"path": "/anything/*"}, "respond": {"status": 200, "body": "mocked"}}]));
+        let mut m = MockH2::default();
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(4, 0, 0, &[0, 3, 0, 0, 0, 100]));
+        c.extend(frame(WINDOW_UPDATE, 0, 0, &10_000_000u32.to_be_bytes()));
+        c.extend(frame(
+            HEADERS,
+            END_HEADERS | END_STREAM,
+            1,
+            &get(&[(":method", "GET"), (":scheme", "https"), (":path", "/anything/z"), (":authority", "httpbin.org")]),
+        ));
+        let out = m.client(&c, &r);
+        assert_eq!(out.marks, [(1, "m".to_owned())]);
+        assert!(out.device.is_empty(), "nothing before the server's preface: {:?}", frames(&out.device));
+        // The origin's preface, then its ACK of the device's SETTINGS.
+        let mut s = frame(4, 0, 0, &[0, 3, 0, 0, 0, 128]);
+        s.extend(frame(4, 1, 0, &[]));
+        let out = m.server(&s);
+        let down = frames(&out.device);
+        assert_eq!(
+            down.iter().map(|f| (f.0, f.1, f.2)).collect::<Vec<_>>(),
+            [(4, 0, 0), (HEADERS, END_HEADERS, 1), (DATA, END_STREAM, 1), (4, 1, 0)],
+            "SETTINGS first, the answer right after it"
+        );
+        assert_eq!(decode(&mut Decoder::default(), &down[1])[0], (":status".to_owned(), "200".to_owned()));
+        assert_eq!(down[2].3, b"mocked");
+        // Once the preface has gone, answers go at once.
+        let out = m.client(
+            &frame(
+                HEADERS,
+                END_HEADERS | END_STREAM,
+                3,
+                &get(&[(":method", "GET"), (":path", "/anything/y"), (":authority", "httpbin.org")]),
+            ),
+            &r,
+        );
+        assert_eq!(frames(&out.device).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 3), (DATA, 3)]);
+        assert!(m.early.is_empty() && m.streams.is_empty());
+    }
+
+    #[test]
+    fn a_delayed_answer_due_before_the_origins_preface_waits_for_it() {
+        let r = rules(json!([{"id": "slow", "match": {"path": "/slow"}, "delay_ms": 10, "respond": {"body": "late"}}]));
+        let mut m = MockH2::default();
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/slow")])));
+        m.client(&c, &r);
+        assert!(m.release(1).is_empty(), "held until the origin's preface");
+        let down = frames(&m.server(&frame(4, 0, 0, &[])).device);
+        assert_eq!(down.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(4, 0), (HEADERS, 1), (DATA, 1)]);
+    }
+
+    #[test]
+    fn an_origin_that_closes_before_its_preface_leaves_simee_to_send_one() {
+        let r = rules(json!([{"id": "m", "match": {"path": "/a"}, "respond": {"body": "x"}},
+            {"id": "slow", "match": {"path": "/slow"}, "delay_ms": 10, "respond": {"body": "late"}}]));
+        // Nothing mocked: the device hears only the close.
+        let mut plain = MockH2::default();
+        plain.client(PREFACE, &r);
+        assert!(plain.origin_closed().is_empty());
+        // An answer made: an empty SETTINGS, then it.
+        let mut m = MockH2::default();
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/a")])));
+        assert!(m.client(&c, &r).device.is_empty());
+        let down = frames(&m.origin_closed());
+        assert_eq!(
+            down.iter().map(|f| (f.0, f.1, f.2)).collect::<Vec<_>>(),
+            [(SETTINGS, 0, 0), (HEADERS, END_HEADERS, 1), (DATA, END_STREAM, 1)]
+        );
+        assert!(down[0].3.is_empty() && down[2].3 == b"x");
+        assert!(m.origin_closed().is_empty(), "once");
+        // An answer still due: the preface now, the answer when it is.
+        let mut m = MockH2::default();
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/slow")])));
+        m.client(&c, &r);
+        assert_eq!(frames(&m.origin_closed()).iter().map(|f| f.0).collect::<Vec<_>>(), [SETTINGS]);
+        assert_eq!(frames(&m.release(1)).iter().map(|f| f.0).collect::<Vec<_>>(), [HEADERS, DATA]);
+    }
+
     #[test]
     fn a_delayed_answer_holds_its_stream_only_and_a_reset_cancels_it() {
         let r = rules(json!([{"id": "slow", "match": {"path": "/slow*"}, "delay_ms": 500, "respond": {"body": "late"}}]));
@@ -780,6 +903,7 @@ mod tests {
         let out = m.client(&frame(RST_STREAM, 0, 5, &8u32.to_be_bytes()), &r);
         assert!(out.origin.is_empty(), "the origin never knew stream 5");
         assert_eq!(m.debt, 4);
+        m.server(&frame(4, 0, 0, &[]));
         assert!(m.release(5).is_empty());
         let late = frames(&m.release(1));
         assert_eq!((late[1].0, late[1].1, late[1].3.as_slice()), (DATA, END_STREAM, &b"late"[..]));
@@ -899,6 +1023,7 @@ mod tests {
     fn a_held_request_can_be_answered_and_its_body_is_dropped() {
         let none = rules(json!([]));
         let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b"}])));
+        m.server(&frame(4, 0, 0, &[]));
         let mut c = PREFACE.to_vec();
         c.extend(frame(HEADERS, END_HEADERS, 1, &get(&[(":method", "POST"), (":path", "/x")])));
         c.extend(frame(DATA, END_STREAM, 1, b"abcd"));
@@ -911,6 +1036,22 @@ mod tests {
         assert!(kinds.contains(&(HEADERS, 1)) && kinds.contains(&(DATA, 1)), "{kinds:?}");
         assert!(kinds.contains(&(WINDOW_UPDATE, 0)), "the body it dropped is acknowledged: {kinds:?}");
         assert!(m.streams.is_empty());
+    }
+
+    #[test]
+    fn a_held_request_answered_before_the_origins_preface_waits_for_it() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b"}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS, 1, &get(&[(":method", "POST"), (":path", "/x")])));
+        c.extend(frame(DATA, END_STREAM, 1, b"abcd"));
+        assert_eq!(m.client(&c, &none).pauses.len(), 1);
+        let out = m.resume_hold(Stage::Request, 1, edit(Stage::Request, json!({"respond": {"status": 503, "body": "down"}})), &none);
+        assert!(out.device.is_empty(), "nothing before the server's preface: {:?}", frames(&out.device));
+        let down = frames(&m.server(&frame(SETTINGS, 0, 0, &[])).device);
+        assert_eq!(down.first().map(|f| (f.0, f.2)), Some((SETTINGS, 0)), "SETTINGS first");
+        let kinds: Vec<_> = down[1..].iter().map(|f| (f.0, f.2)).collect();
+        assert!(kinds.contains(&(HEADERS, 1)) && kinds.contains(&(DATA, 1)), "then the answer: {kinds:?}");
     }
 
     #[test]

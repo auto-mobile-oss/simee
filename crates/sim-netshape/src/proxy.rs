@@ -1521,6 +1521,16 @@ impl Mocking {
         ok
     }
 
+    /// The origin closed its side: sends what the mocker says the device still needs first.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub fn origin_closed(&self, s: &Shared, watch: Option<&Watch>, device: Sink<'_>) {
+        let Ok(mut m) = self.mocker.lock() else { return };
+        let out = crate::mock::Out { device: m.origin_closed(), ..Default::default() };
+        self.to_device(s, watch, &out);
+        drop(m);
+        self.flush(device);
+    }
+
     /// Sends `stream`'s answer, its delay over.
     #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     pub fn release(&self, s: &Shared, watch: Option<&Watch>, stream: u32, device: Sink<'_>) {
