@@ -266,6 +266,67 @@ impl GuestClock {
     }
 }
 
+/// What changed the guest's clock against the host's mid-take (the `clock` console command, #187).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockControl {
+    Step,
+    Freeze,
+    Resume,
+    Rate,
+}
+
+/// A [`ClockControl`] and when it took effect, on the recording clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockEvent {
+    pub at_mono_ns: u64,
+    pub control: ClockControl,
+}
+
+impl GuestRead {
+    /// Whether a control event happened after this read began: the guest value it took may
+    /// predate the change and the host window after it, so the pair is unusable.
+    pub fn stale_after(&self, events: &[ClockEvent]) -> bool {
+        events.iter().any(|e| e.at_mono_ns > self.before_mono_ns)
+    }
+}
+
+impl MonotonicPair {
+    /// Whether a control event fell at or after the start of the window the pair was read in
+    /// (its midpoint less half the bracket): guest and host were then not on one mapping.
+    pub fn is_stale(&self, events: &[ClockEvent]) -> bool {
+        let start = self.host_mono_ns.saturating_sub(self.bracket_ns / 2);
+        events.iter().any(|e| e.at_mono_ns >= start)
+    }
+
+    /// The tighter of two pairs (the first when equal).
+    pub fn tighter(self, other: MonotonicPair) -> MonotonicPair {
+        if other.bracket_ns < self.bracket_ns { other } else { self }
+    }
+}
+
+impl GuestClock {
+    /// [`GuestClock::calibrate`] over the reads no control event outdates; `None` when every
+    /// read is stale, which is the caller's cue to read again.
+    pub fn calibrate_fresh(reads: &[GuestRead], events: &[ClockEvent]) -> Option<MonotonicPair> {
+        let fresh: Vec<GuestRead> = reads.iter().copied().filter(|r| !r.stale_after(events)).collect();
+        let mut pair = Self::calibrate(&fresh)?;
+        pair.reads = u32::try_from(reads.len()).unwrap_or(u32::MAX);
+        Some(pair)
+    }
+
+    /// The tightest pair among those no control event outdates, for the start and stop pairs of
+    /// a take; `None` when none is fresh.
+    pub fn choose_pair(pairs: &[MonotonicPair], events: &[ClockEvent]) -> Option<MonotonicPair> {
+        pairs.iter().copied().filter(|p| !p.is_stale(events)).reduce(MonotonicPair::tighter)
+    }
+
+    /// Whether the clock's pair is outdated by `events` (it needs a new calibration); false
+    /// without a pair.
+    pub fn pair_is_stale(&self, events: &[ClockEvent]) -> bool {
+        self.monotonic_pair.is_some_and(|p| p.is_stale(events))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -425,6 +486,55 @@ mod tests {
         assert_eq!((p.guest_ns, p.host_mono_ns, p.bracket_ns), (1, 15, 10));
         let p = GuestClock::calibrate(&[read(50, 1, 40)]).unwrap();
         assert_eq!((p.host_mono_ns, p.bracket_ns), (50, 0));
+    }
+
+    fn ev(at: u64) -> ClockEvent {
+        ClockEvent { at_mono_ns: at, control: ClockControl::Step }
+    }
+
+    #[test]
+    fn a_read_begun_before_a_control_event_is_stale() {
+        let r = read(100, 1, 110);
+        assert!(r.stale_after(&[ev(101)]));
+        assert!(!r.stale_after(&[ev(100)]));
+        assert!(!r.stale_after(&[]));
+        assert!(!r.stale_after(&[ev(50)]));
+    }
+
+    #[test]
+    fn calibration_drops_reads_before_the_event_and_keeps_the_read_count() {
+        // The tightest read (bracket 1) predates the step; the best fresh one has bracket 4.
+        let reads = [read(10, 1, 11), read(100, 2, 108), read(120, 3, 124), read(130, 4, 138)];
+        let p = GuestClock::calibrate_fresh(&reads, &[ev(50)]).unwrap();
+        assert_eq!((p.guest_ns, p.bracket_ns, p.reads), (3, 4, 4));
+        assert_eq!(GuestClock::calibrate_fresh(&reads, &[ev(500)]), None);
+        assert_eq!(GuestClock::calibrate_fresh(&reads, &[]), GuestClock::calibrate(&reads));
+    }
+
+    fn pair(host: u64, bracket: u64) -> MonotonicPair {
+        MonotonicPair { guest_ns: 0, host_mono_ns: host, bracket_ns: bracket, reads: 8 }
+    }
+
+    #[test]
+    fn a_pair_is_stale_from_the_start_of_its_window() {
+        let p = pair(1000, 100);
+        assert!(p.is_stale(&[ev(950)]));
+        assert!(!p.is_stale(&[ev(949)]));
+        assert!(p.is_stale(&[ev(2000)]));
+        assert!(!p.is_stale(&[]));
+        let c = GuestClock { monotonic_pair: Some(p), ..GuestClock::default() };
+        assert!(c.pair_is_stale(&[ev(1500)]));
+        assert!(!GuestClock::default().pair_is_stale(&[ev(1)]));
+    }
+
+    #[test]
+    fn the_tightest_fresh_pair_wins() {
+        let pairs = [pair(100, 2), pair(1000, 30), pair(2000, 10), pair(3000, 10)];
+        // After an event at 500 the first pair is stale; of the rest the first with bracket 10.
+        assert_eq!(GuestClock::choose_pair(&pairs, &[ev(500)]), Some(pair(2000, 10)));
+        assert_eq!(GuestClock::choose_pair(&pairs, &[]), Some(pair(100, 2)));
+        assert_eq!(GuestClock::choose_pair(&pairs, &[ev(9000)]), None);
+        assert_eq!(GuestClock::choose_pair(&[], &[]), None);
     }
 
     fn clock_with(pair_host: u64, vt: Option<Vtimer>) -> GuestClock {
