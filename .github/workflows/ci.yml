@@ -160,6 +160,7 @@ jobs:
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
+      - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
@@ -410,6 +411,7 @@ jobs:
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -627,6 +629,27 @@ jobs:
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
       - run: cd desktop && cargo test --locked --profile ci
+
+  # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
+  # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
+  # Main's runs print the usage and the largest entries, warn past 8 GB and fail past 9.5 GB. Not
+  # in `ci-ok`: a full cache must not block a merge, only be seen. Each rust-cache key is saved
+  # by one job on main; a lockfile change adds an entry beside the last one until GitHub drops
+  # it (unused for 7 days, or evicted), so two entries per key right after one is expected.
+  cache-usage:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cache-usage.sh
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
