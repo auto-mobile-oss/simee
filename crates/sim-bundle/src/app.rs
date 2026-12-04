@@ -3,7 +3,7 @@
 //! tar or a directory) with [`Manifest::app`] set and the parts a platform's app has:
 //!
 //! - Android: each part is a tar of the guest's own files, `parts/data.tar`, `parts/external.tar`,
-//!   with owner ids and modes in its headers ([`apptar`](crate::apptar) is the gate every one
+//!   with owner ids and modes in its headers (`apptar` is the gate every one
 //!   passes, on the way out and on the way in), and the APK set as `parts/apk/<name>.apk`.
 //! - iOS: the containers as the device lays them out, a file tree (`data/Containers/...`) with its
 //!   directories, symlinks and modes in the manifest's tree, which [`app_ios`](crate::app_ios)
