@@ -85,6 +85,15 @@ changed, and init isn't allowed the mount.
   property cleared, the same probe failed with `Trust anchor for certification path not found`.
   An installed app's request hasn't been tried, and Settings > Trusted credentials > System
   doesn't list the CA.
+- API 36's Conscrypt honors it too (#1732, an emu-booted API 36 `google_apis` arm64 AVD, its
+  Conscrypt module at version 360527520). The image's system ext4 had room for both files
+  (`28399a1d.0` labeled `system_security_cacerts_file`, `simee-ca.rc` labeled `system_file`),
+  the boot read `orange`, and the same `app_process` probe got 200 from a server the CA signed.
+  On that fresh image the system store held the same 149 files as the APEX store, byte for byte,
+  plus the CA: the two stores drift apart only once a Play system update replaces the module.
+  With the declaration taken back and the guest rebooted (`adb reboot`, the same emu process),
+  the files, the property and `orange` were gone and the probe failed with `Trust anchor for
+  certification path not found`.
 
 ## Not yet verified on a device
 
@@ -92,7 +101,8 @@ These need a Mac with an emu-booted `google_play` AVD:
 
 - A test app's HTTPS is decrypted with inspection on and no root.
 - The CA is still trusted after a guest reboot.
-- The CA is gone after inspection is turned off and the guest reboots.
+- The CA is gone after inspection is turned off and the guest reboots (seen on API 36
+  `google_apis` with the declaration removed by hand; see above).
 - On API 34+, an installed app trusts the CA (an `app_process` probe does; see above), and on
   a `google_play` image's Conscrypt as well as `google_apis`'.
 - Chrome reads only the user store, which this path doesn't write.
