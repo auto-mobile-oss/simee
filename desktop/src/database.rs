@@ -10,7 +10,10 @@
 //!   box. Write… sends the same SQL through `db_exec`, only after the confirmation sheet says yes.
 //! - **Cell edits:** a table's cell edits in place; Save asks through the same sheet, then runs one
 //!   `UPDATE … SET column = ?1 WHERE <primary key or rowid> = …` with the values bound
-//!   ([`Db::edit_tool`]). A view's cells aren't edited.
+//!   ([`Db::edit_tool`]). The edit is pinned to the key values its row had when it began, so a live
+//!   refresh that moves rows moves the edit with its row (or drops it, if the row went away). A
+//!   view's cells aren't edited, nor a blob column's (`db_query` answers a blob as text), nor
+//!   any cell while a fresh read of the rows is out. A table's pages are ordered by its key.
 //! - **Live:** while the pane is on screen, the rows shown are asked again at most every
 //!   [`INTERVAL`] with `if_changed` and the last `token`, one call at a time; an `unchanged` answer
 //!   (or the same rows again) changes nothing and doesn't redraw ([`Db::answered`]).
@@ -59,12 +62,23 @@ impl Kind {
     }
 }
 
+/// What a call was asked for: an answer applies only while the pane still shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ctx {
+    pub app: Option<String>,
+    pub path: Option<String>,
+    pub view: Option<View>,
+    /// A fresh read of the rows (not a live check): edits wait for its answer.
+    pub fresh: bool,
+}
+
 /// A call the pane needs made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub kind: Kind,
     pub method: &'static str,
     pub params: Value,
+    pub ctx: Ctx,
 }
 
 /// A press in the pane, performed with the device in [`crate::debug::Debug::perform`].
@@ -208,6 +222,32 @@ pub fn ident(name: &str) -> String {
 /// The column a table with no primary key is edited by.
 pub const ROWID: &str = "_rowid_";
 
+/// The cell being edited, pinned to its row's key values as they were read when the edit began,
+/// so a live refresh that moves rows can't send the write to another row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing {
+    /// Where the row is in [`Db::rows`] now.
+    pub row: usize,
+    pub col: usize,
+    pub path: String,
+    pub table: String,
+    pub column: String,
+    /// The key's columns (the primary key's, or [`ROWID`]) and the row's values in them.
+    pub key: Vec<(String, Value)>,
+}
+
+/// Whether a column of declared type `ty` holds blobs, which `db_query` answers as text and so
+/// aren't edited (or keyed on) from the grid.
+pub fn is_blob(ty: &str) -> bool {
+    ty.to_ascii_uppercase().contains("BLOB")
+}
+
+/// Where the row whose key columns hold `key` is in `rows`, if it is still there.
+fn find_row(rows: &Rows, key: &[(String, Value)]) -> Option<usize> {
+    let at: Vec<(usize, &Value)> = key.iter().map(|(k, v)| Some((rows.columns.iter().position(|c| c == k)?, v))).collect::<Option<_>>()?;
+    rows.rows.iter().position(|r| at.iter().all(|(i, v)| r.get(*i) == Some(*v)))
+}
+
 /// A cell as one line: text as it is, null as `NULL`, numbers as JSON prints them.
 pub fn shown(v: &Value) -> String {
     match v {
@@ -265,16 +305,17 @@ pub struct Db {
     pub query: TextEdit,
     /// Why the query box's last query failed.
     pub query_error: Option<String>,
-    /// The cell being edited: its row and column in [`Db::rows`].
-    pub editing: Option<(usize, usize)>,
+    /// The cell being edited.
+    pub editing: Option<Editing>,
     pub edit: TextEdit,
     /// What the last write did.
     pub change: Option<String>,
     pub error: Option<String>,
     /// Calls waiting to be sent.
     asks: Vec<Ask>,
-    /// Each kind's newest submission: only its answer applies.
-    out: [Option<u64>; 4],
+    /// Each kind's newest submission and what it was asked for: only its answer applies, and only
+    /// while the pane still shows that.
+    out: [Option<(u64, Ctx)>; 4],
     /// A rows call is out: the next live check waits for it.
     rows_pending: bool,
     /// When the last live check was asked for (or the rows last read), in the window's clock.
@@ -286,11 +327,20 @@ impl Db {
         *self = Db::default();
     }
 
-    fn ask(&mut self, kind: Kind, method: &'static str, mut params: Value) {
+    fn ctx(&self, fresh: bool) -> Ctx {
+        Ctx { app: self.app.clone(), path: self.path.clone(), view: self.view.clone(), fresh }
+    }
+
+    fn ask(&mut self, kind: Kind, method: &'static str, params: Value) {
+        self.ask_for(kind, method, params, false);
+    }
+
+    fn ask_for(&mut self, kind: Kind, method: &'static str, mut params: Value, fresh: bool) {
         if let Some(app) = &self.app {
             params["bundle_id"] = json!(app);
         }
-        self.asks.push(Ask { kind, method, params });
+        let ctx = self.ctx(fresh);
+        self.asks.push(Ask { kind, method, params, ctx });
     }
 
     /// The calls waiting, oldest first.
@@ -298,16 +348,47 @@ impl Db {
         std::mem::take(&mut self.asks)
     }
 
-    /// The call of `kind` went out as submission `seq`.
-    pub fn sent(&mut self, kind: Kind, seq: u64) {
-        self.out[kind.index()] = Some(seq);
-        if kind == Kind::Rows {
+    /// `ask` went out as submission `seq` (call it only once the submission was queued).
+    pub fn sent(&mut self, ask: &Ask, seq: u64) {
+        self.out[ask.kind.index()] = Some((seq, ask.ctx.clone()));
+        if ask.kind == Kind::Rows {
             self.rows_pending = true;
         }
     }
 
+    fn newest(&self, kind: Kind, seq: u64) -> bool {
+        self.out[kind.index()].as_ref().is_some_and(|(s, _)| *s == seq)
+    }
+
+    /// Whether `ctx` is what the pane shows now, as far as an answer of `kind` depends on it.
+    fn shows(&self, kind: Kind, ctx: &Ctx) -> bool {
+        let app = ctx.app.is_some() && ctx.app == self.app;
+        match kind {
+            Kind::List => app,
+            Kind::Tables | Kind::Exec => app && ctx.path == self.path,
+            Kind::Rows => app && ctx.path == self.path && ctx.view == self.view,
+        }
+    }
+
+    /// Whether an answer to submission `seq` of `kind` for `app` is the newest of its kind, and
+    /// for the app, database, table, page or query the pane still shows.
     fn current(&self, kind: Kind, seq: u64, app: Option<&str>) -> bool {
-        self.out[kind.index()] == Some(seq) && app.is_some() && self.app.as_deref() == app
+        app.is_some()
+            && self.app.as_deref() == app
+            && self.out[kind.index()].as_ref().is_some_and(|(s, ctx)| *s == seq && self.shows(kind, ctx))
+    }
+
+    /// A fresh read of the rows shown is out: the rows on screen may not be what it will answer,
+    /// so no edit starts or saves until it does.
+    pub fn reading(&self) -> bool {
+        self.rows_pending && self.out[Kind::Rows.index()].as_ref().is_some_and(|(_, ctx)| ctx.fresh && self.shows(Kind::Rows, ctx))
+    }
+
+    /// What the rows shown were: gone with the table, page, query, database or app they were for.
+    fn clear_rows(&mut self) {
+        self.rows = None;
+        self.token = None;
+        self.editing = None;
     }
 
     /// Everything the pane shows asked again (Reload, or the pane coming on screen).
@@ -330,11 +411,13 @@ impl Db {
             Op::Database(path) => self.pick_database(path),
             Op::Table(name) => {
                 self.view = Some(View::Table { name, page: 0 });
+                self.clear_rows();
                 self.ask_rows(false);
             }
             Op::Page(page) => {
                 if let Some(View::Table { page: p, .. }) = &mut self.view {
                     *p = page;
+                    self.clear_rows();
                     self.ask_rows(false);
                 }
             }
@@ -350,13 +433,12 @@ impl Db {
                 }
                 self.query_error = None;
                 self.view = Some(View::Query { sql });
+                self.clear_rows();
                 self.ask_rows(false);
             }
             Op::Browse => {
                 self.view = None;
-                self.rows = None;
-                self.token = None;
-                self.editing = None;
+                self.clear_rows();
                 self.query_error = None;
             }
             Op::Exec { path, sql, params } => {
@@ -380,9 +462,7 @@ impl Db {
         self.tables.clear();
         self.tables_read = false;
         self.view = None;
-        self.rows = None;
-        self.token = None;
-        self.editing = None;
+        self.clear_rows();
         self.change = None;
         self.query_error = None;
         self.ask(Kind::Tables, "db_tables", json!({"path": path}));
@@ -399,8 +479,20 @@ impl Db {
                 // A table with no primary key is edited by its rowid, so it is read with it.
                 let rowid = self.table(name).is_some_and(|t| !t.is_view() && t.key().is_empty());
                 let sel = if rowid { format!("_rowid_ AS {}, *", ident(ROWID)) } else { "*".into() };
+                // Ordered by the key, so a page holds the same rows from one read to the next.
+                let order = match self.table(name) {
+                    Some(t) if !t.is_view() => {
+                        let key = t.key();
+                        if key.is_empty() {
+                            " ORDER BY _rowid_".to_owned()
+                        } else {
+                            format!(" ORDER BY {}", key.iter().map(|k| ident(k)).collect::<Vec<_>>().join(", "))
+                        }
+                    }
+                    _ => String::new(),
+                };
                 // One row past the page: `truncated` then says there is a next one.
-                Some((format!("SELECT {sel} FROM {} LIMIT {} OFFSET {}", ident(name), PAGE + 1, page * PAGE), PAGE))
+                Some((format!("SELECT {sel} FROM {}{order} LIMIT {} OFFSET {}", ident(name), PAGE + 1, page * PAGE), PAGE))
             }
             View::Query { sql } => Some((sql.clone(), QUERY_LIMIT)),
         }
@@ -415,10 +507,12 @@ impl Db {
                 p["if_changed"] = json!(token);
             }
         } else {
-            // A fresh read: the next check counts from its answer.
+            // A fresh read: the next check counts from its answer, and the token it replaces is
+            // no longer what the rows shown are known to be.
             self.last_check = None;
+            self.token = None;
         }
-        self.ask(Kind::Rows, "db_query", p);
+        self.ask_for(Kind::Rows, "db_query", p, !check);
     }
 
     /// While the pane is on screen: asks for a live check of the rows shown once [`INTERVAL`] has
@@ -445,7 +539,7 @@ impl Db {
     /// Applies an answer to submission `seq` of `kind` for `app`; returns whether anything shown
     /// changed (an `unchanged` check, the same rows again or a superseded answer: no redraw).
     pub fn answered(&mut self, kind: Kind, seq: u64, app: Option<&str>, v: &Value) -> bool {
-        if kind == Kind::Rows && self.out[kind.index()] == Some(seq) {
+        if kind == Kind::Rows && self.newest(kind, seq) {
             self.rows_pending = false;
         }
         if !self.current(kind, seq, app) {
@@ -461,7 +555,7 @@ impl Db {
                 {
                     self.path = None;
                     self.view = None;
-                    self.rows = None;
+                    self.clear_rows();
                 }
                 // One database: it is the one shown.
                 if self.path.is_none()
@@ -479,7 +573,7 @@ impl Db {
                     && self.table(name).is_none()
                 {
                     self.view = None;
-                    self.rows = None;
+                    self.clear_rows();
                 }
                 true
             }
@@ -497,8 +591,21 @@ impl Db {
                 if self.rows.as_ref() == Some(&rows) {
                     return false;
                 }
-                if self.editing.is_some_and(|(r, c)| r >= rows.rows.len() || c >= rows.columns.len()) {
-                    self.editing = None;
+                // The edit follows its row by key; a row that is gone (or whose key changed)
+                // takes its edit with it.
+                if let Some(e) = &self.editing {
+                    let at = find_row(&rows, &e.key).zip(rows.columns.iter().position(|c| *c == e.column));
+                    match at {
+                        Some((row, col)) => {
+                            if let Some(e) = &mut self.editing {
+                                (e.row, e.col) = (row, col);
+                            }
+                        }
+                        None => {
+                            self.editing = None;
+                            self.error = Some("the row being edited changed or went away: the edit was dropped".into());
+                        }
+                    }
                 }
                 self.rows = Some(rows);
                 true
@@ -512,11 +619,15 @@ impl Db {
 
     /// A failed call of `kind`: the query box's error under it, the rest above the rows.
     pub fn failed(&mut self, kind: Kind, seq: u64, app: Option<&str>, e: String) -> bool {
-        if kind == Kind::Rows && self.out[kind.index()] == Some(seq) {
+        if kind == Kind::Rows && self.newest(kind, seq) {
             self.rows_pending = false;
         }
         if !self.current(kind, seq, app) {
             return false;
+        }
+        // The rows shown are no longer known to match the token: the next check reads them whole.
+        if kind == Kind::Rows {
+            self.token = None;
         }
         if kind == Kind::Rows && matches!(self.view, Some(View::Query { .. })) {
             self.query_error = Some(e);
@@ -527,11 +638,53 @@ impl Db {
         true
     }
 
-    /// Starts editing a cell of the rows shown.
+    /// Starts editing a cell of the rows shown, or says (in [`Db::error`]) why it can't.
     pub fn begin_edit(&mut self, row: usize, col: usize) {
-        let v = self.rows.as_ref().and_then(|r| r.rows.get(row)?.get(col).cloned()).unwrap_or(Value::Null);
-        self.edit = TextEdit::new(edit_text(&v));
-        self.editing = Some((row, col));
+        match self.pin(row, col) {
+            Ok((editing, v)) => {
+                self.edit = TextEdit::new(edit_text(&v));
+                self.editing = Some(editing);
+            }
+            Err(e) => {
+                self.editing = None;
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// The edit of the cell at `row`, `col` with the row's key values, and the cell's value.
+    fn pin(&self, row: usize, col: usize) -> Result<(Editing, Value), String> {
+        if self.reading() {
+            return Err("the rows are still being read: edit once they show".into());
+        }
+        let Some(View::Table { name, .. }) = &self.view else { return Err("only a table's cells are edited".into()) };
+        let table = self.table(name).ok_or_else(|| format!("{name} is no longer in the database: Reload"))?;
+        if table.is_view() {
+            return Err(format!("{name} is a view: write to its table"));
+        }
+        let path = self.path.clone().ok_or("no database is shown")?;
+        let rows = self.rows.as_ref().ok_or("the rows are still being read: edit once they show")?;
+        let column = rows.columns.get(col).ok_or("no such cell")?;
+        let cells = rows.rows.get(row).ok_or("no such cell")?;
+        if column == ROWID {
+            return Err("the rowid isn't edited".into());
+        }
+        let ty = |c: &str| table.columns.iter().find(|col| col.name == c).map_or("", |col| col.ty.as_str());
+        if is_blob(ty(column)) {
+            return Err(format!("{column} holds blobs, which the grid shows as text: write it with the query box's Write…"));
+        }
+        let key = table.key();
+        let key: Vec<&str> = if key.is_empty() { vec![ROWID] } else { key };
+        let mut values = Vec::new();
+        for k in key {
+            if is_blob(ty(k)) {
+                return Err(format!("{name} is keyed on a blob ({k}): write it with the query box's Write…"));
+            }
+            let at = rows.columns.iter().position(|c| c == k).ok_or_else(|| format!("the rows don't carry {k}: Reload"))?;
+            values.push((k.to_owned(), cells.get(at).cloned().unwrap_or(Value::Null)));
+        }
+        let v = cells.get(col).cloned().unwrap_or(Value::Null);
+        Ok((Editing { row, col, path, table: name.clone(), column: column.clone(), key: values }, v))
     }
 
     /// Whether the rows shown are a table's, whose cells edit.
@@ -539,43 +692,45 @@ impl Db {
         matches!(&self.view, Some(View::Table { name, .. }) if self.table(name).is_some_and(|t| !t.is_view()))
     }
 
-    /// The write the cell being edited asks for, as the tool the confirmation sheet asks about.
+    /// Whether the cell at `row`, `col` of the rows shown is the one being edited.
+    pub fn editing_at(&self, row: usize, col: usize) -> bool {
+        self.editing.as_ref().is_some_and(|e| (e.row, e.col) == (row, col))
+    }
+
+    /// The write the cell being edited asks for, as the tool the confirmation sheet asks about: by
+    /// the key values its row had when the edit began, in the table and database it began in.
     pub fn edit_tool(&self) -> Result<Tool, String> {
-        let (r, c) = self.editing.ok_or("no cell is being edited")?;
+        let e = self.editing.as_ref().ok_or("no cell is being edited")?;
+        if self.reading() {
+            return Err("the rows are still being read: save once they show".into());
+        }
         let Some(View::Table { name, .. }) = &self.view else { return Err("only a table's cells are edited".into()) };
+        if *name != e.table || self.path.as_deref() != Some(e.path.as_str()) {
+            return Err("the table changed under the edit: edit the cell again".into());
+        }
         let table = self.table(name).ok_or_else(|| format!("{name} is no longer in the database: Reload"))?;
         if table.is_view() {
             return Err(format!("{name} is a view: write to its table"));
         }
-        let path = self.path.clone().ok_or("no database is shown")?;
-        let rows = self.rows.as_ref().ok_or("no rows are shown")?;
-        let column = rows.columns.get(c).ok_or("the rows changed under the edit: Reload")?;
-        let row = rows.rows.get(r).ok_or("the rows changed under the edit: Reload")?;
-        let key = table.key();
-        let key: Vec<&str> = if key.is_empty() { vec![ROWID] } else { key };
-        if column == ROWID {
-            return Err("the rowid isn't edited".into());
-        }
+        let column = &e.column;
         let ty = table.columns.iter().find(|col| col.name == *column).map_or("", |col| col.ty.as_str());
         let value = cell_value(ty, &self.edit.text);
         let mut params = serde_json::Map::new();
         params.insert("1".into(), value.clone());
         let (mut clauses, mut named) = (Vec::new(), Vec::new());
-        for (i, k) in key.iter().enumerate() {
-            let at = rows.columns.iter().position(|col| col == k).ok_or_else(|| format!("the rows don't carry {k}: Reload"))?;
+        for (i, (k, v)) in e.key.iter().enumerate() {
             let n = i + 2;
-            let lhs = if *k == ROWID { "_rowid_".to_owned() } else { ident(k) };
+            let lhs = if k == ROWID { "_rowid_".to_owned() } else { ident(k) };
             clauses.push(format!("{lhs} = ?{n}"));
-            let v = row.get(at).cloned().unwrap_or(Value::Null);
-            named.push(format!("{k} {}", shown(&v)));
-            params.insert(n.to_string(), v);
+            named.push(format!("{k} {}", shown(v)));
+            params.insert(n.to_string(), v.clone());
         }
         let sql = format!("UPDATE {} SET {} = ?1 WHERE {}", ident(name), ident(column), clauses.join(" AND "));
         Ok(write_tool(
             "db-edit",
             format!("Set {column}"),
             format!("Set {column} to {} in {name} where {}: {sql}", shown(&value), named.join(", ")),
-            Op::Exec { path, sql, params: Value::Object(params) },
+            Op::Exec { path: e.path.clone(), sql, params: Value::Object(params) },
         ))
     }
 
@@ -737,7 +892,7 @@ fn grid(db: &Db, rows: &Rows, t: Theme) -> El {
         let mut line = row().key(format!("db-row-{r}")).w_full().gap(4.0).h(22.0).center_y().radius(radius::SM);
         for (i, v) in cells.iter().enumerate() {
             let key = format!("db-cell-{r}-{i}");
-            if db.editing == Some((r, i)) {
+            if db.editing_at(r, i) {
                 let label = format!("{} value", rows.columns.get(i).map_or("", String::as_str));
                 line = line.child(
                     field(&db.edit, "db-edit", label, t)

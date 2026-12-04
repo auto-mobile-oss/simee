@@ -432,7 +432,13 @@ impl Debug {
     }
 
     fn submit(&mut self, udid: &str, tag: Tag, method: &'static str, params: Value) {
-        self.submit_on(tag.lane(), udid, tag, method, params);
+        self.try_submit(udid, tag, method, params);
+    }
+
+    /// Queues a job for the device on its tag's lane; whether it went on the lane.
+    fn try_submit(&mut self, udid: &str, tag: Tag, method: &'static str, mut params: Value) -> bool {
+        params["device"] = json!(udid);
+        self.try_enqueue(tag.lane(), tag, method, params)
     }
 
     fn submit_on(&mut self, lane: Lane, udid: &str, tag: Tag, method: &'static str, mut params: Value) {
@@ -447,7 +453,12 @@ impl Debug {
     }
 
     fn enqueue(&mut self, lane: Lane, tag: Tag, method: &'static str, params: Value) {
-        let Some(w) = &self.worker else { return };
+        self.try_enqueue(lane, tag, method, params);
+    }
+
+    /// Queues a job; whether it went on the lane (no worker, or a worker gone: it didn't).
+    fn try_enqueue(&mut self, lane: Lane, tag: Tag, method: &'static str, params: Value) -> bool {
+        let Some(w) = &self.worker else { return false };
         let jobs = match lane {
             Lane::Quick => &w.quick,
             Lane::Slow => &w.slow,
@@ -465,7 +476,9 @@ impl Debug {
             if tag == Tag::Connections {
                 self.sockets_pending += 1;
             }
+            return true;
         }
+        false
     }
 
     /// Whether a result of `tag` submitted as `seq` is newer than the last one applied (and, if
@@ -749,9 +762,10 @@ impl Debug {
     /// Sends what the Database pane asked for, on the slow lane, telling it each submission.
     fn flush_db(&mut self, udid: &str) {
         for ask in self.db.take_asks() {
-            self.submit(udid, Tag::Db(ask.kind), ask.method, ask.params);
-            if self.worker.is_some() {
-                self.db.sent(ask.kind, self.seq);
+            // Marked sent only once it is on the lane: a call that never went can't hold the
+            // next live check back.
+            if self.try_submit(udid, Tag::Db(ask.kind), ask.method, ask.params.clone()) {
+                self.db.sent(&ask, self.seq);
             }
         }
     }
