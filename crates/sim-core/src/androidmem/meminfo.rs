@@ -207,6 +207,59 @@ mod tests {
         assert_eq!(parse(cut).expect("plain").dalvik_details, None);
     }
 
+    const SETTINGS_API36: &str = include_str!("../../testdata/androidmem/meminfo-d-api36-settings.txt");
+
+    #[test]
+    fn an_api36_report_parses() {
+        let m = parse(SETTINGS_API36).expect("meminfo");
+        assert_eq!((m.pid, m.process.as_deref()), (Some(1298), Some("com.android.settings")));
+        assert_eq!(m.categories.len(), 15);
+        let find = |n: &str| m.categories.iter().find(|r| r.name == n).unwrap_or_else(|| panic!("{n}"));
+        let native = find("Native Heap");
+        assert_eq!(
+            (native.pss_bytes, native.private_dirty_bytes, native.private_clean_bytes, native.swapped_dirty_bytes, native.rss_bytes),
+            (9257 * 1024, 9196 * 1024, 40 * 1024, Some(1064 * 1024), Some(10088 * 1024))
+        );
+        assert_eq!(
+            (native.heap_size_bytes, native.heap_alloc_bytes, native.heap_free_bytes),
+            (Some(21376 * 1024), Some(14895 * 1024), Some(2640 * 1024))
+        );
+        // The blank heap columns of a row that isn't a heap (padded with spaces in this release).
+        assert_eq!((find(".apk mmap").rss_bytes, find(".apk mmap").heap_size_bytes), (Some(31080 * 1024), None));
+        assert_eq!(m.total.rss_bytes, Some(149_160 * 1024));
+        // From API 29 on, the TOTAL's PSS also counts the swapped PSS: the categories' PSS plus the
+        // TOTAL's SwapPss Dirty.
+        let pss: u64 = m.categories.iter().map(|r| r.pss_bytes).sum();
+        assert_eq!(pss + m.total.swapped_dirty_bytes.expect("swap"), m.total.pss_bytes);
+        let details = m.dalvik_details.expect("-d");
+        assert_eq!(
+            details.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            [
+                ".Heap",
+                ".LOS",
+                ".Zygote",
+                ".NonMoving",
+                ".LinearAlloc",
+                ".GC",
+                ".AppJIT",
+                ".IndirectRef",
+                ".Boot vdex",
+                ".App dex",
+                ".App vdex",
+                ".Boot art"
+            ]
+        );
+        // `.Boot art` is the whole `.art mmap` row.
+        assert_eq!(details[11].pss_bytes, find(".art mmap").pss_bytes);
+        // The `App Summary`, `Native Allocations`, `SQL` and `DATABASES` blocks around them are skipped.
+        let get = |k: &str| m.objects.iter().find(|(n, _)| n == k).map(|(_, v)| *v);
+        assert_eq!(m.objects.len(), 12);
+        assert_eq!(
+            (get("views"), get("activities"), get("proxy_binders"), get("parcel_count"), get("web_views")),
+            (Some(164), Some(1), Some(150), Some(93), Some(0))
+        );
+    }
+
     #[test]
     fn a_newer_layout_is_read_by_its_header_names() {
         // Android 10+ add `Rss Total` and call the swap column `SwapPss Dirty`; the columns after
