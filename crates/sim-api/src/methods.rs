@@ -1353,9 +1353,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
          always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
          /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze and battery saver \
-         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails. trim_memory \
-         (`am send-trim-memory` to bundle_id or pid at trim_level) and kill (`am kill`: a background app's processes) act \
-         once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
+         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and \
+         `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only \
+         running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
+         processes; an app still running afterwards is an error saying it is in the foreground) act once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
