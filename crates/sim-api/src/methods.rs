@@ -639,10 +639,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "frame_stats",
-        "device, bundle_id?; iOS: set?",
+        "device, bundle_id?, reset?; iOS: set?",
         "An app's own frame report, read only when asked (at most every 5 s per app; repeated reads share it, age_ms says how \
          old): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
-         vsyncs, slow UI thread, deadline missed, since the app's stats were last reset). iOS: unavailable until #676",
+         vsyncs, slow UI thread, deadline missed, since the app's stats were last reset; no frames since: percentiles and \
+         janky_pct null; reset: true zeroes them after the read, uncached). iOS: unavailable until #676",
     ),
     (
         "stream_start",

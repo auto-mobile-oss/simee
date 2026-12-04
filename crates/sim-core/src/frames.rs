@@ -467,7 +467,8 @@ pub struct AppFrameStats {
     pub package: String,
     pub total_frames: u64,
     pub janky_frames: u64,
-    pub janky_pct: f64,
+    /// `None` when no frame has been rendered since the reset.
+    pub janky_pct: Option<f64>,
     pub p50_ms: Option<f64>,
     pub p90_ms: Option<f64>,
     pub p95_ms: Option<f64>,
@@ -491,12 +492,17 @@ impl AppFrameStats {
         let field = |name: &str| block.iter().find_map(|l| l.strip_prefix(name)).map(str::trim);
         let count = |name: &str| field(name).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let ms = |name: &str| field(name).and_then(|v| v.strip_suffix("ms")).and_then(|v| v.trim().parse::<f64>().ok());
+        let total_frames = count("Total frames rendered:");
+        // With no frames the histogram is empty and gfxinfo prints its last bucket (4950ms) for every percentile.
+        let empty = total_frames == 0;
         let janky_pct = field("Janky frames:")
             .and_then(|v| v.split_once('(').and_then(|(_, p)| p.split_once('%')).and_then(|(p, _)| p.trim().parse().ok()))
-            .unwrap_or(0.0);
+            .or(Some(0.0))
+            .filter(|_| !empty);
+        let ms = |name: &str| if empty { None } else { ms(name) };
         Some(AppFrameStats {
             package: package.to_owned(),
-            total_frames: count("Total frames rendered:"),
+            total_frames,
             janky_frames: count("Janky frames:"),
             janky_pct,
             p50_ms: ms("50th percentile:"),
@@ -826,7 +832,7 @@ mod tests {
         let out = include_str!("../testdata/gfxinfo-settings.txt");
         let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a summary");
         assert_eq!((s.total_frames, s.janky_frames), (1270, 31));
-        assert!(close(s.janky_pct, 2.44, 1e-9));
+        assert!(close(s.janky_pct.expect("a percentage"), 2.44, 1e-9));
         assert_eq!((s.p50_ms, s.p90_ms, s.p95_ms, s.p99_ms), (Some(6.0), Some(9.0), Some(12.0), Some(42.0)));
         assert_eq!((s.missed_vsync, s.high_input_latency, s.slow_ui_thread), (3, 417, 12));
         assert_eq!((s.slow_bitmap_uploads, s.slow_draw_commands, s.deadline_missed), (0, 8, 29));
@@ -835,6 +841,14 @@ mod tests {
         // Only the first process's block counts.
         let two = format!("{out}\n** Graphics info for pid 2 [com.android.settings:remote] **\nTotal frames rendered: 9\n");
         assert_eq!(AppFrameStats::parse_gfxinfo("com.android.settings", &two).expect("first").total_frames, 1270);
+    }
+
+    #[test]
+    fn an_empty_histogram_has_no_percentiles() {
+        let out = include_str!("../testdata/gfxinfo-empty.txt");
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a summary");
+        assert_eq!((s.total_frames, s.janky_frames, s.janky_pct), (0, 0, None));
+        assert_eq!((s.p50_ms, s.p90_ms, s.p95_ms, s.p99_ms), (None, None, None, None));
     }
 
     #[test]

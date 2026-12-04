@@ -461,8 +461,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "frame_stats",
-        "{device: string, platform: string, source: string, age_ms: number, package: string, total_frames: number, janky_frames: number, \
-            janky_pct: number, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
+        "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
+            janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
             high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
             deadline_missed: number}",
     ),

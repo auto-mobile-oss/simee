@@ -163,8 +163,9 @@ impl Adb {
     }
 
     /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
-    /// app's: one shell, run only when asked.
-    pub fn app_frame_stats(&self, package: Option<&str>) -> Result<sim_core::frames::AppFrameStats, String> {
+    /// app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
+    /// stats (`dumpsys gfxinfo <package> reset`); the report returned is the one read before it.
+    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_core::frames::AppFrameStats, String> {
         let package = match package {
             Some(p) => package_name(p)?.to_owned(),
             None => {
@@ -174,8 +175,12 @@ impl Adb {
             }
         };
         let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
-        sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
-            .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))
+        let stats = sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+            .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))?;
+        if reset {
+            self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query)?;
+        }
+        Ok(stats)
     }
 }
 
@@ -252,6 +257,7 @@ case "$2" in
     [ -e "$(dirname "$0")/nofg" ] || echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
   "dumpsys gfxinfo com.example.app")
     printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+  "dumpsys gfxinfo com.example.app reset") ;;
   "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
   "am send-trim-memory "*)
@@ -427,11 +433,11 @@ esac
     fn an_apps_frame_report_is_the_foreground_apps_or_the_one_named() {
         let f = fixture("gfxinfo", 36, true);
         let adb = f.adb();
-        let s = adb.app_frame_stats(None).expect("the foreground app's");
+        let s = adb.app_frame_stats(None, false).expect("the foreground app's");
         assert_eq!((s.package.as_str(), s.total_frames, s.janky_frames, s.p95_ms), ("com.example.app", 120, 6, Some(19.0)));
-        let gone = adb.app_frame_stats(Some("com.example.gone")).expect_err("not running");
+        let gone = adb.app_frame_stats(Some("com.example.gone"), false).expect_err("not running");
         assert!(gone.contains("has no frame report"), "{gone}");
-        assert!(adb.app_frame_stats(Some("a;reboot")).is_err());
+        assert!(adb.app_frame_stats(Some("a;reboot"), true).is_err());
         assert_eq!(
             f.shells(),
             [
@@ -439,6 +445,19 @@ esac
                 "dumpsys gfxinfo com.example.app",
                 "dumpsys gfxinfo com.example.gone",
             ]
+        );
+    }
+
+    #[test]
+    fn reset_zeroes_the_stats_after_the_read_and_only_for_a_report() {
+        let f = fixture("gfxreset", 36, true);
+        let adb = f.adb();
+        let s = adb.app_frame_stats(Some("com.example.app"), true).expect("read, then reset");
+        assert_eq!(s.total_frames, 120, "the report is the one before the reset");
+        adb.app_frame_stats(Some("com.example.gone"), true).expect_err("nothing to reset");
+        assert_eq!(
+            f.shells(),
+            ["dumpsys gfxinfo com.example.app", "dumpsys gfxinfo com.example.app reset", "dumpsys gfxinfo com.example.gone"]
         );
     }
 
