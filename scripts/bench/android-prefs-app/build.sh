@@ -6,9 +6,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?usage: build.sh <out dir>}
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
-[ -d "$sdk" ] || { echo "build.sh: set ANDROID_HOME to the Android SDK" >&2; exit 1; }
-bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
-jar=$(ls -d "$sdk"/platforms/android-*/android.jar | sort -V | tail -1)
+[ -d "$sdk" ] || {
+  echo "build.sh: set ANDROID_HOME to the Android SDK" >&2
+  exit 1
+}
+# find -L: scripts/sdk-shim.sh links each SDK directory, and find won't descend into a linked start.
+bt=$(find -L "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+jar=$(find -L "$sdk/platforms" -mindepth 2 -maxdepth 2 -path '*/android-*/android.jar' | sort -V | tail -1)
 mkdir -p "$out/classes"
 javac --release 17 -cp "$jar" -d "$out/classes" "$here"/src/dev/simee/prefsbench/*.java
 "$bt/d8" --lib "$jar" --min-api 26 --output "$out" "$out"/classes/dev/simee/prefsbench/*.class
