@@ -4,6 +4,7 @@
     python3 -I scripts/bench/ios-api.py --suite NAME [--calls N] [--baseline SIMEE] [--simee BIN]
         [--device-type TYPE] [--runtime ID] [--bundle ID] [--rounds N] [--quick] [--no-quiet-gate] [--out DIR]
     python3 -I scripts/bench/ios-api.py --list
+    python3 -I scripts/bench/ios-api.py --self-test     (the script's own parsing; no device)
 
 Creates a simulator (`simctl create`, booted with `simctl bootstatus -b`, 30 s to quieten), and
 each round, for each build in turn (this checkout's release simee, and --baseline's for a
@@ -22,6 +23,10 @@ Suites (what docs/benchmarks.md and the docs it links publish):
                  defaults" (the timings; recognition needs the test app, which isn't in the repo)
   prefs          prefs_stores, prefs_read of every store and of one, prefs_read fresh, for
                  --bundle                               docs/ios.md's preferences table
+  prefs-app      against the test app scripts/bench/ios-prefs-app (built and installed here, its
+                 --bundle ignored): prefs_write of each type and how long until the running app's
+                 UserDefaults has it, and an in-app write (the app's own, once a second) to the
+                 prefs_watch event                     "iOS: app preferences" writes and feed
   mem            mem_vmmap, mem_heap, mem_leaks of a running Settings (median of --calls 3)
                  docs/api.md's mem_* costs
   pointer        an iPad's `pointer` click: the first click of a fresh server (it homes) and the
@@ -32,7 +37,7 @@ Suites (what docs/benchmarks.md and the docs it links publish):
 Defaults: --device-type "iPhone 17 Pro" ("iPad Pro 13-inch (M5)" for pointer), --runtime the
 newest iOS runtime, --bundle com.apple.Preferences. --quick: one round, 3 calls.
 """
-import argparse, atexit, importlib.util, json, os, shutil, signal, socket, statistics, subprocess, sys, tempfile, time
+import argparse, atexit, datetime, importlib.util, json, os, shutil, signal, socket, statistics, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -42,7 +47,21 @@ summarize = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(summarize)
 
 SETTINGS = 'com.apple.Preferences'
-SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'mem', 'pointer']
+SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'prefs-app', 'mem', 'pointer']
+PROBE = 'dev.simee.prefsprobe'
+# prefs_write of each type the iOS backend holds, as (type, value); a round writes each with a new value.
+PROBE_WRITES = [
+    ('string', lambda i: f'v{i}'),
+    ('int', lambda i: i),
+    ('long', lambda i: 9007199254740993 + i),
+    ('float', lambda i: i + 0.5),
+    ('double', lambda i: i + 0.25),
+    ('bool', lambda i: i % 2 == 0),
+    ('date', lambda i: f'2026-11-27T10:00:{i % 60:02d}.25Z'),
+    ('data', lambda i: ['AAEC', 'AQID', 'AgME'][i % 3]),
+    ('array', lambda i: [{'type': 'long', 'value': i}, {'type': 'string', 'value': 'b'}]),
+    ('dictionary', lambda i: {'k': {'type': 'long', 'value': i}}),
+]
 cleanups, procs = [], []
 
 
@@ -210,6 +229,8 @@ def run_suite(c, suite, dev, n, bundle):
         if ids and ids[0]:
             yield 'prefs_read of one store, ms', med(lambda: c.call('prefs_read', device=dev, bundle_id=bundle, store=ids[0]), n)
         yield 'prefs_read fresh, ms', med(lambda: c.call('prefs_read', device=dev, bundle_id=bundle, fresh=True), min(n, 5))
+    elif suite == 'prefs-app':
+        yield from prefs_app(c, dev, n)
     elif suite == 'mem':
         c.call('launch', device=dev, bundle_id=SETTINGS); time.sleep(3)
         for m in ('mem_vmmap', 'mem_heap', 'mem_leaks'):
@@ -225,10 +246,95 @@ def run_suite(c, suite, dev, n, bundle):
         yield 'later click, ms', statistics.median(later)
 
 
+probe_logs = {}
+
+
+def probe_log(dev):
+    """The test app's log lines as (wall time, kind, rest)."""
+    path = probe_logs.get(dev)
+    if path is None:  # asked once: the container stays put while the app stays installed
+        path = probe_logs[dev] = os.path.join(simctl('get_app_container', dev, PROBE, 'data'), 'Documents', 'seen.log')
+    try:
+        with open(path) as f:
+            parts = [(line.rstrip('\n').split(' ', 2) + [''])[:3] for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+    return [(float(t), kind, rest) for t, kind, rest in parts]
+
+
+def probe_seen(dev, key, after, timeout=5.0):
+    """When the app first logged `key` changing at or after `after` (wall seconds)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for t, kind, rest in probe_log(dev):
+            if kind == 'SEEN' and t >= after and rest.startswith(key + ' '):
+                return t
+        time.sleep(0.01)
+    raise RuntimeError(f'the test app never saw {key} change')
+
+
+def parse_at(at):
+    """A feed event's `at` (RFC 3339 UTC, 0 to 9 fraction digits) as epoch seconds. Python 3.9's
+    fromisoformat takes only 3 or 6 digits, so the fraction is read by hand."""
+    base, _, frac = at.rstrip('Z').partition('.')
+    t = datetime.datetime.strptime(base, '%Y-%m-%dT%H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+    return t + (int(frac) / 10 ** len(frac) if frac else 0.0)
+
+
+def self_test():
+    for at, want in [('2026-12-04T13:38:41Z', 0.0), ('2026-12-04T13:38:41.5Z', 0.5),
+                     ('2026-12-04T13:38:41.1234567Z', 0.1234567), ('2026-12-04T13:38:41.123456789Z', 0.123456789)]:
+        got = parse_at(at) - 1796391521
+        assert abs(got - want) < 1e-6, (at, got)
+    print('ios-api.py: self-test ok')
+
+
+probe_round = [0]
+
+
+def prefs_app(c, dev, n):
+    """Writes the running test app sees, and its own writes through the feed (one round)."""
+    probe_round[0] += 1
+    i = probe_round[0]
+    c.call('launch', device=dev, bundle_id=PROBE, restart=True)
+    time.sleep(2)
+    calls, seen = [], []
+    for k, (typ, value) in enumerate(PROBE_WRITES):
+        key = f'bench_{k}'
+        t0 = time.time()
+        calls.append(timed(lambda: c.call('prefs_write', device=dev, bundle_id=PROBE, store=PROBE, key=key, type=typ, value=value(i))))
+        seen.append((probe_seen(dev, key, t0) - t0) * 1000)
+    yield 'prefs_write (each of 10 types), ms', statistics.median(calls)
+    yield 'prefs_write call to the running app having the value, ms', statistics.median(seen)
+    t0 = time.time()
+    c.call('prefs_delete', device=dev, bundle_id=PROBE, store=PROBE, key='bench_0')
+    yield 'prefs_delete call to the running app missing the key, ms', (probe_seen(dev, 'bench_0', t0) - t0) * 1000
+    # The feed: start it, let its in-device observer come up, then match n of the app's writes.
+    cursor = c.call('prefs_watch', device=dev, bundle_id=PROBE, store=PROBE)['cursor']
+    time.sleep(3)
+    cursor = c.call('prefs_watch', device=dev, bundle_id=PROBE, store=PROBE, cursor=cursor, wait_ms=0)['cursor']
+    events = []
+    end = time.time() + n + 2
+    while time.time() < end:
+        r = c.call('prefs_watch', device=dev, bundle_id=PROBE, store=PROBE, cursor=cursor, wait_ms=2000)
+        cursor = r['cursor']
+        events += r['events']
+    c.call('prefs_watch', device=dev, bundle_id=PROBE, store=PROBE, cursor=cursor, stop=True)
+    wrote = {int(rest.split()[1]): t for t, kind, rest in probe_log(dev) if kind == 'WROTE'}
+    lags = []
+    for e in events:
+        if e['key'] == 'inapp_tick' and e.get('new') and e['new']['value'] in wrote:
+            lags.append((parse_at(e['at']) - wrote[e['new']['value']]) * 1000)
+    if not lags:
+        raise RuntimeError('the feed reported none of the app\'s writes')
+    yield 'in-app write to the prefs_watch event, ms', statistics.median(lags)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS)
     p.add_argument('--suite', choices=SUITES)
     p.add_argument('--list', action='store_true')
+    p.add_argument('--self-test', action='store_true', help='check the script\'s own parsing, no device')
     p.add_argument('--calls', type=int)
     p.add_argument('--baseline')
     p.add_argument('--simee')
@@ -240,6 +346,9 @@ def main():
     p.add_argument('--no-quiet-gate', action='store_true', help='skip the quiet-host gate (a smoke run; its numbers are not published)')
     p.add_argument('--out', default=os.path.join(REPO, 'bench', 'results'))
     a = p.parse_args()
+    if a.self_test:
+        self_test()
+        return 0
     if a.list:
         print('\n'.join(SUITES))
         return 0
@@ -272,6 +381,15 @@ def main():
     time.sleep(10 if a.quick else 30)
     sockdir = tempfile.mkdtemp(prefix='sb.', dir='/tmp')
     cleanups.append(lambda: shutil.rmtree(sockdir, ignore_errors=True))
+    if a.suite == 'prefs-app':
+        build = os.path.join(HERE, 'ios-prefs-app', 'build.sh')
+        built = subprocess.run(['bash', build, sockdir], capture_output=True, text=True)
+        if built.returncode:
+            sys.stderr.write(built.stdout + built.stderr)
+            raise SystemExit(f'ios-api.py: building the test app failed (exit {built.returncode})')
+        app = built.stdout.strip()
+        simctl('install', udid, app)
+        log(f'installed {PROBE}')
     samples = []
     for r in range(1, rounds + 1):
         order = builds if r % 2 or len(builds) == 1 else builds[::-1]
