@@ -27,7 +27,7 @@ pub mod videotoolbox;
 mod watch;
 
 pub use bundle::Bundles;
-pub use display::{Display, FrameWatch, Surface};
+pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
 pub use hid::{Hid, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
