@@ -758,7 +758,7 @@ any spelling. A CA the image or runtime ships is listed and never removed.
 | System CAs | the runtime's `Certificates.bundle/certsTable.data`, read-only | the store apps read: Conscrypt's APEX store on Android 14+, `/system/etc/security/cacerts` before and on 14+ when `dalvik.vm.extra-opts` sets `-Dsystem.certs.enabled=true` (a CA declared through the image, listed with `declared: true`; a note names a declaration the guest hasn't booted with yet); readable without root |
 | Added CAs | rows of the device's `TrustStore.sqlite3` | `scope: system` (the default): a tmpfs over the system store, bind-mounted over the APEX store in zygote's and every app's mount namespace on 14+, gone at reboot; `scope: user`: `/data/misc/user/0/cacerts-added` |
 | Install | `simctl keychain add-root-cert` (device booted) | as root (`su`, a google_apis image) |
-| Remove | the `tsettings` row deleted, trustd restarted (`simctl keychain` can't remove one) | the file deleted; simee's tmpfs and its binds go with the last CA simee added, and another tool's mount over a store stays (the answer's `note` says so) |
+| Remove | the `tsettings` row deleted, trustd restarted (`simctl keychain` can't remove one) | the file deleted; simee's tmpfs and its binds go with the last CA simee added, and another tool's mount over a store stays (the answer's `note` says so); when another mount covers one of simee's (over either store, in any namespace) the removal is refused before anything changes, so the CA stays listed and a retry once that mount goes removes it |
 
 **Why Android's default is the system store.** Apps targeting API 24 and later trust user CAs only
 when their network security config says `<certificates src="user"/>`, so a CA meant for every
