@@ -72,14 +72,15 @@ speedup.
 | frame callbacks (`Display::watch_frames`) | pass | pass | pass | pass | pass | pass | pass |
 | install, launch, terminate, uninstall, apps | pass | pass | pass | pass | pass | pass | pass |
 | privacy grant/revoke | pass | pass | pass | pass | pass | pass | pass |
-| location, appearance, open URL, memory warning | pass | pass | pass | pass | pass | pass | pass |
+| location, appearance, open URL, memory warning | pass | pass | pass⁵ | pass | pass | pass⁵ | pass |
 | status bar, content size, contrast, biometric, keychain | pass | pass | pass | pass | pass | pass | pass |
 | push | pass | pass | pass | pass¹ | pass¹ | pass¹ | pass¹ |
 | exec, processes, logs, connections, containers | pass | pass | pass | pass | pass | pass | pass |
 | network shaping: proxy | pass | pass | pass | pass | pass | pass | pass |
 | network shaping: injected (`inject: true`) | pass | pass | pass | pass | pass | pass | pass |
 | audio: state, volume, mute, capture start/stop | pass | pass | pass | pass | pass | pass | pass |
-| hardware keyboard layout (`keyboard_layout`, host and named)⁴ | unverified | unverified | unverified | unverified | unverified | fail⁴ | unverified |
+| hardware keyboard on/off (`hardware_keyboard`)⁵ | not run | not run | pass⁵ | not run | not run | pass⁵ | not run |
+| hardware keyboard layout (`keyboard_layout`, named)⁴ | not run | not run | pass⁴ | not run | not run | pass⁴ | not run |
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
@@ -96,14 +97,28 @@ speedup.
    release](#carplay-per-xcode-release), #831). Measured on iOS 27.2 (24B8117), iPhone 17: the
    dashboard renders, a tap opens Settings, and on, off, on again renders. The other iOS 27
    runtimes take the same path but weren't run.
-4. Fails on iOS 27.2 (24B8117), iPhone 17 (#1782): read, set German and restore work on a fresh
-   device and the keyboards read back `de_DE@sw=QWERTZ-German;hw=German` first, but `key` usages
-   28 29 20 51 then typed `Yzq;` (US) in Settings' search field, also after relaunching Settings
-   and `repair-input`. The call's `note` says so. Not yet run on the other runtimes (#1244). The check: on a device with the hardware keyboard
-   connected, `keyboard_layout {layout: "German"}` (or `host` on a Mac set to German), then the
-   desktop's or `key`'s US `y` and `z` keys type `z` and `y` in a text field; `restore` puts the
-   US layout back. The hardware layout names in `sim_core::keyboard_layout::LAYOUTS` are
-   unverified until then.
+4. Measured 2026-12-03 on iOS 27.2 (24B8117) and 26.5 (23F77), iPhone 17 Pro, in Settings' search
+   field with the hardware keyboard connected (#1830). Each `keyboard_layout` set, then `key`
+   usages sent as soon as the call answered: US `y z -` typed `yz-`; `German` `zyß`;
+   `SwissGerman` (`hw=Swiss German`) `zy'`; `French` `q a` typed `aq`; `Dvorak` `d f` typed `eu`;
+   `restore` `yz-` again. Writing `AppleKeyboards` alone (before #1830) changed nothing: the keyboard
+   in use is each app's input-mode controller's, and only a switch moves it. The call now posts
+   AppleKeyboardsPreferencesChangedNotification, waits 300 ms for the device's CoreSimulatorBridge
+   to reread the keyboards, and switches with `-[SimDevice setKeyboardLanguage:error:]`, the call
+   Simulator.app's "Use the Same Keyboard Language as macOS" makes (Xcode 26.6's Simulator reads the
+   Mac input source's first language and makes it); the bridge picks the first enabled keyboard for
+   that language, ours with its `hw=`. SpringBoard followed in about 0.5 s, the foreground app in
+   0.5 s when idle and 2.3 s when it had typed just before, so the call waits 3 s. A
+   `KeyboardsCurrentAndNext` key, or a last-used keyboard other than the new one, held the
+   foreground app on its old layout for about 3 s, so a set deletes the one and writes the other.
+   `hw=` names are the runtime's `USBKeyboardLayouts.plist` keys (the same on both runtimes): eight
+   rows' differ from the Mac names (`Swiss German`, `Italian - Pro`, ...), and an unknown name typed
+   the software layout's keys. Not run: `host` on a Mac set to another layout, iOS 18 and 27.0/27.1,
+   and the rows other than the five above.
+5. Measured 2026-12-03 on iOS 27.2 and 26.5, iPhone 17 Pro, in Settings' search field:
+   `hardware_keyboard {on: false}` showed the on-screen keyboard and `{on: true}` hid it again;
+   `memory_warning` made 25 or more processes log `Received memory warning.` within 2 s, Settings
+   (the foreground app) and SpringBoard among them (also #1244's check on 27.2 and a 26.5 iPad).
 
 ## Safe areas and the sensor housing (#1511)
 

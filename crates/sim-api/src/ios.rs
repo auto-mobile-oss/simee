@@ -2045,8 +2045,9 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
 
 /// `keyboard_layout` (#1244): the hardware keyboard's layout through the device's own `defaults`
 /// (`sim_core::keyboard_layout::apply`), what it had kept for `restore` in the device's data
-/// directory, then the Darwin notification the keyboard rereads its preferences on. `host` follows
-/// the Mac's current keyboard input source.
+/// directory, then the Darwin notification the keyboard rereads its preferences on and the switch
+/// to the layout's language through the device's bridge (`setKeyboardLanguage:`, #1830), which is
+/// what makes keys type it. `host` follows the Mac's current keyboard input source.
 fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::keyboard_layout as kl;
     let wanted = kl::wanted(str_param(p, "layout"), || {
@@ -2064,19 +2065,50 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     let note = kl::note(wanted);
-    let (out, kept) = sim_core::locale::update_saved(&path, |saved| kl::apply(&mut run, wanted, saved));
+    // The whole write, notification and switch runs under the device's saved-state lock, so two
+    // sets on one device (threads or simee processes) can't interleave their writes and switches.
+    let (out, kept) = sim_core::locale::update_saved(&path, |saved| -> Result<kl::Outcome, String> {
+        let mut out = kl::apply(&mut run, wanted, saved)?;
+        // The defaults alone don't move the keyboard in use (#1830): the bridge rereads them on the
+        // notification, then the switch Simulator makes moves it, and apps follow within SETTLE. A
+        // switch made before the bridge reread saves its old list over ours: write again, wait longer.
+        for attempt in 1..=2u32 {
+            if out.changed {
+                d.post_notification(kl::CHANGED).map_err(err)?;
+            }
+            let Some(locale) = out.switch_to.clone() else { break };
+            std::thread::sleep(kl::REREAD * attempt);
+            d.set_keyboard_language(&locale).map_err(err)?;
+            std::thread::sleep(kl::SETTLE);
+            kl::reread(&mut run, &mut out)?;
+            if out.took() {
+                break;
+            }
+            if attempt == 2 {
+                return Err(format!(
+                    "the device switched its keyboard to `{locale}` but saved its own keyboards over simee's: `AppleKeyboards` reads \
+                     {:?}, not {:?} first; run the call again",
+                    out.keyboards, out.wrote
+                ));
+            }
+            let (commands, previous) = (std::mem::take(&mut out.commands), std::mem::take(&mut out.previous));
+            out = kl::apply(&mut run, wanted, saved)?;
+            out.commands.splice(0..0, commands);
+            out.previous = previous;
+        }
+        Ok(out)
+    });
     let out = out?;
     kept.map_err(|e| format!("keeping what the device's keyboards were ({}): {e}", path.display()))?;
-    if out.changed {
-        d.post_notification(kl::CHANGED).map_err(err)?;
-    }
     let known: Vec<&str> = kl::LAYOUTS.iter().map(|l| l.name).collect();
     let mut answer = json!({
         "layout": out.layout,
+        "hw": out.hw,
         "input_source": out.input_source,
         "keyboards": out.keyboards,
         "previous": out.previous,
         "commands": out.commands,
+        "switched_to": out.switch_to,
         "known": known,
     });
     if let Some(note) = note {

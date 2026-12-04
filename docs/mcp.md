@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -486,7 +486,7 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`,
+`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`,
 `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec` (one `sqlite3` run may take up to 60 s) and `ui_updates` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
