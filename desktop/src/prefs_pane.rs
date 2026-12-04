@@ -401,13 +401,19 @@ impl Change {
             _ => "the app sees it now",
         };
         // The API's note is a clause ("it was running, …"): shown after a sentence, it starts
-        // with a capital and ends with a period.
+        // with a capital and ends with a period. An Android note already says the app was stopped
+        // (and launched again, or when it reads the values), so the line doesn't say it twice.
         match self.note.as_deref().map(str::trim) {
             Some(n) if !n.is_empty() => {
                 let mut chars = n.chars();
                 let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
                 let end = if n.ends_with(['.', '!', '?']) { "" } else { "." };
-                format!("{verb} {}: {what}. {first}{}{end}", self.key, chars.as_str())
+                let note = format!("{first}{}{end}", chars.as_str());
+                match self.app.as_str() {
+                    "stopped" => format!("{verb} {}. {note}", self.key),
+                    "relaunched" => format!("{verb} {}: the app sees it now. {note}", self.key),
+                    _ => format!("{verb} {}: {what}. {note}", self.key),
+                }
             }
             _ => format!("{verb} {}: {what}.", self.key),
         }

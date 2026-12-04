@@ -179,18 +179,34 @@ fn the_add_form_checks_its_key_and_value() {
 /// says `visible: now`, with what it did to the app; iOS says `now` and `untouched`.
 #[test]
 fn a_change_says_what_the_app_sees() {
-    let stopped = Change::of(&json!({"key": "k", "visible": "now", "app": "stopped", "note": "it was running"}), false, "a");
+    // The notes the Android backend writes (crates/sim-api/src/prefs/android.rs): they say the app
+    // was stopped, so the line says it once.
+    let why = "it was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write";
+    let stopped = Change::of(
+        &json!({"key": "k", "visible": "now", "app": "stopped", "note": format!("{why}; it stays stopped and reads the new values when it starts")}),
+        false,
+        "a",
+    );
     assert!(stopped.needs_launch(), "Android's stopped app offers Launch");
-    assert!(
-        stopped.line().starts_with("Wrote k: the app was stopped first") && stopped.line().ends_with(". It was running."),
-        "the note reads as its own sentence: {}",
-        stopped.line()
+    assert_eq!(
+        stopped.line(),
+        "Wrote k. It was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write; it stays stopped and reads the new values when it starts."
     );
     assert!(!stopped.line().contains("sees it now"), "a stopped app doesn't see it now");
     assert_eq!(stopped.bundle, "a");
-    let relaunched = Change::of(&json!({"key": "k", "visible": "now", "app": "relaunched", "note": "then launched again"}), false, "a");
+    let relaunched =
+        Change::of(&json!({"key": "k", "visible": "now", "app": "relaunched", "note": format!("{why}, then launched again")}), true, "a");
     assert!(!relaunched.needs_launch());
-    assert!(relaunched.line().starts_with("Wrote k: the app was stopped first, then launched again, and sees it now"));
+    assert_eq!(
+        relaunched.line(),
+        "Deleted k: the app sees it now. It was running, and a running app writes its in-memory copy back over the file, so it was stopped for the write, then launched again."
+    );
+    assert_eq!(relaunched.line().matches("was stopped").count(), 1, "the line says the app was stopped once: {}", relaunched.line());
+    // Without a note, the line says what happened itself.
+    let bare = Change::of(&json!({"key": "k", "visible": "now", "app": "relaunched"}), false, "a");
+    assert_eq!(bare.line(), "Wrote k: the app was stopped first, then launched again, and sees it now.");
+    let bare = Change::of(&json!({"key": "k", "visible": "now", "app": "stopped"}), false, "a");
+    assert!(bare.line().starts_with("Wrote k: the app was stopped first"), "{}", bare.line());
     let now = Change::of(&json!({"key": "k", "visible": "now", "app": "untouched"}), true, "a");
     assert!(!now.needs_launch());
     assert_eq!(now.line(), "Deleted k: the app sees it now.");
@@ -306,7 +322,7 @@ fn android_shows_its_stores_with_add_and_the_relaunch_note() {
     let mut rt = window(relaunch_scene);
     rt.poll = None;
     assert_eq!(rt.state.debug.prefs.change.as_ref().map(|c| c.visible.as_str()), Some("now"), "the answer Android gives");
-    assert!(texts(&rt, "prefs-change-line").contains("launches again"));
+    assert!(texts(&rt, "prefs-change-line").contains("reads the new values when it starts"));
     press(&mut rt, "prefs-launch");
     let [Action::Debug(DebugAction::Api { method: "launch", params, .. })] = rt.state.actions.as_slice() else {
         panic!("{:?}", rt.state.actions)
@@ -567,7 +583,8 @@ fn an_android_delete_goes_through_the_sheet_and_offers_launch() {
     assert!(rt.state.debug.prefs.entry("shared_prefs/settings.xml", "api_base").is_none(), "read again: gone");
     rt.update(|_, _| {});
     settle(&mut rt);
-    assert!(texts(&rt, "prefs-change-line").starts_with("Deleted api_base: the app was stopped first"));
+    let line = texts(&rt, "prefs-change-line");
+    assert!(line.starts_with("Deleted api_base") && line.matches("was stopped").count() == 1, "says the app was stopped, once: {line}");
     assert!(info(&rt, "prefs-launch").is_some());
 }
 
