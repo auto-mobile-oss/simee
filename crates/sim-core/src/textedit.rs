@@ -189,8 +189,9 @@ pub enum ClearOutcome {
     Emptied { presses: u32 },
     /// The field still held `text` after `presses`: the bound, or a press that changed nothing.
     Kept { text: String, presses: u32 },
-    /// The field couldn't be read back, so whether the chord emptied it is unknown.
-    Unverified,
+    /// The field couldn't be read back (`why`: no adb, no window dump, a password field, a
+    /// timeout), so whether the chord emptied it is unknown.
+    Unverified { why: String },
 }
 
 impl ClearOutcome {
@@ -203,8 +204,8 @@ impl ClearOutcome {
                 "the field kept {} characters after `clear` and {presses} line deletes (Alt+Backspace): {WHY}; the new text was typed after them",
                 text.chars().count()
             )),
-            Self::Unverified => Some(format!(
-                "`clear` couldn't read the field back, so it may have kept its text: {WHY}; check the screen, and clear such a field another way before typing"
+            Self::Unverified { why } => Some(format!(
+                "`clear` couldn't read the field back ({why}), so it may have kept its text: {WHY}; check the screen, and clear such a field another way before typing"
             )),
         }
     }
@@ -213,12 +214,17 @@ impl ClearOutcome {
 /// Finishes a `clear` the select chord may not have done: reads the field (`read`) and, while it
 /// isn't empty, presses [`LINE_DELETE`] (`press`), at most [`MAX_LINE_DELETES`] times. It reads
 /// before every press, so it never presses on an empty field (a chips field's Backspace then
-/// deletes the previous chip), and it stops when a press changed nothing.
+/// deletes the previous chip), and it stops when a press changed nothing. A read that fails (no
+/// dump, a password field) makes it [`ClearOutcome::Unverified`] with no further press; a press
+/// that fails is the error.
 pub fn clear_rest(
     mut read: impl FnMut() -> Result<String, String>,
     mut press: impl FnMut() -> Result<(), String>,
 ) -> Result<ClearOutcome, String> {
-    let mut text = read()?;
+    let mut text = match read() {
+        Ok(t) => t,
+        Err(why) => return Ok(ClearOutcome::Unverified { why }),
+    };
     let mut presses = 0;
     while !text.is_empty() {
         if presses == MAX_LINE_DELETES {
@@ -226,13 +232,141 @@ pub fn clear_rest(
         }
         press()?;
         presses += 1;
-        let after = read()?;
+        let after = match read() {
+            Ok(t) => t,
+            Err(why) => return Ok(ClearOutcome::Unverified { why }),
+        };
         if after == text {
             return Ok(ClearOutcome::Kept { text, presses });
         }
         text = after;
     }
     Ok(ClearOutcome::Emptied { presses })
+}
+
+/// The line between the window dump and the input method's dump in
+/// [`android_focused_text_command`]'s answer.
+pub const IME_MARK: &str = "@simee:ime";
+
+/// The guest shell command whose answer [`focused_text`] reads: a `uiautomator dump` through
+/// `file` (`/dev/tty` isn't there without a pty), removed after, then [`IME_MARK`] and the served
+/// field's EditorInfo from `dumpsys input_method`, which names its hint. uiautomator's own
+/// message comes along (why a dump failed), and it ends with `true`: the exit status would
+/// otherwise be grep's, and an answer with no EditorInfo still carries a good dump.
+pub fn android_focused_text_command(file: &str) -> String {
+    format!(
+        "uiautomator dump {file} 2>&1 && cat {file}; rm -f {file}; echo; echo {IME_MARK}; dumpsys input_method | grep -A8 mCurrentTextBoxAttribute; true"
+    )
+}
+
+/// The focused field's text from [`android_focused_text_command`]'s answer: what [`clear_rest`]
+/// reads on Android before API 34 ([`focused_text_with_hint`], with the hint from
+/// [`ime_hint`]).
+pub fn focused_text(answer: &str) -> Result<String, String> {
+    let (dump, ime) = answer.split_once(IME_MARK).unwrap_or((answer, ""));
+    focused_text_with_hint(dump, ime_hint(ime).as_deref())
+}
+
+/// The served field's hint in `dumpsys input_method` (its `mCurrentTextBoxAttribute`'s
+/// `hintText`), `None` with no served field or no hint.
+pub fn ime_hint(ime: &str) -> Option<String> {
+    let (_, block) = ime.split_once("mCurrentTextBoxAttribute:")?;
+    let line = block.lines().take(9).find_map(|l| l.trim_start().strip_prefix("hintText="))?;
+    let hint = line.rsplit_once(" label=").map_or(line, |(h, _)| h);
+    (!hint.is_empty() && hint != "null").then(|| hint.to_owned())
+}
+
+/// Whether a dump node is a text field: an `EditText` (AutoCompleteTextView and the chips fields
+/// extend it) or a text-field class of another toolkit.
+fn editable(attrs: &[(&str, &str)]) -> bool {
+    attr(attrs, "class").is_some_and(|c| c.contains("EditText") || c.contains("AutoCompleteTextView") || c.contains("TextField"))
+}
+
+/// The text of the focused field in a `uiautomator dump`: the last node with `focused="true"`
+/// that is a text field, else the last focused node (a node follows its parent, so the last is
+/// the deepest: a WebView's page input, not the WebView). An empty field that shows its hint
+/// gives the hint as its text (API 26+) and API 33's dump has no hint attribute, so text equal to
+/// `hint` (the field's, from [`ime_hint`]) reads as empty; with no such hint, a `hint` attribute
+/// on the node (later dumps write one) does. A field holding exactly its hint reads empty too. A
+/// password field's text is masked, and no focused node or no dump at all is an error carrying
+/// the reason: the caller then can't tell whether the field emptied.
+pub fn focused_text_with_hint(dump: &str, hint: Option<&str>) -> Result<String, String> {
+    if !dump.contains("<hierarchy") {
+        let first = dump.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it printed nothing");
+        return Err(format!("uiautomator gave no window dump: {first}"));
+    }
+    let focused: Vec<_> = dump.split("<node ").skip(1).map(node_attrs).filter(|a| attr(a, "focused") == Some("true")).collect();
+    let attrs = focused.iter().rev().find(|a| editable(a)).or(focused.last()).ok_or("the dump has no focused node")?;
+    if attr(attrs, "password") == Some("true") {
+        return Err("the focused field is a password field, whose text reads masked".into());
+    }
+    let text = xml_unescape(attr(attrs, "text").unwrap_or(""));
+    let hint = hint.map(str::to_owned).or_else(|| attr(attrs, "hint").map(xml_unescape));
+    Ok(if hint.is_some_and(|h| !h.is_empty() && h == text) { String::new() } else { text })
+}
+
+/// A start tag's attributes, `name="value"` up to its closing `>` (values still escaped).
+fn node_attrs(tag: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('>') || rest.starts_with("/>") {
+            return out;
+        }
+        let Some((name, after)) = rest.split_once("=\"") else { return out };
+        let Some((value, after)) = after.split_once('"') else { return out };
+        out.push((name.trim(), value));
+        rest = after;
+    }
+}
+
+fn attr<'a>(attrs: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(n, _)| *n == name).map(|&(_, v)| v)
+}
+
+/// XML attribute text: the five named entities and numeric references, a UTF-16 surrogate pair
+/// written as two references joined (KXmlSerializer writes non-BMP characters that way).
+fn xml_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut units: Vec<u16> = Vec::new();
+    let flush = |units: &mut Vec<u16>, out: &mut String| {
+        out.extend(char::decode_utf16(units.drain(..)).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    };
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        let Some(len) = rest[i..].find(';') else { break };
+        let entity = &rest[i + 1..i + len];
+        let code = match entity {
+            "amp" => Some(u32::from('&')),
+            "lt" => Some(u32::from('<')),
+            "gt" => Some(u32::from('>')),
+            "quot" => Some(u32::from('"')),
+            "apos" => Some(u32::from('\'')),
+            _ => entity.strip_prefix("#x").map_or_else(|| entity.strip_prefix('#')?.parse().ok(), |h| u32::from_str_radix(h, 16).ok()),
+        };
+        let Some(code) = code else {
+            flush(&mut units, &mut out);
+            out.push_str(&rest[..=i]);
+            rest = &rest[i + 1..];
+            continue;
+        };
+        if i > 0 {
+            flush(&mut units, &mut out);
+            out.push_str(&rest[..i]);
+        }
+        match u16::try_from(code) {
+            Ok(unit) => units.push(unit),
+            Err(_) => {
+                flush(&mut units, &mut out);
+                out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+        }
+        rest = &rest[i + len + 1..];
+    }
+    flush(&mut units, &mut out);
+    out.push_str(rest);
+    out
 }
 
 /// The key reports that extend the selection by `count` steps of `extent` (`count` is ignored
@@ -553,8 +687,133 @@ mod tests {
         assert_eq!(presses, 1, "no second press when the first changed nothing");
         let warning = stuck.expect("kept").warning().expect("warns");
         assert!(warning.contains("kept 3 characters") && warning.contains("#1831"), "{warning}");
-        assert!(ClearOutcome::Unverified.warning().expect("warns").contains("may have kept its text"));
-        assert_eq!(clear_rest(|| Err("no dump".into()), || Ok(())), Err("no dump".into()));
+        let unverified = ClearOutcome::Unverified { why: "the focused field is a password field".into() }.warning().expect("warns");
+        assert!(
+            unverified.contains("may have kept its text") && unverified.contains("(the focused field is a password field)"),
+            "{unverified}"
+        );
+    }
+
+    #[test]
+    fn clear_rest_is_unverified_when_the_field_cannot_be_read_and_fails_when_a_press_does() {
+        let mut presses = 0;
+        let out = clear_rest(
+            || Err("no dump".into()),
+            || {
+                presses += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(
+            out,
+            Ok(ClearOutcome::Unverified { why: "no dump".into() }),
+            "no read: a warning with the reason, never an error that hides the typing"
+        );
+        assert_eq!(presses, 0, "no press on a field it can't see");
+        // Read once, then the read fails: still unverified, one press made.
+        let mut reads = 0;
+        let out = clear_rest(
+            || {
+                reads += 1;
+                if reads == 1 { Ok("abc".into()) } else { Err("gone".into()) }
+            },
+            || Ok(()),
+        );
+        assert_eq!(out, Ok(ClearOutcome::Unverified { why: "gone".into() }));
+        assert_eq!(clear_rest(|| Ok("abc".into()), || Err("console closed".into())), Err("console closed".into()));
+    }
+
+    /// One `<node>` as API 33's `uiautomator dump` writes it.
+    fn node(text: &str, focused: bool, extra: &str) -> String {
+        format!(
+            r#"<node index="1" text="{text}" resource-id="com.l1c.ac:id/f" class="android.widget.AutoCompleteTextView" package="com.l1c.ac" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="{focused}" scrollable="false" long-clickable="true" password="false" selected="false" bounds="[0,63][1080,181]"{extra} />"#
+        )
+    }
+
+    fn dump(nodes: &[String]) -> String {
+        format!(
+            r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="" class="android.widget.FrameLayout" focused="false" bounds="[0,0][1080,2400]">{}</node></hierarchy>"#,
+            nodes.concat()
+        )
+    }
+
+    #[test]
+    fn focused_text_reads_the_focused_field_from_a_dump() {
+        let xml = dump(&[node("other", false, ""), node("ab &amp; &lt;c&gt; &quot;d&quot;&#10;e", true, "")]);
+        assert_eq!(focused_text(&xml), Ok("ab & <c> \"d\"\ne".into()));
+        assert_eq!(focused_text(&dump(&[node("", true, "")])), Ok(String::new()), "an empty field");
+        // KXmlSerializer writes a character outside the BMP as its two surrogates.
+        assert_eq!(focused_text(&dump(&[node("Zo&#235; &#55356;&#57225;", true, "")])), Ok("Zoë 🎉".into()));
+        assert_eq!(focused_text(&dump(&[node("東京", true, "")])), Ok("東京".into()));
+        let none = focused_text(&dump(&[node("abc", false, "")])).expect_err("nothing focused");
+        assert!(none.contains("no focused"), "{none}");
+        let pw = node("•••", true, "").replace(r#"password="false""#, r#"password="true""#);
+        assert!(focused_text(&dump(&[pw])).expect_err("password").contains("password"));
+        assert!(focused_text("ERROR: could not get idle state.").is_err());
+    }
+
+    /// What API 33's `dumpsys input_method` prints around the served field's EditorInfo (trimmed),
+    /// with an earlier client's EditorInfo first.
+    fn ime(hint: &str) -> String {
+        format!(
+            "  Client #0:\n    editorInfo:  inputType=65537 privateImeOptions=null fieldId (viewId)=-1\n    hintText=Search label=null\n  mServedView=android.widget.AutoCompleteTextView{{5218df2 VFED..CL. .F...... 0,91-720,182 aid=1073741824}}\n  mCurrentTextBoxAttribute:\n    inputType=0x10001 imeOptions=0xc000005 privateImeOptions=null\n    initialSelStart=0 initialSelEnd=0 initialCapsMode=0x0\n    hintText={hint} label=null\n    packageName=com.l1c.ac fieldId=-1 fieldName=null\n"
+        )
+    }
+
+    #[test]
+    fn the_served_fields_hint_comes_from_the_input_method_dump() {
+        assert_eq!(ime_hint(&ime("Type name, phone number, or email")), Some("Type name, phone number, or email".into()));
+        assert_eq!(ime_hint(&ime("null")), None, "no hint");
+        assert_eq!(ime_hint("  mCurrentTextBoxAttribute: null\n"), None, "no served field");
+        assert_eq!(ime_hint(""), None);
+    }
+
+    #[test]
+    fn the_read_command_always_succeeds_so_a_good_dump_is_parsed() {
+        // grep finding no EditorInfo would otherwise fail the shell and drop the dump with it.
+        let cmd = android_focused_text_command("/data/local/tmp/f.xml");
+        assert!(cmd.trim_end().ends_with("; true"), "{cmd}");
+        assert!(cmd.contains("uiautomator dump /data/local/tmp/f.xml 2>&1"), "uiautomator's own error reaches the answer: {cmd}");
+        let no_ime = format!("UI hierchary dumped to: /data/local/tmp/f.xml\n{}\n{IME_MARK}\n", dump(&[node("abc", true, "")]));
+        assert_eq!(focused_text(&no_ime), Ok("abc".into()));
+        let failed = focused_text(&format!("ERROR: could not get idle state.\n\n{IME_MARK}\n")).expect_err("no dump");
+        assert!(failed.contains("could not get idle state"), "the reason is kept: {failed}");
+    }
+
+    #[test]
+    fn focused_text_prefers_the_deepest_focused_editable_node() {
+        // A WebView: the host view and the page's input both report focus, host first.
+        let web = format!(
+            r#"<node index="0" text="" class="android.webkit.WebView" focused="true" focusable="true" bounds="[0,0][9,9]">{}{}</node>"#,
+            r#"<node index="0" text="page title" class="android.view.View" focused="false" bounds="[0,0][9,9]" />"#,
+            r#"<node index="1" text="typed" class="android.widget.EditText" focused="true" focusable="true" bounds="[0,0][9,9]" />"#
+        );
+        assert_eq!(focused_text(&dump(&[web])), Ok("typed".into()));
+        // With no editable node focused, the deepest focused one.
+        let nested = r#"<node index="0" text="outer" class="android.widget.FrameLayout" focused="true"><node index="0" text="inner" class="android.view.View" focused="true" /></node>"#;
+        assert_eq!(focused_text(&dump(&[nested.to_owned()])), Ok("inner".into()));
+    }
+
+    #[test]
+    fn with_no_hint_from_the_input_method_the_dumps_hint_attribute_counts() {
+        let shows_hint = format!("{}\n{IME_MARK}\n", dump(&[node("To", true, r#" hint="To""#)]));
+        assert_eq!(focused_text(&shows_hint), Ok(String::new()), "the hint, not text: no press on it");
+        let typed = format!("{}\n{IME_MARK}\n", dump(&[node("Tom", true, r#" hint="To""#)]));
+        assert_eq!(focused_text(&typed), Ok("Tom".into()));
+        assert_eq!(focused_text(&format!("{}\n{IME_MARK}\n", dump(&[node("To", true, "")]))), Ok("To".into()), "no hint anywhere");
+    }
+
+    #[test]
+    fn focused_text_is_empty_when_the_field_shows_its_hint() {
+        // API 26+ gives an empty field's hint as its accessibility text, and the dump has no hint
+        // attribute (API 33, checked on a device): the input method's EditorInfo names it.
+        assert_eq!(focused_text_with_hint(&dump(&[node("To", true, "")]), Some("To")), Ok(String::new()));
+        assert_eq!(focused_text_with_hint(&dump(&[node("Tom", true, "")]), Some("To")), Ok("Tom".into()));
+        assert_eq!(focused_text_with_hint(&dump(&[node("To", true, "")]), None), Ok("To".into()));
+        let both = format!("{}\n{IME_MARK}\n{}", dump(&[node("To", true, "")]), ime("To"));
+        assert_eq!(focused_text(&both), Ok(String::new()), "the dump and the EditorInfo in one answer");
+        let typed = format!("{}\n{IME_MARK}\n{}", dump(&[node("abc", true, "")]), ime("To"));
+        assert_eq!(focused_text(&typed), Ok("abc".into()));
     }
 
     #[test]

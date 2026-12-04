@@ -1698,6 +1698,10 @@ shell)
     "simee_start() "*) exec /bin/sh -c "$2";;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
+    # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
+    "uiautomator dump "*" @simee:ime; "*)
+      if [ -e "$here/ui.dump" ]; then cat "$here/ui.dump"; else echo "ERROR: null root node returned by UiTestAutomationBridge."; fi;;
     *) echo "fake adb: unhandled: $2" >&2; exit 2;;
   esac;;
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;

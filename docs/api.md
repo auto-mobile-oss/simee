@@ -298,7 +298,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `drag_and_drop` | Android, iOS | device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release |
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms?; iOS: set?, repair? | Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10) |
-| `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it can't read the field back, so the answer carries a `warning` that a field keeping no key-extended selection (a chips or recipient field, #1831) may have kept its text |
+| `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831) |
 | `key` | Android, iOS | device, usage; iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart) |
 | `repair_input` | iOS | device, set? | Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: legacy\|dtuhidd\|unknown, note?}) and elapsed_ms |
 | `open_url` | Android, iOS | device, url; iOS: set? | Open a URL (Android: `am start -a VIEW`) |
@@ -464,9 +464,14 @@ other text (accents, other scripts, emoji).
   caret's screen line (#1831, `sim_core::textedit::ALL_WITHOUT_CTRL`). Some fields keep no key-extended selection
   at all (Google Messages' Start chat, a chips/recipient field, on API 33), so no select-then-delete chord clears
   them: Alt+Backspace (`sim_core::textedit::LINE_DELETE`) does, one screen line per press, but a press on an empty
-  chips field deletes the previous chip, so it is only safe while the field can be read back. Reading it would take
-  a uiautomator dump, seconds per call, so below API 34 `clear` doesn't, and `type` answers
-  `{"warning": "...may have kept its text..."}` instead of null: check the screen.
+  chips field deletes the previous chip, so it is only safe while the field can be read back. So below API 34
+  `clear` reads the focused field back after the chord (a uiautomator dump, and the input method's EditorInfo for
+  its hint, since an empty field's dump text is its hint; `sim_core::textedit::focused_text`) and presses
+  Alt+Backspace while it isn't empty, reading before every press, at most 16 times, stopping when a press changes
+  nothing. Each read costs about 2 s on API 33: a field the chord empties costs one, a recipient wrapped to 4
+  screen lines five (about 10 s). A field that still holds text makes `type` answer
+  `{"warning": "the field kept N characters..."}`, and one it can't read (no adb, no dump, a password field)
+  `{"warning": "...may have kept its text..."}`, instead of null. A field holding exactly its hint reads as empty.
 - The app sees a paste: no IME composing events and no per-character `TextWatcher` calls.
 - iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme
   clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an
