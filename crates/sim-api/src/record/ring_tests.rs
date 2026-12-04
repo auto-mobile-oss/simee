@@ -307,8 +307,12 @@ fn record_stop_by_device_names_the_takes_and_the_ring() {
 fn a_take_and_the_ring_share_one_encode() {
     let rig = Rig::new();
     rig.arm(10);
+    let ring = || rig.call("record_ring", json!({"device": "pixel"})).unwrap()["video"]["shared_encoder"].clone();
+    assert_eq!(ring(), false, "nothing else uses the ring's encoder yet");
     let take = rig.call("record_start", json!({"device": "pixel"})).unwrap();
     assert_eq!(take["shared_encoder"], true, "{take}");
+    // #1814: the ring opened the encoder, and it says so once a take joins it.
+    assert_eq!(ring(), true, "the ring's encoder now feeds the take too");
     rig.call("record_stop", json!({"id": take["id"]})).unwrap();
 }
 

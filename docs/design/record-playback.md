@@ -334,7 +334,9 @@ same frames. So the loop moves behind a per-device **encoder hub** (`sim_encode:
 - The hub's `Controls` are shared. Requests merge:
   - **keyframe interval** is the minimum asked (1 s while a recorder is subscribed, else the
     stream's); a viewer's PLI or FIR still forces an IDR, which only adds a segment boundary to the
-    recording;
+    recording. Requests other than a join's are served no sooner than 1 s (`KEYFRAME_GAP`) after
+    the last IDR, and one IDR serves every request that waited, the encoder's own included
+    (#1814: a ring and two streams had made IDRs of 3 in 4 frames, then two a second);
   - **frame rate and `max_size`**: the encoder's, **set by whoever opened the hub**. A consumer
     that does not ask (omits `fps` and `max_size`) joins and takes them. A consumer that asks for
     different values **gets its own encoder** (`stream_start`'s answer says `shared: false` and

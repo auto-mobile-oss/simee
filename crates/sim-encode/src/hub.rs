@@ -8,6 +8,12 @@
 //! stream up again at the next IDR, so the loop never waits for anyone. A subscriber that joins a
 //! running hub is held back until an IDR (which it asks for), so it never starts mid-GOP.
 //!
+//! Keyframe requests are coalesced (#1814). A join's IDR is asked for at once; every other request
+//! (a viewer's PLI or FIR, a subscriber that lost units) is served no sooner than [`KEYFRAME_GAP`]
+//! after the last IDR, by presentation time (or, between frames, the wall clock). Requests inside
+//! that gap wait, and the one IDR at its end, or any IDR before it (the encoder's own, a join's),
+//! serves them all: N viewers asking every half second make one IDR a second, not N or 2N.
+//!
 //! What the subscribers ask for is merged:
 //! - **keyframe interval**: the smallest asked. The encoder keeps the interval the first
 //!   subscriber opened it with; a shorter one is met by the hub asking for an IDR when that long
@@ -24,11 +30,11 @@
 //! [`Runner`]), run on the hub's thread, so a `Source` need not be `Send`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::pacing::Pacing;
 use crate::stream::{self, AccessUnit, Controls, Encoder, Flow, Source};
@@ -77,7 +83,27 @@ struct Slot {
     /// When (presentation time) it last asked for the IDR it waits for.
     asked_at: Option<Duration>,
     dropped: Arc<AtomicU64>,
+    sharing: Sharing,
 }
+
+/// Whether a subscriber's encoder has fed anyone else while it was attached: it joined one in use,
+/// or another subscriber joined after it. Live: it turns true when the second one arrives.
+#[derive(Clone, Debug, Default)]
+pub struct Sharing(Arc<AtomicBool>);
+
+impl Sharing {
+    pub fn is_shared(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The shortest time between IDRs that requests bring about (a join's excepted): a request inside
+/// it waits for the IDR at its end, which serves every request that waited.
+pub const KEYFRAME_GAP: Duration = Duration::from_secs(1);
 
 /// How long a subscriber that lost its IDR waits before the hub asks for another: a stalled
 /// subscriber must not turn the loop into a stream of IDRs.
@@ -100,6 +126,10 @@ struct State {
     thread: Option<JoinHandle<()>>,
     /// Presentation time of the last IDR delivered.
     last_key: Option<Duration>,
+    /// When (wall clock) the last IDR was delivered: requests between frames are timed by it.
+    last_key_at: Option<Instant>,
+    /// A request arrived inside [`KEYFRAME_GAP`]: the encoder is asked once the gap is over.
+    key_wanted: bool,
     /// The bitrate last asked of the encoder.
     applied_bitrate: Option<u64>,
 }
@@ -129,6 +159,8 @@ impl Hub {
             in_force: config.clone(),
             thread: None,
             last_key: None,
+            last_key_at: None,
+            key_wanted: false,
             applied_bitrate: None,
         };
         Hub {
@@ -204,6 +236,11 @@ impl Hub {
         let id = st.next_id;
         st.next_id += 1;
         let dropped = Arc::new(AtomicU64::new(0));
+        let sharing = Sharing::default();
+        if !first {
+            sharing.set();
+            st.slots.iter().for_each(|s| s.sharing.set());
+        }
         st.slots.push(Slot {
             id,
             tx,
@@ -212,6 +249,7 @@ impl Hub {
             awaiting_key: true,
             asked_at: None,
             dropped: dropped.clone(),
+            sharing: sharing.clone(),
         });
         if first {
             // The encoder opens at the first subscriber's interval and no lower than its floor.
@@ -243,13 +281,14 @@ impl Hub {
                 }
             }
         } else {
-            // A late subscriber starts at an IDR, which the running encoder makes now.
+            // A late subscriber starts at an IDR, which the running encoder makes now (not held
+            // to the gap: it has nothing to show until then).
             inner.controls.request_keyframe();
         }
         inner.retarget(&mut st);
         let in_force = st.in_force.clone();
         drop(st);
-        Ok(Subscription { inner: inner.clone(), id, rx, config: in_force, shared: !first, dropped })
+        Ok(Subscription { inner: inner.clone(), id, rx, config: in_force, shared: !first, dropped, sharing })
     }
 }
 
@@ -285,6 +324,12 @@ fn effective_interval(st: &State) -> Option<Duration> {
     st.slots.iter().map(|s| s.config.keyframe_interval).min()
 }
 
+/// The gap requests wait out: [`KEYFRAME_GAP`], or less for a subscriber that wants IDRs more
+/// often than that.
+fn keyframe_gap(st: &State) -> Duration {
+    KEYFRAME_GAP.min(effective_interval(st).unwrap_or(st.in_force.keyframe_interval))
+}
+
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
@@ -295,7 +340,10 @@ impl Inner {
         let unit = Arc::new(unit);
         let mut st = self.lock();
         if unit.keyframe {
+            // Every request so far is served by this IDR.
             st.last_key = Some(unit.pts);
+            st.last_key_at = Some(Instant::now());
+            st.key_wanted = false;
         } else if let (Some(want), Some(last)) = (effective_interval(&st), st.last_key) {
             // The encoder keeps its own interval; a subscriber that wants IDRs more often gets
             // them from here.
@@ -303,15 +351,15 @@ impl Inner {
                 self.controls.request_keyframe();
             }
         }
-        let controls = &self.controls;
         let pts = unit.pts;
+        let mut want_key = false;
         st.slots.retain_mut(|slot| {
             // Asks for an IDR unless it did within the retry time (a join asked for its own).
-            let ask = |slot: &mut Slot| match slot.asked_at {
+            let mut ask = |slot: &mut Slot| match slot.asked_at {
                 None => slot.asked_at = Some(pts),
                 Some(at) if pts.saturating_sub(at) >= KEYFRAME_RETRY => {
                     slot.asked_at = Some(pts);
-                    controls.request_keyframe();
+                    want_key = true;
                 }
                 Some(_) => {}
             };
@@ -336,13 +384,19 @@ impl Inner {
                     } else {
                         slot.awaiting_key = true;
                         slot.asked_at = Some(pts);
-                        controls.request_keyframe();
+                        want_key = true;
                     }
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        st.key_wanted |= want_key;
+        // A request that waited out the gap goes to the encoder now.
+        if st.key_wanted && st.last_key.is_none_or(|last| pts.saturating_sub(last) >= keyframe_gap(&st)) {
+            st.key_wanted = false;
+            self.controls.request_keyframe();
+        }
         if st.slots.is_empty() { Flow::Stop } else { Flow::Continue }
     }
 
@@ -374,6 +428,20 @@ impl Inner {
         }
     }
 
+    /// A keyframe request that is not a join's: to the encoder now when the last IDR is at least
+    /// the gap old (by the wall clock: no frame may come to time it on a static screen), else it
+    /// waits for the first unit past the gap (see [`Inner::deliver`]), or any IDR before that.
+    fn request_keyframe(&self) {
+        let mut st = self.lock();
+        let due = st.last_key_at.is_none_or(|at| at.elapsed() >= keyframe_gap(&st));
+        if due {
+            st.key_wanted = false;
+            self.controls.request_keyframe();
+        } else {
+            st.key_wanted = true;
+        }
+    }
+
     fn ended_reason(&self) -> String {
         match &self.lock().phase {
             Phase::Closed(Some(why)) => why.clone(),
@@ -395,12 +463,19 @@ impl Inner {
 pub struct SubscriberControls {
     inner: Arc<Inner>,
     id: u64,
+    sharing: Sharing,
 }
 
 impl SubscriberControls {
-    /// The next encode is an IDR (a viewer's PLI or FIR); every subscriber sees it.
+    /// An IDR (a viewer's PLI or FIR); every subscriber sees it. The next encode when the last
+    /// IDR is [`KEYFRAME_GAP`] old, else the first after the gap: requests inside it share one.
     pub fn request_keyframe(&self) {
-        self.inner.controls.request_keyframe();
+        self.inner.request_keyframe();
+    }
+
+    /// Whether this subscriber's encoder feeds anyone else, or has while it was attached.
+    pub fn sharing(&self) -> Sharing {
+        self.sharing.clone()
     }
 
     /// This subscriber's bandwidth estimate: the encoder follows the highest of the subscribers',
@@ -418,6 +493,7 @@ pub struct Subscription {
     config: EncoderConfig,
     shared: bool,
     dropped: Arc<AtomicU64>,
+    sharing: Sharing,
 }
 
 impl Subscription {
@@ -439,7 +515,7 @@ impl Subscription {
 
     /// A handle for requests from other threads.
     pub fn controls(&self) -> SubscriberControls {
-        SubscriberControls { inner: self.inner.clone(), id: self.id }
+        SubscriberControls { inner: self.inner.clone(), id: self.id, sharing: self.sharing.clone() }
     }
 
     pub fn request_keyframe(&self) {
@@ -458,6 +534,12 @@ impl Subscription {
     /// Whether this subscriber joined an encoder that was already running for others.
     pub fn shared(&self) -> bool {
         self.shared
+    }
+
+    /// Whether its encoder has fed anyone else while it was attached (it joined, or another
+    /// joined it); live, unlike [`Subscription::shared`].
+    pub fn sharing(&self) -> Sharing {
+        self.sharing.clone()
     }
 
     /// Units this subscriber lost: its queue was full, or it was waiting for an IDR.
@@ -881,6 +963,146 @@ mod tests {
         );
         let sub = hub.subscribe(SubscriberConfig::default()).expect("subscribed");
         assert_eq!(sub.recv_timeout(WAIT), Err(RecvError::Ended("frame source: no display socket".into())));
+    }
+
+    /// Like VideoToolbox: an IDR when asked, and on its own once `interval` of presentation time
+    /// has passed since the last one (forced ones count); counts the IDRs it makes.
+    struct GopEncoder {
+        interval: Duration,
+        last_key: Option<Duration>,
+        keys: Arc<AtomicUsize>,
+    }
+
+    impl Encoder<u32> for GopEncoder {
+        fn encode(&mut self, picture: &u32, pts: Duration, keyframe: bool) -> Result<Vec<AccessUnit>> {
+            let keyframe = keyframe || self.last_key.is_none_or(|k| pts.saturating_sub(k) >= self.interval);
+            if keyframe {
+                self.last_key = Some(pts);
+                self.keys.fetch_add(1, Ordering::SeqCst);
+            }
+            let data = if keyframe { IDR.to_vec() } else { vec![0, 0, 0, 1, 0x41, *picture as u8] };
+            Ok(vec![AccessUnit { data, pts, keyframe, heartbeat: false, encode_time: Duration::ZERO }])
+        }
+
+        fn set_bitrate(&mut self, _: u64) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A hub whose encoder keeps a 1 s GOP of its own, frames every `step`; the IDRs it made.
+    fn gop_rig(step: Duration) -> (Hub, Sender<Tick>, Arc<AtomicUsize>) {
+        let (ticks, rx) = channel();
+        let keys = Arc::new(AtomicUsize::new(0));
+        let k = keys.clone();
+        let config = EncoderConfig { fps: 240, keyframe_interval: Duration::from_secs(1), ..EncoderConfig::default() };
+        let hub = Hub::open(
+            "device-gop",
+            config,
+            None,
+            move |_| Ok(TickSource { rx, base: None, step, n: 0, newest: None, captured: None, gone: Arc::default() }),
+            |c| Ok(GopEncoder { interval: c.keyframe_interval, last_key: None, keys: k }),
+        );
+        (hub, ticks, keys)
+    }
+
+    /// Takes units off `sub` until the one with presentation time `pts` or later (later IDRs a
+    /// request re-encoded may come first).
+    fn until(sub: &Subscription, pts: Duration) {
+        while sub.recv_timeout(WAIT).expect("a unit").pts < pts {}
+    }
+
+    #[test]
+    fn a_ring_and_two_viewers_asking_for_keyframes_get_about_one_idr_a_second() {
+        // #1814: a ring opens the hub at a 1 s GOP; two WHIP streams (2 s) join, and each one's
+        // viewer asks for a keyframe every half second for 3 s (a publisher's throttle at the
+        // start), then every 2 s (MediaMTX's periodic PLI), out of phase with the other.
+        let step = ms(100);
+        let (hub, ticks, keys) = gop_rig(step);
+        let ring =
+            hub.subscribe(SubscriberConfig { keyframe_interval: Duration::from_secs(1), ..SubscriberConfig::default() }).expect("ring");
+        let stream = SubscriberConfig { keyframe_interval: Duration::from_secs(2), ..SubscriberConfig::default() };
+        let frame = |n: u32| {
+            ticks.send(Tick::Frame).expect("running");
+            until(&ring, step * n);
+        };
+        for n in 1..=10 {
+            frame(n);
+        }
+        let before = keys.load(Ordering::SeqCst);
+        let a = hub.subscribe(stream.clone()).expect("a");
+        frame(11);
+        let b = hub.subscribe(stream).expect("b");
+        let (va, vb) = (a.controls(), b.controls());
+        let mut after_burst = 0;
+        for n in 12..=140 {
+            let t = n - 12; // tenths of a second since the joins
+            let every = if t < 30 { 5 } else { 20 };
+            if t % every == 0 {
+                va.request_keyframe();
+            }
+            if (t + every / 2) % every == 0 {
+                vb.request_keyframe();
+            }
+            frame(n);
+            if t == 40 {
+                after_burst = keys.load(Ordering::SeqCst);
+            }
+        }
+        drop((a, b));
+        let burst = after_burst - before;
+        let steady = keys.load(Ordering::SeqCst) - after_burst;
+        // 4.1 s with two joins: the joins' IDRs and about one a second; no IDR on 3 in 4 frames.
+        assert!(burst <= 2 + 5, "{burst} IDRs in the 4 s after two joins");
+        // 8.8 s of steady state: the encoder's own 1 s GOP absorbs the viewers' requests.
+        assert!(steady <= 10, "{steady} IDRs in 8.8 s with a 1 s GOP");
+    }
+
+    #[test]
+    fn requests_inside_the_gap_wait_for_one_idr_at_its_end_and_a_join_does_not_wait() {
+        let step = ms(100);
+        let (hub, ticks, keys) = gop_rig(step);
+        // The encoder's own IDRs come a second apart; a requested one would come in between.
+        let sub =
+            hub.subscribe(SubscriberConfig { keyframe_interval: Duration::from_secs(1), ..SubscriberConfig::default() }).expect("sub");
+        let frame = |n: u32| -> bool {
+            ticks.send(Tick::Frame).expect("running");
+            let mut key = false;
+            loop {
+                let u = sub.recv_timeout(WAIT).expect("a unit");
+                key |= u.keyframe;
+                if u.pts >= step * n {
+                    break key;
+                }
+            }
+        };
+        assert!(frame(1), "the first picture is an IDR");
+        let viewer = sub.controls();
+        // Two viewers' requests 200 ms after it: nothing until the gap is over, then one IDR.
+        frame(2);
+        frame(3);
+        viewer.request_keyframe();
+        viewer.request_keyframe();
+        let keys_at: Vec<u32> = (4..=10).filter(|&n| frame(n)).collect();
+        assert!(keys_at.is_empty(), "no IDR inside the gap: {keys_at:?}");
+        assert!(frame(11), "the IDR at the gap's end (the encoder's own here) serves both");
+        assert_eq!(keys.load(Ordering::SeqCst), 2);
+        // A join right after an IDR still gets one at once, on a static screen.
+        let late = hub.subscribe(SubscriberConfig::default()).expect("late");
+        assert!(late.recv_timeout(WAIT).expect("an IDR").keyframe, "a join is not held to the gap");
+        assert!(sub.sharing().is_shared() && late.sharing().is_shared(), "both see the encoder shared");
+    }
+
+    #[test]
+    fn sharing_turns_true_for_the_opener_when_a_second_subscriber_joins() {
+        let rig = rig();
+        let opener = rig.hub.subscribe(SubscriberConfig::default()).expect("opener");
+        let watch = opener.controls().sharing();
+        assert!(!opener.shared() && !watch.is_shared());
+        let joined = rig.hub.subscribe(SubscriberConfig::default()).expect("joined");
+        assert!(watch.is_shared() && opener.sharing().is_shared(), "the opener's encoder now feeds another");
+        assert!(!opener.shared(), "it still opened it");
+        drop(joined);
+        assert!(watch.is_shared(), "it fed another while attached");
     }
 
     fn runner_for(rig: &Rig) -> (EncoderConfig, Runner) {
