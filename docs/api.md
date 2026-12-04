@@ -294,6 +294,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `pinch` | Android, iOS | device, x?, y?, direction?(in\|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300) |
 | `multi_touch` | Android, iOS | device, action(tap\|long_press\|swipe), x?, y?, fingers?, finger_spacing?, direction?(up\|down\|left\|right), distance?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | 2-5 fingers (default 2; iOS 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction |
 | `drag_path` | Android, iOS | device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000) |
+| `drag_and_drop` | Android, iOS | device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release |
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms?; iOS: set?, repair? | Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10) |
 | `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field |
@@ -650,6 +651,11 @@ says what an agent needs to choose and call it. The rest is here.
   `touches` line, which an emu advertises with `display.input=2` in its running-instance file: an older emu is refused before
   any input (boot it with this build's emu). iOS sends two fingers through the HID message builder's second point, and refuses
   3 or more.
+- `drag_and_drop` (#1176): AutoMobile's `dragAndDrop` as a two-point `drag_path`: down at `from`, held `hold_ms` (600-3000,
+  default 600, past Android's 400-500 ms `ViewConfiguration` long-press timeout and iOS's ~500 ms `UIDragInteraction` lift), to
+  `to` in moves at most 50 ms apart over `duration_ms` (300-2000, default 500), held `release_hold_ms` (100-3000, default 200)
+  on the target, lifted there. Refused before any input when `from` and `to` are under 1 pixel apart or off the screen. It
+  answers each phase's time and the distance.
 - `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
   bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
 - `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).

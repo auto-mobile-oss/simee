@@ -971,6 +971,7 @@ const INPUT_METHODS: &[&str] = &[
     "pinch",
     "multi_touch",
     "drag_path",
+    "drag_and_drop",
     "touch",
     "rotary",
     "watch_gesture",
@@ -1912,6 +1913,8 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
     let scrolled = scrolled.saturating_add(match method {
         "multi_touch" => sim_core::multitouch::MULTI_TOUCH_DURATION_MAX_MS,
         "drag_path" => sim_core::multitouch::DRAG_PATH_MAX_TOTAL_MS,
+        // Its defaults aren't parameters either.
+        "drag_and_drop" => sim_core::multitouch::DRAG_AND_DROP_MAX_TOTAL_MS,
         _ => 0,
     });
     let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
@@ -1927,7 +1930,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
         "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
         "scroll" => scroll_on(input, udid, p),
-        "pinch" | "multi_touch" | "drag_path" => gesture_on(input, udid, method, p),
+        "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?)
@@ -2309,13 +2312,13 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     Ok(json!({"strokes": strokes}))
 }
 
-/// `pinch`, `multi_touch` and `drag_path` (#1176), planned on the screen in use as `scroll` is
+/// `pinch`, `multi_touch`, `drag_path` and `drag_and_drop` (#1176), planned on the screen in use as `scroll` is
 /// ([`sim_core::multitouch`]): the plan needs that screen's size, so the parameters are read on
 /// the input worker, and anything refused is refused before any input. Two fingers go through the
 /// HID builder's second point ([`Hid::touch_pair`]); the builder takes two points, so three or
 /// more are refused (AutoMobile sends those through XCTest).
 fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
-    use sim_core::multitouch::{Frame, pace_frames, plan_drag_path, plan_multi_touch, plan_pinch};
+    use sim_core::multitouch::{Frame, pace_frames, plan_drag_and_drop, plan_drag_path, plan_multi_touch, plan_pinch};
     let (which, panel) = (display(p)?, opt_panel(p)?);
     if which == duo::Display::CarPlay {
         return Err(format!("`{method}` is for the device's own screen, not CarPlay's"));
@@ -2351,6 +2354,11 @@ fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<
                 }
                 answer = crate::params::multi_touch_answer(&plan);
                 two(hid, screen, &plan.frames())
+            }
+            "drag_and_drop" => {
+                let plan = plan_drag_and_drop(&crate::params::drag_and_drop_request(p)?, screen.size())?;
+                answer = crate::params::drag_and_drop_answer(&plan);
+                play(hid, screen, &plan.samples, None)
             }
             _ => {
                 let (points, hold, release) = crate::params::drag_path_request(p)?;

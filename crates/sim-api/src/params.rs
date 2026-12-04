@@ -311,6 +311,28 @@ pub fn drag_path_request(p: &Value) -> Result<(Vec<sim_core::multitouch::DragPoi
     Ok((points, opt_whole(p, "hold_ms")?.unwrap_or(0), opt_whole(p, "release_hold_ms")?.unwrap_or(0)))
 }
 
+/// `drag_and_drop` (#1176): `from` and `to` (`{x, y}`), `hold_ms`, `duration_ms` and
+/// `release_hold_ms`, as [`sim_core::multitouch::plan_drag_and_drop`] takes them.
+pub fn drag_and_drop_request(p: &Value) -> Result<sim_core::multitouch::DragAndDropRequest, String> {
+    let point = |key: &str| {
+        let v = p.get(key).filter(|v| v.is_object()).ok_or_else(|| format!("missing object parameter `{key}` ({{x, y}})"))?;
+        let num = |k: &str| v.get(k).and_then(Value::as_f64).ok_or_else(|| format!("`{key}` needs a number `{k}`"));
+        Ok::<_, String>(Point::new(num("x")?, num("y")?))
+    };
+    Ok(sim_core::multitouch::DragAndDropRequest {
+        from: point("from")?,
+        to: point("to")?,
+        hold_ms: opt_whole(p, "hold_ms")?,
+        duration_ms: opt_whole(p, "duration_ms")?,
+        release_hold_ms: opt_whole(p, "release_hold_ms")?,
+    })
+}
+
+/// `drag_and_drop`'s answer: each phase's time after the defaults, and the distance dragged.
+pub fn drag_and_drop_answer(d: &sim_core::multitouch::DragAndDrop) -> Value {
+    json!({"hold_ms": d.hold_ms, "duration_ms": d.duration_ms, "release_hold_ms": d.release_hold_ms, "distance": d.distance})
+}
+
 /// `pinch`'s answer: the distances and turn it played, after the planner's defaults and limits.
 pub fn pinch_answer(p: &sim_core::multitouch::Pinch) -> Value {
     json!({"distance_start": p.distance_start, "distance_end": p.distance_end, "scale": p.scale(), "rotation_degrees": p.rotation_degrees})
@@ -747,6 +769,17 @@ mod tests {
         refused(drag(json!({"points": [{"x": 1, "y": 1}, {"x": 2, "y": 2}], "hold_ms": 4000})), "hold_ms must be from 0 to 3000 ms");
         refused(drag(json!({"points": [{"x": 1, "y": 1}]})), "needs 2 to 100 points, got 1");
         assert!(drag(json!({"points": [{"x": 1, "y": 1}, {"x": 200, "y": 300, "duration_ms": 100}], "release_hold_ms": 300})).is_ok());
+        let dnd = |p: Value| drag_and_drop_request(&p).and_then(|r| sim_core::multitouch::plan_drag_and_drop(&r, screen)).map(drop);
+        refused(dnd(json!({"to": {"x": 1, "y": 1}})), "missing object parameter `from` ({x, y})");
+        refused(dnd(json!({"from": [1, 2], "to": {"x": 1, "y": 1}})), "missing object parameter `from`");
+        refused(dnd(json!({"from": {"x": 1}, "to": {"x": 1, "y": 1}})), "`from` needs a number `y`");
+        refused(dnd(json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 1}})), "from and to are 0.0 px apart");
+        refused(dnd(json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 90}, "hold_ms": 100})), "hold_ms must be from 600 to 3000 ms");
+        refused(dnd(json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 90}, "duration_ms": -5})), "`duration_ms` must be a whole number");
+        let ok = drag_and_drop_request(&json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 91}, "duration_ms": 400}))
+            .and_then(|r| sim_core::multitouch::plan_drag_and_drop(&r, screen))
+            .expect("plan");
+        assert_eq!(drag_and_drop_answer(&ok), json!({"hold_ms": 600, "duration_ms": 400, "release_hold_ms": 200, "distance": 90.0}));
     }
 
     /// `network_shape`'s profile, as iOS has always read it (#416 moved it here for Android to

@@ -48,6 +48,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "button" if method == "stylus" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
+        // drag_and_drop's press and target are {x, y}.
+        "from" | "to" if method == "drag_and_drop" => Obj,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
