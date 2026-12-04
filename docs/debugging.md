@@ -91,7 +91,7 @@ The device is silent on the host unless it was booted with `audio`; routing is i
 
 - `emu -verbose` prints per-vCPU exit counts (MMIO reads and writes, sysreg traps, WFI) at
   shutdown, so a slow guest shows where its time goes.
-- `EMU_FRAME_STATS=1` prints per-stream frame timings; `SIMEE_FRAME_TRACE=<prefix>` writes every frame's per-stage times (docs/android.md "Performance notes"); `EMU_GPU_TRACE=1` prints fence timing.
+- `EMU_FRAME_STATS=1` prints per-stream frame timings, and the display's frames, reads (every client's) and renderer readbacks over the same window: with several clients sharing, readbacks stay near frames, not reads; `SIMEE_FRAME_TRACE=<prefix>` writes every frame's per-stage times (docs/android.md "Performance notes"); `EMU_GPU_TRACE=1` prints fence timing.
 - `simee console <device> <command>` speaks the whole emulator console, plus emu's own
   `touch`, `clipboard`, `frames`, `sms list`, `xr` and `car`.
 - Per-device state is plain files in `<avd>/simee/`: `console.log` (the guest console),
