@@ -466,7 +466,7 @@ pub struct Searched<'a> {
     pub server_set: Option<&'a str>,
 }
 
-/// `error` (a `no device matches `<query>`` answer) with where the lookup looked: the platforms
+/// `error` (a `` no device matches `<query>` `` answer) with where the lookup looked: the platforms
 /// and, for iOS, the device set (the default one, or its directory); and, when the server runs in
 /// another set than the call used, the `--set` that would search it (#1791). Any other message
 /// (or one already saying) is returned unchanged.
