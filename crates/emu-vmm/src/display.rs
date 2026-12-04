@@ -161,6 +161,31 @@ impl WholeReaders {
     }
 }
 
+/// What a [`FrameStore`] has been asked for since it started (#1643): frames, reads of a frame by
+/// every client together, and how many of those went to the renderer. With several clients
+/// reading every frame, `readbacks` stays near `frames`, not `reads`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadCounts {
+    /// Frames presented or posted.
+    pub frames: u64,
+    /// Calls for a frame's pixels: [`FrameStore::read_into`], [`FrameStore::latest`] and
+    /// [`FrameStore::latest_upright`].
+    pub reads: u64,
+    /// Readbacks from the renderer those reads cost.
+    pub readbacks: u64,
+}
+
+impl ReadCounts {
+    /// The counts between `earlier` and these.
+    pub fn since(self, earlier: ReadCounts) -> ReadCounts {
+        ReadCounts {
+            frames: self.frames.saturating_sub(earlier.frames),
+            reads: self.reads.saturating_sub(earlier.reads),
+            readbacks: self.readbacks.saturating_sub(earlier.readbacks),
+        }
+    }
+}
+
 /// Keeps the latest frame (for screenshots and the desktop app) and counts frames.
 pub struct FrameStore {
     inner: Mutex<FrameState>,
@@ -177,6 +202,9 @@ pub struct FrameStore {
     spare: Mutex<Vec<u8>>,
     /// Bytes [`FrameStore::read_into`] copied out of the capture, for tests and diagnostics.
     copied: AtomicU64,
+    /// [`ReadCounts::reads`] and [`ReadCounts::readbacks`].
+    reads: AtomicU64,
+    readbacks: AtomicU64,
     /// When a reader last asked for pixels ([`now_ms`]; 0: never).
     last_read: AtomicU64,
     /// How long unread before the buffers go ([`IDLE`]; shorter in tests).
@@ -270,6 +298,8 @@ impl FrameStore {
             whole: Mutex::default(),
             spare: Mutex::default(),
             copied: AtomicU64::new(0),
+            reads: AtomicU64::new(0),
+            readbacks: AtomicU64::new(0),
             last_read: AtomicU64::new(0),
             idle_ms: idle.as_millis() as u64,
             view: Mutex::new(None),
@@ -493,12 +523,32 @@ impl FrameStore {
         lock(&self.inner).frames
     }
 
+    /// Frames, reads and renderer readbacks so far, for `EMU_FRAME_STATS` and tests.
+    pub fn read_counts(&self) -> ReadCounts {
+        ReadCounts { frames: self.frames(), reads: self.reads.load(Ordering::Relaxed), readbacks: self.readbacks.load(Ordering::Relaxed) }
+    }
+
+    /// Runs the renderer's readback of a `width` x `height` frame into `dst`, counted. False
+    /// without a renderer.
+    fn read_back(&self, width: u32, height: u32, dst: &mut [u8]) -> bool {
+        self.readback.get().is_some_and(|r| {
+            self.readbacks.fetch_add(1, Ordering::Relaxed);
+            r(width, height, dst)
+        })
+    }
+
     /// Runs `f` on the latest frame as RGBA. The frame is read back (or converted from presented
     /// pixels) only when it is newer than the last capture, so streams and screenshots of the
     /// same frame share one readback. Readers of the same frame wait for each other while `f`
     /// runs; the guest's posts never wait. `None` before the first frame, or when the frame can't
     /// be read.
     pub fn latest<R>(&self, f: impl FnOnce(&Capture) -> R) -> Option<R> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.capture_latest(f)
+    }
+
+    /// [`FrameStore::latest`], not counted as a read (the read that calls it already was).
+    fn capture_latest<R>(&self, f: impl FnOnce(&Capture) -> R) -> Option<R> {
         self.mark_read();
         let (width, height, frame, posted) = self.state();
         if frame == 0 || width == 0 || height == 0 {
@@ -513,10 +563,10 @@ impl FrameStore {
             // would answer with whatever it posted last, maybe before a guest reboot).
             frame_trace::mark(frame, Stage::ReadStart);
             let read = if posted {
-                self.readback.get().is_some_and(|r| {
+                self.readback.get().is_some() && {
                     cap.rgba.resize(len, 0);
-                    r(width, height, &mut cap.rgba)
-                })
+                    self.read_back(width, height, &mut cap.rgba)
+                }
             } else {
                 self.presented_rgba(width, height, &mut cap.rgba)
             };
@@ -573,6 +623,7 @@ impl FrameStore {
         if dst.len() != width as usize * height as usize * 4 || frame == 0 {
             return false;
         }
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.mark_read();
         let shared = lock(&self.whole).arrive((frame, width, height));
         {
@@ -588,11 +639,11 @@ impl FrameStore {
         let viewed = clip_view(*lock(&self.view), full_w, full_h).is_some();
         if posted && !viewed && !shared {
             frame_trace::mark(frame, Stage::ReadStart);
-            let read = self.readback.get().is_some_and(|r| r(width, height, dst));
+            let read = self.read_back(width, height, dst);
             frame_trace::mark(frame, Stage::ReadEnd);
             return read;
         }
-        let copied = self.latest(|c| {
+        let copied = self.capture_latest(|c| {
             let same = (c.width, c.height) == (width, height);
             if same {
                 dst.copy_from_slice(&c.rgba);
@@ -2180,6 +2231,43 @@ mod tests {
         let (fills, copied) = two_rates(80, 1, false, |n| n % 20 == 0);
         assert!(fills <= 80 + 4, "{fills} readbacks for 80 frames");
         assert!(copied <= 4 * 2 * 8, "{copied} bytes copied");
+    }
+
+    #[test]
+    fn read_counts_say_one_readback_a_frame_for_any_number_of_clients() {
+        // One client: every read is its own readback (the single-client path, straight in).
+        let (store, fills, _) = counting_store();
+        let mut dst = [0u8; 8];
+        for n in 1..=5u64 {
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut dst));
+        }
+        assert_eq!(store.read_counts(), ReadCounts { frames: 5, reads: 5, readbacks: 5 });
+        assert_eq!(fills.load(Ordering::Relaxed), 5, "the counter counts the renderer's readbacks");
+        // Three clients, one of them slow (every other frame): one readback a frame once the store
+        // has seen a second client, every client still getting each frame it reads.
+        let (store, fills, _) = counting_store();
+        let mut bufs = [[0u8; 8]; 3];
+        let mut before = ReadCounts::default();
+        for n in 1..=20u64 {
+            if n == 3 {
+                before = store.read_counts();
+            }
+            store.posted(2, 1);
+            for (i, buf) in bufs.iter_mut().enumerate() {
+                if i < 2 || n % 2 == 0 {
+                    assert!(store.read_into(2, 1, n, buf), "client {i}, frame {n}");
+                }
+            }
+            assert!(n < 3 || bufs[0] == bufs[1], "frame {n}: one readback for the fast clients");
+        }
+        let window = store.read_counts().since(before);
+        assert_eq!(window, ReadCounts { frames: 18, reads: 18 * 2 + 9, readbacks: 18 }, "frames 3 to 20");
+        assert_eq!(store.read_counts().readbacks, fills.load(Ordering::Relaxed) as u64);
+        // A screenshot of the captured frame is a read, not a readback.
+        assert_eq!(store.latest(|c| c.rgba[0]), Some(bufs[0][0]));
+        let after = store.read_counts().since(before);
+        assert_eq!((after.reads, after.readbacks), (window.reads + 1, 18));
     }
 
     #[test]
