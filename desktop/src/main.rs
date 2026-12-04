@@ -54,6 +54,7 @@ mod breakpoints;
 mod camera_tool;
 mod controls;
 mod data;
+mod database;
 mod debug;
 mod device;
 mod device_menu;
@@ -3027,6 +3028,7 @@ fn main() {
                 &logs::SCENES[..],
                 &settings_window::SCENES[..],
                 &prefs_pane::SCENES[..],
+                &database::SCENES[..],
             ]
             .concat()
             .into_boxed_slice(),

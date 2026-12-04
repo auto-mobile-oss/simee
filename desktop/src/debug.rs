@@ -93,6 +93,8 @@ pub enum Tag {
     Release,
     /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
     Recordings,
+    /// A `db_*` call of the Database pane ([`crate::database`]): the pane keeps which one is newest.
+    Db(crate::database::Kind),
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -155,6 +157,8 @@ pub enum DebugAction {
     MockSet(Vec<Value>, Vec<Value>),
     /// A change from the Recordings pane ([`crate::recordings::Op`]); host-wide, so it needs no device.
     Recordings(crate::recordings::Op),
+    /// A press in the Database pane ([`crate::database::Op`]).
+    Db(crate::database::Op),
 }
 
 /// Everything the device panes show.
@@ -179,6 +183,8 @@ pub struct Debug {
     retries: u32,
     /// The Preferences pane ([`crate::prefs_pane`]).
     pub prefs: crate::prefs_pane::Prefs,
+    /// The Database pane ([`crate::database`]).
+    pub db: crate::database::Db,
     /// The Memory pane's last tool run.
     pub mem: crate::data::Memory,
     /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
@@ -311,6 +317,7 @@ impl Tag {
             Tag::Mocks | Tag::MockSet => "Network mocks",
             Tag::Paused | Tag::Release => "Paused requests",
             Tag::Recordings => "Recordings",
+            Tag::Db(_) => "Database",
         }
     }
 
@@ -352,7 +359,10 @@ impl Tag {
             | Tag::Prefs
             | Tag::PrefsStores
             | Tag::CameraSources
-            | Tag::Certs => Lane::Slow,
+            | Tag::Certs
+            // Every `db_*` call, a write included: Android's are adb round trips, and one lane
+            // keeps a write ahead of the reads that follow it.
+            | Tag::Db(_) => Lane::Slow,
         }
     }
 }
@@ -501,6 +511,7 @@ impl Debug {
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
+            self.db.clear();
             self.camera.aim();
             self.mem = crate::data::Memory::default();
             self.certs.clear();
@@ -544,13 +555,18 @@ impl Debug {
                 self.list_prefs(udid);
                 self.read_prefs(udid);
             }
+            PaneId::Database => {
+                self.submit(udid, Tag::Apps, "apps", json!({}));
+                self.db.reload();
+                self.flush_db(udid);
+            }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Database | PaneId::Memory | PaneId::Tooling | PaneId::Performance | PaneId::Events => {}
+            PaneId::Memory | PaneId::Tooling | PaneId::Performance | PaneId::Events => {}
         }
     }
 
@@ -730,6 +746,16 @@ impl Debug {
         self.submit_on(Lane::Quick, udid, Tag::Prefs, "prefs_read", json!({"bundle_id": app, "fresh": true}));
     }
 
+    /// Sends what the Database pane asked for, on the slow lane, telling it each submission.
+    fn flush_db(&mut self, udid: &str) {
+        for ask in self.db.take_asks() {
+            self.submit(udid, Tag::Db(ask.kind), ask.method, ask.params);
+            if self.worker.is_some() {
+                self.db.sent(ask.kind, self.seq);
+            }
+        }
+    }
+
     /// Lets the chosen app's live feed go (`prefs_watch {stop: true}`), on the device the panes
     /// show: the pane hid, its app changed or its device did. The next watch starts a new feed.
     fn release_prefs(&mut self) {
@@ -873,6 +899,12 @@ impl Debug {
                 self.prefs.watch = Some(self.seq);
                 Some(wait)
             }
+            // The rows shown, checked with `if_changed` at most once a second, one at a time.
+            Some(PaneId::Database) => {
+                let wait = self.db.due(now);
+                self.flush_db(udid);
+                wait
+            }
             _ => None,
         }
     }
@@ -892,6 +924,10 @@ impl Debug {
             }
             DebugAction::Reload => self.reload(udid),
             DebugAction::Recordings(op) => self.recordings_do(op),
+            DebugAction::Db(op) => {
+                self.db.perform(op);
+                self.flush_db(udid);
+            }
             DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
                 // The device's proxy is the user's to change: turn inspection on only from a
@@ -1092,6 +1128,18 @@ impl Debug {
             if !host && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
+            // The Database pane applies only its newest call of each kind for its app, and says
+            // whether anything shown changed: a live check that found nothing new doesn't redraw.
+            if let Tag::Db(kind) = tag {
+                let shown = match result {
+                    Ok(v) => self.db.answered(kind, seq, app.as_deref(), &v),
+                    Err(e) => self.db.failed(kind, seq, app.as_deref(), e),
+                };
+                if !shown {
+                    unchanged += 1;
+                }
+                continue;
+            }
             // A write's answer for another app (the pick moved while adb stopped the app) would
             // show under this one, and its Launch would start this app: dropped.
             if matches!(tag, Tag::PrefsChange(_)) && self.prefs.app != app {
@@ -1125,6 +1173,9 @@ impl Debug {
                     if tag == Tag::PrefsWatch {
                         self.prefs.watch = None;
                         self.prefs.failures = self.prefs.failures.saturating_add(1);
+                    }
+                    if tag == Tag::Apps {
+                        self.db.error = Some(e.clone());
                     }
                     self.prefs.error = Some(e);
                     continue;
@@ -1255,7 +1306,10 @@ impl Debug {
                     let flows: Vec<sim_netshape::proxy::Flow> = parse(value);
                     self.requests.attach_bodies(seq, Ok(flows.first()));
                 }
-                Tag::Apps => self.prefs.apps = parse(value),
+                Tag::Apps => {
+                    self.prefs.apps = parse(value);
+                    self.db.apps = self.prefs.apps.clone();
+                }
                 Tag::Prefs => {
                     self.prefs.stores = crate::prefs_pane::stores(&value);
                     self.prefs.error = None;
@@ -1272,7 +1326,7 @@ impl Debug {
                     }
                 }
                 // Applied above, with the counters.
-                Tag::PrefsStop | Tag::SafeArea => {}
+                Tag::PrefsStop | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));
@@ -1322,6 +1376,10 @@ impl Debug {
                     });
                 }
             }
+        }
+        // What the Database pane's answers asked for next (a listing's one database's tables).
+        if let Some(udid) = self.for_udid.clone() {
+            self.flush_db(&udid);
         }
         changed &= unchanged < total || status.is_some();
         (changed, status)
@@ -2658,7 +2716,7 @@ mod tests {
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
             (PaneId::Memory, &["processes"]),
-            (PaneId::Database, &[]),
+            (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));

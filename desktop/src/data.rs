@@ -8,8 +8,7 @@
 //!   trusts this host's simee inspection CA, the CAs added to it (each with Remove, which asks
 //!   first: `cert_remove`), then the system's own. Install takes a PEM or DER file's path
 //!   (`cert_install`; on Android, into the system store or the user store).
-//! - **Database** (#185) has no backend yet: an empty state says what's coming, on both
-//!   platforms.
+//! - **Database** lives in [`crate::database`] (#185, #1852).
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
@@ -21,7 +20,6 @@ use crate::debug::{Debug, DebugAction, act, bytes};
 use crate::sidebar::{PaneId, empty_state};
 
 /// The issues the empty states link.
-pub const DATABASE_ISSUE: u32 = 185;
 pub const ANDROID_MEMORY_ISSUE: u32 = 415;
 pub const ARTIFACTS_ISSUE: u32 = 686;
 
@@ -222,11 +220,6 @@ pub fn placeholder(pane: PaneId, platform: Platform) -> Option<Placeholder> {
             why: "Android's memory tools aren't built yet: dumpsys meminfo, heap dumps and their artifacts come with them.",
             issue: ANDROID_MEMORY_ISSUE,
         }),
-        PaneId::Database => Some(Placeholder {
-            what: "Browse an app's SQLite databases: tables, rows and read-only queries, live",
-            why: "simee can't list or open app databases yet, on iOS (app containers) or Android (/data/data/<package>/databases).",
-            issue: DATABASE_ISSUE,
-        }),
         _ => None,
     }
 }
@@ -239,11 +232,6 @@ fn placeholder_state(pane: PaneId, platform: Platform, t: Theme) -> El {
 /// The Memory pane on Android: its tools are #415.
 pub fn memory_android(t: Theme) -> El {
     placeholder_state(PaneId::Memory, Platform::Android, t)
-}
-
-/// The Database pane: #185, on both platforms.
-pub fn database(t: Theme) -> El {
-    placeholder_state(PaneId::Database, Platform::Ios, t)
 }
 
 // ----- Certificates -----------------------------------------------------------------------------
@@ -635,6 +623,7 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
             }));
         }
         PaneId::Preferences => crate::prefs_pane::demo(d, android),
+        PaneId::Database => crate::database::demo(d, android),
         PaneId::Camera | PaneId::CameraSources => crate::camera_tool::demo(&mut d.camera),
         _ => {}
     }

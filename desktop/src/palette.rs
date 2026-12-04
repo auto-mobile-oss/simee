@@ -77,7 +77,7 @@ pub struct Item {
 /// The line under a pane's name: what it is for, or, while it has no data on this platform, why
 /// it's empty (the pane's own empty state, with its issue).
 fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
-    // With no device, Database is still empty: it is on both platforms.
+    // With no device, the platform is unknown: a pane empty on both would still say so.
     match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
         Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
         None => registry::about(pane).to_owned(),
@@ -630,16 +630,16 @@ mod tests {
         crate::android_scene(&mut android);
         assert_eq!(detail(&android, PaneId::Preferences), registry::about(PaneId::Preferences), "Android's prefs are live (#180)");
         assert!(detail(&android, PaneId::Memory).contains("(#415)"));
-        assert!(detail(&android, PaneId::Database).contains("(#185)"));
+        assert_eq!(detail(&android, PaneId::Database), registry::about(PaneId::Database), "the db methods exist (#1852)");
         assert_eq!(detail(&android, PaneId::Certificates), registry::about(PaneId::Certificates), "the certificates API exists (#685)");
         assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
         let mut ios = crate::init();
         crate::demo(&mut ios);
         assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
         assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
-        assert!(detail(&ios, PaneId::Database).starts_with("Empty for now:"), "empty on both");
-        // No device: the platform is unknown, and the one that is empty on both still says so.
-        assert!(pane_detail(PaneId::Database, None).contains("(#185)"));
+        assert_eq!(detail(&ios, PaneId::Database), registry::about(PaneId::Database), "on both platforms");
+        // No device: the platform is unknown; a pane with data on both says what it is for.
+        assert_eq!(pane_detail(PaneId::Database, None), registry::about(PaneId::Database));
         assert_eq!(pane_detail(PaneId::Certificates, None), registry::about(PaneId::Certificates));
         assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
     }
