@@ -1325,13 +1325,18 @@ alone.
 - **`mem_vmmap`**: `/proc/<pid>/smaps` and `smaps_rollup`, read as root (`su 0`; directly when adbd
   is root). `regions` are the mappings summed by kind (`native heap`, `art heap`, `jit cache`,
   `stack`, `.so mmap`, `.dex mmap`, `.apk mmap`, `.oat mmap`, `.art mmap`, `ashmem/memfd`,
-  `device`, `other file mmap`, `anonymous`, …) with iOS's `virtual_bytes`, `resident_bytes`,
+  `device`, `bionic`, `other file mmap`, `anonymous`, …) with iOS's `virtual_bytes`, `resident_bytes`,
   `dirty_bytes` (private plus shared dirty), `swapped_bytes` and `region_count`, and Android's
   `pss_bytes`, `private_dirty_bytes` and `private_clean_bytes`; `total` sums them; `rollup` is
   `smaps_rollup`'s `Pss_Anon`, `Pss_File`, `Pss_Shmem` and `SwapPss`. iOS's volatile, empty and
-  malloc-zone columns are absent. Without root the call fails saying the image's
+  malloc-zone columns are absent. The kinds follow the names an API 36 app's mappings have: the boot
+  image's anonymous copy (`[anon:dalvik-/system/framework/boot.art]`) is `.art mmap`, as `dumpsys
+  meminfo` counts it, a library's `[anon:.bss]` is `.so mmap`, the JIT's `[anon_shmem:…]` caches are
+  `jit cache`, and the C library's and linker's own allocations (`linker_alloc`, `bionic_alloc_*`,
+  `cfi shadow`, property nodes) are `bionic`. Without root the call fails saying the image's
   `ro.debuggable` and that a google_apis (userdebug) image allows it, `google_apis_playstore`
-  (user) doesn't; `mem_meminfo` needs none.
+  (user) doesn't (there the shell has no `su`: `/system/bin/sh: su: inaccessible or not found`);
+  `mem_meminfo` needs none, for any app on either image.
 - **`mem_meminfo`** (Android only): `dumpsys meminfo [-d] <pid>`: `categories` (`Native Heap`,
   `Dalvik Heap`, `.so mmap` … each with `pss_bytes`, `private_dirty_bytes`, `private_clean_bytes`
   and, as the release prints them, `swapped_dirty_bytes`, `rss_bytes` and the heap size, alloc and
@@ -1347,7 +1352,9 @@ alone.
   of one stack in one group (`count` of them, `bytes` their sizes, an `instances` row each). Android's report names at most the 100
   largest leaks, so `truncated` is true and `listed_count` below `leak_count` when more exist. An
   app that is neither debuggable nor profileable from the shell is refused by the kernel's ptrace
-  and the call fails saying which manifest flags allow it; the activity manager waits 30 s for the
+  and the call fails saying which manifest flags allow it; an app the image ships (Settings) is
+  refused on a google_apis image too, even with SELinux permissive, whatever the report's own
+  `setenforce 0` advice says (API 36, 2026-12-03); the activity manager waits 30 s for the
   scan (`Got IoException!` after it), so a `timeout_s` is accepted and ignored, with a warning saying so. Stacks need malloc_debug
   backtraces on before the app starts: `launch {malloc_stack_logging: true}` sets `wrap.<package>` to
   `LIBC_DEBUG_MALLOC_OPTIONS=backtrace logwrapper` before `am start -S` (the per-app route, never
@@ -1441,9 +1448,12 @@ alone.
 - **`mem_history`** has no Android counterpart: it asks who allocated one address, and
   malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
   stacks (`record_allocs`). The call fails with that reason (#699).
-- **Not measured.** These were written against the sources and the parsers' real or documented
-  samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
-  and the exact refusals of each image type are the research's open device checks (#698).
+- **On a device** (#698, API 36 `google_apis` and `google_apis_playstore`, 2026-12-03): the parsers
+  are tested on what those images printed (sim-core's `testdata/androidmem/README.md`), and the
+  refusals above are the ones they gave; the research's "What needs a device" has each check.
+- **Cost: not yet measured** under the quiet-host protocol (docs/benchmarks.md "Not yet
+  measured"). `python3 -I scripts/bench/android-mem.py` measures each call's wall time, output size
+  and how long the app was paused.
 
 ## UI updates (`ui_updates`)
 
