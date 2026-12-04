@@ -196,35 +196,38 @@ pub struct DeviceTypeInfo {
     pub form_factor: Option<FormFactor>,
 }
 
-/// iOS privacy services by the short names `xcrun simctl privacy` takes, each with its TCC
-/// service identifier (the part after `kTCCService`).
+/// iOS privacy services by simee's short names, each with the service identifier handed to the
+/// device's privacy call (`setPrivacyAccessForService:`). Most are TCC services
+/// (`kTCCService…`); location isn't one on iOS: like `xcrun simctl privacy`, it goes through
+/// locationd under CoreLocation's names `__CoreLocationWhenInUse` and `__CoreLocationAlways`.
 pub const PRIVACY_SERVICES: &[(&str, &str)] = &[
-    ("all", "All"),
-    ("calendar", "Calendar"),
-    ("contacts", "AddressBook"),
-    ("contacts-limited", "ContactsLimited"),
-    ("location", "Location"),
-    ("location-always", "LocationAlways"),
-    ("photos", "Photos"),
-    ("photos-add", "PhotosAdd"),
-    ("media-library", "MediaLibrary"),
-    ("microphone", "Microphone"),
-    ("camera", "Camera"),
-    ("motion", "Motion"),
-    ("reminders", "Reminders"),
-    ("siri", "Siri"),
-    ("speech", "SpeechRecognition"),
-    ("bluetooth", "BluetoothAlways"),
-    ("focus", "FocusStatus"),
+    ("all", "kTCCServiceAll"),
+    ("calendar", "kTCCServiceCalendar"),
+    ("contacts", "kTCCServiceAddressBook"),
+    ("contacts-limited", "kTCCServiceContactsLimited"),
+    ("location", "__CoreLocationWhenInUse"),
+    ("location-always", "__CoreLocationAlways"),
+    ("photos", "kTCCServicePhotos"),
+    ("photos-add", "kTCCServicePhotosAdd"),
+    ("media-library", "kTCCServiceMediaLibrary"),
+    ("microphone", "kTCCServiceMicrophone"),
+    ("camera", "kTCCServiceCamera"),
+    ("motion", "kTCCServiceMotion"),
+    ("reminders", "kTCCServiceReminders"),
+    ("siri", "kTCCServiceSiri"),
+    ("speech", "kTCCServiceSpeechRecognition"),
+    ("bluetooth", "kTCCServiceBluetoothAlways"),
+    ("focus", "kTCCServiceFocusStatus"),
 ];
 
-/// Maps a short privacy service name (`photos`, `camera`, ...) to its TCC service identifier.
-/// Identifiers that already start with `kTCCService` pass through unchanged.
+/// Maps a short privacy service name (`photos`, `camera`, `location`, ...) to the service
+/// identifier the device's privacy call takes. Identifiers that already start with
+/// `kTCCService` or `__CoreLocation` pass through unchanged.
 pub fn privacy_service(name: &str) -> Option<String> {
-    if name.starts_with("kTCCService") {
+    if name.starts_with("kTCCService") || name.starts_with("__CoreLocation") {
         return Some(name.to_owned());
     }
-    PRIVACY_SERVICES.iter().find(|(short, _)| *short == name).map(|(_, id)| format!("kTCCService{id}"))
+    PRIVACY_SERVICES.iter().find(|(short, _)| *short == name).map(|(_, id)| (*id).to_owned())
 }
 
 /// The error for a privacy service name [`privacy_service`] doesn't know: names it and lists
@@ -728,8 +731,14 @@ mod tests {
 
     #[test]
     fn privacy_location_names_map() {
-        assert_eq!(privacy_service("location").as_deref(), Some("kTCCServiceLocation"));
-        assert_eq!(privacy_service("location-always").as_deref(), Some("kTCCServiceLocationAlways"));
+        // Location isn't a TCC service on iOS: simctl hands CoreLocation's names to the device.
+        assert_eq!(privacy_service("location").as_deref(), Some("__CoreLocationWhenInUse"));
+        assert_eq!(privacy_service("location-always").as_deref(), Some("__CoreLocationAlways"));
+        assert_eq!(privacy_service("__CoreLocationAlways").as_deref(), Some("__CoreLocationAlways"));
+        assert!(
+            PRIVACY_SERVICES.iter().filter(|(short, _)| !short.starts_with("location")).all(|(_, id)| id.starts_with("kTCCService")),
+            "every other service is a TCC service"
+        );
         let err = unknown_privacy_service("nope");
         assert!(err.starts_with("unknown privacy service `nope`"), "{err}");
         assert!(err.contains("location, location-always"), "{err}");
