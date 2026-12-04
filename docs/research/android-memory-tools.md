@@ -417,6 +417,33 @@ written from a description, as `crates/sim-api/tests/fixtures/memtools/` was for
 
 ## What needs a device
 
+### Checked on a device (#698, 2026-12-03)
+
+On emu-booted API 36 AVDs, `google_apis` and `google_apis_playstore` (arm64), with Settings (an app
+the image ships) and a small debuggable test app (targetSdk 28). API 34 and the remaining items
+below are still open.
+
+- `google_apis`: `ro.debuggable=1`, `ro.build.type=userdebug`, and `su 0 id` is root.
+  `google_apis_playstore`: `ro.debuggable=0`, `user`, and `su 0` answers
+  `/system/bin/sh: su: inaccessible or not found` (exit 127). `showmap` is installed on both.
+- The shell can't read another uid's `smaps` (`Permission denied`); `run-as <pkg> cat
+  /proc/<pid>/smaps` reads a debuggable app's on the user build. `mem_vmmap` doesn't use it yet.
+- `dumpsys meminfo` and `-d` need no root for any app, on either image. API 36's TOTAL row's
+  PSS is the categories' PSS plus the TOTAL's `SwapPss Dirty`.
+- `am dumpheap` dumps any app on `google_apis`; on the user build a non-debuggable app is refused
+  with `java.lang.SecurityException: Process not debuggable: com.android.settings` (exit 255), and
+  the debuggable app is dumped. A profileable app wasn't tried. The test app's dump is 42 MB (the
+  boot image's objects are in it), and ART's log line `hprof: heap dump completed (42MB) in 745ms`
+  is how long its threads were suspended.
+- `--unreachable` works for the debuggable app on both images (the pause, from libmemunreachable's
+  log, is the thread collection: 5 to 7 ms of a 0.8 s scan). Settings fails on both with
+  `Failed to get unreachable memory` and the report's advice to `setenforce 0`; on `google_apis` it
+  still failed with SELinux permissive (libmemunreachable logged `failed to open /proc/<pid>/task`).
+- Mapping names: every name the two apps had (`testdata/androidmem/smaps-names-api36.txt`) has a
+  kind but four sanitizer and reservation labels holding no memory.
+
+### Still open
+
 Run on an emu-booted AVD (per the owner's 2026-11-28 rule, these merge on harness and CI evidence
 and are confirmed on main):
 

@@ -1,0 +1,77 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 75646 Realtime: 75646
+
+** MEMINFO in pid 1298 [com.android.settings] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap     9257     9196       40     1064    10088    21376    14895     2640
+  Dalvik Heap     8009     7848       56     2941     8592    15407     7704     7703
+ Dalvik Other     3217     3196        0      472     3596                           
+        Stack      548      548        0      400      552                           
+       Ashmem       14       12        0        0      280                           
+    Other dev       19        4        8        0      244                           
+     .so mmap     8185      364     4148       41    29256                           
+    .jar mmap     5725        0     1064        0    32564                           
+    .apk mmap    28485        0    27280        0    31080                           
+    .ttf mmap      632        0      568        0      696                           
+    .dex mmap      541        0      532        0     1272                           
+    .oat mmap     1370        0       92        0    11112                           
+    .art mmap     1953      752      412      788    17180                           
+   Other mmap      740        4      444        0     1600                           
+      Unknown      622      552       56       77     1048                           
+        TOTAL    75100    22476    34700     5783   149160    36783    22599    10343
+ 
+ Dalvik Details
+        .Heap     7412     7412        0     1792     7412                           
+         .LOS       19       16        0       80       28                           
+      .Zygote      510      352       56     1065     1084                           
+   .NonMoving       68       68        0        4       68                           
+ .LinearAlloc     2632     2632        0       96     2632                           
+          .GC      549      548        0      376      908                           
+      .AppJIT       28        8        0        0       48                           
+ .IndirectRef        8        8        0        0        8                           
+   .Boot vdex        9        0        0        0      724                           
+     .App dex      204        0      204        0      204                           
+    .App vdex      328        0      328        0      344                           
+    .Boot art     1953      752      412      788    17180                           
+ 
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:     9012                          25772
+         Native Heap:     9196                          10088
+                Code:    34056                         106028
+               Stack:      548                            552
+            Graphics:        0                              0
+       Private Other:     4364
+              System:    17924
+             Unknown:                                    6720
+ 
+           TOTAL PSS:    75100            TOTAL RSS:   149160       TOTAL SWAP PSS:     5783
+ 
+ Objects
+               Views:      164         ViewRootImpl:        1
+         AppContexts:       12           Activities:        1
+              Assets:       25        AssetManagers:        0
+       Local Binders:       74        Proxy Binders:      150
+       Parcel memory:      183         Parcel count:       93
+    Death Recipients:        9             WebViews:        0
+ 
+ Native Allocations
+                         Count                       Total(kB)
+                        ------                         ------
+    Other (malloced):     1850                            175
+ Other (nonmalloced):      243                            170
+ 
+ SQL
+         MEMORY_USED:      180
+  PAGECACHE_OVERFLOW:       93          MALLOC_SIZE:       46
+ 
+ DATABASES
+      pgsz     dbsz   Lookaside(b) cache hits cache misses cache size  Dbname
+PER CONNECTION STATS
+         4       80             54   177    35     6  /data/user_de/0/com.android.settings/databases/slices_index.db
+POOL STATS
+     cache hits  cache misses    cache size  Dbname
+            177            36           213  /data/user_de/0/com.android.settings/databases/slices_index.db

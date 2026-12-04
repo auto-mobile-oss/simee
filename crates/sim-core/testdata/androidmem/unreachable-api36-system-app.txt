@@ -1,0 +1,5 @@
+ Unreachable memory
+Failed to get unreachable memory
+If you are trying to get unreachable memory from a system app
+(like com.android.systemui), disable selinux first using
+setenforce 0

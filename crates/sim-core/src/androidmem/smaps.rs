@@ -67,11 +67,12 @@ pub fn parse(text: &str) -> Result<Vec<Mapping>, String> {
 }
 
 /// The kind of memory a mapping's name says it is. Names are the kernel's (`[heap]`, `[stack]`),
-/// bionic's and ART's `[anon:…]` labels, and file paths by extension; the categories are simee's
-/// (named after `dumpsys meminfo`'s rows, without claiming its buckets).
+/// bionic's and ART's `[anon:…]` and `[anon_shmem:…]` labels, and file paths by extension; the
+/// categories are simee's (named after `dumpsys meminfo`'s rows, without claiming its buckets).
+/// `testdata/androidmem/smaps-names-api36.txt` is every name two API 36 apps had.
 pub fn kind(name: &str) -> &'static str {
     let name = name.strip_suffix(" (deleted)").unwrap_or(name);
-    let anon = name.strip_prefix("[anon:");
+    let anon = name.strip_prefix("[anon:").or_else(|| name.strip_prefix("[anon_shmem:"));
     match name {
         "" => return "anonymous",
         "[heap]" => return "native heap",
@@ -79,11 +80,28 @@ pub fn kind(name: &str) -> &'static str {
         _ => {}
     }
     if let Some(label) = anon {
+        let label = label.strip_suffix(']').unwrap_or(label);
         return match label {
             l if l.starts_with("libc_malloc") || l.starts_with("scudo") || l.starts_with("GWP-ASan") => "native heap",
             l if l.starts_with("stack_and_tls") || l.starts_with("thread signal stack") => "stack",
-            l if l.starts_with("dalvik-jit") || l.starts_with("dalvik-data-code-cache") => "jit cache",
+            // `dalvik-jit-code-cache`, and the zygote's `dalvik-zygote-jit-code-cache` (shared memory).
+            l if l.starts_with("dalvik-") && (l.contains("jit-code-cache") || l.starts_with("dalvik-data-code-cache")) => "jit cache",
+            // The boot image's copy in anonymous memory (`dalvik-/system/framework/boot.art`):
+            // `dumpsys meminfo` counts it in `.art mmap`, as its `.Boot art` detail row says.
+            l if l.starts_with("dalvik-") && l.ends_with(".art") => ".art mmap",
             l if l.starts_with("dalvik-") => "art heap",
+            // A library's zero-initialized data, mapped after its file (dumpsys gives it the .so's row).
+            ".bss" => ".so mmap",
+            // The C library's and the linker's own allocators and tables, outside malloc.
+            l if l.starts_with("linker_alloc")
+                || l.starts_with("bionic_alloc")
+                || l == "cfi shadow"
+                || l == "System property context nodes"
+                || l == "atexit handlers"
+                || l == "arc4random data" =>
+            {
+                "bionic"
+            }
             _ => "other anonymous",
         };
     }
@@ -97,7 +115,7 @@ pub fn kind(name: &str) -> &'static str {
         return "art heap";
     }
     if name.starts_with("/dev/ashmem") || name.starts_with("/memfd:") {
-        return if name.contains("jit-cache") { "jit cache" } else { "ashmem/memfd" };
+        return if name.contains("jit-cache") || name.contains("jit-zygote-cache") { "jit cache" } else { "ashmem/memfd" };
     }
     if name.starts_with("/dev/") {
         return "device";
@@ -291,11 +309,72 @@ Rss:                   4 kB
             ("/data/misc/x.bin", "other file mmap"),
             ("/apex/com.android.runtime/lib64/libart.so (deleted)", ".so mmap"),
             ("[vdso]", "vdso"),
-            ("[anon:bionic_alloc_small_objects]", "other anonymous"),
             ("[page_table]", "other"),
+            // Names an API 36 app has (smaps-names-api36.txt).
+            ("[anon:dalvik-/system/framework/boot-framework.art]", ".art mmap"),
+            ("[anon_shmem:dalvik-jit-code-cache]", "jit cache"),
+            ("[anon_shmem:dalvik-zygote-jit-code-cache]", "jit cache"),
+            ("/memfd:jit-zygote-cache (deleted)", "jit cache"),
+            ("[anon:dalvik-Pre-zygote-LinearAlloc]", "art heap"),
+            ("[anon:.bss]", ".so mmap"),
+            ("[anon:linker_alloc]", "bionic"),
+            ("[anon:bionic_alloc_small_objects]", "bionic"),
+            ("[anon:cfi shadow]", "bionic"),
+            ("[anon:System property context nodes]", "bionic"),
+            ("[anon:GWP-ASan Metadata]", "native heap"),
+            ("[anon:stack_and_tls:main]", "stack"),
+            ("[anon:libwebview reservation]", "other anonymous"),
         ] {
             assert_eq!(kind(name), want, "{name:?}");
         }
+    }
+
+    const NAMES_API36: &str = include_str!("../../testdata/androidmem/smaps-names-api36.txt");
+    const EXCERPT_API36: &str = include_str!("../../testdata/androidmem/smaps-api36-excerpt.txt");
+    const ROLLUP_API36: &str = include_str!("../../testdata/androidmem/smaps_rollup-api36.txt");
+
+    #[test]
+    fn every_name_a_real_app_has_gets_a_kind() {
+        // What is left unnamed holds no memory in the capture: sanitizer runtime scratch and
+        // address-space reservations, and the kernel's 16 KiB page compatibility marker.
+        let unnamed = ["[anon:Allocate]", "[anon:InternalMmapVector]", "[anon:ReadFileToBuffer]", "[anon:libwebview reservation]"];
+        let names: Vec<&str> = NAMES_API36.lines().collect();
+        assert!(names.len() > 500, "{} names", names.len());
+        for name in names {
+            match kind(name) {
+                "other anonymous" => assert!(unnamed.contains(&name), "{name:?} has no kind"),
+                "other" => assert_eq!(name, "[page size compat]"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn an_api36_app_s_smaps_parses_by_kind() {
+        let m = parse(EXCERPT_API36).expect("smaps");
+        assert_eq!(m.len(), EXCERPT_API36.lines().filter(|l| header(l).is_some()).count());
+        assert_eq!(m.len(), 50);
+        assert_eq!(m[0].name, "[anon:dalvik-main space]");
+        assert_eq!((m[0].size, m[0].rss, m[0].pss, m[0].private_dirty, m[0].swap), (196_608, 1644, 1644, 1644, 104));
+        let (rows, total) = vmmap(&m);
+        let row = |k: &str| rows.iter().find(|r| r.region.as_deref() == Some(k)).unwrap_or_else(|| panic!("{k}"));
+        // The boot image's anonymous copy and its file are both `.art mmap`.
+        assert_eq!(row(".art mmap").region_count, 2);
+        assert_eq!(row(".art mmap").resident_bytes, 2648 * 1024);
+        // The JIT's shared-memory cache and its memfd views.
+        assert_eq!(row("jit cache").resident_bytes, (3684 + 1812) * 1024);
+        assert!(rows.iter().all(|r| r.region.as_deref() != Some("other anonymous") || r.resident_bytes == 0), "{rows:?}");
+        let rss: u64 = m.iter().map(|m| m.rss).sum();
+        assert_eq!(total.resident_bytes, rss * 1024);
+    }
+
+    #[test]
+    fn an_api36_rollup_reads_its_sums() {
+        let r = rollup(ROLLUP_API36);
+        assert_eq!(
+            (r.pss_anon_bytes, r.pss_file_bytes, r.pss_shmem_bytes, r.swap_pss_bytes),
+            (Some(26771 * 1024), Some(15173 * 1024), Some(5709 * 1024), Some(515 * 1024))
+        );
     }
 
     #[test]

@@ -164,9 +164,12 @@ fn pair(line: &str, middle: &str) -> Option<(u64, u64)> {
 /// The report in `text` (the output of `dumpsys meminfo --unreachable`).
 pub fn parse(text: &str) -> Result<Report, String> {
     if text.contains("Failed to get unreachable memory") {
+        // The report's own advice (`disable selinux first using setenforce 0`) follows every failure;
+        // Settings on an API 36 google_apis image still failed with SELinux permissive.
         return Err("the app has no unreachable-memory report: libmemunreachable needs to ptrace it, which a process that is neither \
              debuggable nor profileable by the shell refuses (give the manifest `android:debuggable=\"true\"` or \
-             `<profileable android:shell=\"true\"/>`)"
+             `<profileable android:shell=\"true\"/>`); an app the system image ships (Settings, for example) is refused \
+             too, even on a google_apis image"
             .into());
     }
     if text.contains("Got IoException!") {
@@ -363,6 +366,27 @@ Applications Memory Usage (in Kilobytes):
         let r = parse(" Unreachable memory\n  9000 bytes in 150 unreachable allocations\n  ABI: 'arm64'\n\n  64 bytes unreachable at 1a\n")
             .expect("report");
         assert_eq!((r.leak_count, r.leaks.len()), (150, 1));
+    }
+
+    const API36: &str = include_str!("../../testdata/androidmem/unreachable-api36.txt");
+    const API36_SYSTEM_APP: &str = include_str!("../../testdata/androidmem/unreachable-api36-system-app.txt");
+
+    #[test]
+    fn an_api36_report_parses_after_the_meminfo_it_follows() {
+        let r = parse(API36).expect("report");
+        assert_eq!((r.leak_count, r.leak_bytes, r.abi.as_deref()), (8, 64, Some("arm64")));
+        assert_eq!(r.leaks.len(), 8);
+        assert!(r.leaks.iter().all(|l| l.size == 8 && l.stack.is_empty() && l.referenced_bytes == 0));
+        assert_eq!((r.leaks[0].address.as_str(), r.leaks[7].address.as_str()), ("6ecb40c010", "6ecb40c630"));
+        assert!(!r.has_backtraces);
+        // Without backtraces each leak is its own group.
+        assert_eq!(group_by_stack(&r).len(), 8);
+    }
+
+    #[test]
+    fn a_system_app_s_refusal_names_both_causes() {
+        let e = parse(API36_SYSTEM_APP).expect_err("refused");
+        assert!(e.contains("debuggable") && e.contains("system image ships"), "{e}");
     }
 
     #[test]

@@ -1505,6 +1505,14 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- The Android memory tools (#698): `mem_vmmap`, `mem_meminfo`, `mem_leaks` and `mem_heap` on a
+  small debuggable app, each call's wall time, output size and how long the app is paused (from the
+  device's log: libmemunreachable's thread collection, ART's `hprof: heap dump completed … in`),
+  median of 3 rounds of 3 calls: `python3 -I scripts/bench/android-mem.py --device <avd> --serial
+  emulator-<port> --bundle <package>`, on a google_apis image. The 2026-12-03 run on an M3 Max
+  (API 36) was refused by the quiet gate (other lanes' emulators and simulators were running), so
+  its numbers stay out of the tables; it was the whole method's first run, not a result.
+
 - An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
   in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
   CoreSimulatorService) with the stream unfiltered against filtered, on a settled device and during
