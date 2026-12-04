@@ -29,6 +29,7 @@ pub mod contrast;
 pub mod db_stamp;
 pub mod debug;
 pub mod device;
+pub mod device_getenv;
 pub mod device_groups;
 pub mod device_icons;
 pub mod dns;

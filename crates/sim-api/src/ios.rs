@@ -4073,11 +4073,18 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_state" => {
             let udid = s.device(p)?.info().udid;
             let port = with_proxies(|m| m.get(&udid).map(|px| px.port));
-            let inject = s
-                .device(p)?
-                .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
-                .map(|o| o.stdout.contains("netshape"))
-                .unwrap_or(false);
+            let device = s.device(p)?;
+            // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
+            // host's service lacks it.
+            let inject = sim_core::device_getenv::injected(
+                || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+                || {
+                    device
+                        .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
+                        .map(|o| sim_core::device_getenv::shaper_inserted(&o.stdout))
+                        .unwrap_or(false)
+                },
+            );
             let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
