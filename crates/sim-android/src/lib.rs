@@ -1959,7 +1959,7 @@ impl Device {
     /// 34, whose keyboard has no Ctrl, the Alt chord of [`textedit::ALL_WITHOUT_CTRL`], then
     /// Backspace ([`textedit::clear_events`]), which a field that keeps no key-extended selection
     /// ignores (#1831). Below API 34 it then reads the focused field back with a uiautomator dump
-    /// ([`Self::focused_text`]) and finishes with [`textedit::clear_rest`]'s line deletes; a field
+    /// (`focused_text`) and finishes with [`textedit::clear_rest`]'s line deletes; a field
     /// it can't read (no adb, no dump, a password field) is [`ClearOutcome::Unverified`], whose
     /// warning the caller passes on, as is a [`ClearOutcome::Kept`].
     pub fn clear_text(&self, android: &Android) -> Result<Option<ClearOutcome>, String> {
