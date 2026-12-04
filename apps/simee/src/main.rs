@@ -390,6 +390,28 @@ enum Cmd {
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
     Export { device: String, to: String },
+    /// Pack one app into a portable bundle (a .tar file, else a new directory): `--include` names
+    /// the parts (binary, data, prefs, external; default binary and data). Android: the APKs and
+    /// the data directory as tar with owner and mode, over run-as or root (`--root` lets it run
+    /// `adb root`); iOS: the app, its data container and its groups. Prints the bundle's path, parts
+    /// and size.
+    AppExport {
+        device: String,
+        bundle_id: String,
+        to: String,
+        #[arg(long, value_delimiter = ',')]
+        include: Vec<String>,
+        #[arg(long)]
+        root: bool,
+    },
+    /// Put an app bundle into a device of its platform: installs the binary when the bundle has
+    /// one, replaces the app's data (Android: owner and SELinux label fixed for this device).
+    AppImport {
+        device: String,
+        from: String,
+        #[arg(long)]
+        root: bool,
+    },
     /// Create device `name` from a bundle, on the platform the bundle names; prints its UDID (an
     /// AVD's name). Android: its system image found by content; iOS: its runtime by identifier
     /// and build. Its apps see the exported device (Android: ro.serialno, android_id; iOS: the
@@ -1876,6 +1898,40 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let caches = items(&r["left_out"]).len();
             if caches > 0 {
                 writeln!(err, "simee: left out the contents of {caches} cache and tmp directories")?;
+            }
+        }
+        Cmd::AppExport { device, bundle_id, to, include, root } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id, "to": absolute(&to)});
+            if !include.is_empty() {
+                params["include"] = json!(include);
+            }
+            if root {
+                params["root"] = json!(true);
+            }
+            let r = call("app_export", params)?;
+            let kinds: Vec<String> = items(&r["parts"]).iter().map(|p| format!("{}={}", text(&p["kind"]), p["bytes"])).collect();
+            writeln!(
+                out,
+                "{} access={} {} bundle_bytes={}",
+                text(&r["to"]),
+                text(&r["access"]),
+                kinds.join(" "),
+                r["summary"]["bundle_bytes"]
+            )?;
+            for d in items(&r["dropped"]) {
+                writeln!(err, "simee: left out {}", text(d))?;
+            }
+        }
+        Cmd::AppImport { device, from, root } => {
+            let mut params = json!({"device": device, "from": absolute(&from)});
+            if root {
+                params["root"] = json!(true);
+            }
+            let r = call("app_import", params)?;
+            let applied: Vec<String> = items(&r["applied"]).iter().map(text).collect();
+            writeln!(out, "{} applied={} installed={}", text(&r["bundle_id"]), applied.join(","), r["installed"])?;
+            for d in items(&r["skipped"]) {
+                writeln!(err, "simee: skipped {}", text(d))?;
             }
         }
         Cmd::Import { from, name, allow_mismatch, created_by } => {
@@ -3543,6 +3599,8 @@ mod tests {
             "clone",
             "export",
             "import",
+            "app_export",
+            "app_import",
             "ui_updates",
             "certs",
             "cert_install",

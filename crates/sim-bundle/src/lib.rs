@@ -10,6 +10,9 @@
 //! crate packs, unpacks and verifies: every chunk against its hash, every disk and file against
 //! its whole hash, every path (relative, no `..`), and the format's major version.
 
+pub mod app;
+pub mod app_ios;
+mod apptar;
 mod beneath;
 pub mod ios;
 mod manifest;

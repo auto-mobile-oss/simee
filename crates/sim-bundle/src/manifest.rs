@@ -57,6 +57,10 @@ pub struct Manifest {
     /// links on import. An addition format 1 readers ignore.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkHint>,
+    /// Set when the bundle is one app's (#174) rather than a whole device's: which app, and its
+    /// parts. A reader that predates it sees a device bundle with no disks, which it refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::app::AppInfo>,
 }
 
 /// One link of the exported device, as a hint to link the import again.

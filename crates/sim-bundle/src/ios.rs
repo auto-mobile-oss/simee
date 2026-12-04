@@ -96,18 +96,18 @@ pub struct Imported {
 }
 
 #[derive(Default)]
-struct Walk {
-    disks: Vec<(String, PathBuf)>,
-    tree: Vec<Entry>,
-    dropped: Vec<String>,
-    left_out: Vec<String>,
+pub(crate) struct Walk {
+    pub(crate) disks: Vec<(String, PathBuf)>,
+    pub(crate) tree: Vec<Entry>,
+    pub(crate) dropped: Vec<String>,
+    pub(crate) left_out: Vec<String>,
 }
 
-fn io(p: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+pub(crate) fn io(p: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |e| Error::Io(p.to_path_buf(), e)
 }
 
-fn mode(meta: &fs::Metadata) -> Option<u32> {
+pub(crate) fn mode(meta: &fs::Metadata) -> Option<u32> {
     Some(meta.permissions().mode() & 0o7777)
 }
 
@@ -332,7 +332,7 @@ fn leaves_data(names: &Names, rel: &str, target: &str, budget: &mut usize) -> bo
 /// a relative one that leads out of `data/` through the tree's links ([`leaves_data`], all of
 /// them within [`WALK_BUDGET`]). The device's daemons run as the host user and would read and
 /// write through them.
-fn refused_links(tree: &[Entry]) -> Vec<&Entry> {
+pub(crate) fn refused_links(tree: &[Entry]) -> Vec<&Entry> {
     let names = Names::new(tree);
     let mut budget = WALK_BUDGET;
     tree.iter()
@@ -372,7 +372,7 @@ fn portable_target(root: &Path, rel: &str, target: &Path) -> Option<String> {
 }
 
 /// Why an import refuses `tree`, if it holds a symlink an export leaves out ([`refused_links`]).
-fn link_refusal(tree: &[Entry]) -> Option<String> {
+pub(crate) fn link_refusal(tree: &[Entry]) -> Option<String> {
     let e = *refused_links(tree).first()?;
     Some(format!(
         "the bundle's symlink `{}` points at `{}`, which resolves to a host path or out of the device's data (through the \
@@ -395,7 +395,7 @@ fn walk(root: &Path) -> Result<Walk> {
     Ok(w)
 }
 
-fn walk_dir(root: &Path, dir: &Path, rel: &str, w: &mut Walk) -> Result<()> {
+pub(crate) fn walk_dir(root: &Path, dir: &Path, rel: &str, w: &mut Walk) -> Result<()> {
     let mut names = Vec::new();
     for e in fs::read_dir(dir).map_err(io(dir))? {
         names.push(e.map_err(io(dir))?.file_name());
@@ -524,6 +524,7 @@ pub fn export(svc: &dyn Service, udid: &str, to: &Path, opts: &Options) -> Resul
         files: Vec::new(),
         tree: walked.tree,
         links: Vec::new(),
+        app: None,
     };
     let contents = Contents { disks: walked.disks, files: Vec::new() };
     let (manifest, summary) = crate::export(header, &contents, to, opts)?;
@@ -583,6 +584,9 @@ pub fn import(svc: &dyn Service, reader: Reader, name: &str) -> Result<Imported>
     let Identity::Ios(id) = &m.identity else {
         return Err(Error::Refused("the bundle's manifest names no iOS runtime".into()));
     };
+    if m.app.is_some() {
+        return Err(Error::Refused("the bundle is one app's, not a device's: import it into a device with `app_import`".into()));
+    }
     let mut paths = m.disks.iter().map(|d| &d.path).chain(m.files.iter().map(|f| &f.path)).chain(m.tree.iter().map(|e| &e.path));
     if let Some(p) = paths.find(|p| !in_data(p)) {
         return Err(Error::Refused(format!("the bundle holds `{p}`, which isn't under {DATA}/ (a simulator's data directory)")));
@@ -637,7 +641,7 @@ fn place(reader: Reader, tree: &[Entry], data_dir: &Path) -> Result<Extracted> {
 /// following a link (`beneath`), so even a tree that got past [`Manifest::validate`] can't make
 /// this write, link or chmod outside `dest`.
 #[cfg(unix)]
-fn apply_tree(dest: &Path, tree: &[Entry]) -> Result<()> {
+pub(crate) fn apply_tree(dest: &Path, tree: &[Entry]) -> Result<()> {
     let root = crate::beneath::Beneath::new(dest)?;
     for e in tree.iter().filter(|e| e.kind == EntryKind::Dir) {
         root.mkdir_all(&e.path)?;
@@ -658,7 +662,7 @@ fn apply_tree(dest: &Path, tree: &[Entry]) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn apply_tree(_: &Path, _: &[Entry]) -> Result<()> {
+pub(crate) fn apply_tree(_: &Path, _: &[Entry]) -> Result<()> {
     Err(Error::Unsupported("an iOS bundle's file tree (directories, symlinks, modes) is written on macOS only".into()))
 }
 

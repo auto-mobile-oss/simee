@@ -182,6 +182,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "interval_ms" => Int,
         // motion_trace (#191): the sensors to record, and the trace to replay.
         "sensors" => Strings,
+        // app_export (#174): the parts to export (binary, data, prefs, external).
+        "include" => Strings,
         "trace" => Doc,
         "csv" => Str,
         "hold_last" => Bool,

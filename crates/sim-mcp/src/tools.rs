@@ -49,6 +49,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "carplay",
     "export",
     "import",
+    // Up to 512 MiB of one app's files cross adb or are hashed and compressed (#174).
+    "app_export",
+    "app_import",
     "mem_leaks",
     "mem_heap",
     // One `sqlite3` run may take up to 60 s, after a 5 s wait on the app's lock (and a snapshot's copies).

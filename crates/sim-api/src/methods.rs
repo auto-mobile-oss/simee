@@ -426,6 +426,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          name, form factor and system image or runtime); the link itself doesn't travel. Returns sizes, the identity and the secrets inventory",
     ),
     (
+        "app_export",
+        "device, bundle_id, to, include?; iOS: set?; Android: root?",
+        "Pack one app into a portable bundle at `to` (a .tar file, else a new directory; the device bundle's format with `app` in \
+         its manifest): the parts `include` names (a list of binary, data, prefs, external; default binary and data; `keychain` is \
+         refused with the reason). Android (`bundle_id` is the package; `package` is accepted too): binary is the APK set \
+         (`pm path`, base and splits), data the app's data directory and external its `sdcard/Android/data` directory, as `tar` \
+         with each file's owner and mode in its headers, caches and the `lib` link left out, any link that leaves the app's files \
+         and any path a bundle can't hold dropped and listed in `dropped`; prefs only `shared_prefs`. The files are reached with \
+         `run-as` for a debuggable app, otherwise as root (adbd's, `su 0`, or `adb root` only with `root: true`); a release app \
+         on an image with no root is refused, and the answer's `access` says which way was used. At most 512 MiB a part. iOS: \
+         the app's bundle container (the signed .app), data container and the group containers it is entitled to, as the \
+         device lays them out, less each container's Library/Caches and tmp contents and its metadata file; prefs is \
+         Library/Preferences alone; a system app has no binary to export. Needs no shut-down device; stop the app first for a \
+         consistent copy (a file that changes while it is read fails the export). The bundle's `secrets` lists each part that can \
+         hold sign-in state, each excludable by leaving it out of `include`. Returns the parts, version, access, sizes and `dropped`",
+    ),
+    (
+        "app_import",
+        "device, from; iOS: set?; Android: root?",
+        "Put the app a bundle `app_export` wrote into this device, of the same platform: the app is stopped, its binary installed \
+         when the bundle has one (Android: `adb install-multiple -r`, so the signature check stands; iOS: `simctl install` on a \
+         booted device), its data replaced and its preferences laid over. Android: each part is read back through the same \
+         gate as the export (a path or link that leaves the app's files is dropped and listed in `skipped`), the data directory is \
+         emptied but for `lib`, the tar unpacked as `run-as` or root, then, as root, every file given the destination's own uid \
+         (the uid differs per device) and relabelled with `restorecon`; refuses a device whose API level is older than the \
+         export's, and an app that is neither in the bundle nor installed. iOS: finds the destination's own containers by the \
+         identifier in their metadata (a container's UUID belongs to its device), starts the app once when it has no data \
+         container yet, replaces what is in each, keeps the device's metadata files, and skips a group container the device \
+         doesn't have yet (`skipped`); refuses an older iOS than the export's. Returns what was applied, skipped and installed",
+    ),
+    (
         "import",
         "from, name, created_by?; iOS: set?; Android: allow_mismatch?(false)",
         "Create device `name` from a bundle `export` wrote, on the platform its manifest names (`platform` only checks it). \
@@ -1792,6 +1823,9 @@ const ALL_PLATFORMS: &[&str] = &[
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
     "export",
     "import",
+    // One app out of a device and into another (#174).
+    "app_export",
+    "app_import",
     "shutdown",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
