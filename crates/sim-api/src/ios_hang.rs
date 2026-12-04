@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_core::hang::{self, Detector, Reading};
 
+use crate::params::{opt_u64, str_param};
+
 /// The most events a watch keeps; the oldest go first.
 const KEPT: usize = 100;
 
@@ -151,6 +153,31 @@ pub(crate) fn plan(threshold_ms: Option<i64>) -> Result<(u64, Duration), String>
     Ok((threshold, Duration::from_millis((threshold / 2).min(1000))))
 }
 
+/// What a `hang_watch` call does, read from its parameters alone.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Action {
+    /// Start a watch: the stall threshold, and how often the main thread is read.
+    Start { threshold_ms: u64, interval: Duration },
+    /// The watch's events after `since` (a seq).
+    Status { since: u64 },
+    /// End the watch and answer its events.
+    Stop,
+}
+
+/// `hang_watch`'s `action` (`start` unless given) and the parameters that action takes. `schema.rs`
+/// checks the advertised default of `action` through this.
+pub(crate) fn action(p: &Value) -> Result<Action, String> {
+    match str_param(p, "action").unwrap_or("start") {
+        "start" => {
+            let (threshold_ms, interval) = plan(p.get("threshold_ms").and_then(Value::as_i64))?;
+            Ok(Action::Start { threshold_ms, interval })
+        }
+        "status" => Ok(Action::Status { since: opt_u64(p, "since").unwrap_or(0) }),
+        "stop" => Ok(Action::Stop),
+        other => Err(format!("unknown action `{other}`: start, status or stop")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -255,5 +282,19 @@ mod tests {
         assert_eq!(plan(None).expect("default"), (2000, Duration::from_secs(1)));
         assert_eq!(plan(Some(400)).expect("short"), (400, Duration::from_millis(200)));
         assert!(plan(Some(10)).is_err());
+    }
+
+    #[test]
+    fn a_watch_action_is_start_unless_given_and_each_takes_its_own_parameters() {
+        assert_eq!(action(&json!({})), Ok(Action::Start { threshold_ms: 2000, interval: Duration::from_secs(1) }));
+        assert_eq!(
+            action(&json!({"action": "start", "threshold_ms": 400})),
+            Ok(Action::Start { threshold_ms: 400, interval: Duration::from_millis(200) })
+        );
+        assert_eq!(action(&json!({"action": "status", "since": 7})), Ok(Action::Status { since: 7 }));
+        assert_eq!(action(&json!({"action": "status"})), Ok(Action::Status { since: 0 }));
+        assert_eq!(action(&json!({"action": "stop"})), Ok(Action::Stop));
+        assert!(action(&json!({"threshold_ms": 10})).is_err());
+        assert_eq!(action(&json!({"action": "pause"})).err().as_deref(), Some("unknown action `pause`: start, status or stop"));
     }
 }

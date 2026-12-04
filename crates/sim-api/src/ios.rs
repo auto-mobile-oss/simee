@@ -672,10 +672,9 @@ const HANG_SAMPLE_DEADLINE: Duration = Duration::from_secs(30);
 fn hang_watch(s: &mut Session, p: &Value) -> Result<Value, String> {
     let udid = s.device(p)?.info().udid;
     let pid_param = || p.get("pid").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
-    match str_param(p, "action").unwrap_or("start") {
-        "start" => {
+    match crate::ios_hang::action(p)? {
+        crate::ios_hang::Action::Start { threshold_ms, interval } => {
             let pid = app_pid(&device_tree(&udid)?, p)?;
-            let (threshold_ms, interval) = crate::ios_hang::plan(p.get("threshold_ms").and_then(Value::as_i64))?;
             let target = crate::ios_hang::Target { pid, bundle_id: str_param(p, "bundle_id").map(str::to_owned), threshold_ms };
             let read = Box::new(move || sim_coresim::procs::main_thread(pid).map(|t| (t.running, t.cpu_permille)));
             let capture = Box::new(move || {
@@ -685,15 +684,14 @@ fn hang_watch(s: &mut Session, p: &Value) -> Result<Value, String> {
             });
             HANG_WATCHES.start(&udid, target, interval, read, capture)
         }
-        action @ ("status" | "stop") => {
+        crate::ios_hang::Action::Status { since } => {
             let pid = HANG_WATCHES.resolve(&udid, pid_param(), str_param(p, "bundle_id"))?;
-            if action == "stop" {
-                HANG_WATCHES.stop(&udid, pid)
-            } else {
-                HANG_WATCHES.status(&udid, pid, crate::params::opt_u64(p, "since").unwrap_or(0))
-            }
+            HANG_WATCHES.status(&udid, pid, since)
         }
-        other => Err(format!("unknown action `{other}`: start, status or stop")),
+        crate::ios_hang::Action::Stop => {
+            let pid = HANG_WATCHES.resolve(&udid, pid_param(), str_param(p, "bundle_id"))?;
+            HANG_WATCHES.stop(&udid, pid)
+        }
     }
 }
 
