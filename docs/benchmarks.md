@@ -1525,6 +1525,7 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
 - The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
   (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
   frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /

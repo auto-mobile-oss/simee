@@ -1,7 +1,7 @@
 //! Admission: what new devices would cost this host, and whether to start them now (#275).
 //!
 //! A device's cost is predicted per platform and form factor: CPU and memory while it boots and
-//! once it is idle. The defaults are docs/benchmarks.md's numbers ([`seed`]); an [`Estimator`]
+//! once it is idle. The defaults are docs/benchmarks.md's numbers, except iOS memory ([`seed`]); an [`Estimator`]
 //! refines the idle numbers from the devices this process has seen running (`devices_usage`'s
 //! rows), a small rolling estimate kept in memory. [`admit`] adds the predicted cost to the host's
 //! state and judges the result with the same admit / hold / backoff verdict as the `host` method
@@ -66,7 +66,7 @@ pub fn seed(platform: Platform, form_factor: FormFactor) -> Cost {
             boot_cpu_pct: 280.0,
             idle_memory_bytes: 2900 * MB,
             boot_memory_bytes: 3500 * MB,
-            source: "docs/benchmarks.md (an iPhone 17, default profile)".into(),
+            source: "a smoke measurement on #1101, not in docs/benchmarks.md (an iPhone 17, default profile)".into(),
         },
     };
     if form_factor != FormFactor::Phone {
