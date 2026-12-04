@@ -48,7 +48,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
 | [Software mode, `emu -avd`](#software-mode-through-emu--avd) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android` |
 | [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
-| [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 | `scripts/bench/cloud-host.sh` |
+| [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
 | [iOS boot](#ios-simee-against-simctl) | 15.5 s first, 2.3 s later | `simctl` 18.9 s, 2.3 s | M3 Max, 2026-11-24 | `scripts/bench/ios-boot.sh` |
@@ -668,6 +668,20 @@ was read by hand on 2026-11-28, before the script existed, so it carries no host
 speed and session length are not rows here: a single download is not a gated measure, and neither
 number is quoted anywhere (they are in [research/cloud-hosts.md](research/cloud-hosts.md), marked
 unpublishable).
+
+Building and testing the workspace on the Hive worker, from `scripts/bench/cargo-host.sh` (4 vCPU
+Xeon VM, Ubuntu 22.04, 7.8 GiB, simee c8260143, 2026-12-04; `summarize.py check` passes: gate passed, 3 rounds, no
+measure over its budget). A different machine from the M3 Max rows ("Build times (local)" is Apple
+silicon and a different rebuild): compare nothing across them.
+
+| Measure (median of 3) | Hive worker VM | Command |
+| --- | --- | --- |
+| Cold build, wall (CPU) | 178.6 s (630.4 s) | `scripts/bench/cargo-host.sh --rounds 3` (`cargo test --no-run`, empty target dir) |
+| Incremental after touching `sim-core`'s `lib.rs`, wall (CPU) | 95.5 s (134.7 s) | the same script |
+| `cargo test`, warm, wall (CPU) | 172.8 s (269.1 s) | the same script |
+
+The Claude Code cloud session was not run through this script; see "Not yet measured". Details and
+the VM's mid-day resize: [research/cloud-hosts.md](research/cloud-hosts.md).
 
 **No software-mode number from either host is publishable yet.** The Claude session ran the
 script twice (3 rounds, then 5), both under the quiet gate with the agent idle, and
@@ -1637,6 +1651,9 @@ Claims that would belong in the README once someone runs them:
   platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
+- Build and test times on a Claude Code cloud session (#454): `scripts/bench/cargo-host.sh --rounds 3`
+  ran only on a Hive worker (see [Cloud agent hosts](#cloud-agent-hosts)).
 
 - Software mode on a cloud agent host (#454) as a publishable result: the Claude Code cloud
   session's two runs of `scripts/bench/cloud-host.sh` were noisy (see
