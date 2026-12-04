@@ -400,8 +400,15 @@ impl Change {
             (_, "after_relaunch") => "the app sees it after it relaunches",
             _ => "the app sees it now",
         };
-        match &self.note {
-            Some(n) if !n.is_empty() => format!("{verb} {}: {what}. {n}", self.key),
+        // The API's note is a clause ("it was running, …"): shown after a sentence, it starts
+        // with a capital and ends with a period.
+        match self.note.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => {
+                let mut chars = n.chars();
+                let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+                let end = if n.ends_with(['.', '!', '?']) { "" } else { "." };
+                format!("{verb} {}: {what}. {first}{}{end}", self.key, chars.as_str())
+            }
             _ => format!("{verb} {}: {what}.", self.key),
         }
     }

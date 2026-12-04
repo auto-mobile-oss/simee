@@ -181,7 +181,11 @@ fn the_add_form_checks_its_key_and_value() {
 fn a_change_says_what_the_app_sees() {
     let stopped = Change::of(&json!({"key": "k", "visible": "now", "app": "stopped", "note": "it was running"}), false, "a");
     assert!(stopped.needs_launch(), "Android's stopped app offers Launch");
-    assert!(stopped.line().starts_with("Wrote k: the app was stopped first") && stopped.line().ends_with("it was running"));
+    assert!(
+        stopped.line().starts_with("Wrote k: the app was stopped first") && stopped.line().ends_with(". It was running."),
+        "the note reads as its own sentence: {}",
+        stopped.line()
+    );
     assert!(!stopped.line().contains("sees it now"), "a stopped app doesn't see it now");
     assert_eq!(stopped.bundle, "a");
     let relaunched = Change::of(&json!({"key": "k", "visible": "now", "app": "relaunched", "note": "then launched again"}), false, "a");
