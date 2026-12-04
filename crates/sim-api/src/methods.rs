@@ -1379,7 +1379,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "cert_remove",
         "device, fingerprint; iOS: set?",
         "Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's \
-         user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA \
+         user store and simee's system-store tmpfs (with the last CA in it, simee's tmpfs and APEX binds are unmounted, an older \
+         simee's this boot included; another tool's mount stays and the answer's `note` says so; a CA under a mount simee can't \
+         prove is its own is an error that says to reboot), iOS's trust store (trustd restarts). A CA \
          the image or runtime ships is refused",
     ),
     (
