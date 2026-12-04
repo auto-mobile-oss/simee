@@ -1187,6 +1187,15 @@ impl Device {
         if pid > 0 { Ok(pid) } else { Err(launch_error(bundle_id, error)) }
     }
 
+    /// The frontmost application's accessibility tree, in points and the device's own order
+    /// (#671), read through the host's accessibility translator with no agent in the device.
+    /// The first read in a process takes about 3 s (the framework and the device's accessibility
+    /// service load); later ones about 10 ms. The device must be booted;
+    /// [`Error::Unavailable`] when the host lacks the translator.
+    pub fn accessibility_tree(&self) -> Result<sim_core::a11y::ax::AxElement> {
+        crate::ax::read_tree(&self.obj, &self.udid(), 0)
+    }
+
     /// The device's main display. The device must be booted.
     pub fn display(&self) -> Result<Display> {
         Display::main(&self.obj, self.main_screen())

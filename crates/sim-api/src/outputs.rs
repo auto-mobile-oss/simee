@@ -501,6 +501,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{failing: number, scale: number, scale_source: "param"|"device"|"assumed", width?: number, height?: number, png?: string,
             path?: string, checked?: number, findings?: [@finding], appearances?: {*: object}, restored?: "light"|"dark"}"#,
     ),
+    (
+        "a11y_tree",
+        "{source: \"ax\"|\"uiautomator\", read_ms: number, nodes: number, total: number, truncated: number, scale?: number, tree?: object, elements?: [object]}",
+    ),
+    (
+        "a11y_element",
+        "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
+    ),
     ("tap", "null"),
     ("swipe", "null"),
     ("scroll", "{strokes: number}"),
