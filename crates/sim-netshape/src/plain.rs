@@ -417,6 +417,7 @@ impl Segment<'_> {
                 ending: false,
                 asked_close: false,
                 progress: Instant::now(),
+                writing: false,
             }),
             changed: Condvar::new(),
             last_up: AtomicBool::new(true),
@@ -465,6 +466,9 @@ struct State {
     asked_close: bool,
     /// When a request last went up or response bytes last reached the client.
     progress: Instant,
+    /// A response `to_device` counted is being written to the client. `answers` waits for that
+    /// write, so the decision to close never overtakes the bytes the client is owed.
+    writing: bool,
 }
 
 /// How waiting for the responses owed ended.
@@ -599,9 +603,11 @@ impl Relay<'_> {
             // nothing more is routed on this connection.
             st.client_closed = true;
         }
+        st.writing = true;
         drop(st);
-        self.changed.notify_all();
         let ok = (&*self.client).write_all(&b[..placed]).is_ok();
+        self.state().writing = false;
+        self.changed.notify_all();
         if refused {
             let _ = self.client.shutdown(Shutdown::Both);
             let _ = self.upstream.shutdown(Shutdown::Both);
@@ -659,11 +665,11 @@ impl Relay<'_> {
         Up::Ended
     }
 
-    /// Waits until every request sent has its response relayed, the upstream went away, the
-    /// counter stopped, or nothing reached the client for [`ANSWER_IDLE`].
+    /// Waits until every request sent has its response relayed and written, the upstream went
+    /// away, the counter stopped, or nothing reached the client for [`ANSWER_IDLE`].
     fn answers(&self) -> Answers {
         let mut st = self.state();
-        while st.answers.waiting() > 0 && !st.gone && !st.answers.stopped() && !st.client_closed {
+        while st.writing || (st.answers.waiting() > 0 && !st.gone && !st.answers.stopped() && !st.client_closed) {
             let Some(left) = (st.progress + ANSWER_IDLE).checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
                 return Answers::Failed;
             };
