@@ -1525,6 +1525,15 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
+  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
+  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
+  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
+  TLS origin, median of 3 rounds under the quiet-host protocol:
+  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
+  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
+  so nothing is published and there is no row yet.
+
 - The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
   (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
   frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /
