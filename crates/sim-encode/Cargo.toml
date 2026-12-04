@@ -53,3 +53,9 @@ dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
 undocumented_unsafe_blocks = "deny"
+
+# The bench's own tests (a fake encoder: sessions and encode calls, shared against private) run
+# with the crate's.
+[[example]]
+name = "hub_bench"
+test = true

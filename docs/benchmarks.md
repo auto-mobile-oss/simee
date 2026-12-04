@@ -1538,6 +1538,15 @@ Claims that would belong in the README once someone runs them:
   seek latency on segments and WebM at 1 s and 2 s GOPs, event-to-frame skew, transcode cost,
   owner forwarding and the capture proxy, and OpenH264 cost per ringed device on Linux.
 
+- The shared encoder (#1039): one `sim_encode::hub::Hub` serving a stream, a recorder and the ring
+  against an encoder per consumer, on the same synthetic screen: encoder sessions, encode calls,
+  process CPU, and each consumer's frame pacing (gap between access units, share of gaps over 1.5
+  frames, units lost). Only ungated smoke runs exist (2026-12-04, a 4 vCPU Linux VM, 3 s per arm:
+  nothing is published). The macOS VideoToolbox arm and the end-to-end `stream_start` latency rows
+  of "Encode cost" with and without the hub are the local gate in #1039 and not run yet. Under the
+  quiet-host protocol, 3 rounds: `scripts/bench/hub.sh --consumers "1 3"` (`--dry-run` prints the
+  plan).
+
 - iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
   the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
   under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
