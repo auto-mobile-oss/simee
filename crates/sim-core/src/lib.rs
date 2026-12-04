@@ -97,6 +97,7 @@ pub mod park;
 pub mod paste;
 pub mod pasteboard;
 // Not on wasm: the store is files on the host.
+pub mod choreographer;
 #[cfg(not(target_family = "wasm"))]
 pub mod perf;
 pub mod perfetto;
