@@ -1721,6 +1721,13 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// How often `startup_time` looks at the display's seed while it waits for the app's content.
 const STARTUP_POLL: Duration = Duration::from_millis(4);
 
+/// Whether a `terminate` error says the app wasn't running (the service's "found nothing to
+/// terminate", or its `No such process` POSIX error): nothing to stop, not a failure.
+fn terminate_found_nothing(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("found nothing to terminate") || error.contains("no such process")
+}
+
 /// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
 pub(crate) fn startup_options(p: &Value) -> Result<(Duration, Duration), String> {
     let (settle, timeout) =
@@ -1762,7 +1769,11 @@ fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (mut content, mut transitions) = (Vec::new(), Vec::new());
     for run in 0..runs {
         if kind == Kind::Cold {
-            with(s, "terminate", json!({}))?;
+            // An app that isn't running is already stopped: the cold start is the same.
+            match with(s, "terminate", json!({})) {
+                Err(e) if terminate_found_nothing(&e) => {}
+                other => other.map(|_| ())?,
+            }
         } else if run == 0 {
             with(s, "launch", json!({"restart": true}))?;
             rest(s)?;
@@ -5596,6 +5607,14 @@ mod tests {
             eprintln!("SpringBoard {sb}: {:?}", args.var("DYLD_INSERT_LIBRARIES"));
         }
         eprintln!("{} processes, {} sockets recorded", samples.len(), sockets.len());
+    }
+
+    #[test]
+    fn a_terminate_of_an_app_that_isnt_running_is_not_a_failure() {
+        assert!(terminate_found_nothing("terminate failed: found nothing to terminate"));
+        assert!(terminate_found_nothing("terminate failed: No such process"));
+        assert!(!terminate_found_nothing("terminate failed: the device isn't booted"));
+        assert!(!terminate_found_nothing(""));
     }
 
     #[test]
