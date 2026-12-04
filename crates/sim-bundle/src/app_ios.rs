@@ -20,7 +20,9 @@ use sim_core::platform::Platform;
 
 use crate::app::{self, AppInfo, Include, Layout, Part, PartKind};
 use crate::ios::{DATA, Service, Simulator, Walk, apply_tree, io, link_refusal, mode, refused_links, walk_dir};
-use crate::{Contents, Device, Entry, EntryKind, Error, Extracted, Identity, IosSimulator, Manifest, Options, Reader, Result, Summary};
+use crate::{
+    Contents, Device, Entry, EntryKind, Error, Extracted, Identity, IosSimulator, Manifest, Options, Reader, Result, Summary, safe_path,
+};
 
 /// The file in each container that names it. A container's UUID is its directory's name and its
 /// metadata is the device's own: an import never writes one.
@@ -276,6 +278,32 @@ fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
 }
 
+/// Refuses a part whose path isn't a plain container directory of the bundle: a path with `..`, a
+/// root, a backslash or an empty or `.` component, one outside `data/Containers/`, one that isn't a
+/// directory entry of the tree, or one that is or lies under a symlink of the tree. The path is
+/// joined to the staging directory and its contents moved into a container, so it must never
+/// lead anywhere else.
+fn check_part(part: &Part, tree: &[Entry]) -> Result<()> {
+    let bad = |why: &str| Error::Refused(format!("the bundle's {:?} part is at `{}`, which {why}", part.kind, part.path));
+    let path = part.path.as_str();
+    if !safe_path(path) {
+        return Err(bad("isn't a normal relative path (no `..`, root, `.` or empty component)"));
+    }
+    if part.layout != Layout::Tree || !path.starts_with(&format!("{DATA}/Containers/")) {
+        return Err(bad("isn't a container in a data directory"));
+    }
+    if !tree.iter().any(|e| e.path == path && e.kind == EntryKind::Dir) {
+        return Err(bad("isn't a directory the bundle holds"));
+    }
+    let under_link = |e: &&Entry| {
+        e.kind == EntryKind::Symlink && (path == e.path || path.strip_prefix(e.path.as_str()).is_some_and(|r| r.starts_with('/')))
+    };
+    if tree.iter().any(|e| under_link(&e)) {
+        return Err(bad("is, or lies under, a symlink"));
+    }
+    Ok(())
+}
+
 /// Puts the app bundle `reader` holds into simulator `udid`: the binary installed (when the bundle
 /// has it), the data container replaced, the preferences laid over, the groups replaced. The device
 /// must be booted to install; the app is stopped first.
@@ -297,12 +325,7 @@ pub fn import(svc: &dyn Service, host: &dyn Host, reader: Reader, udid: &str) ->
     }
     let containers = format!("{DATA}/Containers/");
     for part in &info.parts {
-        if !part.path.starts_with(&containers) || part.layout != Layout::Tree {
-            return Err(Error::Refused(format!(
-                "the bundle's {:?} part is at `{}`, which isn't a container in a data directory",
-                part.kind, part.path
-            )));
-        }
+        check_part(part, &m.tree)?;
     }
     if let Some(p) = m.tree.iter().map(|e| &e.path).chain(m.disks.iter().map(|d| &d.path)).find(|p| !p.starts_with(&containers)) {
         return Err(Error::Refused(format!("the bundle holds `{p}`, which isn't in a container")));
@@ -350,6 +373,10 @@ pub fn import(svc: &dyn Service, host: &dyn Host, reader: Reader, udid: &str) ->
         }
         for part in &info.parts {
             let src = staging.join(&part.path);
+            // Whatever the tree said, what was extracted must be a real directory, not a link.
+            if fs::symlink_metadata(&src).is_ok_and(|m| !m.is_dir()) {
+                return Err(Error::Refused(format!("the bundle's {:?} part at `{}` isn't a directory", part.kind, part.path)));
+            }
             match part.kind {
                 PartKind::Binary | PartKind::External => {}
                 PartKind::Data | PartKind::Prefs => {

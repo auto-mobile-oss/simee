@@ -339,3 +339,66 @@ fn a_device_bundle_or_a_bundle_with_foreign_paths_is_not_an_app() {
         Some(w.src.data_dir.join("Containers/Data/Application/OTHER").as_path())
     );
 }
+
+fn part_at(path: &str) -> Part {
+    Part { kind: PartKind::Data, path: path.into(), layout: Layout::Tree, name: None, files: 0, bytes: 0 }
+}
+
+fn dir(path: &str) -> Entry {
+    Entry { path: path.into(), kind: EntryKind::Dir, mode: Some(0o755), target: None }
+}
+
+#[test]
+fn a_part_path_that_is_not_a_plain_container_directory_is_refused() {
+    let good = "data/Containers/Data/Application/A1";
+    assert!(check_part(&part_at(good), &[dir(good)]).is_ok());
+    for bad in [
+        "data/Containers/../../../etc",
+        "data/Containers/Data/../../../..",
+        "/etc",
+        "/data/Containers/Data/Application/A1",
+        "data/Containers/./Data",
+        "data/Containers//Data",
+        "data\\Containers\\Data",
+        "data/Containers/Data/\u{200b}A1",
+        "data/Library",
+        "",
+    ] {
+        let why = check_part(&part_at(bad), &[dir(bad), dir(good)]).expect_err(bad).to_string();
+        assert!(why.contains("which"), "{bad}: {why}");
+    }
+    // Not in the tree as a directory, or a file there.
+    assert!(check_part(&part_at(good), &[]).expect_err("absent").to_string().contains("isn't a directory the bundle holds"));
+    let file = Entry { kind: EntryKind::File, ..dir(good) };
+    assert!(check_part(&part_at(good), &[file]).is_err());
+    // A symlink as the part, or above it.
+    let link = |p: &str| Entry { path: p.into(), kind: EntryKind::Symlink, mode: None, target: Some("../../..".into()) };
+    assert!(check_part(&part_at(good), &[dir(good), link(good)]).expect_err("link").to_string().contains("symlink"));
+    assert!(check_part(&part_at(good), &[dir(good), link("data/Containers/Data")]).expect_err("above").to_string().contains("symlink"));
+    // Not a tree part.
+    let tar = Part { layout: Layout::Tar, ..part_at(good) };
+    assert!(check_part(&tar, &[dir(good)]).is_err());
+}
+
+#[test]
+fn an_import_of_a_forged_part_path_moves_nothing_from_the_host() {
+    let w = world("forged");
+    let ex = export(&w.svc, &w.host, "SRC", ID, include(&["data"]), &w.root.join("good.tar"), &Options::default()).expect("export");
+    // The same files and tree, the data part's path pointed out of the containers through `..`.
+    let mut m = ex.manifest.clone();
+    m.app.as_mut().expect("app").parts[0].path = "data/Containers/../../../outside".into();
+    m.app.as_mut().expect("app").parts[0].files = 0;
+    let disks = m.disks.iter().map(|d| (d.path.clone(), w.src.data_dir.join(d.path.strip_prefix("data/").expect("data/")))).collect();
+    let to = w.root.join("forged.tar");
+    app::export(m, &Contents { disks, files: Vec::new() }, &to, &Options::default()).expect("forged bundle");
+    let dest = w.svc.add("DST", false);
+    put(&w.root, "outside/host-secret.txt", b"host file");
+    put(&dest.data_dir, "Containers/Data/Application/DD/Documents/mine.txt", b"kept");
+    put(&dest.data_dir, &format!("Containers/Data/Application/DD/{METADATA}"), ID.as_bytes());
+    let host = Hosted::new(&dest.data_dir);
+    let err = import(&w.svc, &host, Reader::open(&to).expect("open"), "DST").expect_err("refused").to_string();
+    assert!(err.contains("isn't a normal relative path"), "{err}");
+    assert!(w.root.join("outside/host-secret.txt").exists(), "the host file is still where it was");
+    assert_eq!(read(&dest.data_dir, "Containers/Data/Application/DD/Documents/mine.txt"), "kept", "nothing was replaced");
+    assert!(host.log.borrow().is_empty(), "the app wasn't touched: {:?}", host.log.borrow());
+}
