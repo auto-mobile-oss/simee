@@ -874,7 +874,8 @@ impl FakeAdb {
     }
 
     /// Puts the file `name` holding `bytes` in the fake guest's store: `ca.img` (the image's
-    /// system store), `ca.user` (the user store) or `ca.off` (system CAs turned off).
+    /// system store), `ca.apex` (the Conscrypt APEX store; without it `ca.img` is both),
+    /// `ca.user` (the user store) or `ca.off` (system CAs turned off).
     pub fn ca_file(&self, store: &str, name: &str, bytes: &[u8]) {
         let dir = self.log.with_file_name(store);
         std::fs::create_dir_all(&dir).expect("store");
@@ -1446,6 +1447,8 @@ shell)
     # The CA stores are directories beside it: `ca.img` the image's system store, `ca.ovl` simee's
     # tmpfs over it (with `ca.added` listing what simee added), `ca.user` the user store and
     # `ca.off` the system CAs turned off in Settings (`noroot`: no su, as a google_play image).
+    # The guest has the APEX store unless `noapex` is there: `ca.apex` when it exists, else
+    # `ca.img` serves as both; `extra-opts` is `dalvik.vm.extra-opts`.
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
@@ -1477,6 +1480,10 @@ shell)
         esac
         echo @simee-ca:ok
       fi;;
+    "echo @simee-ca:probe;"*)
+      echo @simee-ca:probe
+      [ -e "$d/noapex" ] || echo @simee-ca:apex
+      echo "@simee-ca:opts $(cat "$d/extra-opts" 2>/dev/null)";;
     "echo @simee-ca:list;"*)
       echo @simee-ca:list
       bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
@@ -1485,7 +1492,11 @@ shell)
         echo @simee-ca:stale; rm -f "$d/ca.added" "$d/ca.added.boot"
       fi
       if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
-      else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
+      else case "$2" in
+        *"&& S=/apex/com.android.conscrypt/cacerts;"*)
+          s="$d/ca.img"; [ -d "$d/ca.apex" ] && s="$d/ca.apex"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts";;
+        *) s="$d/ca.img"; echo "@simee-ca:store 0 /system/etc/security/cacerts";;
+      esac; fi
       for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done
       [ -d "$d/ca.ovl" ] && [ -f "$d/ca.added" ] && sed 's/^/@simee-ca:added /' "$d/ca.added"
       if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else

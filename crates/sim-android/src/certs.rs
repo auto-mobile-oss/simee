@@ -3,9 +3,11 @@
 //! HTTPS inspection shares.
 //!
 //! - **System CAs** are the files of the store apps read: `/apex/com.android.conscrypt/cacerts`
-//!   on Android 14 and later, `/system/etc/security/cacerts` before (and whenever simee's tmpfs
-//!   covers it, which then holds the image's CAs and the ones simee added). Every app trusts them.
-//!   The shell user can read them, so they list on any image.
+//!   on Android 14 and later, `/system/etc/security/cacerts` before, and on 14+ too when
+//!   `dalvik.vm.extra-opts` sets `-Dsystem.certs.enabled=true` (as a CA declared through the
+//!   image does, #713, #1812), or whenever simee's tmpfs covers it (it then holds the image's CAs
+//!   and the ones simee added). [`sim_core::ca_trust::conscrypt_store`] chooses from what a probe
+//!   reads first. Every app trusts them. The shell user can read them, so they list on any image.
 //! - **User CAs** are `/data/misc/user/0/cacerts-added`: what Settings > Install a certificate
 //!   adds, and what [`Adb::trust_user_ca`] writes there as root. Apps targeting API 24 and later
 //!   trust them only when their network security config says `<certificates src="user"/>`.
@@ -19,8 +21,8 @@ use base64::Engine as _;
 use crate::apps::Adb;
 use crate::inspect::{ADDED, ADDED_BOOT, APEX_STORE, BOOT_ID, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
 
-use sim_core::ca_trust::TRUST_STORE_CHANGED;
 pub use sim_core::ca_trust::USER_STORE;
+use sim_core::ca_trust::{TRUST_STORE_CHANGED, conscrypt_store};
 /// Copies of the system CAs a person turned off in Settings.
 pub const DISABLED_STORE: &str = "/data/misc/user/0/cacerts-removed";
 
@@ -60,13 +62,40 @@ pub struct Listing {
 }
 
 const LIST: &str = "@simee-ca:list";
+const PROBE: &str = "@simee-ca:probe";
+
+/// What decides which store Conscrypt reads, as the shell user can see it: whether the guest has
+/// the APEX store, and `dalvik.vm.extra-opts`.
+fn probe_command() -> String {
+    format!("echo {PROBE}; [ -d {APEX_STORE} ] && echo @simee-ca:apex; echo \"@simee-ca:opts $(getprop dalvik.vm.extra-opts)\"")
+}
+
+/// Reads [`probe_command`]'s output: the store Conscrypt reads when simee's tmpfs doesn't cover
+/// the system store ([`conscrypt_store`]). `None` when the probe didn't answer.
+pub fn parse_probe(out: &str) -> Option<&'static str> {
+    if !out.contains(PROBE) {
+        return None;
+    }
+    let mut apex = false;
+    let mut opts = None;
+    for line in out.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim() == "@simee-ca:apex" {
+            apex = true;
+        } else if let Some(o) = line.strip_prefix("@simee-ca:opts") {
+            opts = Some(o.to_owned());
+        }
+    }
+    Some(conscrypt_store(apex, &opts?))
+}
 
 /// The listing script: runs as root when it can (the user store is root's), else as the shell.
-fn list_script() -> String {
-    let (s, a) = (SYSTEM_STORE, APEX_STORE);
+/// `store` is the one Conscrypt reads when simee's tmpfs doesn't cover the system store.
+fn list_script(store: &str) -> String {
+    let s = SYSTEM_STORE;
     format!(
         "S={s}; O=0; grep -q \" $S \" /proc/mounts && O=1; \
-         [ $O = 0 ] && [ -d {a} ] && S={a}; \
+         [ $O = 0 ] && S={store}; \
          B=$(cat {BOOT_ID}); echo \"@simee-ca:boot $B\"; \
          echo \"@simee-ca:store $O $S\"; \
          for f in $S/*; do [ -f \"$f\" ] && echo \"@simee-ca:file system ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
@@ -127,7 +156,12 @@ pub fn parse_listing(out: &str) -> Result<Listing, String> {
 impl Adb {
     /// The guest's CA stores: the system store apps read, and the user store when it has `su`.
     pub fn ca_listing(&self) -> Result<Listing, String> {
-        let script = list_script();
+        let probe = self.run(&["shell", &probe_command()], self.deadlines.query)?.1;
+        let store = parse_probe(&probe).ok_or_else(|| {
+            let detail: Vec<&str> = probe.lines().filter(|l| !l.starts_with("@simee-ca:")).take(3).collect();
+            format!("reading which CA store apps use: {}", if detail.is_empty() { "no answer".to_owned() } else { detail.join("; ") })
+        })?;
+        let script = list_script(store);
         let command =
             format!("echo {LIST}; if su 0 true 2>/dev/null; then su 0 sh -c '{script}'; else echo {NO_ROOT}; sh -c '{script}'; fi");
         parse_listing(&self.run(&["shell", &command], self.deadlines.install)?.1)
@@ -214,6 +248,20 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(!l.root && !l.overlay && l.files.is_empty());
         assert_eq!(l.system_dir, "/apex/com.android.conscrypt/cacerts");
         assert!(parse_listing("error: device offline").expect_err("no answer").contains("device offline"));
+    }
+
+    /// #1812: the probe's answer picks the store Conscrypt reads, and the listing script lists it.
+    #[test]
+    fn the_probe_picks_the_store_apps_read() {
+        let enabled = "@simee-ca:probe\r\n@simee-ca:apex\r\n@simee-ca:opts   -Dsystem.certs.enabled=true\r\n";
+        assert_eq!(parse_probe(enabled), Some(SYSTEM_STORE), "API 34+ with system.certs.enabled");
+        assert_eq!(parse_probe("@simee-ca:probe\n@simee-ca:apex\n@simee-ca:opts \n"), Some(APEX_STORE), "API 34+ as shipped");
+        assert_eq!(parse_probe("@simee-ca:probe\n@simee-ca:opts \n"), Some(SYSTEM_STORE), "API 33 and older");
+        assert_eq!(parse_probe("error: device offline"), None);
+        assert_eq!(parse_probe("@simee-ca:probe\n"), None, "cut short");
+        assert!(list_script(SYSTEM_STORE).contains("[ $O = 0 ] && S=/system/etc/security/cacerts;"));
+        assert!(list_script(APEX_STORE).contains("[ $O = 0 ] && S=/apex/com.android.conscrypt/cacerts;"));
+        assert!(probe_command().contains("getprop dalvik.vm.extra-opts") && probe_command().contains(APEX_STORE));
     }
 
     #[test]

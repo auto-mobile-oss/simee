@@ -30,6 +30,28 @@ pub const APEX_STORE: &str = "/apex/com.android.conscrypt/cacerts";
 /// The first API level whose Conscrypt reads [`APEX_STORE`] (Android 14).
 pub const APEX_STORE_SINCE: u32 = 34;
 
+/// The Java property that sends Conscrypt back to [`SYSTEM_STORE`] on API 34+
+/// (`TrustedCertificateStore.shouldUseApex`), set through `dalvik.vm.extra-opts`.
+pub const CERTS_ENABLED: &str = "system.certs.enabled";
+
+/// Whether `dalvik.vm.extra-opts` (as `getprop` prints it) gives every app process
+/// `-Dsystem.certs.enabled=true`. Conscrypt compares the property with `"true"` exactly, and of
+/// several `-D`s for it the runtime keeps the last; `AndroidRuntime::parseExtraOpts` splits the
+/// options on spaces.
+pub fn system_certs_enabled(extra_opts: &str) -> bool {
+    let prefix = format!("-D{CERTS_ENABLED}=");
+    extra_opts.split_ascii_whitespace().filter_map(|o| o.strip_prefix(prefix.as_str())).next_back() == Some("true")
+}
+
+/// The store Conscrypt reads, and so the CAs every app trusts, when simee's tmpfs doesn't cover
+/// [`SYSTEM_STORE`] (with it, that store is the answer: the tmpfs is bound over [`APEX_STORE`]
+/// too): [`APEX_STORE`] when the guest has one (API 34+), unless `dalvik.vm.extra-opts` sets
+/// [`CERTS_ENABLED`] (a CA declared through the image does, `ca_image::rc_file`); else
+/// [`SYSTEM_STORE`].
+pub fn conscrypt_store(apex_present: bool, extra_opts: &str) -> &'static str {
+    if apex_present && !system_certs_enabled(extra_opts) { APEX_STORE } else { SYSTEM_STORE }
+}
+
 /// User 0's CA store: what Settings installs into, and Chrome reads.
 pub const USER_STORE: &str = "/data/misc/user/0/cacerts-added";
 
@@ -187,6 +209,25 @@ mod tests {
         let refusal = no_root_refusal();
         assert!(refusal.contains("google_apis") && refusal.contains("trust: \"manual\""), "{refusal}");
         assert!(manual_off_note().contains("stays trusted") && manual_off_note().contains(MANUAL_REMOVE));
+    }
+
+    /// #1812: on API 34+ a CA declared through the image is trusted because `system.certs.enabled`
+    /// sends Conscrypt back to the system store, so that is the store `certs` must list.
+    #[test]
+    fn conscrypt_reads_the_system_store_when_system_certs_is_enabled() {
+        // What the guest's `getprop dalvik.vm.extra-opts` printed under simee-ca.rc (#1812's evidence).
+        assert_eq!(conscrypt_store(true, "  -Dsystem.certs.enabled=true"), SYSTEM_STORE);
+        assert_eq!(conscrypt_store(true, "-Xfoo -Dsystem.certs.enabled=true -Xbar"), SYSTEM_STORE);
+        // Unset, another option, or a value Conscrypt doesn't take: the APEX store.
+        for opts in ["", "-Xjitthreshold:0", "-Dsystem.certs.enabled=false", "-Dsystem.certs.enabled=TRUE", "-Dsystem.certs.enabled"] {
+            assert_eq!(conscrypt_store(true, opts), APEX_STORE, "{opts:?}");
+        }
+        assert!(!system_certs_enabled("-Dsystem.certs.enabled=true -Dsystem.certs.enabled=false"), "the last one wins");
+        assert!(system_certs_enabled("-Dsystem.certs.enabled=false -Dsystem.certs.enabled=true"));
+        assert!(!system_certs_enabled("-Dxsystem.certs.enabled=true"));
+        // No APEX store (API 33 and older): the system store, whatever the options.
+        assert_eq!(conscrypt_store(false, ""), SYSTEM_STORE);
+        assert_eq!(crate::ca_image::CERTS_ENABLED, CERTS_ENABLED);
     }
 
     #[test]
