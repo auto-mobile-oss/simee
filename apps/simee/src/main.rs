@@ -574,6 +574,28 @@ enum Cmd {
         #[arg(long, default_value = "main")]
         display: String,
     },
+    /// Drag and drop: press at FROM_X FROM_Y long enough to pick the item up, drag to TO_X TO_Y,
+    /// pause, release (in pixels).
+    #[command(allow_negative_numbers = true)]
+    DragAndDrop {
+        device: String,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        /// The press before the drag (600-3000, default 600).
+        #[arg(long)]
+        hold_ms: Option<u64>,
+        /// The drag's travel time (300-2000, default 500).
+        #[arg(long)]
+        duration_ms: Option<u64>,
+        /// The pause on the target before release (100-3000, default 200).
+        #[arg(long)]
+        release_hold_ms: Option<u64>,
+        /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use).
+        #[arg(long, default_value = "main")]
+        display: String,
+    },
     /// Press a hardware button: home, lock (power), side, siri, apple-pay, action (iOS); back,
     /// volume-up, volume-down, recents, menu (Android); up, down, left, right, select, play-pause
     /// (TV remotes: the Siri Remote on Apple TV, where menu and back are its Menu button).
@@ -1946,6 +1968,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::DragPath { device, points, segment_ms, hold_ms, release_hold_ms, display } => {
             call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?)?;
+            input = true;
+        }
+        Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display } => {
+            let mut params = json!({
+                "device": device, "from": {"x": from_x, "y": from_y}, "to": {"x": to_x, "y": to_y}, "display": display,
+            });
+            put(
+                &mut params,
+                [("hold_ms", json!(hold_ms)), ("duration_ms", json!(duration_ms)), ("release_hold_ms", json!(release_hold_ms))],
+            );
+            let r = call("drag_and_drop", params)?;
+            writeln!(
+                out,
+                "{} px: held {} ms, dragged {} ms, paused {} ms",
+                number(&r["distance"]),
+                r["hold_ms"],
+                r["duration_ms"],
+                r["release_hold_ms"]
+            )?;
             input = true;
         }
         Cmd::Button { device, button, hold } => {
@@ -3333,6 +3374,20 @@ mod tests {
         assert_eq!(display, "inner", "--display after the points isn't taken as a coordinate");
         let params = drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display).expect("pairs");
         assert_eq!(params["display"], "inner");
+    }
+
+    /// #1176: `simee drag-and-drop` takes the press and the target, phase times and `--display`.
+    #[test]
+    fn drag_and_drop_parses() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display }) =
+            parse(&["drag-and-drop", "Pixel", "100", "200", "100", "-5", "--hold-ms", "800", "--display", "inner"])
+        else {
+            panic!("drag-and-drop didn't parse");
+        };
+        assert_eq!((device.as_str(), from_x, from_y, to_x, to_y), ("Pixel", 100.0, 200.0, 100.0, -5.0));
+        assert_eq!((hold_ms, duration_ms, release_hold_ms, display.as_str()), (Some(800), None, None, "inner"));
+        assert!(parse(&["drag-and-drop", "Pixel", "1", "2", "3"]).is_err(), "a target needs its Y");
     }
 
     #[test]

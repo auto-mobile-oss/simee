@@ -1,6 +1,7 @@
 //! Multi-finger gestures and drag paths (#1176), planned as timed frames: a pinch (with an optional
 //! turn along an arc), a 2–5 finger tap, long press or swipe, and one finger along a polyline with
-//! holds. Modeled on AutoMobile's `pinchOn`, `multiTouch` and `dragPath`: their geometry, limits
+//! holds, and a drag and drop (a long press, a drag, a pause on the target). Modeled on
+//! AutoMobile's `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop`: their geometry, limits
 //! and wording, so one of their calls maps onto one of these. Points are pixels of the screen the
 //! caller names (`screen`); every finger stays on it.
 
@@ -482,6 +483,85 @@ pub fn plan_drag_path(points: &[DragPoint], hold_ms: u64, release_hold_ms: u64, 
     Ok(out)
 }
 
+// ---- drag and drop --------------------------------------------------------------------------
+
+/// The press before the drag: AutoMobile's `dragAndDrop` range. Its 600 ms floor clears both
+/// platforms' long press that starts a drag: Android's `ViewConfiguration` long-press timeout
+/// (400-500 ms) and iOS's `UIDragInteraction` lift (about 500 ms).
+pub const DRAG_AND_DROP_HOLD_MIN_MS: u64 = 600;
+pub const DRAG_AND_DROP_HOLD_MAX_MS: u64 = 3_000;
+pub const DRAG_AND_DROP_DEFAULT_HOLD_MS: u64 = 600;
+/// The drag from the press to the target.
+pub const DRAG_AND_DROP_DURATION_MIN_MS: u64 = 300;
+pub const DRAG_AND_DROP_DURATION_MAX_MS: u64 = 2_000;
+pub const DRAG_AND_DROP_DEFAULT_DURATION_MS: u64 = 500;
+/// The pause on the target before the release, so the drop target registers the hover.
+pub const DRAG_AND_DROP_RELEASE_HOLD_MIN_MS: u64 = 100;
+pub const DRAG_AND_DROP_RELEASE_HOLD_MAX_MS: u64 = 3_000;
+pub const DRAG_AND_DROP_DEFAULT_RELEASE_HOLD_MS: u64 = 200;
+/// The longest a drag and drop keeps the finger down: every phase at its maximum.
+pub const DRAG_AND_DROP_MAX_TOTAL_MS: u64 = DRAG_AND_DROP_HOLD_MAX_MS + DRAG_AND_DROP_DURATION_MAX_MS + DRAG_AND_DROP_RELEASE_HOLD_MAX_MS;
+
+/// A drag and drop's request: the press and the target, and each phase's time (`None` takes the
+/// default).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragAndDropRequest {
+    pub from: Point,
+    pub to: Point,
+    pub hold_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub release_hold_ms: Option<u64>,
+}
+
+/// A planned drag and drop: each phase's time after defaults, the distance, and the samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragAndDrop {
+    pub hold_ms: u64,
+    pub duration_ms: u64,
+    pub release_hold_ms: u64,
+    pub distance: f64,
+    pub samples: Vec<Sample>,
+}
+
+/// Plans a drag and drop on a `screen`-sized screen as a two-point drag path: down at `from`, held
+/// long enough for the platform's long press to pick the item up, moved to `to` in moves at most
+/// 50 ms apart, held on the target, then lifted there.
+pub fn plan_drag_and_drop(req: &DragAndDropRequest, screen: Size) -> Result<DragAndDrop, String> {
+    for (name, p) in [("from", req.from), ("to", req.to)] {
+        if !on_screen(p, screen) {
+            return Err(off_screen(name, p, screen));
+        }
+    }
+    let distance = (req.to.x - req.from.x).hypot(req.to.y - req.from.y);
+    if distance < 1.0 {
+        return Err(format!(
+            "from and to are {distance:.1} px apart; a drag and drop needs a target at least 1 px away (use a long press to press in place)"
+        ));
+    }
+    let phase = |name: &str, ms: Option<u64>, default: u64, min: u64, max: u64| {
+        let ms = ms.unwrap_or(default);
+        if (min..=max).contains(&ms) { Ok(ms) } else { Err(format!("{name} must be from {min} to {max} ms, got {ms}")) }
+    };
+    let hold_ms = phase("hold_ms", req.hold_ms, DRAG_AND_DROP_DEFAULT_HOLD_MS, DRAG_AND_DROP_HOLD_MIN_MS, DRAG_AND_DROP_HOLD_MAX_MS)?;
+    let duration_ms = phase(
+        "duration_ms",
+        req.duration_ms,
+        DRAG_AND_DROP_DEFAULT_DURATION_MS,
+        DRAG_AND_DROP_DURATION_MIN_MS,
+        DRAG_AND_DROP_DURATION_MAX_MS,
+    )?;
+    let release_hold_ms = phase(
+        "release_hold_ms",
+        req.release_hold_ms,
+        DRAG_AND_DROP_DEFAULT_RELEASE_HOLD_MS,
+        DRAG_AND_DROP_RELEASE_HOLD_MIN_MS,
+        DRAG_AND_DROP_RELEASE_HOLD_MAX_MS,
+    )?;
+    let points = [DragPoint { at: req.from, duration_ms: None }, DragPoint { at: req.to, duration_ms: Some(duration_ms) }];
+    let samples = plan_drag_path(&points, hold_ms, release_hold_ms, screen)?;
+    Ok(DragAndDrop { hold_ms, duration_ms, release_hold_ms, distance, samples })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,5 +806,74 @@ mod tests {
         refuse(&long, 0, 0, "total duration 25000 ms exceeds the 20000 ms limit");
         // The first point's duration is ignored, as AutoMobile's is.
         assert!(plan_drag_path(&[pt(0.0, 0.0, Some(0)), pt(1.0, 1.0, Some(1))], 0, 0, PHONE).is_ok());
+    }
+
+    fn dnd(from: Point, to: Point) -> DragAndDropRequest {
+        DragAndDropRequest { from, to, hold_ms: None, duration_ms: None, release_hold_ms: None }
+    }
+
+    #[test]
+    fn a_drag_and_drop_presses_drags_and_pauses_on_the_target() {
+        let (from, to) = (Point::new(100.0, 400.0), Point::new(100.0, 900.0));
+        let plan = plan_drag_and_drop(&dnd(from, to), PHONE).expect("plan");
+        assert_eq!((plan.hold_ms, plan.duration_ms, plan.release_hold_ms, plan.distance), (600, 500, 200, 500.0));
+        let s = &plan.samples;
+        assert_eq!(s[0], Sample { point: from, phase: Phase::Down, delay: Duration::ZERO });
+        // The press is held past both platforms' long-press timeout before the first move.
+        assert_eq!(s[1].delay, Duration::from_millis(600 + 50));
+        assert!(s[1].delay >= Duration::from_millis(DRAG_AND_DROP_HOLD_MIN_MS));
+        // 500 ms of travel: ten moves 50 ms apart, evenly spaced, ending on the target.
+        let moves = &s[1..s.len() - 1];
+        assert_eq!(moves.len(), 10);
+        assert!(moves.iter().all(|m| m.phase == Phase::Move));
+        assert!(moves[1..].iter().all(|m| m.delay == Duration::from_millis(50)));
+        for pair in moves.windows(2) {
+            assert!(((pair[1].point.x - pair[0].point.x).hypot(pair[1].point.y - pair[0].point.y) - 50.0).abs() < 1e-6, "even steps");
+        }
+        assert_eq!(moves[moves.len() - 1].point, to);
+        // Held on the target, then lifted there.
+        let up = s.last().expect("up");
+        assert_eq!((up.phase, up.point, up.delay), (Phase::Up, to, Duration::from_millis(200)));
+        assert_eq!(s.iter().map(|x| x.delay).sum::<Duration>(), Duration::from_millis(600 + 500 + 200));
+    }
+
+    #[test]
+    fn a_drag_and_drop_takes_its_phase_times() {
+        let req = DragAndDropRequest {
+            hold_ms: Some(1500),
+            duration_ms: Some(300),
+            release_hold_ms: Some(1000),
+            ..dnd(Point::new(0.0, 0.0), Point::new(300.0, 0.0))
+        };
+        let plan = plan_drag_and_drop(&req, PHONE).expect("plan");
+        assert_eq!(plan.samples[1].delay, Duration::from_millis(1500 + 50));
+        assert_eq!(plan.samples.len(), 1 + 6 + 1);
+        assert_eq!(plan.samples.last().expect("up").delay, Duration::from_millis(1000));
+        assert_eq!(plan.samples.iter().map(|x| x.delay).sum::<Duration>(), Duration::from_millis(2800));
+        let longest = DragAndDropRequest { hold_ms: Some(3000), duration_ms: Some(2000), release_hold_ms: Some(3000), ..req };
+        let total: Duration = plan_drag_and_drop(&longest, PHONE).expect("longest").samples.iter().map(|x| x.delay).sum();
+        assert_eq!(total, Duration::from_millis(DRAG_AND_DROP_MAX_TOTAL_MS));
+    }
+
+    #[test]
+    fn bad_drags_and_drops_are_refused() {
+        let (a, b) = (Point::new(10.0, 10.0), Point::new(10.0, 500.0));
+        let refuse = |req: DragAndDropRequest, want: &str| {
+            let e = plan_drag_and_drop(&req, PHONE).expect_err(want);
+            assert!(e.contains(want), "{e} / {want}");
+        };
+        refuse(dnd(a, a), "from and to are 0.0 px apart");
+        refuse(dnd(a, Point::new(10.5, 10.0)), "at least 1 px away");
+        refuse(dnd(Point::new(-1.0, 10.0), b), "from (-1, 10) is off the 1080x2400 screen");
+        refuse(dnd(a, Point::new(10.0, 2400.0)), "to (10, 2400) is off the 1080x2400 screen");
+        refuse(dnd(a, Point::new(f64::NAN, 1.0)), "to (NaN, 1) is off");
+        refuse(DragAndDropRequest { hold_ms: Some(599), ..dnd(a, b) }, "hold_ms must be from 600 to 3000 ms, got 599");
+        refuse(DragAndDropRequest { hold_ms: Some(3001), ..dnd(a, b) }, "hold_ms must be from 600 to 3000 ms");
+        refuse(DragAndDropRequest { duration_ms: Some(299), ..dnd(a, b) }, "duration_ms must be from 300 to 2000 ms");
+        refuse(DragAndDropRequest { duration_ms: Some(2001), ..dnd(a, b) }, "duration_ms must be from 300 to 2000 ms");
+        refuse(DragAndDropRequest { release_hold_ms: Some(99), ..dnd(a, b) }, "release_hold_ms must be from 100 to 3000 ms");
+        refuse(DragAndDropRequest { release_hold_ms: Some(3001), ..dnd(a, b) }, "release_hold_ms must be from 100 to 3000 ms");
+        // The screen's last pixel is on it.
+        assert!(plan_drag_and_drop(&dnd(Point::new(0.0, 0.0), Point::new(1079.0, 2399.0)), PHONE).is_ok());
     }
 }

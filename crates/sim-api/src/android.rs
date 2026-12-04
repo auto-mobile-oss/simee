@@ -621,6 +621,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 sim_core::multitouch::plan_drag_path(&points, hold, release, sim_core::geometry::Size::new(f64::from(w), f64::from(h)))?;
             null(d.play(&samples))
         }
+        "drag_and_drop" => {
+            let req = crate::params::drag_and_drop_request(p)?;
+            let (w, h) = d.layout_size()?;
+            let plan = sim_core::multitouch::plan_drag_and_drop(&req, sim_core::geometry::Size::new(f64::from(w), f64::from(h)))?;
+            d.play(&plan.samples)?;
+            Ok(crate::params::drag_and_drop_answer(&plan))
+        }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
             null(d.touch(at.x, at.y, phase))

@@ -773,6 +773,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
+        "drag_and_drop",
+        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over \
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release",
+    ),
+    (
         "touch",
         "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
@@ -1817,6 +1823,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "pinch",
     "multi_touch",
     "drag_path",
+    "drag_and_drop",
     "touch",
     "button",
     "type",
@@ -5732,6 +5739,7 @@ pub(crate) mod tests {
             ("pinch", json!({"device": d, "direction": "out", "duration_ms": 20})),
             ("multi_touch", json!({"device": d, "action": "tap"})),
             ("drag_path", json!({"device": d, "points": [{"x": 10, "y": 10}, {"x": 20, "y": 30, "duration_ms": 20}]})),
+            ("drag_and_drop", json!({"device": d, "from": {"x": 10, "y": 10}, "to": {"x": 20, "y": 300}})),
             ("type", json!({"device": d, "text": "a"})),
             ("button", json!({"device": d, "button": "back"})),
             ("location", json!({"device": d, "latitude": 1.0, "longitude": 2.0})),
@@ -6037,6 +6045,8 @@ pub(crate) mod tests {
             "reclaim" => vec![("platform", json!("android")), ("broken", json!(true))],
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
+            // Its press and target are points, not the empty object the schema's type gives.
+            "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
             _ => Vec::new(),
         }
     }

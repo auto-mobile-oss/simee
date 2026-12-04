@@ -500,6 +500,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),
+    ("drag_and_drop", "{hold_ms: number, duration_ms: number, release_hold_ms: number, distance: number}"),
     ("touch", "null"),
     ("button", "null"),
     ("type", "null"),
