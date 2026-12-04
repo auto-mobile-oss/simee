@@ -87,6 +87,7 @@ pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod sizer;
+mod startup;
 mod storage;
 mod stream;
 mod thumbnail;

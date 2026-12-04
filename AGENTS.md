@@ -206,6 +206,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's),
   - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app),
   - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames),
+  - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`),
   - `wav.rs` (a captured WAV read back: its level and strongest tone),
   - `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`),
   - `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets; docs/research/vm-profiler.md),

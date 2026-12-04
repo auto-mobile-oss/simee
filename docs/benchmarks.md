@@ -1414,6 +1414,34 @@ The time grows with the app's heap. Reproduce on Settings (a bigger heap than th
 slower): `python3 -I scripts/bench/ios-api.py --suite mem`; `mem_history` needs a leaked address
 from the test app and has no script.
 
+## Methods: app-start timing
+
+`startup_time` (#166) times `runs` starts of one kind and reports the median and the p90
+(nearest rank). The two platforms measure different things, because only Android reports its own
+launch time:
+
+- **Android: `am start -W` `TotalTime`.** It equals the `Displayed` line the activity manager logs
+  (`Displayed <activity>: +522ms`), measured on API 36 for a cold, a warm and a hot start; a hot
+  start draws nothing again and logs no `Displayed` line, but `am start -W` still reports it.
+  Cold is `am start -W -S` (the app is stopped first). Warm is Back, then a start: the activity is
+  gone and the process lives. Hot is Home, then a start. Each key gets 0.7 s to settle before the
+  timed start. `LaunchState` (`COLD`, `WARM`, `HOT`) is checked against the kind asked for, and a
+  start that was another kind is dropped, not averaged in.
+- **iOS: the app's first content, not the first frame.** The first frame the screen presents after
+  a launch is the system's launch animation, about 150 ms in whatever the app does (an app doing
+  nothing and one busy for 1.5 s both show it), so timing it measures the OS. The launch time is
+  the app's first content: from the `launch` call to the last change of the main screen's content
+  hash before it held still for `settle_ms` (default 500 ms), polled every 4 ms and hashed when the
+  framebuffer's seed changes. The first change is reported apart as `os_transition_median_ms`. A
+  launch screen the app holds longer than `settle_ms` reads as its content: raise `settle_ms` for
+  an app that works that long. Cold terminates first. iOS has one backgrounded state, so warm and
+  hot are the same measurement: the app is started, Home is pressed, and `launch` with `restart:
+  false` fronts it. The number is not comparable with Android's `TotalTime`: it includes the
+  `launch` call's own ~50 ms and the time to a drawn frame of the app's content, where Android's
+  stops at the first frame of the activity.
+
+The measured rows are under "Not yet measured".
+
 ## Research measurements
 
 These have their own methods in their own pages and aren't comparisons with the stock tools:
@@ -1524,6 +1552,13 @@ comes from it.
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
+
+- App-start timing (#166, [method](#methods-app-start-timing)): `startup_time`'s cold, warm and
+  hot medians for a test app with a known main-thread startup cost, on an AVD and a simulator,
+  against a manual measurement (`am start -W` by hand and logcat's `Displayed` line; a screen
+  recording's frame timestamps on iOS), under the quiet-host protocol. The method and its unit
+  tests exist; the only runs are smoke numbers on a loaded host (2026-12-04), so no row is
+  published.
 
 - The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
   (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long

@@ -830,6 +830,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    (
+        "startup_time",
+        "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set?",
+        "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, \
+         `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
+         `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
+         presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up \
+         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's first content: the last \
+         change of the main screen before it held still for `settle_ms` (a launch screen held longer than that reads as the content, \
+         so raise it for an app that works that long), with `os_transition_median_ms`, the system's launch animation (the first change \
+         of the screen, about 150 ms whatever the app does), beside it; cold terminates first, warm and hot both front a backgrounded \
+         app (Home first), as iOS has one backgrounded state. Launches, terminates and presses Home on the device; the method is in \
+         [benchmarks.md](benchmarks.md#methods-app-start-timing)",
+    ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
     ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
@@ -1854,6 +1868,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "uninstall",
     "launch",
     "terminate",
+    "startup_time",
     "apps",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",

@@ -66,6 +66,26 @@ impl Default for Deadlines {
     }
 }
 
+pub use sim_core::startup::Kind as StartKind;
+use sim_core::startup::{AmStart, parse_am_start};
+
+/// The keys that leave an app: Back finishes its activity, Home sends its task to the background.
+const KEYCODE_HOME: u32 = 3;
+const KEYCODE_BACK: u32 = 4;
+/// How long the system gets to finish an activity or stop a window after a key, before the start
+/// that is timed: a start in the middle of it measures the transition, not the app.
+const KEY_SETTLE: Duration = Duration::from_millis(700);
+
+/// What `startup_time` measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Startup {
+    pub activity: String,
+    /// The starts of the kind asked for, in order.
+    pub runs: Vec<AmStart>,
+    /// The `LaunchState` of each start that was another kind.
+    pub discarded: Vec<String>,
+}
+
 /// What `launch` started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launched {
@@ -172,10 +192,7 @@ impl Adb {
     /// the front.
     pub fn launch(&self, package: &str, restart: bool) -> Result<Launched, String> {
         let package = package_name(package)?;
-        let found =
-            self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
-        let activity = launcher_component(&found, package)
-            .ok_or_else(|| format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))?;
+        let activity = self.launcher_activity(package)?;
         let stop = if restart { " -S" } else { "" };
         let started = self.shell(&format!("am start -W{stop} {LAUNCHER_INTENT} -n {}", shell_quote(&activity)), self.deadlines.start)?;
         if let Some(error) = am_error(&started) {
@@ -189,6 +206,65 @@ impl Adb {
             }
             sleep(PID_POLL);
         }
+    }
+
+    /// `package`'s launcher activity (a checked package name).
+    fn launcher_activity(&self, package: &str) -> Result<String, String> {
+        let found =
+            self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
+        launcher_component(&found, package)
+            .ok_or_else(|| format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))
+    }
+
+    /// One `am start -W` of `activity`, parsed (`-S` stops a running instance first).
+    fn start_w(&self, activity: &str, stop: bool) -> Result<AmStart, String> {
+        let stop = if stop { " -S" } else { "" };
+        let out = self.shell(&format!("am start -W{stop} {LAUNCHER_INTENT} -n {}", shell_quote(activity)), self.deadlines.start)?;
+        parse_am_start(&out)
+    }
+
+    /// Times `runs` starts of the app of `kind` (#166) with `am start -W`, whose `TotalTime` is the
+    /// logcat `Displayed` time. Cold stops the app first (`-S`). Warm and hot first start it, then
+    /// before each timed start press Back (the activity finishes, the process lives) or Home (the
+    /// task goes to the background) and let the system settle for [`KEY_SETTLE`]. A start whose
+    /// `LaunchState` isn't the kind asked for (a warm start that found no process) is left out
+    /// and named in `discarded`; the app is started again before the next one, and the call
+    /// gives up after twice as many starts as `runs`.
+    pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize) -> Result<Startup, String> {
+        let package = package_name(package)?;
+        let activity = self.launcher_activity(package)?;
+        let key = match kind {
+            StartKind::Cold => None,
+            StartKind::Warm => Some(KEYCODE_BACK),
+            StartKind::Hot => Some(KEYCODE_HOME),
+        };
+        let (mut timed, mut discarded, mut primed) = (Vec::new(), Vec::new(), false);
+        for _ in 0..runs * 2 {
+            if timed.len() == runs {
+                break;
+            }
+            if let Some(key) = key {
+                if !primed {
+                    self.start_w(&activity, true)?;
+                    sleep(KEY_SETTLE);
+                    primed = true;
+                }
+                self.shell(&format!("input keyevent {key}"), self.deadlines.query)?;
+                sleep(KEY_SETTLE);
+            }
+            let start = self.start_w(&activity, kind == StartKind::Cold)?;
+            match start.state.as_deref() {
+                Some(state) if !kind.matches(state) => {
+                    discarded.push(state.to_owned());
+                    primed = false;
+                }
+                _ => timed.push(start),
+            }
+        }
+        if timed.is_empty() {
+            return Err(format!("none of the starts of {package} was a {} start (`LaunchState`: {})", kind.name(), discarded.join(", ")));
+        }
+        Ok(Startup { activity, runs: timed, discarded })
     }
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
@@ -560,6 +636,60 @@ mod tests {
         let f = fixture("restart");
         assert_eq!(f.adb.launch("com.example.app", true).map(|l| l.pid), Ok(Some(4321)));
         assert!(f.calls.calls()[1].starts_with("shell am start -W -S "), "{:?}", f.calls.calls());
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn a_cold_start_is_timed_with_a_stopping_am_start() {
+        let f = fixture("cold");
+        f.calls.put("start.times", b"500\n400\n450\n");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Cold, 3).expect("timed");
+        assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [500, 400, 450]);
+        assert_eq!(timed.activity, "com.example.app/.MainActivity");
+        assert!(timed.discarded.is_empty());
+        let calls = f.calls.calls();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(calls[1..].iter().all(|c| c.starts_with("shell am start -W -S ")), "{calls:?}");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn hot_and_warm_starts_leave_the_app_with_a_key_first() {
+        for (kind, key, state) in [(StartKind::Hot, 3, "HOT"), (StartKind::Warm, 4, "WARM")] {
+            let f = fixture(&format!("keys{key}"));
+            f.calls.put("start.states", format!("COLD\n{state}\n{state}\n").as_bytes());
+            f.calls.put("start.times", b"900\n12\n14\n");
+            let timed = f.adb.startup_time("com.example.app", kind, 2).expect("timed");
+            assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [12, 14], "the priming start isn't timed");
+            let calls = f.calls.calls();
+            let kinds: Vec<&str> = calls[1..].iter().map(|c| c.split(' ').nth(1).unwrap_or("")).collect();
+            assert_eq!(kinds, ["am", "input", "am", "input", "am"], "{calls:?}");
+            assert_eq!(calls[2], format!("shell input keyevent {key}"));
+            assert!(calls[1].starts_with("shell am start -W -S ") && !calls[3].contains(" -S ") && !calls[5].contains(" -S "), "{calls:?}");
+            std::fs::remove_dir_all(&f.root).ok();
+        }
+    }
+
+    #[test]
+    fn a_start_of_another_kind_is_left_out_and_the_app_started_again() {
+        let f = fixture("mismatch");
+        // Prime, then a "warm" start that found no process (COLD), re-prime, then two warm starts.
+        f.calls.put("start.states", b"COLD\nCOLD\nCOLD\nWARM\nWARM\n");
+        f.calls.put("start.times", b"900\n700\n900\n40\n42\n");
+        let timed = f.adb.startup_time("com.example.app", StartKind::Warm, 2).expect("timed");
+        assert_eq!(timed.runs.iter().map(|r| r.total_ms).collect::<Vec<_>>(), [40, 42]);
+        assert_eq!(timed.discarded, ["COLD"]);
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn no_start_of_the_kind_asked_for_is_an_error() {
+        let f = fixture("nokind");
+        let err = f.adb.startup_time("com.example.app", StartKind::Hot, 1).expect_err("always COLD");
+        assert!(err.contains("was a hot start") && err.contains("COLD"), "{err}");
+        let err = f.adb.startup_time("com.example.crash", StartKind::Cold, 1).expect_err("no activity");
+        assert!(err.starts_with("Error: Activity class"), "{err}");
+        assert!(f.adb.startup_time("com.example;reboot", StartKind::Cold, 1).is_err());
         std::fs::remove_dir_all(&f.root).ok();
     }
 

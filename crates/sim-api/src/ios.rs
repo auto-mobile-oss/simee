@@ -1666,6 +1666,98 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
+/// How often `startup_time` looks at the display's seed while it waits for the app's content.
+const STARTUP_POLL: Duration = Duration::from_millis(4);
+
+/// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
+pub(crate) fn startup_options(p: &Value) -> Result<(Duration, Duration), String> {
+    let (settle, timeout) =
+        (Duration::from_millis(opt_u64(p, "settle_ms").unwrap_or(500)), Duration::from_millis(opt_u64(p, "timeout_ms").unwrap_or(15_000)));
+    if timeout <= settle {
+        return Err(format!(
+            "timeout_ms ({}) must exceed settle_ms ({}): the content has to hold still for settle_ms within it",
+            timeout.as_millis(),
+            settle.as_millis()
+        ));
+    }
+    Ok((settle, timeout))
+}
+
+/// `startup_time` (#166) on iOS: the time from the `launch` call to the app's first content, read
+/// off the main screen ([`sim_core::startup::FirstContent`]: the content hash is read when the
+/// surface's seed changes, the system's launch animation is reported apart as `os_transition_median_ms`).
+/// Cold terminates the app and lets the screen settle first; warm and hot (iOS has one
+/// backgrounded state) start the app, press Home, and front it again with `launch`'s `restart:
+/// false`; a start that never changed the screen is an error, not a zero.
+fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
+    use sim_core::startup::{FirstContent, Kind};
+    let (bundle, kind, runs) = crate::startup::options(p)?;
+    let (settle, timeout) = startup_options(p)?;
+    let which = display(p)?;
+    let device = s.device(p)?;
+    if device.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted", device.info().name));
+    }
+    let with = |s: &mut Session, method: &str, extra: Value| -> Result<Value, String> {
+        let mut sub = p.clone();
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            sub[k] = v.clone();
+        }
+        call(s, method, &sub)
+    };
+    // The screen at rest: the app's own pixels have stopped changing, so the next change is the launch's.
+    let rest = |s: &mut Session| with(s, "wait_idle", json!({"quiet_ms": 500, "timeout_ms": 15_000})).map(|_| ());
+    let (mut content, mut transitions) = (Vec::new(), Vec::new());
+    for run in 0..runs {
+        if kind == Kind::Cold {
+            with(s, "terminate", json!({}))?;
+        } else if run == 0 {
+            with(s, "launch", json!({"restart": true}))?;
+            rest(s)?;
+        }
+        if kind != Kind::Cold {
+            with(s, "button", json!({"button": "home"}))?;
+        }
+        rest(s)?;
+        let found = sim_coresim::autoreleasepool(|| -> Result<_, String> {
+            let screens = Screens::open(&device)?;
+            let display = screens.pick(which)?.0;
+            let hash = || display.content_hash().map_err(err);
+            let (mut stamp, mut hash_now) = (display.stamp().map_err(err)?, hash()?.1);
+            let mut tracker = FirstContent::new(hash_now, settle);
+            let start = Instant::now();
+            with(s, "launch", json!({"restart": kind == Kind::Cold}))?;
+            loop {
+                let at = start.elapsed();
+                let now = display.stamp().map_err(err)?;
+                if now.seed != stamp.seed {
+                    (stamp, hash_now) = (now, hash()?.1);
+                }
+                if let Some(found) = tracker.sample(at, hash_now) {
+                    return Ok(found);
+                }
+                if at >= timeout {
+                    let seen = if tracker.changed() { "never held still" } else { "never changed" };
+                    return Err(format!("the screen {seen} within timeout_ms ({}) after launching {bundle}", timeout.as_millis()));
+                }
+                if crate::call_canceled() {
+                    return Err("canceled: startup_time was canceled".to_owned());
+                }
+                sleep(STARTUP_POLL);
+            }
+        })?;
+        content.push(found.first_content.as_secs_f64() * 1000.0);
+        transitions.push(found.os_transition.as_secs_f64() * 1000.0);
+    }
+    let mut answer = crate::startup::report(
+        kind,
+        "first content: the launch call to the last change of the screen before it held still (settle_ms)",
+        &content,
+    )?;
+    answer["os_transition_median_ms"] = json!(sim_core::startup::summarize(&transitions).map(|t| t.median_ms));
+    Ok(answer)
+}
+
 /// A display `wait_idle` watches: its frame callback wakes the wait, and a display without one is
 /// polled every [`IDLE_POLL`].
 struct Watched<'a> {
@@ -3737,6 +3829,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "safe_area" => safe_area(s, p),
         "screenshot" => screenshot(s, p),
         "wait_idle" => wait_idle(s, p),
+        "startup_time" => startup_time(s, p),
         "frames" => {
             let window = crate::frames::window(p)?;
             let device = s.device(p)?;

@@ -62,6 +62,12 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
 ];
 
+/// `startup_time` parameters only iOS devices take, and why.
+const IOS_STARTUP_PARAMS: &[(&str, &str)] = &[
+    ("settle_ms", "Android reports the first frame itself (`am start -W`); iOS reads it off the screen"),
+    ("timeout_ms", "Android reports the first frame itself (`am start -W`); iOS reads it off the screen"),
+];
+
 /// Rejects iOS-only boot parameters that ask for something (a `false`, `null`, empty or absent
 /// one asks for nothing), naming the platform that has them.
 fn reject_ios_boot_params(method: &str, p: &Value) -> Result<(), String> {
@@ -127,6 +133,18 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let mut answer = json!({"pid": l.pid, "activity": l.activity});
             if let Some(w) = warning {
                 answer["warnings"] = json!([w]);
+            }
+            Ok(answer)
+        }
+        "startup_time" => {
+            let (package, kind, runs) = crate::startup::options(p)?;
+            reject_ios_params(method, p, IOS_STARTUP_PARAMS)?;
+            let t = d.adb(android)?.startup_time(package, kind, runs)?;
+            let samples: Vec<f64> = t.runs.iter().map(|r| r.total_ms as f64).collect();
+            let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
+            answer["activity"] = json!(t.activity);
+            if !t.discarded.is_empty() {
+                answer["discarded"] = json!(t.discarded);
             }
             Ok(answer)
         }
@@ -688,7 +706,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
         }
-        "install" | "uninstall" | "launch" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
+        "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
@@ -1018,6 +1036,35 @@ mod tests {
         assert!(starts[0].starts_with("shell am start -W -a "), "no -S when restart is false: {starts:?}");
         assert!(starts[1].starts_with("shell am start -W -S "), "-S by default, as iOS terminates first: {starts:?}");
         assert!(run(&mut s, "launch", json!({"bundle_id": "com.example.app", "restart": "no"})).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn startup_time_reports_the_median_and_p90_of_am_start() {
+        let (mut s, root, adb, _emulator) = session("startup");
+        adb.put("start.times", b"300\n100\n200\n");
+        let r = run(&mut s, "startup_time", json!({"bundle_id": "com.example.app", "runs": 3})).expect("timed");
+        assert_eq!((r["kind"].as_str(), r["runs"].as_u64()), (Some("cold"), Some(3)));
+        assert_eq!((r["median_ms"].as_f64(), r["p90_ms"].as_f64()), (Some(200.0), Some(300.0)));
+        assert_eq!(r["samples_ms"], json!([300.0, 100.0, 200.0]));
+        assert_eq!(r["activity"], "com.example.app/.MainActivity");
+        assert!(r.get("discarded").is_none(), "{r}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn startup_time_checks_its_parameters_before_adb() {
+        let (mut s, root, adb, _emulator) = session("startupargs");
+        for (p, says) in [
+            (json!({}), "bundle_id"),
+            (json!({"bundle_id": "com.example.app", "kind": "tepid"}), "cold, warm or hot"),
+            (json!({"bundle_id": "com.example.app", "runs": 0}), "1 to 50"),
+            (json!({"bundle_id": "com.example.app", "settle_ms": 100}), "`startup_time` takes `settle_ms` for iOS devices only"),
+        ] {
+            let err = run(&mut s, "startup_time", p).expect_err(says);
+            assert!(err.contains(says), "{err}");
+        }
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 
