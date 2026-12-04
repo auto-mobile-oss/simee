@@ -5940,29 +5940,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!(r, Applied { changed: 74, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (74, 74, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 74);
+        assert_eq!(r, Applied { changed: 80, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (80, 80, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 80);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (74, 74, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (80, 80, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 74, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (74, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 80, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (80, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (73, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (79, vec!["com.apple.linkd".to_owned()]));
     }
 
     /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).
