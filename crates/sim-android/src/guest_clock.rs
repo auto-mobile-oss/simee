@@ -1,5 +1,5 @@
 //! Reading the guest's `CLOCK_MONOTONIC` over adb, for the recording clock's guest pair
-//! (`sim_core::clock`): [`GUEST_READS`] reads, each bracketed by the host's monotonic clock, in
+//! (`sim_core::clock`): [`DEFAULT_GUEST_READS`] reads, each bracketed by the host's monotonic clock, in
 //! one persistent `adb shell` so a read costs milliseconds and not an adb process (about 3 ms
 //! against 17 ms measured on an API 35 guest). The shell is behind [`ShellRunner`], so tests
 //! answer without a device.
