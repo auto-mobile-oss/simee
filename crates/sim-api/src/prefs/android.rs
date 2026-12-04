@@ -48,8 +48,9 @@ const DATASTORE: (&str, &str) = ("files/datastore", ".preferences_pb");
 /// What Android names a SharedPreferences file while it rewrites it.
 const BACKUP: &str = ".bak";
 
-/// Preferences never run `adb root` (it restarts adbd, dropping the device's forwards).
-const ALLOW: Allow = Allow { adb_root: false, pm_clear: false };
+/// Preferences never run `adb root` (it restarts adbd, dropping the device's forwards), and take
+/// no `root` parameter, so a refusal doesn't offer one.
+const ALLOW: Allow = Allow { adb_root: false, pm_clear: false, offer_adb_root: false };
 
 /// The Android backend. The SDK and AVD home come from the environment on first use, as the
 /// Android methods' own do.

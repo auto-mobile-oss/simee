@@ -25,6 +25,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
     let allow = Allow {
         adb_root: opt_bool(p, "root")?.unwrap_or(false),
         pm_clear: method == "clear_container" && opt_bool(p, "pm_clear")?.unwrap_or(false),
+        offer_adb_root: true,
     };
     match method {
         "containers" => {

@@ -192,6 +192,19 @@ fn an_apps_stores_list_and_read_typed() {
     assert!(f.am().is_empty(), "reading never stops the app: {:?}", f.am());
 }
 
+// #1858: the preference methods take no `root` parameter, so their refusal doesn't offer one.
+#[test]
+fn a_release_app_without_root_is_refused_with_what_works_for_prefs() {
+    let f = fixture("noroot");
+    let mut b = f.backend();
+    let read = f.api(&mut b, "prefs_read", json!({"bundle_id": "com.example.release"})).expect_err("no way in");
+    assert!(read.starts_with("can't reach com.example.release's files: it isn't debuggable"), "{read}");
+    assert!(read.contains("adbd isn't root and `su 0` isn't there"), "{read}");
+    assert!(read.contains("debuggable build of the app (so `run-as` works)"), "{read}");
+    assert!(read.contains("google_apis, not google_apis_playstore") && read.contains("adbd or `su 0` gives root"), "{read}");
+    assert!(!read.contains("root: true") && !read.contains("adb root"), "names no parameter prefs lack: {read}");
+}
+
 #[test]
 fn a_backup_is_what_the_app_loads() {
     let f = fixture("backup");

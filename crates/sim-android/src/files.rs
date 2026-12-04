@@ -86,6 +86,10 @@ pub struct Allow {
     /// Clear an app's whole data dir with `pm clear --user <n>`, which also stops the app, wipes
     /// its external dir and resets its runtime permissions (the API's `pm_clear: true`).
     pub pm_clear: bool,
+    /// The calling method takes `root: true`, so a refusal for want of root offers it. Off for
+    /// callers that never run `adb root` (the preference methods): their refusal names only what
+    /// works there, a debuggable build (`run-as`) or an image where adbd or `su 0` is root.
+    pub offer_adb_root: bool,
 }
 
 /// Which of an app's containers a path is in.
@@ -337,17 +341,19 @@ impl Adb {
         if run_as.contains("unknown package") {
             return Err(format!("{package} isn't installed (`apps` lists what is)"));
         }
-        root.get_or_insert_with(|| self.root(allow.adb_root)).clone().map_err(|no_root| {
+        root.get_or_insert_with(|| self.root(allow)).clone().map_err(|no_root| {
             format!(
                 "can't reach {package}'s files: it isn't debuggable ({run_as}) and {no_root}; install a debuggable \
-                 build of the app, or use a userdebug or eng system image (google_apis, not google_apis_playstore)"
+                 build of the app (so `run-as` works), or use a userdebug or eng system image (google_apis, not \
+                 google_apis_playstore), where adbd or `su 0` gives root"
             )
         })
     }
 
-    /// Root on this device: adbd already root, then `su 0`, then (with `adb_root`) `adb root`.
-    /// Err says why not, as the end of a sentence.
-    fn root(&self, adb_root: bool) -> Result<Access, String> {
+    /// Root on this device: adbd already root, then `su 0`, then (with [`Allow::adb_root`]) `adb
+    /// root`. Err says why not, as the end of a sentence, offering `root: true` only to a caller
+    /// that takes it ([`Allow::offer_adb_root`]).
+    fn root(&self, allow: Allow) -> Result<Access, String> {
         let q = self.deadlines.query;
         let uid = |command: &str| self.run(&["shell", command], q).map(|(ok, text)| ok && text.trim() == "0");
         if uid("id -u")? {
@@ -356,10 +362,15 @@ impl Adb {
         if uid("su 0 id -u")? {
             return Ok(Access::Su);
         }
-        if !adb_root {
-            return Err("adbd isn't root and `su 0` isn't there; `root: true` lets simee run `adb root`, which restarts adbd \
-                        (dropping this device's adb forwards and open shells) and works on userdebug and eng images only"
-                .into());
+        if !allow.adb_root {
+            let mut why = String::from("adbd isn't root and `su 0` isn't there");
+            if allow.offer_adb_root {
+                why.push_str(
+                    "; `root: true` lets simee run `adb root`, which restarts adbd (dropping this device's adb forwards \
+                     and open shells) and works on userdebug and eng images only",
+                );
+            }
+            return Err(why);
         }
         let (ok, text) = self.run(&["root"], q)?;
         if !ok || text.contains("cannot run as root") {
@@ -990,9 +1001,11 @@ mod tests {
     const NOTES: &str = "data/data/com.example.app/files/notes.txt";
     const RELEASE: &str = "data/data/com.example.release/files/r.txt";
     /// No opt-ins: what the API does unless a call asks for more.
-    const NONE: Allow = Allow { adb_root: false, pm_clear: false };
-    const ADB_ROOT: Allow = Allow { adb_root: true, pm_clear: false };
-    const PM_CLEAR: Allow = Allow { adb_root: false, pm_clear: true };
+    const NONE: Allow = Allow { adb_root: false, pm_clear: false, offer_adb_root: true };
+    const ADB_ROOT: Allow = Allow { adb_root: true, pm_clear: false, offer_adb_root: true };
+    const PM_CLEAR: Allow = Allow { adb_root: false, pm_clear: true, offer_adb_root: true };
+    /// A caller with no `root` parameter (the preference methods).
+    const NO_ROOT_PARAM: Allow = Allow { adb_root: false, pm_clear: false, offer_adb_root: false };
 
     #[test]
     fn a_data_shell_answers_many_scripts_over_one_adb_shell() {
@@ -1088,6 +1101,11 @@ mod tests {
         assert!(err.contains("`su 0` isn't there; `root: true` lets simee run `adb root`"), "{err}");
         assert!(err.contains("debuggable build") && err.contains("userdebug"), "says what would work: {err}");
         assert!(f.fake.calls().iter().all(|c| !c.starts_with("exec-out")), "nothing was read: {:?}", f.fake.calls());
+        // A caller with no `root` parameter isn't told to pass one: only what works for it.
+        let err = f.adb.read_file(RELEASE, NO_ROOT_PARAM).expect_err("no way in");
+        assert!(!err.contains("root: true") && !err.contains("adb root"), "{err}");
+        assert!(err.contains("adbd isn't root and `su 0` isn't there"), "{err}");
+        assert!(err.contains("`run-as`") && err.contains("google_apis,") && err.contains("adbd or `su 0` gives root"), "{err}");
         // An app that isn't installed is said to be so.
         let err = f.adb.ls("data/data/com.example.gone", NONE).expect_err("not installed");
         assert!(err.contains("com.example.gone isn't installed"), "{err}");
