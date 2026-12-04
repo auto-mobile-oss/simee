@@ -539,23 +539,36 @@ fn unquote(s: &str) -> String {
     s.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(s).replace("\\\"", "\"")
 }
 
-/// Whether `defaults`' stderr says the key isn't there.
-fn missing(stderr: &str) -> bool {
+/// Whether `defaults`' stderr says the key (or its whole domain) isn't there, in each runtime's
+/// words: macOS's and iOS 26's "The domain/default pair of (d, k) does not exist" and "Domain (d)
+/// not found", iOS 27's "Could not find key 'k' in domain 'd'" and "Domain 'd' not found" (#1782).
+/// `keyboard_layout` reads through it too.
+pub fn key_absent(stderr: &str) -> bool {
     stderr.contains("does not exist")
+        || stderr.contains("Could not find key '")
+        || stderr.lines().any(|l| {
+            let l = l.trim();
+            let l = l.strip_prefix("Error: ").unwrap_or(l);
+            (l.starts_with("Domain (") || l.starts_with("Domain '")) && l.contains("not found")
+        })
 }
 
 fn defaults(run: &mut Run<'_>, args: Argv, ran: &mut Vec<String>) -> Result<(), String> {
     let line = format!("defaults {}", args.join(" "));
     let (_, err) = run("defaults", &args)?;
     ran.push(line.clone());
-    if err.trim().is_empty() || (args[0] == "delete" && missing(&err)) { Ok(()) } else { Err(format!("`{line}` failed: {}", err.trim())) }
+    if err.trim().is_empty() || (args[0] == "delete" && key_absent(&err)) {
+        Ok(())
+    } else {
+        Err(format!("`{line}` failed: {}", err.trim()))
+    }
 }
 
 /// Reads a key: its strings, or `None` when it isn't set.
 fn defaults_read(run: &mut Run<'_>, domain: &str, key: &str) -> Result<Option<Vec<String>>, String> {
     let (out, err) = run("defaults", &argv(&["read", domain, key]))?;
     if out.trim().is_empty() {
-        return if missing(&err) || err.trim().is_empty() {
+        return if key_absent(&err) || err.trim().is_empty() {
             Ok(None)
         } else {
             Err(format!("`defaults read {domain} {key}` failed: {}", err.trim()))
@@ -919,6 +932,8 @@ mod tests {
         log: Vec<String>,
         /// A write that changes nothing (a domain the device ignores).
         inert: bool,
+        /// A missing key answers as iOS 27's `defaults` does (#1782), not as macOS's.
+        ios27: bool,
     }
 
     impl Device {
@@ -934,6 +949,7 @@ mod tests {
                         let items: Vec<String> = v.iter().map(|t| format!("    \"{t}\"")).collect();
                         (format!("(\n{}\n)\n", items.join(",\n")), String::new())
                     }
+                    None if self.ios27 => (String::new(), format!("Error: Could not find key '{k}' in domain '{d}'.\n")),
                     None => (String::new(), format!("\nThe domain/default pair of ({d}, {k}) does not exist\n")),
                 },
                 ("defaults", ["write", d, k, ty, rest @ ..]) => {
@@ -948,6 +964,9 @@ mod tests {
                 }
                 ("defaults", ["delete", d, k]) => match self.defaults.remove(&key(d, k)) {
                     Some(_) => (String::new(), String::new()),
+                    None if self.ios27 => {
+                        (String::new(), format!("Error: Could not find key '{k}' in domain '{d}'.\nDefaults have not been changed.\n"))
+                    }
                     None => (String::new(), format!("Domain ({d}) not found.\nDefaults have not been changed.\n... does not exist")),
                 },
                 ("launchctl", ["setenv", k, v]) => {
@@ -1003,6 +1022,38 @@ mod tests {
         assert_eq!(r["commands"], json!(["defaults write NSGlobalDomain AppleLocale -string zh-Hant_TW"]));
         let r = go(&mut dev, &mut saved, "locale", None, true, None).expect("reset locale");
         assert_eq!((r["value"].clone(), r["commands"].clone()), (Value::Null, json!(["defaults delete NSGlobalDomain AppleLocale"])));
+    }
+
+    #[test]
+    fn ios_27_reads_and_resets_keys_that_are_not_set() {
+        // iOS 27's `defaults` says "Could not find key" for a key that isn't set (#1782).
+        let (mut dev, mut saved) = (Device { ios27: true, ..Device::default() }, Saved::new());
+        let app = Some("com.apple.Preferences");
+        assert_eq!(go(&mut dev, &mut saved, "rtl", None, false, app).expect("plain read")["value"], Value::Null);
+        assert_eq!(go(&mut dev, &mut saved, "rtl", Some(json!(true)), false, app).expect("set")["value"], true);
+        let r = go(&mut dev, &mut saved, "rtl", None, true, app).expect("reset reads back absent keys");
+        assert_eq!(r["value"], Value::Null);
+        // A reset with the keys already gone deletes nothing that's there, and still succeeds.
+        assert_eq!(go(&mut dev, &mut saved, "rtl", None, true, app).expect("reset again")["value"], Value::Null);
+        assert_eq!(go(&mut dev, &mut saved, "locale", None, false, None).expect("locale read")["value"], Value::Null);
+        assert_eq!(go(&mut dev, &mut saved, "language", None, false, None).expect("language read")["value"], Value::Null);
+    }
+
+    #[test]
+    fn a_missing_key_reads_absent_in_every_runtime_s_words() {
+        // macOS and iOS 26 and earlier.
+        assert!(key_absent("\nThe domain/default pair of (com.apple.Preferences, AppleLocale) does not exist\n"));
+        assert!(key_absent("Domain (com.apple.finder) not found.\nDefaults have not been changed.\n"));
+        // iOS 27.
+        assert!(key_absent("Error: Could not find key 'AppleKeyboards' in domain 'kCFPreferencesAnyApplication'.\n"));
+        assert!(key_absent("Error: Domain 'com.example.none' not found.\n"));
+        // Anything else is a failure.
+        assert!(!key_absent(""));
+        assert!(!key_absent("Could not write domain com.apple.Preferences; exiting"));
+        assert!(!key_absent("Rep argument is not a dictionary\nDefaults have not been changed."));
+        // "Domain" and "not found" on different lines aren't a missing domain.
+        assert!(!key_absent("Domain (com.apple.Preferences) is locked\nfile not found"));
+        assert!(!key_absent("Error: writing the Domain failed\nnot found"));
     }
 
     #[test]

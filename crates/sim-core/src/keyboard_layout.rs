@@ -17,7 +17,7 @@
 //! The table's hardware layout names follow one rule (see [`LAYOUTS`]) and are unverified on a
 //! device until a runtime checks them (docs/ios-versions.md marks them so).
 
-use crate::locale::{GLOBAL, Run, Saved, parse_defaults};
+use crate::locale::{GLOBAL, Run, Saved, key_absent, parse_defaults};
 
 /// One hardware keyboard layout: its name on the device (`hw=`), the Mac input source that
 /// follows it, and the keyboard the device gets when it has none for that language.
@@ -80,6 +80,16 @@ pub const LAYOUTS: &[Layout] = &[
 
 /// The Darwin notification the device's keyboard rereads its preferences on.
 pub const CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
+
+/// What a set answers beside the keyboards: the defaults change, but on iOS 27.2 the keys simee
+/// sends still type the US layout (#1782: German set, US `y z` typed `yz`, also after relaunching
+/// the app and `repair-input`); no other runtime has been checked.
+pub const NOTE: &str = "the device's keyboards changed, but on iOS 27.2 the keys simee sends (desktop, `key`) still type the US layout (#1782); other runtimes are unverified: check in a text field";
+
+/// The `note` a call answers: [`NOTE`] on a set only; a read or a restore has none.
+pub fn note(wanted: Wanted) -> Option<&'static str> {
+    matches!(wanted, Wanted::Set { .. }).then_some(NOTE)
+}
 
 /// The global key listing the device's keyboards.
 pub const APPLE_KEYBOARDS: &str = "AppleKeyboards";
@@ -190,12 +200,12 @@ fn argv(a: &[&str]) -> Vec<String> {
 }
 
 /// Runs the device's `defaults` with `args`, recording the line; any stderr is a failure except a
-/// delete's "does not exist".
+/// delete's "isn't there" ([`key_absent`]).
 fn defaults(run: &mut Run<'_>, args: Vec<String>, ran: &mut Vec<String>) -> Result<(), String> {
     let line = format!("defaults {}", args.join(" "));
     let (_, err) = run("defaults", &args)?;
     ran.push(line.clone());
-    if err.trim().is_empty() || (args[0] == "delete" && err.contains("does not exist")) {
+    if err.trim().is_empty() || (args[0] == "delete" && key_absent(&err)) {
         Ok(())
     } else {
         Err(format!("`{line}` failed: {}", err.trim()))
@@ -205,7 +215,7 @@ fn defaults(run: &mut Run<'_>, args: Vec<String>, ran: &mut Vec<String>) -> Resu
 fn read(run: &mut Run<'_>, domain: &str, key: &str) -> Result<Option<Vec<String>>, String> {
     let (out, err) = run("defaults", &argv(&["read", domain, key]))?;
     if out.trim().is_empty() {
-        return if err.trim().is_empty() || err.contains("does not exist") {
+        return if err.trim().is_empty() || key_absent(&err) {
             Ok(None)
         } else {
             Err(format!("`defaults read {domain} {key}` failed: {}", err.trim()))
@@ -414,6 +424,8 @@ mod tests {
         defaults: BTreeMap<(String, String), Vec<String>>,
         /// Writes change nothing (a domain the device ignores).
         inert: bool,
+        /// A missing key answers as iOS 27's `defaults` does (#1782), not as macOS's.
+        ios27: bool,
     }
 
     impl Device {
@@ -428,6 +440,7 @@ mod tests {
                         let items: Vec<String> = v.iter().map(|t| format!("    \"{t}\"")).collect();
                         (format!("(\n{}\n)\n", items.join(",\n")), String::new())
                     }
+                    None if self.ios27 => (String::new(), format!("Error: Could not find key '{k}' in domain '{d}'.\n")),
                     None => (String::new(), format!("The domain/default pair of ({d}, {k}) does not exist\n")),
                 },
                 ["write", d, k, _, rest @ ..] => {
@@ -438,6 +451,9 @@ mod tests {
                 }
                 ["delete", d, k] => match self.defaults.remove(&key(d, k)) {
                     Some(_) => (String::new(), String::new()),
+                    None if self.ios27 => {
+                        (String::new(), format!("Error: Could not find key '{k}' in domain '{d}'.\nDefaults have not been changed.\n"))
+                    }
                     None => (String::new(), "... does not exist".into()),
                 },
                 _ => (String::new(), format!("fake device: {}", args.join(" "))),
@@ -506,5 +522,33 @@ mod tests {
         assert!(e.starts_with("the device's keyboards didn't change"), "{e}");
         // What the device had (nothing) is kept, so a restore can still clean up.
         assert_eq!(saved.get("NSGlobalDomain AppleKeyboards"), Some(&None));
+    }
+
+    #[test]
+    fn a_fresh_ios_27_device_with_no_keyboard_keys_reads_sets_and_restores() {
+        // iOS 27's `defaults` says "Could not find key" for a key that isn't set (#1782).
+        let mut dev = Device { ios27: true, ..Device::default() };
+        let mut saved = Saved::new();
+        let read = go(&mut dev, &mut saved, Wanted::Read).expect("read with no AppleKeyboards");
+        assert_eq!((read.layout, read.keyboards.len()), (None, 0));
+
+        let o = go(&mut dev, &mut saved, Wanted::Set { layout: find("German").expect("row"), host: None }).expect("set");
+        assert_eq!(o.layout.as_deref(), Some("German"));
+        assert_eq!(saved.get("com.apple.Preferences KeyboardLastUsed"), Some(&None));
+
+        // Every key was absent before, so a restore deletes each one again.
+        let o = go(&mut dev, &mut saved, Wanted::Restore).expect("restore");
+        assert_eq!((o.layout, o.keyboards.len()), (None, 0));
+        assert!(dev.defaults.is_empty());
+        // Deleting a key that is already gone is fine too.
+        let mut ran = Vec::new();
+        defaults(&mut |p: &str, a: &[String]| dev.run(p, a), argv(&["delete", PREFERENCES, LAST_USED]), &mut ran).expect("delete absent");
+    }
+
+    #[test]
+    fn only_a_set_carries_the_note() {
+        assert_eq!(note(Wanted::Set { layout: find("German").expect("row"), host: None }), Some(NOTE));
+        assert_eq!(note(Wanted::Restore), None, "a restore puts the device's own keyboards back");
+        assert_eq!(note(Wanted::Read), None);
     }
 }

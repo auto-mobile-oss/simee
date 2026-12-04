@@ -79,7 +79,7 @@ speedup.
 | network shaping: proxy | pass | pass | pass | pass | pass | pass | pass |
 | network shaping: injected (`inject: true`) | pass | pass | pass | pass | pass | pass | pass |
 | audio: state, volume, mute, capture start/stop | pass | pass | pass | pass | pass | pass | pass |
-| hardware keyboard layout (`keyboard_layout`, host and named)⁴ | unverified | unverified | unverified | unverified | unverified | unverified | unverified |
+| hardware keyboard layout (`keyboard_layout`, host and named)⁴ | unverified | unverified | unverified | unverified | unverified | fail⁴ | unverified |
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
@@ -96,7 +96,10 @@ speedup.
    release](#carplay-per-xcode-release), #831). Measured on iOS 27.2 (24B8117), iPhone 17: the
    dashboard renders, a tap opens Settings, and on, off, on again renders. The other iOS 27
    runtimes take the same path but weren't run.
-4. Not yet run on any runtime (#1244). The check: on a device with the hardware keyboard
+4. Fails on iOS 27.2 (24B8117), iPhone 17 (#1782): read, set German and restore work on a fresh
+   device and the keyboards read back `de_DE@sw=QWERTZ-German;hw=German` first, but `key` usages
+   28 29 20 51 then typed `Yzq;` (US) in Settings' search field, also after relaunching Settings
+   and `repair-input`. The call's `note` says so. Not yet run on the other runtimes (#1244). The check: on a device with the hardware keyboard
    connected, `keyboard_layout {layout: "German"}` (or `host` on a Mac set to German), then the
    desktop's or `key`'s US `y` and `z` keys type `z` and `y` in a text field; `restore` puts the
    US layout back. The hardware layout names in `sim_core::keyboard_layout::LAYOUTS` are
