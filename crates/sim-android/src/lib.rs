@@ -64,7 +64,7 @@ use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
-use sim_core::textedit::{self, Extent, TypeMode};
+use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::vhal;
 use sim_core::xr::XrCommand;
 
@@ -1955,10 +1955,30 @@ impl Device {
         self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok())
     }
 
-    /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
-    /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
-    pub fn clear_text(&self, android: &Android) -> Result<(), String> {
-        self.key_events(&textedit::clear_events(sim_core::goldfish::keyboard_has_ctrl(self.api_level(android))))
+    /// Empties the focused field: Ctrl+A, then Delete (`None`: Ctrl+A needs no check); before API
+    /// 34, whose keyboard has no Ctrl, the Alt chord of [`textedit::ALL_WITHOUT_CTRL`], then
+    /// Backspace ([`textedit::clear_events`]), which a field that keeps no key-extended selection
+    /// ignores (#1831). There is no cheap read of the focused field's text here (a uiautomator
+    /// dump takes seconds), so below API 34 the answer is [`ClearOutcome::Unverified`], whose
+    /// warning the caller passes on.
+    pub fn clear_text(&self, android: &Android) -> Result<Option<ClearOutcome>, String> {
+        self.clear_text_reading(android, None)
+    }
+
+    /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line
+    /// deletes when `read` reads the focused field's text back.
+    fn clear_text_reading(
+        &self,
+        android: &Android,
+        read: Option<&mut dyn FnMut() -> Result<String, String>>,
+    ) -> Result<Option<ClearOutcome>, String> {
+        let ctrl = sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
+        self.key_events(&textedit::clear_events(ctrl))?;
+        if ctrl {
+            return Ok(None);
+        }
+        let Some(read) = read else { return Ok(Some(ClearOutcome::Unverified)) };
+        textedit::clear_rest(read, || self.key_events(&textedit::LINE_DELETE)).map(Some)
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
@@ -3194,7 +3214,7 @@ mod tests {
         assert_eq!(log, ["clipboard set-hex 6869", "clipboard status"]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         fake.console.lock().expect("log").clear();
-        d.clear_text(&f.android).expect("clear");
+        assert_eq!(d.clear_text(&f.android), Ok(None), "Ctrl+A needs no read-back");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:29:1");
         assert_eq!(log[1], "event send EV_KEY:30:1");
@@ -3224,9 +3244,9 @@ mod tests {
         let _adb = crate::testing::fake_adb(&f.android);
         let fake = fake_emulator(&f.android, "old");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        d.clear_text(&f.android).expect("clear");
-        // Alt+Down, Shift+Alt+Up, Backspace: 4 + 6 + 2 reports, one `event send` each.
-        let log = wait_for(&fake.console, 12);
+        assert_eq!(d.clear_text(&f.android), Ok(Some(ClearOutcome::Unverified)), "no cheap read-back: a warning, not null");
+        // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, Backspace: 4 + 4 + 6 + 6 + 2 reports.
+        let log = wait_for(&fake.console, 22);
         let codes = sent_codes(&log);
         assert!(codes.contains(&KEY_ALT), "{codes:?}");
         assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");
@@ -3240,6 +3260,16 @@ mod tests {
         assert!(codes.contains(&KEY_ALT), "{codes:?}");
         assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&KEY_HOME) && !codes.contains(&KEY_END), "{codes:?}");
         assert!(d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl").contains("needs Ctrl"));
+        // With a read-back, a field the chord left alone (#1831's wrapped recipient) gets a line
+        // delete per screen line until it reads empty, and none after (one more takes a chip).
+        let lines = ["someone@exampl", "e-subdomain.ex", "ample.com"];
+        let backspaces = || fake.console.lock().expect("log").iter().filter(|l| *l == "event send EV_KEY:14:1").count();
+        fake.console.lock().expect("log").clear();
+        let mut read = || Ok(lines[..lines.len().saturating_sub(backspaces().saturating_sub(1))].concat());
+        assert_eq!(d.clear_text_reading(&f.android, Some(&mut read)), Ok(Some(ClearOutcome::Emptied { presses: 3 })));
+        assert_eq!(backspaces(), 4, "the chord's Backspace and 3 line deletes");
+        let codes = sent_codes(&fake.console.lock().expect("log"));
+        assert_eq!(codes[codes.len() - 6..], [KEY_ALT, 106, 106, 14, 14, KEY_ALT], "Alt+Right, Alt+Backspace");
     }
 
     #[test]

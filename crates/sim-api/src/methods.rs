@@ -793,7 +793,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode \
-         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field",
+         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it can't read the field back, so the answer carries a `warning` that a field keeping no key-extended selection (a chips or recipient field, #1831) may have kept its text",
     ),
     ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     (

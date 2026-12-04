@@ -647,15 +647,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             // Before the clear: text that can't be entered must not leave the field emptied.
             mode.check(text)?;
             d.check_type(&android, text, mode)?;
-            if opt_bool(p, "clear")?.unwrap_or(false) {
-                d.clear_text(&android)?;
-            }
+            // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
+            let warning = if opt_bool(p, "clear")?.unwrap_or(false) { d.clear_text(&android)?.and_then(|o| o.warning()) } else { None };
             let restored = d.type_text_as(&android, text, mode, restore, settle)?;
-            Ok(if restored {
+            let mut answer = if restored {
                 json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old clipboard was put back after settle_ms; an app that reads the clip later would paste the old text"})
             } else {
                 Value::Null
-            })
+            };
+            if let Some(w) = warning {
+                if answer.is_null() {
+                    answer = json!({});
+                }
+                answer["warning"] = Value::String(w);
+            }
+            Ok(answer)
         }
         "key" => {
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
