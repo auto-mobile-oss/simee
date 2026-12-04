@@ -34,6 +34,7 @@ mod android_notify;
 mod android_settings;
 mod android_state;
 mod android_ui_updates;
+mod app_bundle;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
 #[cfg_attr(not(unix), allow(dead_code))]

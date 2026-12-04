@@ -274,10 +274,11 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
   tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
   Docs: `docs/streaming.md` "Chromium playback tests".
+- `crates/sim-bundle` — portable device bundles: manifest, LZ4 chunks, directory or tar (`lib.rs`, `manifest.rs`), the iOS data directory (`ios.rs`), and one app's bundle (#174): `app.rs` (what `include` takes, the manifest's `app`, the platform and API checks), `apptar.rs` (the filter every Android app tar passes both ways: no escaping paths or links, owner and mode kept) and `app_ios.rs` (an iOS app's containers found by their metadata, replaced on import; the host's plist reads, installs and launches behind `Host`).
 - `crates/sim-android` — the Android backend's client: AVDs as labeled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `mem.rs` (one app's smaps,
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`), `mem.rs` (one app's smaps,
   meminfo, unreachable scan and `am dumpheap` over adb),
   `wear_debug.rs` (a Play Store phone set up for account-free Wear pairing in one `emu -debug-boot`,
   then a normal boot; #424), `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
@@ -352,6 +353,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `tooling_cleanup` (`tooling/cleanup.rs`: the dry-run plan and its `plan_token`, then only that plan's candidates, each re-checked before it goes; compaction punches holes through `emu-sparse`; the plan's data and token are `sim_core::tooling_cleanup`; iOS is #864's follow-up),
   - `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`),
   - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834),
+  - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`),
   - the iOS backend's methods (`ios.rs`; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139),
   - `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods;
     - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);

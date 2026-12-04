@@ -212,9 +212,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "console"
         | "audio_capture_start"
         | "kill"
+        | "app_export"
         | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
-        | "defaults_write" => Destroy,
+        | "defaults_write" | "app_import" => Destroy,
         _ => return None,
     })
 }
@@ -375,7 +376,7 @@ pub fn group(method: &str) -> Option<Group> {
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
-        | "reset_keychain" => Files,
+        | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
         "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,

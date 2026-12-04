@@ -109,6 +109,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "corrupt-upload",
         "no-sha256sum",
         "chown-fails",
+        "install-as",
     ] {
         let _ = std::fs::remove_file(tools.join(state));
     }
@@ -135,6 +136,19 @@ impl FakeFiles {
     pub fn calls(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.tools.join("adb.log")).unwrap_or_default();
         text.lines().map(|l| l.strip_prefix("-s ").and_then(|r| r.split_once(' ')).map_or(l, |(_, r)| r).to_owned()).collect()
+    }
+
+    /// Makes `adb install` and `install-multiple` install as `package` (the fake reads no APK).
+    pub fn install_as(&self, package: &str) {
+        std::fs::write(self.tools.join("install-as"), package).expect("install-as");
+    }
+
+    /// Makes `package` debuggable, so `run-as` reaches it.
+    pub fn debuggable(&self, package: &str) {
+        let path = self.tools.join("debuggable");
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        text.push_str(&format!("{package}\n"));
+        std::fs::write(path, text).expect("debuggable");
     }
 
     /// The `uid:gid:mode` `stat` answers for every file.
@@ -367,11 +381,17 @@ fi
 
 /// Logs what it changes to `chown.log`: with `-h` the link itself, otherwise what it points at.
 const FAKE_CHOWN: &str = r#"here=$(dirname "$0")/..
-h=; [ "$1" = -h ] && { h=1; shift; }
+h=; rec=
+while :; do case "$1" in -h) h=1; shift;; -R) rec=1; shift;; *) break;; esac; done
 [ -e "$here/chown-fails" ] && { echo "chown: Operation not permitted" >&2; exit 1; }
 ids=$1; shift; rc=0
+resolve() { if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); else echo "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"; fi; }
 for f in "$@"; do
   { [ -e "$f" ] || [ -L "$f" ]; } || { echo "chown: $f: No such file or directory" >&2; rc=1; continue; }
+  if [ -n "$rec" ]; then
+    find "$f" | while read -r p; do echo "$ids $(resolve "$p")" >> "$here/chown.log"; done
+    continue
+  fi
   if [ -n "$h" ]; then r="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"; else r=$(realpath "$f"); fi
   echo "$ids $r" >> "$here/chown.log"
 done
@@ -380,9 +400,15 @@ exit $rc
 
 /// Logs what it relabels to `restorecon.log`, never following a symlink (toybox's doesn't).
 const FAKE_RESTORECON: &str = r#"here=$(dirname "$0")/..
-rc=0
+rc=0; rec=
+while :; do case "$1" in -R|-r) rec=1; shift;; -*) shift;; *) break;; esac; done
+resolve() { if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); else echo "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"; fi; }
 for f in "$@"; do
   { [ -e "$f" ] || [ -L "$f" ]; } || { echo "restorecon: $f: No such file or directory" >&2; rc=1; continue; }
+  if [ -n "$rec" ]; then
+    find "$f" | while read -r p; do echo "$(resolve "$p")" >> "$here/restorecon.log"; done
+    continue
+  fi
   echo "$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")" >> "$here/restorecon.log"
 done
 exit $rc
@@ -401,6 +427,16 @@ root)
   if [ "$mode" = adb-root ]; then touch "$here/rooted"; echo "restarting adbd as root"; exit 0; fi
   echo "adbd cannot run as root in production builds"; exit 1;;
 wait-for-device) exit 0;;
+install|install-multiple)
+  # Installs as the package named by `install-as`: the files (every one given) under a new APK dir.
+  pkg=$(cat "$here/install-as" 2>/dev/null)
+  [ -n "$pkg" ] || { echo "fake adb: no package to install as" >&2; exit 2; }
+  shift; first=
+  for a in "$@"; do case "$a" in -*) ;; *) [ -n "$first" ] || first=$a;; esac; done
+  [ -f "$first" ] || { echo "Failure [INSTALL_FAILED_INVALID_APK]"; exit 1; }
+  d="$dev/data/app/~~New==/$pkg-New=="; mkdir -p "$d" "$dev/data/user/0/$pkg"
+  for a in "$@"; do case "$a" in -*) ;; *) cp "$a" "$d/$(basename "$a")";; esac; done
+  echo "Performing Streamed Install"; echo Success; exit 0;;
 shell|exec-out|exec-in) verb=$1;;
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
@@ -414,6 +450,16 @@ case "$cmd" in
     echo "package:$d=$p"
   done
   exit 0;;
+"pm path "*)
+  pkg=${cmd#pm path }; found=
+  for apk in "$dev"/data/app/*/"$pkg"-*/*.apk; do [ -f "$apk" ] || continue; found=1; echo "package:${apk#"$dev"}"; done
+  [ -n "$found" ] || exit 1
+  exit 0;;
+"getprop ro.build.version.sdk") echo 34; exit 0;;
+"getprop ro.product.cpu.abi") echo arm64-v8a; exit 0;;
+"getprop ro.build.fingerprint") echo "google/sdk_gphone64_arm64/emu64a:14/UE1A/1:userdebug/dev-keys"; exit 0;;
+"dumpsys package "*) printf '    versionCode=7 minSdk=21 targetSdk=34\n    versionName=1.2.3\n'; exit 0;;
+"am force-stop "*) exit 0;;
 "pm clear "*)
   # pm clear [--user <n>] <package>: user 0 when no --user is given, as pm's.
   pkg=${cmd#pm clear }; user=0

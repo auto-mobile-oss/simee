@@ -306,6 +306,7 @@ impl Env {
             files: Vec::new(),
             tree: Vec::new(),
             links: Vec::new(),
+            app: None,
         };
         let bases = self.golden_bases(&avd, &contents.disks);
         let (manifest, summary) = header.export_against(&contents, &bases, to, opts)?;
@@ -343,6 +344,9 @@ impl Env {
         let m = reader.manifest().clone();
         if m.platform != Platform::Android {
             return Err(Error::Config(format!("the bundle is an {} device's; this imports Android AVDs", m.platform.label())));
+        }
+        if m.app.is_some() {
+            return Err(Error::Config("the bundle is one app's, not a device's: import it into a device with `app_import`".into()));
         }
         let Identity::Android(image) = &m.identity else {
             return Err(Error::Config("the bundle's manifest names no Android system image".into()));

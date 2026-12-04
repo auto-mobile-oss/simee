@@ -62,6 +62,9 @@ use std::time::{Duration, Instant};
 
 use crate::apps::{Adb, Captured, capture, failure, package_name, shell_quote};
 
+/// One app out of a device and into another (`app_export`, `app_import`).
+pub mod app;
+
 /// A fake device for tests (`/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod fake;

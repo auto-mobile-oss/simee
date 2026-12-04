@@ -3594,6 +3594,44 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The simulator behind `app_export` and `app_import`'s host side.
+struct AppControl(Device);
+
+impl crate::app_bundle::Control for AppControl {
+    fn install(&self, app: &Path) -> Result<(), String> {
+        self.0.install(&app.to_string_lossy()).map_err(err)
+    }
+
+    fn launch(&self, bundle_id: &str) -> Result<(), String> {
+        self.0.launch(bundle_id).map(|_| ()).map_err(err)
+    }
+
+    fn terminate(&self, bundle_id: &str) -> Result<(), String> {
+        self.0.terminate(bundle_id).map_err(err)
+    }
+}
+
+/// `app_export` and `app_import` of one app of an iOS simulator (#174): its containers on the
+/// host, through `sim_bundle::app_ios`.
+fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    use crate::app_bundle::{Files, export_json, import_json, include_param};
+    let device = s.device(p)?;
+    let udid = device.info().udid;
+    let control = AppControl(device);
+    let svc = sim_coresim::Bundles(s.ctx()?);
+    if method == "app_export" {
+        let (id, to) = (need_str(p, "bundle_id")?, need_str(p, "to")?);
+        let include = include_param(p, sim_core::platform::Platform::Ios)?;
+        let ex = sim_bundle::app_ios::export(&svc, &Files(&control), &udid, id, include, Path::new(to), &sim_bundle::Options::default())
+            .map_err(err)?;
+        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out);
+    }
+    let from = need_str(p, "from")?;
+    let reader = sim_bundle::Reader::open(Path::new(from)).map_err(err)?;
+    let done = sim_bundle::app_ios::import(&svc, &Files(&control), reader, &udid).map_err(err)?;
+    Ok(import_json(&udid, from, &done.manifest, &done.applied, &done.skipped, done.installed, None))
+}
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
@@ -3736,6 +3774,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }))
         }
         "import" => import(s, p),
+        "app_export" | "app_import" => app_bundle(s, method, p),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
         "shutdown" | "erase" => {
             let d = s.device(p)?;

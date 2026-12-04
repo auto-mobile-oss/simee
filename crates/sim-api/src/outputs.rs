@@ -368,6 +368,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             version: string, build: string}, dropped: [string], extracted: object, exported_as: string, guest_identity?: object,
             note?: string, resume?: string, relink_hints: [@link_hint]}",
     ),
+    (
+        "app_export",
+        "{device: string, bundle_id: string, to: string, version?: string|null, build?: string|null, access: string,
+            parts: [{kind: string, path: string, layout: string, name?: string, files: number, bytes: number}], summary: object,
+            identity: object, secrets: [object], dropped: [string], left_out?: [string]}",
+    ),
+    (
+        "app_import",
+        "{device: string, bundle_id: string, from: string, applied: [string], skipped: [string], installed: boolean, uid?: number,
+            exported_from: string, version?: string|null, build?: string|null}",
+    ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown", "null"),
     ("erase", "null"),
