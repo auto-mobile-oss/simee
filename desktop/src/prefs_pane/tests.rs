@@ -465,3 +465,233 @@ fn a_bool_switch_writes_from_the_value_when_pressed() {
     assert!(rt.state.actions.is_empty(), "nothing written");
     assert!(rt.state.debug.prefs.error.as_deref().is_some_and(|e| e.contains("no longer")));
 }
+
+// ----- #1855: add, delete, edit and the feed ----------------------------------------------------
+
+/// A value the add form takes for each type, the value `prefs_write` gets, and one it refuses.
+fn add_cases(ty: &str) -> (&'static str, Value, Option<&'static str>) {
+    match ty {
+        "string" => (" hi ", json!(" hi "), None),
+        "int" => ("7", json!(7), Some("3000000000")),
+        "long" => ("3000000000", json!(3_000_000_000i64), Some("4.2")),
+        "float" | "double" => ("1.5", json!(1.5), Some("nan")),
+        "bool" => ("false", json!(false), Some("no")),
+        "string_set" => ("a, b", json!(["a", "b"]), Some("a, a")),
+        "date" => ("2026-12-04T08:00:00Z", json!("2026-12-04T08:00:00Z"), Some("tomorrow")),
+        "data" => ("aGk=", json!("aGk="), Some("not base64!")),
+        "array" => (r#"["x", 2]"#, json!([{"type": "string", "value": "x"}, {"type": "long", "value": 2}]), Some("[null]")),
+        "dictionary" => (r#"{"k": true}"#, json!({"k": {"type": "bool", "value": true}}), Some("[1]")),
+        other => panic!("no case for {other}"),
+    }
+}
+
+/// Every type each kind of store offers: the add form writes it typed, and refuses a value that
+/// isn't one (a string takes any text), writing nothing and keeping the form open.
+#[test]
+fn the_add_form_writes_each_type_a_store_holds_and_refuses_a_bad_value() {
+    for kind in ["shared_preferences", "datastore", "app_domain", "app_group"] {
+        let mut p = Prefs::default();
+        p.pick("app".into());
+        p.known = store_list(&json!([{"id": "s", "kind": kind, "name": "s"}]));
+        for &ty in types_for(kind) {
+            p.begin_add("s");
+            assert_eq!(p.adding.as_ref().map(|a| a.ty.as_str()), Some(types_for(kind)[0]), "{kind}: the first type");
+            if let Some(a) = &mut p.adding {
+                a.ty = ty.into();
+            }
+            p.add_key = TextEdit::new(format!("new_{ty}"));
+            let (good, want, bad) = add_cases(ty);
+            p.add_value = TextEdit::new(good);
+            assert_eq!(p.add(), Ok(Write { store: "s".into(), key: format!("new_{ty}"), ty: ty.into(), value: want }), "{kind} {ty}");
+            if let Some(bad) = bad {
+                p.add_value = TextEdit::new(bad);
+                assert!(p.add().is_err(), "{kind} {ty}: {bad:?} refused");
+                assert!(p.adding.is_some(), "the form stays open to fix it");
+            }
+        }
+    }
+}
+
+/// The add form's bad value through the window: the error shows and nothing is written; the
+/// fixed value is one `prefs_write` of the type picked.
+#[test]
+fn a_refused_add_says_why_and_writes_nothing() {
+    let mut rt = window(android);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), answer);
+    rt.state.debug.aim("A", true);
+    demo(&mut rt.state.debug, true);
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    press(&mut rt, "prefs-add-shared-prefs-settings-xml");
+    press(&mut rt, "prefs-add-type-float");
+    rt.state.debug.prefs.add_key = TextEdit::new("ratio");
+    rt.state.debug.prefs.add_value = TextEdit::new("lots");
+    press(&mut rt, "prefs-add-save");
+    let actions = std::mem::take(&mut rt.state.actions);
+    assert_eq!(actions, [Action::Debug(DebugAction::PrefsAdd)]);
+    assert_eq!(rt.state.debug.perform("A", DebugAction::PrefsAdd), None);
+    pump(&mut rt.state);
+    assert!(rt.state.debug.prefs.error.as_deref().is_some_and(|e| e.contains("isn't a number")), "{:?}", rt.state.debug.prefs.error);
+    assert!(rt.state.debug.prefs.adding.is_some(), "the form stays open");
+    assert_eq!(rt.state.debug.prefs.change, None, "nothing was written");
+}
+
+/// Delete on Android: the sheet says the app is stopped first; only Yes sends `prefs_delete`,
+/// whose answer offers Launch, and the key is gone once the stores are read again.
+#[test]
+fn an_android_delete_goes_through_the_sheet_and_offers_launch() {
+    let mut rt = window(android);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), answer);
+    rt.state.debug.aim("A", true);
+    demo(&mut rt.state.debug, true);
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    let api = stem(&rt, "api_base");
+    press(&mut rt, &format!("{api}-delete"));
+    assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, nothing ran");
+    assert!(rt.state.palette.pending.as_ref().is_some_and(|t| t.consequence == DELETE_STOPS), "says the app is stopped first");
+    press(&mut rt, "tool-confirm-yes");
+    let actions = std::mem::take(&mut rt.state.actions);
+    let [Action::Debug(delete @ DebugAction::PrefsDelete { store, key })] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!((store.as_str(), key.as_str()), ("shared_prefs/settings.xml", "api_base"));
+    rt.state.debug.perform("A", delete.clone());
+    pump(&mut rt.state);
+    let change = rt.state.debug.prefs.change.clone().expect("the answer");
+    assert!(change.deleted && change.needs_launch());
+    assert!(rt.state.debug.prefs.entry("shared_prefs/settings.xml", "api_base").is_none(), "read again: gone");
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(texts(&rt, "prefs-change-line").starts_with("Deleted api_base: the app was stopped first"));
+    assert!(info(&rt, "prefs-launch").is_some());
+}
+
+/// The iOS backend's answers: the app is never touched; `after_relaunch` for a key the app
+/// caches (`cached` here).
+fn ios_answer(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "prefs_write" | "prefs_delete" => {
+            let visible = if p["key"] == "cached" { "after_relaunch" } else { "now" };
+            Ok(json!({"store": p["store"], "key": p["key"], "visible": visible, "app": "untouched"}))
+        }
+        "prefs_read" => Ok(json!([{"store": {"id": "com.example.Shop", "kind": "app_domain", "name": "com.example.Shop"},
+            "values": {"api_base": {"type": "string", "value": "https://staging.example.com"}}}])),
+        _ => Ok(json!([])),
+    }
+}
+
+/// Edits `api_base` in place on the window's device to `to` and lets the write land.
+fn edit_api_base(rt: &mut rune::Runtime<State>, android: bool, to: &str) {
+    rt.update(|_, _| {});
+    settle(rt);
+    let api = stem(rt, "api_base");
+    press(rt, &format!("{api}-value"));
+    assert!(info(rt, "pref-edit").is_some(), "a field in place");
+    rt.state.debug.prefs.edit = TextEdit::new(to);
+    press(rt, "pref-edit-save");
+    let actions = std::mem::take(&mut rt.state.actions);
+    assert_eq!(actions, [Action::Debug(DebugAction::PrefsCommit)], "android: {android}");
+    rt.state.debug.perform("A", DebugAction::PrefsCommit);
+    pump(&mut rt.state);
+    rt.update(|_, _| {});
+    settle(rt);
+}
+
+/// An edit on Android stops the running app, so its answer asks for Launch; on iOS the app is
+/// untouched and no Launch shows, whether it sees the value now or after it relaunches.
+#[test]
+fn an_android_edit_needs_a_launch_and_an_ios_edit_does_not() {
+    let mut rt = window(android);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), answer);
+    rt.state.debug.aim("A", true);
+    demo(&mut rt.state.debug, true);
+    edit_api_base(&mut rt, true, "https://staging.example.com");
+    let change = rt.state.debug.prefs.change.clone().expect("the answer");
+    assert!(!change.deleted && change.needs_launch(), "{change:?}");
+    assert_eq!(change.bundle, "com.example.shop");
+    assert!(rt.state.debug.prefs.editing.is_none(), "the field closes");
+    assert!(info(&rt, "prefs-launch").is_some());
+
+    let mut rt = window(ios);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), ios_answer);
+    rt.state.debug.aim("A", false);
+    demo(&mut rt.state.debug, false);
+    edit_api_base(&mut rt, false, "https://staging.example.com");
+    let change = rt.state.debug.prefs.change.clone().expect("the answer");
+    assert!(!change.needs_launch(), "{change:?}");
+    assert_eq!(change.line(), "Wrote api_base: the app sees it now.");
+    assert_eq!(texts(&rt, "prefs-change-line"), change.line());
+    assert!(info(&rt, "prefs-launch").is_none(), "iOS never stopped the app");
+    assert_eq!(
+        rt.state.debug.prefs.entry("com.example.Shop", "api_base").map(Entry::shown).as_deref(),
+        Some("https://staging.example.com")
+    );
+
+    // A key the app caches is seen after a relaunch, which is the user's to do: still no Launch.
+    rt.state.debug.perform(
+        "A",
+        DebugAction::PrefsWrite { store: "com.example.Shop".into(), key: "cached".into(), ty: "string".into(), value: json!("v") },
+    );
+    pump(&mut rt.state);
+    let change = rt.state.debug.prefs.change.clone().expect("the answer");
+    assert!(!change.needs_launch() && change.line().contains("after it relaunches"), "{change:?}");
+}
+
+/// The iOS demo's app domain after the feed's change: `profile.name` is now Grace.
+fn feed_answer(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+    let profile = json!({
+        "name": {"type": "string", "value": "Grace"},
+        "vip": {"type": "bool", "value": true},
+        "limits": {"type": "dictionary", "value": {"daily": {"type": "long", "value": 6}}},
+    });
+    match method {
+        "prefs_watch" => Ok(json!({"cursor": "1:4", "events": [{"store": "com.example.Shop", "key": "profile",
+            "old": {"type": "dictionary", "value": {}}, "new": {"type": "dictionary", "value": profile}, "at": "t"}]})),
+        "prefs_read" => Ok(json!([{"store": {"id": "com.example.Shop", "kind": "app_domain", "name": "com.example.Shop"}, "values": {
+            "api_base": {"type": "string", "value": "https://api.example.com"},
+            "profile": {"type": "dictionary", "value": profile},
+            "recent_ids": {"type": "array", "value": [{"type": "string", "value": "c3"}]},
+        }}])),
+        _ => Ok(json!([])),
+    }
+}
+
+/// A feed change reads the stores again and the new tree replaces the old, with the nodes the
+/// user opened still open: the change shows inside them, highlighted.
+#[test]
+fn a_feed_update_replaces_the_tree_and_keeps_open_nodes_open() {
+    let mut rt = window(ios);
+    rt.poll = None;
+    rt.state.debug.start_with(Arc::new(|| {}), feed_answer);
+    rt.state.debug.aim("A", false);
+    demo(&mut rt.state.debug, false);
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    let profile = stem(&rt, "profile");
+    // `profile`'s keys sorted: limits, name, vip. Open limits too, and recent_ids.
+    press(&mut rt, &format!("{profile}-0-toggle"));
+    let ids = stem(&rt, "recent_ids");
+    press(&mut rt, &format!("{ids}-toggle"));
+    assert_eq!(texts(&rt, &format!("{profile}-0-0-value")), "5");
+    let open = rt.state.debug.prefs.open.clone();
+    assert_eq!(open.len(), 3);
+
+    assert!(rt.state.debug.due("A", 0.0).is_some(), "the watch goes");
+    pump(&mut rt.state);
+    assert_eq!(rt.state.debug.prefs.cursor.as_deref(), Some("1:4"));
+    assert!(rt.state.debug.prefs.is_recent("com.example.Shop", "profile"));
+    assert_eq!(rt.state.debug.prefs.open, open, "the open nodes are kept");
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    // The keys moved (fewer of them): the stems are the new tree's.
+    let profile = stem(&rt, "profile");
+    assert_eq!(texts(&rt, &format!("{profile}-1-value")), "Grace", "the new tree shows");
+    assert_eq!(texts(&rt, &format!("{profile}-0-0-value")), "6", "inside the node still open");
+    assert!(info(&rt, &format!("{profile}-changed")).is_some(), "highlighted");
+    let ids = stem(&rt, "recent_ids");
+    assert_eq!(texts(&rt, &format!("{ids}-0-value")), "c3");
+    assert!(info(&rt, &format!("{ids}-1")).is_none(), "the old elements are gone");
+}
