@@ -34,6 +34,8 @@ pub struct Input<'a> {
     /// `hw.lcd.vsync` is in the AVD's `config.ini`.
     pub avd_vsync_set: bool,
     pub avd_lcd: (u32, u32, u32),
+    /// The user chose the screen (`Avd::lcd_chosen`), whatever its size.
+    pub avd_lcd_chosen: bool,
 }
 
 /// What a boot applies on top of the AVD's config, and why (the boot banner's line).
@@ -93,7 +95,7 @@ pub fn decide(i: &Input) -> Decision {
     } else {
         return Decision::full("a window can show it");
     };
-    let screen_free = i.avd_lcd == CREATED_LCD;
+    let screen_free = !i.avd_lcd_chosen && i.avd_lcd == CREATED_LCD;
     let vsync_free = !i.avd_vsync_set;
     if !screen_free && !vsync_free {
         return Decision::full("the AVD sets its own screen and refresh rate");
@@ -131,6 +133,7 @@ pub fn for_boot(avd: &Avd, requested: Option<&str>, no_window: bool) -> Decision
         phone: avd.is_phone(),
         avd_vsync_set: avd.get("hw.lcd.vsync").is_some(),
         avd_lcd: avd.lcd(),
+        avd_lcd_chosen: avd.lcd_chosen(),
     })
 }
 
@@ -195,6 +198,14 @@ mod tests {
         assert_eq!((d.lcd, d.vsync_hz), (None, Some(30)), "the screen is the AVD's own");
         let d = decide(&Input { avd_vsync_set: true, avd_lcd: (1080, 2400, 420), ..headless() });
         assert!(!d.lite() && d.why.contains("AVD"), "{d:?}");
+    }
+
+    #[test]
+    fn a_chosen_default_sized_screen_stays() {
+        let d = decide(&Input { avd_lcd_chosen: true, ..headless() });
+        assert_eq!((d.lcd, d.vsync_hz), (None, Some(30)), "720x1280@320 was the user's choice");
+        // An unmarked AVD of the same size still counts as untouched.
+        assert_eq!(decide(&headless()).lcd, Some(SOFTWARE_LITE_LCD));
     }
 
     #[test]

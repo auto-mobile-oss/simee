@@ -281,7 +281,7 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
         spec = spec.with_profile(profile)?;
     }
     if let Some(lcd) = opts.lcd {
-        spec.lcd = lcd;
+        spec = spec.with_lcd(lcd);
     }
     if let Some(c) = opts.cores {
         spec.cores = c;
