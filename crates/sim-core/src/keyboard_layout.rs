@@ -1,30 +1,42 @@
-//! `keyboard_layout` (#1244): which layout an iOS device's hardware keyboard uses, so the keys
-//! the desktop (or `key`) sends type what a non-US user expects, the host's own layout by default.
+//! `keyboard_layout` (#1244, #1830): which layout an iOS device's hardware keyboard uses, so the
+//! keys the desktop (or `key`) sends type what a non-US user expects, the host's own layout by
+//! default.
 //!
 //! An iOS keyboard is an `AppleKeyboards` entry in the device's global defaults,
 //! `<locale>@sw=<software layout>;hw=<hardware layout>`, and the hardware keyboard types through
 //! the `hw=` layout of the keyboard in use. [`apply`] puts an entry for the wanted layout's language
 //! first (keeping the device's own entry for that language and changing only its `hw=`), makes it
-//! the keyboard last used, and keeps what the device had so `restore` can put it back; the caller
-//! then posts [`CHANGED`] so the device's keyboard reads the new defaults. Every change goes through
-//! the device's own `defaults`, as `locale` does ([`crate::locale::Run`]).
+//! the keyboard last used, and keeps what the device had so `restore` can put it back. Every change
+//! goes through the device's own `defaults`, as `locale` does ([`crate::locale::Run`]).
+//!
+//! Writing the defaults isn't enough to change what keys type (#1782, #1830): the keyboard in use
+//! lives in each app's input-mode controller, which only a switch moves. So the caller then posts
+//! [`CHANGED`] (the device's CoreSimulatorBridge rereads the keyboards, ours first) and switches
+//! the keyboard to [`Outcome::switch_to`] through `-[SimDevice setKeyboardLanguage:error:]`, the
+//! call Simulator's "Use the Same Keyboard Language as macOS" makes: the bridge picks the first
+//! enabled keyboard for that language (ours, with its `hw=`), saves the input modes and makes it
+//! the last used, and apps follow within a few seconds ([`SETTLE`]). No app or daemon is
+//! relaunched. Measured on iOS 27.2 and 26.5 (docs/ios-versions.md).
 //!
 //! The host's layout is the Mac's current keyboard input source
 //! (`com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID`, e.g.
 //! `com.apple.keylayout.German`), mapped through [`LAYOUTS`]. A source the table doesn't name is
 //! refused with the list, never guessed.
 //!
-//! The table's hardware layout names follow one rule (see [`LAYOUTS`]) and are unverified on a
-//! device until a runtime checks them (docs/ios-versions.md marks them so).
+//! The table's hardware layout names follow one rule (see [`LAYOUTS`]); docs/ios-versions.md says
+//! which ones a device has typed through.
 
-use crate::locale::{GLOBAL, Run, Saved, key_absent, parse_defaults};
+use crate::locale::{APPLE_LANGUAGES, APPLE_LOCALE, GLOBAL, Run, Saved, key_absent, parse_defaults};
 
-/// One hardware keyboard layout: its name on the device (`hw=`), the Mac input source that
-/// follows it, and the keyboard the device gets when it has none for that language.
+/// One hardware keyboard layout: its name, its name on the device (`hw=`), the Mac input source
+/// that follows it, and the keyboard the device gets when it has none for that language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
-    /// The device's hardware layout name, the `hw=` of an `AppleKeyboards` entry.
+    /// The layout's name in calls and answers: the Mac layout's internal name.
     pub name: &'static str,
+    /// The device's hardware layout name, the `hw=` of an `AppleKeyboards` entry: a key of the
+    /// runtime's `USBKeyboardLayouts.plist`, usually `name`, but `Swiss German` for `SwissGerman`.
+    pub hw: &'static str,
     /// The Mac keyboard input sources that map to it (the first is the canonical one).
     pub input_sources: &'static [&'static str],
     /// The keyboard's locale, the part of an entry before `@`.
@@ -34,18 +46,32 @@ pub struct Layout {
 }
 
 const fn l(name: &'static str, input_sources: &'static [&'static str], locale: &'static str, software: &'static str) -> Layout {
-    Layout { name, input_sources, locale, software }
+    Layout { name, hw: name, input_sources, locale, software }
+}
+
+/// A row whose device name differs from its Mac name.
+const fn renamed(
+    name: &'static str,
+    hw: &'static str,
+    input_sources: &'static [&'static str],
+    locale: &'static str,
+    software: &'static str,
+) -> Layout {
+    Layout { name, hw, input_sources, locale, software }
 }
 
 /// The layouts `keyboard_layout` knows, by device name.
 ///
-/// One rule for every row: the device name (`hw=`) is the internal name of the Mac layout the row
-/// follows, its input source without `com.apple.keylayout.` (`Italian-Pro` for Italian, not the
-/// QZERTY `Italian`; `Swedish-Pro`, not Swedish – Legacy). A row follows only Mac sources that
-/// type the same characters (US, ABC and ABC – Extended); a distinct Mac layout (Polish – QWERTZ,
-/// Czech – QWERTY, Turkish F, Russian – Phonetic, the Legacy and PC variants) has no row and is
-/// refused, never mapped onto a neighbor. Every row is unverified on a device until
-/// docs/ios-versions.md says otherwise.
+/// One rule for every row: the name is the internal name of the Mac layout the row follows, its
+/// input source without `com.apple.keylayout.` (`Italian-Pro` for Italian, not the QZERTY
+/// `Italian`; `Swedish-Pro`, not Swedish – Legacy). The device name (`hw=`) is the same layout's
+/// key in the runtime's `System/Library/KeyboardLayouts/USBKeyboardLayouts.bundle`, which spells
+/// eight of them differently (`Swiss German`, `Italian - Pro`; the same on iOS 26.5 and 27.2): a
+/// name the device doesn't know types the software layout's keys instead (#1830). A row follows
+/// only Mac sources that type the same characters (US, ABC and ABC – Extended); a distinct Mac
+/// layout (Polish – QWERTZ, Czech – QWERTY, Turkish F, Russian – Phonetic, the Legacy and PC
+/// variants) has no row and is refused, never mapped onto a neighbor. docs/ios-versions.md says
+/// which rows a device has typed through.
 pub const LAYOUTS: &[Layout] = &[
     l("US", &["com.apple.keylayout.US", "com.apple.keylayout.ABC", "com.apple.keylayout.USExtended"], "en_US", "QWERTY"),
     l("British", &["com.apple.keylayout.British"], "en_GB", "QWERTY"),
@@ -56,23 +82,23 @@ pub const LAYOUTS: &[Layout] = &[
     l("Colemak", &["com.apple.keylayout.Colemak"], "en_US", "QWERTY"),
     l("German", &["com.apple.keylayout.German"], "de_DE", "QWERTZ-German"),
     l("Austrian", &["com.apple.keylayout.Austrian"], "de_AT", "QWERTZ-German"),
-    l("SwissGerman", &["com.apple.keylayout.SwissGerman"], "de_CH", "QWERTZ-German"),
+    renamed("SwissGerman", "Swiss German", &["com.apple.keylayout.SwissGerman"], "de_CH", "QWERTZ-German"),
     l("French", &["com.apple.keylayout.French"], "fr_FR", "AZERTY-French"),
     l("French-PC", &["com.apple.keylayout.French-PC"], "fr_FR", "AZERTY-French"),
     l("Belgian", &["com.apple.keylayout.Belgian"], "fr_BE", "AZERTY-French"),
-    l("SwissFrench", &["com.apple.keylayout.SwissFrench"], "fr_CH", "QWERTZ-French"),
-    l("Canadian-CSA", &["com.apple.keylayout.Canadian-CSA"], "fr_CA", "QWERTY-French"),
-    l("Spanish-ISO", &["com.apple.keylayout.Spanish-ISO"], "es_ES", "QWERTY-Spanish"),
-    l("LatinAmerican", &["com.apple.keylayout.LatinAmerican"], "es_MX", "QWERTY-Spanish"),
-    l("Italian-Pro", &["com.apple.keylayout.Italian-Pro"], "it_IT", "QWERTY"),
+    renamed("SwissFrench", "Swiss French", &["com.apple.keylayout.SwissFrench"], "fr_CH", "QWERTZ-French"),
+    renamed("Canadian-CSA", "Canadian - CSA", &["com.apple.keylayout.Canadian-CSA"], "fr_CA", "QWERTY-French"),
+    renamed("Spanish-ISO", "Spanish - ISO", &["com.apple.keylayout.Spanish-ISO"], "es_ES", "QWERTY-Spanish"),
+    renamed("LatinAmerican", "Latin American", &["com.apple.keylayout.LatinAmerican"], "es_MX", "QWERTY-Spanish"),
+    renamed("Italian-Pro", "Italian - Pro", &["com.apple.keylayout.Italian-Pro"], "it_IT", "QWERTY"),
     l("Portuguese", &["com.apple.keylayout.Portuguese"], "pt_PT", "QWERTY"),
     l("Brazilian-ABNT2", &["com.apple.keylayout.Brazilian-ABNT2"], "pt_BR", "QWERTY"),
     l("Dutch", &["com.apple.keylayout.Dutch"], "nl_NL", "QWERTY"),
     l("Danish", &["com.apple.keylayout.Danish"], "da_DK", "QWERTY-Danish"),
     l("Finnish", &["com.apple.keylayout.Finnish"], "fi_FI", "QWERTY-Finnish"),
     l("Norwegian", &["com.apple.keylayout.Norwegian"], "nb_NO", "QWERTY-Norwegian"),
-    l("Swedish-Pro", &["com.apple.keylayout.Swedish-Pro"], "sv_SE", "QWERTY-Swedish"),
-    l("PolishPro", &["com.apple.keylayout.PolishPro"], "pl_PL", "QWERTY"),
+    renamed("Swedish-Pro", "Swedish - Pro", &["com.apple.keylayout.Swedish-Pro"], "sv_SE", "QWERTY-Swedish"),
+    renamed("PolishPro", "Polish Pro", &["com.apple.keylayout.PolishPro"], "pl_PL", "QWERTY"),
     l("Czech", &["com.apple.keylayout.Czech"], "cs_CZ", "QWERTZ"),
     l("Turkish-QWERTY-PC", &["com.apple.keylayout.Turkish-QWERTY-PC"], "tr_TR", "QWERTY"),
     l("Russian", &["com.apple.keylayout.Russian"], "ru_RU", "Russian"),
@@ -81,14 +107,61 @@ pub const LAYOUTS: &[Layout] = &[
 /// The Darwin notification the device's keyboard rereads its preferences on.
 pub const CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
 
-/// What a set answers beside the keyboards: the defaults change, but on iOS 27.2 the keys simee
-/// sends still type the US layout (#1782: German set, US `y z` typed `yz`, also after relaunching
-/// the app and `repair-input`); no other runtime has been checked.
-pub const NOTE: &str = "the device's keyboards changed, but on iOS 27.2 the keys simee sends (desktop, `key`) still type the US layout (#1782); other runtimes are unverified: check in a text field";
+/// How long apps take to follow the bridge's switch: on iOS 27.2 SpringBoard rebuilt its hardware
+/// layout half a second after it, the foreground app 0.5 s after when idle and 2.3 s after when it
+/// had typed just before (its keyboard applies the change once its text session settles); keys sent
+/// before that still type the old layout (#1830). The call waits this long.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The `note` a call answers: [`NOTE`] on a set only; a read or a restore has none.
+/// How long the bridge takes to reread the keyboards after [`CHANGED`]: switched at once, it
+/// switched from its old list and saved that over ours (iOS 27.2, #1830). The call waits this long
+/// before switching, longer on its one retry.
+pub const REREAD: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The keyboard a restore switches to when the device had none listed and names no language
+/// either (no `AppleLocale`, no `AppleLanguages`): the simulator's own.
+pub const DEFAULT_LOCALE: &str = "en_US";
+
+/// The language a restore switches to when the device had no keyboards listed: its own region
+/// format (`AppleLocale`, `fr_FR`), else its first language (`AppleLanguages`, `fr-FR` as
+/// `fr_FR`), else [`DEFAULT_LOCALE`]. The bridge then saves its default keyboards for it.
+pub fn device_language(locale: Option<&[String]>, languages: Option<&[String]>) -> String {
+    let first = |v: Option<&[String]>| v.and_then(<[String]>::first).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    // A region format can carry `@` keywords (`en_US@calendar=gregorian`); the bridge wants the locale.
+    first(locale)
+        .map(|l| l.split('@').next().unwrap_or_default().to_owned())
+        .filter(|l| !l.is_empty())
+        .or_else(|| first(languages).map(|l| l.replace('-', "_")))
+        .unwrap_or_else(|| DEFAULT_LOCALE.to_owned())
+}
+
+/// The layout's name for a device name (`SwissGerman` for `Swiss German`), or the device name
+/// itself when no row has it (`Automatic`).
+pub fn name_of(hw: &str) -> String {
+    LAYOUTS.iter().find(|l| l.hw == hw).map_or_else(|| hw.to_owned(), |l| l.name.to_owned())
+}
+
+/// What a set answers beside the keyboards: the keys simee sends now type the layout, `type`'s
+/// don't follow it.
+pub const NOTE: &str = "the keys simee sends (desktop, `key`) now type this layout, checked on iOS 27.2 and 26.5 for German (#1830); `type` still sends a US keyboard's keys, so use `type {mode: \"paste\"}` for exact text";
+
+/// What a restore answers: a device that had no keyboards listed gets the bridge's default list
+/// for its own language, which the switch back saves.
+pub const RESTORE_NOTE: &str = "the device's keyboards and last-used keyboard are back and its keyboard switched back; a device that had no keyboards listed now lists the default ones for its own language (`AppleLocale`, else `AppleLanguages`), which the switch saves";
+
+/// The `note` a call answers: [`NOTE`] on a set, [`RESTORE_NOTE`] on a restore; a read has none.
 pub fn note(wanted: Wanted) -> Option<&'static str> {
-    matches!(wanted, Wanted::Set { .. }).then_some(NOTE)
+    match wanted {
+        Wanted::Set { .. } => Some(NOTE),
+        Wanted::Restore => Some(RESTORE_NOTE),
+        Wanted::Read => None,
+    }
+}
+
+/// An `AppleKeyboards` entry's locale, the part before `@` (`de_DE` of
+/// `de_DE@sw=QWERTZ-German;hw=German`).
+pub fn locale_of(entry: &str) -> &str {
+    split(entry).0
 }
 
 /// The global key listing the device's keyboards.
@@ -98,7 +171,11 @@ pub const PREFERENCES: &str = "com.apple.Preferences";
 pub const LAST_USED: &str = "KeyboardLastUsed";
 pub const CURRENT_AND_NEXT: &str = "KeyboardsCurrentAndNext";
 
-/// The keys a set changes and a restore puts back: (domain, key, an array rather than a string).
+/// The keys a set keeps and a restore puts back: (domain, key, an array rather than a string). A
+/// set writes the keyboards and the last used and deletes `KeyboardsCurrentAndNext`: with either
+/// a stale last used or any `KeyboardsCurrentAndNext`, the foreground app kept its old layout for
+/// about 3 seconds after the switch, while SpringBoard took half a second (iOS 27.2, #1830). The
+/// bridge's switch writes neither.
 const KEYS: [(&str, &str, bool); 3] =
     [(GLOBAL, APPLE_KEYBOARDS, true), (PREFERENCES, LAST_USED, false), (PREFERENCES, CURRENT_AND_NEXT, true)];
 
@@ -107,11 +184,13 @@ pub fn names() -> String {
     LAYOUTS.iter().map(|l| format!("`{}`", l.name)).collect::<Vec<_>>().join(", ")
 }
 
-/// The layout named `query`: a device name (`German`) or a Mac input source
-/// (`com.apple.keylayout.German`), ignoring case.
+/// The layout named `query`: a name (`SwissGerman`), a device name (`Swiss German`) or a Mac input
+/// source (`com.apple.keylayout.SwissGerman`), ignoring case.
 pub fn find(query: &str) -> Option<&'static Layout> {
     let q = query.trim();
-    LAYOUTS.iter().find(|l| l.name.eq_ignore_ascii_case(q) || l.input_sources.iter().any(|s| s.eq_ignore_ascii_case(q)))
+    LAYOUTS.iter().find(|l| {
+        l.name.eq_ignore_ascii_case(q) || l.hw.eq_ignore_ascii_case(q) || l.input_sources.iter().any(|s| s.eq_ignore_ascii_case(q))
+    })
 }
 
 /// What a `keyboard_layout` call asks for.
@@ -188,8 +267,8 @@ fn with_hardware(entry: &str, hw: &str) -> String {
 pub fn arrange(keyboards: &[String], layout: &Layout) -> Vec<String> {
     let own = keyboards.iter().position(|k| split(k).0 == layout.locale);
     let first = match own {
-        Some(i) => with_hardware(&keyboards[i], layout.name),
-        None => format!("{}@sw={};hw={}", layout.locale, layout.software, layout.name),
+        Some(i) => with_hardware(&keyboards[i], layout.hw),
+        None => format!("{}@sw={};hw={}", layout.locale, layout.software, layout.hw),
     };
     let rest = keyboards.iter().enumerate().filter(|(i, _)| Some(*i) != own).map(|(_, k)| k.clone());
     std::iter::once(first).chain(rest).collect()
@@ -248,8 +327,11 @@ fn saved_key(domain: &str, key: &str) -> String {
 /// What a call did, as `keyboard_layout` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// The hardware layout in use afterwards: the first keyboard's `hw=` (`None` when it names none).
+    /// The hardware layout in use afterwards by its name in [`LAYOUTS`] (`SwissGerman`), the first
+    /// keyboard's `hw=` as is when no row has it (`Automatic`); `None` when it names none.
     pub layout: Option<String>,
+    /// The first keyboard's `hw=` as the device spells it (`Swiss German`).
+    pub hw: Option<String>,
     /// The Mac input source followed, for `host`.
     pub input_source: Option<&'static str>,
     /// The device's keyboards afterwards.
@@ -260,6 +342,20 @@ pub struct Outcome {
     pub commands: Vec<String>,
     /// Whether the device's keyboard must be told (a set or restore changed something).
     pub changed: bool,
+    /// The language the caller switches the keyboard in use to (`setKeyboardLanguage:`) after
+    /// posting [`CHANGED`]: a set's layout's locale, a restore's first keyboard's (or the device's
+    /// own language, [`device_language`], when it had none); a read switches nothing.
+    pub switch_to: Option<String>,
+    /// The keyboard a set wrote first, which must still be first after the switch.
+    pub wrote: Option<String>,
+}
+
+impl Outcome {
+    /// Whether the switch kept what the call wrote: a set's keyboard still first (the bridge saves
+    /// its own list, so a switch made before it reread ours puts its old list back).
+    pub fn took(&self) -> bool {
+        self.wrote.as_ref().is_none_or(|w| self.keyboards.first() == Some(w))
+    }
 }
 
 /// Applies `wanted` through the device's `defaults` (`run`), keeping in `saved` what the device
@@ -270,6 +366,7 @@ pub fn apply(run: &mut Run<'_>, wanted: Wanted, saved: &mut Saved) -> Result<Out
     let mut commands = Vec::new();
     let mut input_source = None;
     let mut first = None;
+    let mut switch_to = None;
     match wanted {
         Wanted::Read => {}
         Wanted::Set { layout, host } => {
@@ -282,33 +379,49 @@ pub fn apply(run: &mut Run<'_>, wanted: Wanted, saved: &mut Saved) -> Result<Out
                 }
             }
             let keyboards = arrange(&previous, layout);
-            let next = keyboards.get(1).cloned().unwrap_or_else(|| keyboards[0].clone());
             write(run, KEYS[0], Some(&keyboards), &mut commands)?;
             write(run, KEYS[1], Some(&keyboards[..1]), &mut commands)?;
-            write(run, KEYS[2], Some(&[keyboards[0].clone(), next]), &mut commands)?;
+            write(run, KEYS[2], None, &mut commands)?;
+            switch_to = Some(locale_of(&keyboards[0]).to_owned());
             first = Some(keyboards[0].clone());
         }
         Wanted::Restore => {
             if saved.is_empty() {
                 return Err("nothing to restore: `keyboard_layout` hasn't changed this device's keyboards".into());
             }
+            let restored = saved.get(&saved_key(GLOBAL, APPLE_KEYBOARDS)).cloned().flatten();
             for key @ (domain, name, _) in KEYS {
                 if let Some(was) = saved.remove(&saved_key(domain, name)) {
                     write(run, key, was.as_deref(), &mut commands)?;
                 }
             }
+            let back = match restored.as_deref().and_then(<[String]>::first) {
+                Some(k) => locale_of(k).to_owned(),
+                None => device_language(read(run, GLOBAL, APPLE_LOCALE)?.as_deref(), read(run, GLOBAL, APPLE_LANGUAGES)?.as_deref()),
+            };
+            switch_to = Some(back);
         }
     }
     let keyboards = read(run, GLOBAL, APPLE_KEYBOARDS)?.unwrap_or_default();
-    if let Some(first) = first
-        && keyboards.first() != Some(&first)
+    if let Some(first) = &first
+        && keyboards.first() != Some(first)
     {
         return Err(format!(
             "the device's keyboards didn't change: `{GLOBAL} {APPLE_KEYBOARDS}` reads {keyboards:?} after writing `{first}` first"
         ));
     }
-    let layout = keyboards.first().and_then(|k| hardware_of(k)).map(str::to_owned);
-    Ok(Outcome { layout, input_source, keyboards, previous, changed: !commands.is_empty(), commands })
+    let hw = keyboards.first().and_then(|k| hardware_of(k)).map(str::to_owned);
+    let layout = hw.as_deref().map(name_of);
+    Ok(Outcome { layout, hw, input_source, keyboards, previous, changed: !commands.is_empty(), commands, switch_to, wrote: first })
+}
+
+/// Reads the device's keyboards again after the switch into `out` (the bridge saves the input
+/// modes it switched with, so a device that had none listed now lists its defaults).
+pub fn reread(run: &mut Run<'_>, out: &mut Outcome) -> Result<(), String> {
+    out.keyboards = read(run, GLOBAL, APPLE_KEYBOARDS)?.unwrap_or_default();
+    out.hw = out.keyboards.first().and_then(|k| hardware_of(k)).map(str::to_owned);
+    out.layout = out.hw.as_deref().map(name_of);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -340,10 +453,34 @@ mod tests {
                 assert!(sources.insert(s.to_ascii_lowercase()), "{s} twice");
             }
             assert!(l.locale.contains('_') && !l.software.is_empty(), "{}", l.name);
-            assert!(!l.name.contains([';', '@', '=', ',']), "{} can't be an hw= value", l.name);
+            assert!(!l.hw.contains([';', '@', '=', ',']), "{} can't be an hw= value", l.hw);
             // One rule: the device name is the followed Mac layout's own internal name.
             assert_eq!(l.input_sources[0].strip_prefix("com.apple.keylayout."), Some(l.name), "{}", l.name);
         }
+    }
+
+    #[test]
+    fn device_names_are_the_runtimes_usb_keyboard_layout_keys() {
+        // USBKeyboardLayouts.plist on iOS 26.5 and 27.2 spells these eight with spaces (#1830);
+        // `hw=SwissGerman` typed German's keys on 27.2, `hw=Swiss German` is the device's.
+        let renamed: Vec<(&str, &str)> = LAYOUTS.iter().filter(|l| l.name != l.hw).map(|l| (l.name, l.hw)).collect();
+        assert_eq!(
+            renamed,
+            [
+                ("SwissGerman", "Swiss German"),
+                ("SwissFrench", "Swiss French"),
+                ("Canadian-CSA", "Canadian - CSA"),
+                ("Spanish-ISO", "Spanish - ISO"),
+                ("LatinAmerican", "Latin American"),
+                ("Italian-Pro", "Italian - Pro"),
+                ("Swedish-Pro", "Swedish - Pro"),
+                ("PolishPro", "Polish Pro"),
+            ]
+        );
+        assert_eq!(find("swiss german").map(|l| l.name), Some("SwissGerman"));
+        let kbs = arrange(&[], find("SwissGerman").expect("row"));
+        assert_eq!(kbs, ["de_CH@sw=QWERTZ-German;hw=Swiss German"]);
+        assert_eq!(hardware_of(&kbs[0]), Some("Swiss German"));
     }
 
     #[test]
@@ -478,6 +615,7 @@ mod tests {
 
         let read = go(&mut dev, &mut saved, Wanted::Read).expect("read");
         assert_eq!((read.layout.as_deref(), read.changed, read.commands.len()), (Some("Automatic"), false, 0));
+        assert_eq!(read.switch_to, None, "a read switches nothing");
         assert!(saved.is_empty());
 
         let host = Wanted::Set { layout: find("German").expect("row"), host: Some("com.apple.keylayout.German") };
@@ -487,15 +625,22 @@ mod tests {
         assert_eq!(o.previous, us);
         assert_eq!(o.keyboards[0], "de_DE@sw=QWERTZ-German;hw=German");
         assert!(o.changed);
+        // Writing isn't enough (#1830): the keyboard in use switches to the layout's language,
+        // whose first enabled keyboard is the one just written.
+        assert_eq!(o.switch_to.as_deref(), Some("de_DE"));
         assert_eq!(
             o.commands,
             [
                 "defaults write NSGlobalDomain AppleKeyboards -array de_DE@sw=QWERTZ-German;hw=German en_US@sw=QWERTY;hw=Automatic emoji@sw=Emoji",
                 "defaults write com.apple.Preferences KeyboardLastUsed -string de_DE@sw=QWERTZ-German;hw=German",
-                "defaults write com.apple.Preferences KeyboardsCurrentAndNext -array de_DE@sw=QWERTZ-German;hw=German en_US@sw=QWERTY;hw=Automatic",
+                "defaults delete com.apple.Preferences KeyboardsCurrentAndNext",
             ]
         );
+        // A stale last used or any KeyboardsCurrentAndNext held the foreground app on the old
+        // layout after the switch (#1830): the one is the new keyboard, the other gone.
         assert_eq!(dev.get(PREFERENCES, LAST_USED).map(|v| v[0].as_str()), Some("de_DE@sw=QWERTZ-German;hw=German"));
+        assert_eq!(dev.get(PREFERENCES, CURRENT_AND_NEXT), None);
+        assert_eq!(saved.get("com.apple.Preferences KeyboardsCurrentAndNext"), Some(&None));
 
         // A second set keeps the first original.
         let o = go(&mut dev, &mut saved, Wanted::Set { layout: find("French").expect("row"), host: None }).expect("again");
@@ -506,6 +651,7 @@ mod tests {
         let o = go(&mut dev, &mut saved, Wanted::Restore).expect("restore");
         assert_eq!(o.keyboards, us);
         assert_eq!(o.layout.as_deref(), Some("Automatic"));
+        assert_eq!(o.switch_to.as_deref(), Some("en_US"), "back to the device's own first keyboard");
         assert!(saved.is_empty());
         assert_eq!(dev.get(PREFERENCES, LAST_USED), None, "a key the device didn't have is deleted again");
         assert_eq!(dev.get(PREFERENCES, CURRENT_AND_NEXT), None);
@@ -536,19 +682,71 @@ mod tests {
         assert_eq!(o.layout.as_deref(), Some("German"));
         assert_eq!(saved.get("com.apple.Preferences KeyboardLastUsed"), Some(&None));
 
-        // Every key was absent before, so a restore deletes each one again.
-        let o = go(&mut dev, &mut saved, Wanted::Restore).expect("restore");
-        assert_eq!((o.layout, o.keyboards.len()), (None, 0));
+        // Every key was absent before, so a restore deletes each one again and switches to the
+        // simulator's own keyboard.
+        let mut o = go(&mut dev, &mut saved, Wanted::Restore).expect("restore");
+        assert_eq!((o.layout.as_deref(), o.keyboards.len()), (None, 0));
+        assert_eq!(o.switch_to.as_deref(), Some(DEFAULT_LOCALE), "no AppleLocale or AppleLanguages either");
         assert!(dev.defaults.is_empty());
+        // The switch saves the bridge's input modes; a reread answers them.
+        dev.defaults.insert((GLOBAL.into(), APPLE_KEYBOARDS.into()), vec!["en_US@sw=QWERTY;hw=Automatic".into()]);
+        reread(&mut |p: &str, a: &[String]| dev.run(p, a), &mut o).expect("reread");
+        assert_eq!((o.layout.as_deref(), o.keyboards.len()), (Some("Automatic"), 1));
+        assert!(o.took(), "a restore wrote no keyboard that must stay first");
         // Deleting a key that is already gone is fine too.
         let mut ran = Vec::new();
         defaults(&mut |p: &str, a: &[String]| dev.run(p, a), argv(&["delete", PREFERENCES, LAST_USED]), &mut ran).expect("delete absent");
     }
 
     #[test]
-    fn only_a_set_carries_the_note() {
+    fn a_layout_whose_language_the_device_already_has_switches_to_that_locale() {
+        // A Swiss German set on a device listing German keeps German's entry and switches to
+        // de_CH, whose new entry is first.
+        let mut dev = Device::default();
+        dev.defaults.insert((GLOBAL.into(), APPLE_KEYBOARDS.into()), vec!["de_DE@sw=QWERTZ-German;hw=Automatic".into()]);
+        let mut saved = Saved::new();
+        let o = go(&mut dev, &mut saved, Wanted::Set { layout: find("SwissGerman").expect("row"), host: None }).expect("set");
+        assert_eq!(o.keyboards, ["de_CH@sw=QWERTZ-German;hw=Swiss German", "de_DE@sw=QWERTZ-German;hw=Automatic"]);
+        assert_eq!(o.switch_to.as_deref(), Some("de_CH"));
+        assert!(o.took());
+        // A switch from the bridge's old list saves that list over ours: not taken, so the
+        // caller writes again and retries.
+        let mut late = o.clone();
+        late.keyboards = vec!["de_DE@sw=QWERTZ-German;hw=Automatic".into(), "de_CH@sw=QWERTZ-German;hw=Automatic".into()];
+        assert!(!late.took());
+        assert_eq!(locale_of("emoji@sw=Emoji"), "emoji");
+        assert_eq!(locale_of("en_US"), "en_US");
+    }
+
+    #[test]
+    fn a_restore_of_a_device_with_no_keyboards_switches_to_its_own_language() {
+        let mut dev = Device { ios27: true, ..Device::default() };
+        dev.defaults.insert((GLOBAL.into(), APPLE_LANGUAGES.into()), vec!["fr-FR".into(), "en".into()]);
+        let mut saved = Saved::new();
+        go(&mut dev, &mut saved, Wanted::Set { layout: find("German").expect("row"), host: None }).expect("set");
+        let o = go(&mut dev, &mut saved, Wanted::Restore).expect("restore");
+        assert_eq!(o.switch_to.as_deref(), Some("fr_FR"), "the first language, as a locale");
+        // The region format wins over the languages, without its keywords.
+        assert_eq!(device_language(Some(&["de_CH@calendar=gregorian".into()]), Some(&["fr-FR".into()])), "de_CH");
+        assert_eq!(device_language(None, Some(&["ja".into()])), "ja");
+        assert_eq!(device_language(Some(&[]), None), DEFAULT_LOCALE);
+    }
+
+    #[test]
+    fn the_answer_names_the_layout_as_known_lists_it_and_the_device_name_beside_it() {
+        let mut dev = Device::default();
+        let mut saved = Saved::new();
+        let o = go(&mut dev, &mut saved, Wanted::Set { layout: find("SwissGerman").expect("row"), host: None }).expect("set");
+        assert_eq!((o.layout.as_deref(), o.hw.as_deref()), (Some("SwissGerman"), Some("Swiss German")));
+        assert!(LAYOUTS.iter().any(|l| Some(l.name) == o.layout.as_deref()), "`layout` is one of `known`");
+        assert_eq!(name_of("Automatic"), "Automatic");
+        assert_eq!(name_of("German"), "German");
+    }
+
+    #[test]
+    fn a_set_and_a_restore_carry_notes() {
         assert_eq!(note(Wanted::Set { layout: find("German").expect("row"), host: None }), Some(NOTE));
-        assert_eq!(note(Wanted::Restore), None, "a restore puts the device's own keyboards back");
+        assert_eq!(note(Wanted::Restore), Some(RESTORE_NOTE), "the bridge's default list on a device that had none");
         assert_eq!(note(Wanted::Read), None);
     }
 }

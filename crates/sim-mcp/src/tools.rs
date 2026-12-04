@@ -31,6 +31,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "unpark",
     // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
     "repair_input",
+    // iOS: 0.3 s for the bridge to reread, the switch, then 3 s for apps to follow: about 3.5 s, about 7 s
+    // when the bridge saved its old list over simee's and the call writes and switches again (#1830).
+    "keyboard_layout",
     "create",
     "clone",
     "install",

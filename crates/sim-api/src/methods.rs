@@ -938,15 +938,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, layout?, set?",
         "The hardware keyboard's layout: a name (`German`), a Mac input source (`com.apple.keylayout.German`), `host` (the \
          Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard \
-         for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout and posts \
-         AppleKeyboardsPreferencesChangedNotification; answers the layout, the keyboards before and after, and the layouts \
-         known. An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical \
-         keyboard's layout is chosen per input device in Settings, and no host command sets it). It is meant to change what \
-         the keys the desktop and `key` send type (on iOS 27.2 it doesn't, #1782; see `note`), never `type`: `type`'s keys \
-         are still a US keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use \
-         `type {mode: \"paste\"}` for exact text. A set also answers `note`: on iOS 27.2 the keys simee sends still type the \
-         US layout after it (#1782), so the change shows in the device's keyboards but not in what keys type; \
-         other runtimes are unverified",
+         for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout, posts \
+         AppleKeyboardsPreferencesChangedNotification, then switches the keyboard in use to that language as Simulator's \
+         \"Use the Same Keyboard Language as macOS\" does (`switched_to`; a restore switches back) and waits 3 seconds \
+         for apps to follow (about 3.5 s a call, about 7 s when the device saved its old keyboards over simee's and the call \
+         writes and switches again); no app is relaunched. A restore of a device that had no keyboards switches to its own \
+         language (`AppleLocale`, else `AppleLanguages`), whose default keyboards the switch saves. Answers the layout by \
+         name (one of `known`) and its device name (`hw`, e.g. `Swiss German`), the keyboards before and after, and the \
+         layouts known. \
+         An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical keyboard's \
+         layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop \
+         and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`: `type`'s keys are still a US \
+         keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for \
+         exact text. A set and a restore also answer `note`, which say so",
     ),
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
