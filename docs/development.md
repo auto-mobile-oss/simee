@@ -128,7 +128,7 @@ equal to the script's.
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
 | `desktop/` | not built | [#250](https://github.com/kaeawc/simee/issues/250) |
 
-A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/kaeawc/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file.
+A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/kaeawc/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
 Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional file I/O,
 `stat` fields, permission modes, process groups) and `sim_core::net` (Unix sockets) name the type
