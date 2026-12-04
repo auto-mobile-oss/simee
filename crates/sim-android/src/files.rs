@@ -586,11 +586,15 @@ impl Adb {
             "{{ cd -P {tmp} 2>/dev/null && [ \"$(pwd -P)\" = \"$h/{sub}\" ]{owned}; }} || \
              {{ {lost}echo 'the temp dir simee made is gone or was replaced (or the upload failed before it was made)' >&2; exit 1; }}"
         );
-        let clean = format!("rm -f {tmp} ./.done ./.err ./.probe ./.probed; rmdir ../{sub}");
-        // The dir 0700, the file in it made with O_EXCL (`set -C`); `.done` marks an upload that
-        // finished, and `.err` keeps what it said, since adb carries neither back.
+        let clean = format!("rm -f {tmp} ./.err ./.probe ./.probed; rmdir ../{sub}");
+        // The dir 0700, the file in it made with O_EXCL (`set -C`); `.err` keeps what `cat` said,
+        // since adb carries neither its status nor its output back. adbd (API 36) gives `exec-in`'s
+        // command a pty: once the host closes it, the shell gets SIGHUP and `cat` reads EIO after
+        // the last byte, so its status says nothing and the finish's byte count and digest are the check. HUP
+        // is ignored so the shell lives to write `.err`, and `cat` (which inherits it) drains
+        // what is buffered.
         let upload = format!(
-            "{here}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; {{ umask {:03o}; cat > {tmp} && : > ./.done; }} 2> ./.err",
+            "{here}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; trap '' HUP; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err",
             !mode & 0o777
         );
         if let Err(e) = self.exec_in(&access.wrap(&upload), bytes) {
@@ -602,10 +606,12 @@ impl Adb {
         // step's rename.
         let mut finish = format!(
             "{here}; {inside}; trap '{clean} 2>/dev/null' EXIT; \
-             [ -e ./.done ] || {{ echo \"the upload failed on the device: $(tr '\\n' ' ' < ./.err 2>/dev/null)\" >&2; exit 1; }}; \
+             e=$(tr '\\n' ' ' < ./.err 2>/dev/null); \
              {{ [ -f {tmp} ] && [ ! -L {tmp} ] && [ -O {tmp} ]; }} || \
-             {{ echo 'the temp file simee made is gone or was replaced' >&2; exit 1; }}; \
-             n=$(wc -c < {tmp}) || exit 1; [ \"$n\" -eq {len} ] || {{ echo \"wrote $n of {len} bytes\" >&2; exit 1; }}"
+             {{ echo \"the temp file simee made is gone or was replaced${{e:+ (the upload said: $e)}}\" >&2; exit 1; }}; \
+             n=$(wc -c < {tmp}) || exit 1; [ \"$n\" -eq {len} ] || \
+             {{ echo \"the upload failed on the device: wrote $n of {len} bytes${{e:+: $e}}\" >&2; exit 1; }}; {}",
+            verify_upload(&tmp, bytes)
         );
         // umask can't give the execute and special bits.
         if mode & !0o666 != 0 {
@@ -694,6 +700,41 @@ impl Adb {
         );
         self.script(&access, &loc, &body).map(|_| ())
     }
+}
+
+/// The finish step's check that the temp file holds exactly `bytes`: a pty, or anything else
+/// between adb and the file, could change bytes without changing their count (a cooked tty's
+/// ICRNL turns `\r` into `\n`). The device's `sha256sum` against the host's digest, or, on a
+/// toybox without it, POSIX `cksum` against [`posix_cksum`]; a mismatch names both.
+fn verify_upload(tmp: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let sha: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let crc = posix_cksum(bytes);
+    format!(
+        "if h=$(sha256sum < {tmp} 2>/dev/null); then h=${{h%% *}}; [ \"$h\" = {sha} ] || \
+         {{ echo \"the upload arrived changed: its sha256 on the device is $h, not {sha} as sent\" >&2; exit 1; }}; \
+         else c=$(cksum < {tmp}) || exit 1; c=${{c%% *}}; [ \"$c\" = {crc} ] || \
+         {{ echo \"the upload arrived changed: its cksum on the device is $c, not {crc} as sent\" >&2; exit 1; }}; fi"
+    )
+}
+
+/// POSIX `cksum`'s CRC of `bytes`: CRC-32 (polynomial 0x04C11DB7, not reflected) over the bytes
+/// and then their length, least significant byte first, complemented.
+pub(crate) fn posix_cksum(bytes: &[u8]) -> u32 {
+    fn step(mut crc: u32, byte: u8) -> u32 {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+        }
+        crc
+    }
+    let mut crc = bytes.iter().fold(0, |c, b| step(c, *b));
+    let mut len = bytes.len() as u64;
+    while len != 0 {
+        crc = step(crc, (len & 0xff) as u8);
+        len >>= 8;
+    }
+    !crc
 }
 
 /// A file's CRC (POSIX `cksum`'s) and size: what changes when its bytes do, read without
@@ -1180,7 +1221,8 @@ mod tests {
         assert_eq!(std::fs::read(f.fake.on_device(RELEASE)).expect("file"), b"changed");
         let calls = f.fake.calls();
         let made = calls.iter().find(|c| c.starts_with("exec-in ")).expect("exec-in");
-        assert!(made.contains("set -C; { umask 117; cat > ./.simee-write-"), "made with its mode, 660: {made}");
+        assert!(made.contains("{ umask 117; cat > ./.simee-write-"), "made with its mode, 660: {made}");
+        assert!(made.contains("set -C; "), "made with O_EXCL: {made}");
         // The temp file gets its context and owner, never through a symlink, and only then
         // replaces the file, by one rename within its dir (the temp dir is in it).
         let last = calls.last().expect("calls");
@@ -1593,6 +1635,78 @@ mod tests {
         f.fake.old_toybox();
         f.adb.write_file(RELEASE, b"mine", NONE).expect("write");
         assert_eq!(std::fs::read(f.fake.on_device(RELEASE)).expect("file"), b"mine");
+    }
+
+    // On API 36 `exec-in`'s stdin is a pty: `cat` ends with EIO after the last byte and the shell
+    // gets SIGHUP. Every byte landed, so the write goes through, as root and through run-as; a
+    // short upload on such a device still fails, with what `cat` said.
+    #[test]
+    fn writes_through_an_exec_in_whose_stdin_is_a_pty() {
+        for (tag, root, path) in [("ptyroot", Root::Adbd, RELEASE), ("ptyrunas", Root::None, NOTES)] {
+            let f = fixture(tag, root);
+            f.fake.pty_stdin();
+            f.adb.write_file(path, b"changed", NONE).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!(std::fs::read(f.fake.on_device(path)).expect("file"), b"changed", "{tag}");
+            let left = names(f.fake.on_device(path).parent().expect("dir"));
+            assert!(left.iter().all(|n| !n.starts_with(".simee-")), "{tag}: no temp dir is left: {left:?}");
+        }
+        let f = fixture("ptyshort", Root::None);
+        f.fake.pty_stdin();
+        f.fake.fail_upload();
+        let err = f.adb.write_file(NOTES, b"changed", NONE).expect_err("no space");
+        // The count as `wc -c` prints it: toybox's bare, the BSD host's padded.
+        let count = err.split("wrote ").nth(1).and_then(|r| r.split(" of").next()).map(str::trim);
+        assert_eq!(count, Some("0"), "{err}");
+        assert!(
+            err.starts_with(&format!("{NOTES}: the upload failed on the device: wrote "))
+                && err.ends_with(" of 7 bytes: cat: xwrite: No space left on device"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(f.fake.on_device(NOTES)).expect("file"), b"hello");
+    }
+
+    // A transport that changes bytes but not their count (a cooked tty's ICRNL: `\r` to `\n`) is
+    // caught by the digest before the rename, through `sha256sum` or, on a toybox without it,
+    // `cksum`; the file is left as it was and the error names both digests.
+    #[test]
+    fn an_upload_changed_on_the_way_is_refused_by_its_digest() {
+        let data = b"a\r\nb\r\n";
+        for (tag, root, path, old) in
+            [("corruptroot", Root::Adbd, RELEASE, &b"release"[..]), ("corruptrunas", Root::None, NOTES, &b"hello"[..])]
+        {
+            let f = fixture(tag, root);
+            f.fake.pty_stdin();
+            f.fake.corrupt_upload();
+            let err = f.adb.write_file(path, data, NONE).expect_err("changed");
+            let (sent, got) = (sha256_hex(data), sha256_hex(b"a\n\nb\n\n"));
+            assert_eq!(err, format!("{path}: the upload arrived changed: its sha256 on the device is {got}, not {sent} as sent"), "{tag}");
+            assert_eq!(std::fs::read(f.fake.on_device(path)).expect("file"), old, "{tag}: not replaced");
+            let left = names(f.fake.on_device(path).parent().expect("dir"));
+            assert!(left.iter().all(|n| !n.starts_with(".simee-")), "{tag}: no temp dir is left: {left:?}");
+        }
+        let f = fixture("corruptcrc", Root::None);
+        f.fake.no_sha256sum();
+        f.fake.corrupt_upload();
+        let err = f.adb.write_file(NOTES, data, NONE).expect_err("changed");
+        let (sent, got) = (posix_cksum(data), posix_cksum(b"a\n\nb\n\n"));
+        assert_eq!(err, format!("{NOTES}: the upload arrived changed: its cksum on the device is {got}, not {sent} as sent"));
+        // Without `sha256sum` an intact upload still goes through, on `cksum`.
+        let f = fixture("crcok", Root::None);
+        f.fake.no_sha256sum();
+        f.adb.write_file(NOTES, data, NONE).expect("write");
+        assert_eq!(std::fs::read(f.fake.on_device(NOTES)).expect("file"), data);
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn posix_cksum_matches_cksum() {
+        // `printf '' | cksum` and `printf 123456789 | cksum`.
+        assert_eq!(posix_cksum(b""), 4_294_967_295);
+        assert_eq!(posix_cksum(b"123456789"), 930_766_865);
     }
 
     // Finding 5: `adb exec-in` carries no exit status back, so an upload that fails on the

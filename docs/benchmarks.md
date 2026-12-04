@@ -1524,6 +1524,14 @@ Claims that would belong in the README once someone runs them:
   (API 36) was refused by the quiet gate (other lanes' emulators and simulators were running), so
   its numbers stay out of the tables; it was the whole method's first run, not a result.
 
+- Android `prefs_watch` latency (#179): from a debuggable app's SharedPreferences `apply()` and its
+  DataStore `edit` to the feed's event, median and p90 of 20 writes 1.3 s apart, 3 rounds, on an
+  emu-booted API 36 `google_apis` phone. Guest write times come from the app's log, mapped onto the
+  host clock through the tightest of 9 bracketed `adb shell date` reads. The 2026-12-04 run on an
+  M3 Max was refused by the quiet gate (other lanes' emulators and a simulator were running, and the
+  host was on battery), so its numbers stay out of the tables; the feed missed none of the 120
+  writes. The method needs a repository script and test app before it can be a row.
+
 - An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
   in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
   CoreSimulatorService) with the stream unfiltered against filtered, on a settled device and during

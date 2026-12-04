@@ -320,6 +320,17 @@ reported removed only when the next poll doesn't find it either, since a write i
 rename it away for a moment. When the shell ends, the feed opens one new shell; when that fails
 too (the device stopped), the feed ends.
 
+**inotifyd instead of the poll (evaluated, not adopted; #179).** Toybox's `inotifyd`, run as
+`run-as <package> inotifyd - shared_prefs:wMymnd files/datastore:wMymnd`, runs as the app and sees
+every write on API 36: SharedPreferences renames the file to `.bak`, writes the new one and closes
+it (`m`, `y`, `n`, `w`, `d`); DataStore writes `<name>.preferences_pb.tmp` and renames it over the
+store (`n`, `w`, `m`, `y`). A DataStore file moves almost as soon as `edit` returns, and a
+SharedPreferences file only after `QueuedWork`'s 100 ms `apply` delay, so on the poll most of the
+feed's latency is the poll interval and the read after it, not the app. An event-driven feed would
+answer in about one read after the file lands, but the guest's `inotifyd` outlives the adb client
+that started it (the feed would have to kill it by pid through the same `run-as`), and it watches
+only directories that exist, so an app with no `files/datastore` yet needs the poll anyway.
+
 **Apps that aren't debuggable.** Every call reaches the data dir the way the app-file methods
 do (`sim_android::files`), trying these in order:
 
