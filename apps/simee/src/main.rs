@@ -430,6 +430,15 @@ enum Cmd {
         #[arg(long)]
         quality: Option<u64>,
     },
+    /// The screen's safe area for its orientation now: insets and the cutout in pixels and
+    /// points, and where they came from (os: Android's window manager; measured: what iOS
+    /// reported for the device type; model: simee's screen model).
+    SafeArea {
+        device: String,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
     /// side), and print how old it is. A device that is off answers with the frame kept before it
     /// shut down.
@@ -1923,6 +1932,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
+        Cmd::SafeArea { device, json } => {
+            let r = call("safe_area", json!({"device": device}))?;
+            if json {
+                writeln!(out, "{r}")?;
+            } else {
+                for line in safe_area_lines(&r) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+        }
         Cmd::Thumbnail { device, path, refresh, max_size } => {
             let mut params = json!({"device": device, "refresh": refresh, "path": absolute(&path)});
             if let Some(max) = max_size {
@@ -2746,6 +2765,35 @@ fn form_factors_text(rows: &Value) -> String {
     out
 }
 
+/// `safe-area`'s lines: the source and turn, the insets in pixels and points, each cutout.
+fn safe_area_lines(r: &Value) -> Vec<String> {
+    let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
+    let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
+    let scale = r["scale"].as_f64().map_or_else(|| "scale unknown".to_owned(), |k| format!("{k:?} px/pt"));
+    let mut lines = vec![format!(
+        "{} ({}), {}x{} turned {}°, {scale}",
+        r["source"].as_str().unwrap_or("?"),
+        r["platform"].as_str().unwrap_or("?"),
+        r["width"],
+        r["height"],
+        r["rotation"],
+    )];
+    lines.push(format!("insets px: {}", side(&r["insets"])));
+    if r["insets_pt"].is_object() {
+        lines.push(format!("insets pt: {}", side(&r["insets_pt"])));
+    }
+    for c in r["cutouts"].as_array().into_iter().flatten() {
+        lines.push(format!("cutout px: {}", rect(c)));
+    }
+    if r["cutout_path"]["bounds"].is_object() {
+        lines.push(format!("cutout path px: {}", rect(&r["cutout_path"]["bounds"])));
+    }
+    if let Some(note) = r["note"].as_str() {
+        lines.push(format!("note: {note}"));
+    }
+    lines
+}
+
 /// `simee frames`' line for the `frames` method's answer: `idle` for a still screen, else the
 /// rate; then the window's long frames, jank level and p95 interval.
 fn frames_line(r: &Value) -> String {
@@ -3015,6 +3063,32 @@ fn drag_path_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_area_prints_the_source_insets_and_cutouts() {
+        let r = json!({"platform": "android", "source": "os", "width": 720, "height": 1280, "rotation": 0, "scale": 2.0,
+            "insets": {"top": 136.0, "left": 0.0, "bottom": 48.0, "right": 0.0},
+            "insets_pt": {"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0},
+            "cutouts": [{"left": 0.0, "top": 0.0, "width": 136.0, "height": 136.0}],
+            "cutout_path": {"spec": "M 0,0 Z", "bounds": {"left": 40.0, "top": 39.0, "width": 88.0, "height": 88.0}}});
+        assert_eq!(
+            safe_area_lines(&r),
+            [
+                "os (android), 720x1280 turned 0°, 2.0 px/pt",
+                "insets px: top 136.0, left 0.0, bottom 48.0, right 0.0",
+                "insets pt: top 68.0, left 0.0, bottom 24.0, right 0.0",
+                "cutout px: 136.0x136.0 at (0.0, 0.0)",
+                "cutout path px: 88.0x88.0 at (40.0, 39.0)",
+            ]
+        );
+        let unscaled = json!({"platform": "android", "source": "os", "width": 1, "height": 2, "rotation": 90, "scale": null,
+            "insets": {"top": 0, "left": 0, "bottom": 0, "right": 0}, "cutouts": []});
+        assert_eq!(safe_area_lines(&unscaled)[0], "os (android), 1x2 turned 90°, scale unknown");
+        assert!(matches!(
+            Cli::try_parse_from(["simee", "safe-area", "d", "--json"]).map(|c| c.command),
+            Ok(Cmd::SafeArea { json: true, .. })
+        ));
+    }
 
     #[test]
     fn an_import_says_what_the_device_was_linked_to_and_how_to_link_it_again() {

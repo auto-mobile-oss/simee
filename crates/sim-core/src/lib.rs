@@ -120,6 +120,7 @@ pub mod reuse;
 pub mod rotation;
 pub mod route;
 pub mod runtime_label;
+pub mod safe_area;
 pub mod scene;
 pub mod screen_hold;
 pub mod screenshot;

@@ -228,6 +228,23 @@ pub fn get(device_type_id: &str) -> Option<&'static IosDisplay> {
 }
 
 impl IosDisplay {
+    /// The runtimes this row was measured on ([`SOURCE`]): iOS 26.5 for every row but the iPhone
+    /// 18 Pro (iOS 27.2 only, its first runtime) and the iPhone 17 (both), as runtime identifiers
+    /// end (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`).
+    pub fn measured_on(&self) -> &'static [&'static str] {
+        match self.id {
+            "iPhone-18-Pro" => &["iOS-27-2"],
+            "iPhone-17" => &["iOS-26-5", "iOS-27-2"],
+            _ => &["iOS-26-5"],
+        }
+    }
+
+    /// Whether this row was measured on runtime `runtime_id` (a full identifier or its last part).
+    pub fn measured_on_runtime(&self, runtime_id: &str) -> bool {
+        let id = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+        self.measured_on().contains(&id)
+    }
+
     /// The safe area in points for a screen shown turned clockwise by `turn` (the interface's
     /// orientation): iOS reports the insets in the turned interface's own frame, and they aren't
     /// the upright ones turned (an iPhone's landscape keeps the same margin left and right, and a
@@ -263,7 +280,7 @@ impl IosDisplay {
 
     /// The frame's pixels per point: its width over the portrait screen's, so a frame drawn smaller
     /// than the panel (a headless scene) keeps the proportions.
-    fn px_per_pt(&self, panel: (u32, u32)) -> f32 {
+    pub fn px_per_pt(&self, panel: (u32, u32)) -> f32 {
         panel.0.min(panel.1).max(1) as f32 / self.points.0.min(self.points.1).max(1.0)
     }
 }
@@ -271,6 +288,18 @@ impl IosDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_row_names_the_runtimes_it_was_measured_on() {
+        let row = |id| get(id).expect("a row");
+        assert!(row("iPhone-17-Pro").measured_on_runtime("com.apple.CoreSimulator.SimRuntime.iOS-26-5"));
+        assert!(!row("iPhone-17-Pro").measured_on_runtime("com.apple.CoreSimulator.SimRuntime.iOS-27-2"));
+        assert!(row("iPhone-17").measured_on_runtime("iOS-27-2") && row("iPhone-17").measured_on_runtime("iOS-26-5"));
+        assert_eq!(row("iPhone-18-Pro").measured_on(), ["iOS-27-2"]);
+        for d in TABLE {
+            assert!(SOURCE.contains("26.5") && !d.measured_on().is_empty(), "{}", d.id);
+        }
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

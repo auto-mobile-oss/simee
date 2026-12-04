@@ -30,7 +30,7 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed, hud, hud-android, hud-3d, overlays,
-//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
+//! overlays-android, overlays-android-os, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
 //! playback, playback-foldable, playback-watch and their -light, preferences-edit, preferences-add,
 //! preferences-delete, preferences-relaunch); a release
 //! build needs `--features tooling` for it.
@@ -2151,6 +2151,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.request_poll();
     }
     let (debug_changed, debug_status) = s.debug.drain();
+    // The safe-area overlay on an Android device draws what its guest reports (#190).
+    if let Some(udid) = overlays::wants_os_safe_area(s) {
+        let turn = s.screen_rotation();
+        s.debug.want_safe_area(&udid, turn, t);
+        // The refresh comes due on a still screen too, where nothing else wakes the window.
+        tx.wake_after(Duration::from_secs_f64(debug::SAFE_AREA_REFRESH));
+    }
     if let Some(note) = debug_status {
         s.status_device = note.device.map(|u| (u, note.msg.clone()));
         s.status = Some(note.msg);
@@ -2849,6 +2856,7 @@ static SCENES: &[Scene] = &[
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
+    ("overlays-android-os", overlays::scene_android_os),
     ("screenshot", |s| {
         demo(s);
         shot_preview::demo_shots(s, 2);

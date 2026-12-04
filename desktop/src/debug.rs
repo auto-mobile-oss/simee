@@ -27,6 +27,10 @@ use crate::{Action, State};
 /// The lines of an Android device's guest log a window asks for: what it keeps on screen.
 const TAIL_LINES: usize = 200;
 
+/// How often the safe-area overlay asks an Android guest for its insets again while it shows,
+/// seconds: a bar that grows (the status bar taking a cutout's height) shows within this.
+pub const SAFE_AREA_REFRESH: f64 = 10.0;
+
 /// What a finished job updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
@@ -41,6 +45,9 @@ pub enum Tag {
     /// An Android device's guest log, read again every few seconds while a pane shows it: not
     /// counted as busy, and its failures aren't reported (the next read tries again).
     Tail,
+    /// `safe_area` for the dev overlays' safe area (#190), on the slow lane (an adb `dumpsys`):
+    /// not counted as busy, failures not reported (the overlay keeps the model).
+    SafeArea,
     NetState,
     Flows,
     /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
@@ -184,6 +191,14 @@ pub struct Debug {
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
     tail_pending: usize,
+    /// The safe area an Android guest's window manager last reported, for the dev overlays (#190):
+    /// the device and the `safe_area` answer ([`Debug::want_safe_area`]).
+    pub safe_area: Option<(String, sim_core::safe_area::SafeArea)>,
+    /// What `safe_area` was last asked for (device, the screen's turn, when) and whether it is
+    /// still out: one at a time, again when the device or turn changes or it is
+    /// [`SAFE_AREA_REFRESH`] seconds old.
+    safe_area_asked: Option<(String, sim_core::rotation::Rotation, f64)>,
+    safe_area_pending: bool,
     /// Whether the guest log was being read at the last [`Debug::due`]: it reads at once when a
     /// pane showing it comes up, not at the next interval.
     log_on: bool,
@@ -285,6 +300,7 @@ impl Tag {
             Tag::Har => "HAR export",
             Tag::Containers => "Storage",
             Tag::Logs | Tag::Tail => "Logs",
+            Tag::SafeArea => "Safe area",
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
             Tag::Mem => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
@@ -328,6 +344,8 @@ impl Tag {
             | Tag::Containers
             | Tag::Logs
             | Tag::Tail
+            // An adb `dumpsys` each (up to adb's query deadline): never in front of commands.
+            | Tag::SafeArea
             | Tag::NetState
             | Tag::Flows
             | Tag::Apps
@@ -379,6 +397,30 @@ impl Debug {
         }
     }
 
+    /// Asks an Android guest for its safe area while the overlay shows it on screen turned by
+    /// `turn` (`now` in the window's clock): once per device and turn, again every
+    /// [`SAFE_AREA_REFRESH`] seconds, never two at a time.
+    pub fn want_safe_area(&mut self, udid: &str, turn: sim_core::rotation::Rotation, now: f64) {
+        if self.worker.is_none() || !self.safe_area_due(udid, turn, now) {
+            return;
+        }
+        self.safe_area_asked = Some((udid.to_owned(), turn, now));
+        self.submit(udid, Tag::SafeArea, "safe_area", json!({}));
+    }
+
+    /// Whether [`Debug::want_safe_area`] asks now: none out, and the last ask was for another
+    /// device or turn, or is [`SAFE_AREA_REFRESH`] seconds old.
+    pub(crate) fn safe_area_due(&self, udid: &str, turn: sim_core::rotation::Rotation, now: f64) -> bool {
+        let fresh = self.safe_area_asked.as_ref().is_some_and(|(u, r, at)| u == udid && *r == turn && now - at < SAFE_AREA_REFRESH);
+        !self.safe_area_pending && !fresh
+    }
+
+    #[cfg(test)]
+    pub(crate) fn asked_safe_area(&mut self, udid: &str, turn: sim_core::rotation::Rotation, now: f64, pending: bool) {
+        self.safe_area_asked = Some((udid.to_owned(), turn, now));
+        self.safe_area_pending = pending;
+    }
+
     fn submit(&mut self, udid: &str, tag: Tag, method: &'static str, params: Value) {
         self.submit_on(tag.lane(), udid, tag, method, params);
     }
@@ -405,6 +447,8 @@ impl Debug {
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             if tag == Tag::Tail {
                 self.tail_pending += 1;
+            } else if tag == Tag::SafeArea {
+                self.safe_area_pending = true;
             } else {
                 self.busy += 1;
             }
@@ -996,6 +1040,16 @@ impl Debug {
         for (tag, seq, device, app, result) in done {
             if tag == Tag::Tail {
                 self.tail_pending = self.tail_pending.saturating_sub(1);
+            } else if tag == Tag::SafeArea {
+                self.safe_area_pending = false;
+                // Kept per device, whichever device the panes show; only what the OS reported.
+                let read = result.ok().and_then(|v| sim_core::safe_area::SafeArea::from_json(&v));
+                match read.filter(|a| a.source == sim_core::safe_area::Source::Os) {
+                    Some(a) => self.safe_area = Some((device, a)),
+                    None if self.safe_area.as_ref().is_some_and(|(u, _)| *u == device) => self.safe_area = None,
+                    None => {}
+                }
+                continue;
             } else {
                 self.busy = self.busy.saturating_sub(1);
             }
@@ -1217,7 +1271,8 @@ impl Debug {
                         self.read_prefs(&device);
                     }
                 }
-                Tag::PrefsStop => {}
+                // Applied above, with the counters.
+                Tag::PrefsStop | Tag::SafeArea => {}
                 Tag::Mem => {
                     if let Some((tool, pid)) = self.mem.running.take() {
                         self.mem.result = Some((tool, pid, value));

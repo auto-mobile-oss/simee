@@ -426,6 +426,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("screen", "{width: number, height: number}"),
     (
+        "safe_area",
+        r#"{platform: string, source: "os"|"measured"|"model", width: number, height: number, rotation: number, scale: number|null,
+            insets: {top: number, left: number, bottom: number, right: number}, insets_pt?: object,
+            cutouts: [{left: number, top: number, width: number, height: number}], cutouts_pt?: [object],
+            cutout_path?: {spec: string, bounds: object|null}, measured_on?: [string], note?: string}"#,
+    ),
+    (
         "screenshot",
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
     ),

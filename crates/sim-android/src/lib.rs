@@ -2157,6 +2157,16 @@ impl Device {
         self.rotate_within(android, ROTATE_SETTLE)
     }
 
+    /// The guest's safe area as its window manager reports it (`dumpsys window displays`' insets
+    /// state, [`sim_core::safe_area::android`]), within adb's query deadline. An error says why
+    /// there's none (no adb, no answer, or a dump without the insets this reads).
+    pub fn safe_area(&self, android: &Android) -> Result<sim_core::safe_area::SafeArea, String> {
+        self.running()?;
+        let adb = self.adb(android)?;
+        let text = adb.shell("dumpsys window displays", adb.deadlines.query)?;
+        sim_core::safe_area::android(&text).ok_or_else(|| "the guest's window manager reported no insets simee reads".to_owned())
+    }
+
     fn rotate_within(&self, android: &Android, settle: Duration) -> Result<Rotated, String> {
         self.running()?;
         let adb = self.adb(android).ok();
