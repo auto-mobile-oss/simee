@@ -19,11 +19,11 @@ fn store() -> Result<RecordingStore, String> {
 }
 
 /// What a long-lived front end does at startup: when recordings wait for the transcode (`segments`,
-/// or `transcoding` from a crash; never `transcode_off`), a worker thread drains them if no
+/// or `transcoding` from a crash; never `transcode_off`; or a WebM whose audio a transcode kept, #1904), a worker thread drains them if no
 /// process holds the lock. Never waits.
 pub(crate) fn startup_scan() {
     let Ok(store) = store() else { return };
-    if queue::pending(&store).is_ok_and(|p| !p.is_empty()) {
+    if crate::transcode::has_work(&store).unwrap_or(false) {
         crate::transcode::kick(store.root().to_owned());
     }
 }
@@ -42,7 +42,7 @@ pub(crate) fn run_foreground() -> Result<i32, String> {
 /// not wait for it.
 pub(crate) fn spawn_detached(exe: &Path) -> io::Result<bool> {
     let store = store().map_err(io::Error::other)?;
-    if queue::pending(&store)?.is_empty() {
+    if !crate::transcode::has_work(&store)? {
         return Ok(false);
     }
     // A worker that holds the lock is draining the queue; one that starts and loses the race exits at once.

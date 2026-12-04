@@ -994,3 +994,75 @@ fn gone_or_empty_audio_is_dropped_and_the_video_commits() {
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     assert!(!dir.join("audio").exists());
 }
+
+/// A take whose audio was kept (#1904): the index is unreadable while the job runs, then repaired.
+/// Returns the id, its directory and the repair.
+fn kept_take(rig: &Rig) -> (String, PathBuf, impl FnOnce()) {
+    let (id, dir) = with_audio(rig, 48_000, 1);
+    let index = dir.join(sim_core::recording::audio::INDEX);
+    let saved = fs::read(&index).unwrap();
+    fs::remove_file(&index).unwrap();
+    fs::create_dir(&index).unwrap();
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    assert!(is_audio_pending(&rig.manifest("dev", &id)));
+    let repair = move || {
+        fs::remove_dir(&index).unwrap();
+        fs::write(&index, saved).unwrap();
+    };
+    (id, dir, repair)
+}
+
+/// #1904: the next pass re-muxes kept audio into the WebM without re-encoding video, removes
+/// `audio/` only then, clears the warning, and does not mux twice.
+#[test]
+fn kept_audio_is_muxed_on_retry_and_never_twice() {
+    let rig = Rig::new();
+    let (id, dir, repair) = kept_take(&rig);
+    repair();
+    assert!(has_work(&rig.store).unwrap());
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Webm));
+    assert!(!m.warnings.iter().any(|w| w.starts_with("audio_kept:")), "{:?}", m.warnings);
+    assert!(!dir.join("audio").exists());
+    let starts: Vec<_> = rig.log().into_iter().filter(|l| l.starts_with("start")).collect();
+    let retry = starts.last().unwrap();
+    assert!(retry.contains("-c:v copy") && retry.contains("-f s16le -ar 48000 -ac 2 -i ") && !retry.contains("libvpx"), "{retry}");
+    assert!(dir.join(WEBM).is_file());
+    // Nothing left to do: a second pass runs no ffmpeg.
+    let calls = starts.len();
+    assert!(!has_work(&rig.store).unwrap());
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 0);
+    assert_eq!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed("not pending".into()));
+    assert_eq!(rig.log().iter().filter(|l| l.starts_with("start")).count(), calls);
+}
+
+/// #1904: a retry that fails keeps `audio/`, the WebM and the warning, records why, and stops
+/// after `MAX_AUDIO_RETRIES` attempts.
+#[test]
+fn a_failing_retry_keeps_the_audio_and_is_bounded() {
+    let rig = Rig::new();
+    let (id, dir, repair) = kept_take(&rig);
+    // Still unreadable: the retry is kept again, nothing runs.
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let m = rig.manifest("dev", &id);
+    assert!(m.warnings.iter().any(|w| w.starts_with("audio_retry_failed:audio_kept:audio/index.jsonl")), "{:?}", m.warnings);
+    assert!(dir.join("audio").is_dir() && is_audio_pending(&m));
+    repair();
+    // ffmpeg fails: the same.
+    let webm = fs::read(dir.join(WEBM)).unwrap();
+    rig.flag("fail");
+    assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Segments));
+    assert!(m.warnings.iter().any(|w| w.starts_with("audio_kept:")));
+    assert!(dir.join("audio").is_dir());
+    assert_eq!(fs::read(dir.join(WEBM)).unwrap(), webm, "the WebM is untouched");
+    assert!(!dir.join(PART).exists());
+    // The third failure ends the retries.
+    assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.warnings.iter().filter(|w| w.starts_with("audio_retry_failed:")).count(), MAX_AUDIO_RETRIES);
+    assert!(!is_audio_pending(&m) && !has_work(&rig.store).unwrap());
+    assert!(dir.join("audio").is_dir(), "kept for a person");
+}

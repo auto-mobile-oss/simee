@@ -17,6 +17,11 @@
 //! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
 //! are fsynced before the manifest says `webm`, and `video/` goes only after that.
 //!
+//! Audio a job kept after an I/O failure (`audio_kept:`: the WebM committed, `audio/` left) is
+//! retried by [`retry_audio`] on a worker's next pass (#1904): the video is copied, not
+//! re-encoded, `audio/` goes only after a successful mux (which clears the warning), and each
+//! failed attempt adds `audio_retry_failed:<reason>`, up to [`MAX_AUDIO_RETRIES`].
+//!
 //! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_core::recording::queue`]);
 //! who starts a worker (the startup scan, the detached child of the foreground `simee record
 //! start`) is `record/worker.rs`.
@@ -53,6 +58,12 @@ const PGID_FILE: &str = "ffmpeg.pgid";
 const MAX_INTERRUPTS: usize = 5;
 /// The warning an interrupted transcode leaves; its count is the retry count.
 const INTERRUPTED: &str = "transcode_interrupted:";
+/// The warning of audio kept after an I/O failure; the audio retry's marker.
+const AUDIO_KEPT: &str = "audio_kept:";
+/// The warning of one failed audio retry (`audio_retry_failed:<reason>`); their count is the attempts made.
+const AUDIO_RETRY_FAILED: &str = "audio_retry_failed:";
+/// How many times a worker re-muxes a kept take's audio before it leaves it, with the reasons recorded.
+const MAX_AUDIO_RETRIES: usize = 3;
 /// How often the watcher looks for a shutdown while ffmpeg runs.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
@@ -325,6 +336,21 @@ pub(crate) fn is_pending(m: &Manifest) -> bool {
     queue::is_pending(m)
 }
 
+/// Whether the recording's audio waits for a retry: its WebM is committed, `audio/` was kept after
+/// an I/O failure (`audio_kept:`), and fewer than [`MAX_AUDIO_RETRIES`] retries have failed.
+pub(crate) fn is_audio_pending(m: &Manifest) -> bool {
+    !m.state.is_live()
+        && m.video.as_ref().is_some_and(|v| v.state == VideoState::Webm)
+        && m.audio.as_ref().is_some_and(|a| a.state == VideoState::Segments)
+        && m.warnings.iter().any(|w| w.starts_with(AUDIO_KEPT))
+        && m.warnings.iter().filter(|w| w.starts_with(AUDIO_RETRY_FAILED)).count() < MAX_AUDIO_RETRIES
+}
+
+/// Whether the host has any recording to transcode or any kept audio to retry.
+pub(crate) fn has_work(store: &RecordingStore) -> io::Result<bool> {
+    Ok(store.list(None)?.iter().any(|m| is_pending(m) || is_audio_pending(m)))
+}
+
 /// How a job ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -361,6 +387,16 @@ fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Op
     Ok(next)
 }
 
+/// The next recording whose kept audio waits for a retry and `tried` doesn't hold.
+fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
+    let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
+        is_audio_pending(m)
+            && !tried.contains(&(m.device.id.clone(), m.id.clone()))
+            && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+    });
+    Ok(next)
+}
+
 /// How long [`retake_lock`] waits for a lock this process just released.
 const RETAKE_WAIT: Duration = Duration::from_secs(2);
 
@@ -387,6 +423,7 @@ fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
 fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
     let mut done = 0;
     let mut tried: Vec<(String, String)> = Vec::new();
+    let mut tried_audio: Vec<(String, String)> = Vec::new();
     let mut released = false;
     loop {
         let lock = if released { retake_lock(store.root())? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
@@ -398,11 +435,17 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
             run_job(store, env, &m.device.id, &m.id)?;
             done += 1;
         }
+        // Then the audio an earlier transcode kept, once each per worker.
+        while let Some(m) = next_audio_pending(store, &tried_audio)? {
+            tried_audio.push((m.device.id.clone(), m.id.clone()));
+            retry_audio(store, env, &m.device.id, &m.id)?;
+            done += 1;
+        }
         settled();
         drop(_lock);
         released = true;
         // A worker that came while we held the lock went away empty-handed: look once more now it is free.
-        if next_pending(store, &tried)?.is_none() {
+        if next_pending(store, &tried)?.is_none() && next_audio_pending(store, &tried_audio)?.is_none() {
             return Ok(done);
         }
     }
@@ -580,6 +623,111 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         }
         Err(Stop::Failed(reason)) => fail(store, device, id, &dir, reason),
     }
+}
+
+/// Re-muxes the audio a transcode kept into the recording's committed WebM, copying its video
+/// (no re-encode). The WebM is replaced only by a checked, fsynced result; `audio/` goes only after
+/// the manifest says the audio is in it, and the `audio_kept:` warning with it. A failure leaves
+/// the WebM and `audio/` as they were and adds `audio_retry_failed:<reason>` (the attempt count,
+/// bounded by [`MAX_AUDIO_RETRIES`]). `Err` is a host problem; nothing is recorded then.
+pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &str) -> Result<Outcome, String> {
+    let recording = store.open(device, id).map_err(|e| e.to_string())?;
+    let m = recording.manifest;
+    if !is_audio_pending(&m) {
+        return Ok(Outcome::Failed("not pending".into()));
+    }
+    let dir = recording.dir;
+    while (env.busy)() {
+        std::thread::sleep(BUSY_POLL);
+    }
+    let result = remux_audio(env, &dir, &m, id);
+    progress_map().remove(id);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    let failed = |why: String| -> Result<Outcome, String> {
+        let warning = format!("{AUDIO_RETRY_FAILED}{why}");
+        store.update(device, id, |m| m.warnings.push(warning)).map_err(|e| e.to_string())?;
+        Ok(Outcome::Failed(why))
+    };
+    match result {
+        Ok((bytes, fate)) => {
+            let warnings = match &fate {
+                AudioFate::Muxed(warnings) => warnings.clone(),
+                AudioFate::Dropped(why) => why.iter().cloned().collect(),
+                AudioFate::Kept(why) => return failed(why.clone()),
+                AudioFate::Absent => Vec::new(),
+            };
+            store
+                .update(device, id, |m| {
+                    if let Some(v) = m.video.as_mut().filter(|_| bytes > 0) {
+                        v.bytes = bytes;
+                    }
+                    m.audio = if matches!(fate, AudioFate::Muxed(_)) {
+                        Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() })
+                    } else {
+                        None
+                    };
+                    m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
+                    for w in warnings {
+                        if !m.warnings.contains(&w) {
+                            m.warnings.push(w);
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            let _ = fs::remove_dir_all(dir.join(pcm::DIR));
+            Ok(Outcome::Committed)
+        }
+        Err(Stop::Interrupted(reason)) => Ok(Outcome::Interrupted(reason)),
+        Err(Stop::Failed(reason)) => failed(reason),
+    }
+}
+
+/// Muxes `audio/` into a copy of the WebM and swaps the copy in: the new size (0 when nothing was
+/// muxed) and what became of the audio.
+fn remux_audio(env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, AudioFate), Stop> {
+    reap_stale(dir);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    let work = dir.join(WORK);
+    fs::create_dir_all(&work).map_err(|e| format!("{WORK}: {e}"))?;
+    let offset_ns = m.video.as_ref().map_or(0, |v| v.offset_ns);
+    let (audio_pcm, fate) = assemble_audio(dir, m, &work, offset_ns, m.span.t1_ns);
+    let encoder = env.ffmpeg.audio_args();
+    let Some((pcm_path, rate)) = audio_pcm else {
+        return Ok((0, fate));
+    };
+    if encoder.is_empty() {
+        return Ok((0, AudioFate::Kept("audio_kept:no Opus encoder".into())));
+    }
+    let webm_path = dir.join(WEBM);
+    let out = dir.join(PART);
+    let mut a: Vec<String> =
+        ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1"].map(String::from).into();
+    a.extend(["-i".into(), webm_path.display().to_string()]);
+    a.extend(["-f", "s16le", "-ar"].map(String::from));
+    a.extend([rate.to_string(), "-ac".into(), pcm::CHANNELS.to_string(), "-i".into(), pcm_path.display().to_string()]);
+    a.extend(["-map", "0:v:0", "-c:v", "copy", "-map", "1:a:0"].map(String::from));
+    a.extend(encoder.iter().map(|s| (*s).to_owned()));
+    a.extend(["-b:a", "48k", "-vbr", "on", "-application", "audio", "-f", "webm"].map(String::from));
+    a.push(out.display().to_string());
+    let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
+    run_ffmpeg(
+        &command_line(env, a),
+        &work,
+        env.stop,
+        |frac| {
+            progress_map().insert(id.to_owned(), frac.clamp(0.0, 1.0));
+        },
+        span_ns,
+    )?;
+    let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
+    (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
+    let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
+    (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
+    fs::rename(&out, &webm_path).map_err(|e| format!("rename: {e}"))?;
+    (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
+    Ok((bytes, fate))
 }
 
 /// Keeps the segments and records why the transcode failed.
