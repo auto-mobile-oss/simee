@@ -703,6 +703,16 @@ enum Cmd {
     },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
+    /// Time an app's start (cold, warm or hot): median and p90 over `--runs` starts.
+    StartupTime {
+        device: String,
+        bundle_id: String,
+        /// cold (the default), warm or hot.
+        #[arg(long, default_value = "cold")]
+        kind: String,
+        #[arg(long, default_value_t = 5)]
+        runs: u64,
+    },
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
     Apps {
         device: String,
@@ -2143,6 +2153,17 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", call("launch", launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging))?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
+        Cmd::StartupTime { device, bundle_id, kind, runs } => {
+            let r = call("startup_time", json!({"device": device, "bundle_id": bundle_id, "kind": kind, "runs": runs}))?;
+            writeln!(
+                out,
+                "{} start of {bundle_id}: median {} ms, p90 {} ms over {} runs",
+                r["kind"].as_str().unwrap_or(&kind),
+                number(&r["median_ms"]),
+                number(&r["p90_ms"]),
+                r["runs"]
+            )?
+        }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
@@ -3642,7 +3663,8 @@ mod tests {
         for m in ["devices", "runtimes", "device_types", "create", "delete", "boot", "shutdown", "erase", "screenshot", "tap", "swipe"] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
-        for m in ["button", "type", "key", "open_url", "install", "uninstall", "launch", "terminate", "apps", "appearance"] {
+        for m in ["button", "type", "key", "open_url", "install", "uninstall", "launch", "terminate", "startup_time", "apps", "appearance"]
+        {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
         for m in [

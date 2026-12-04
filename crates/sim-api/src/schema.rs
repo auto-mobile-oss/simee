@@ -230,6 +230,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "max_nodes" => Int,
         // wait_idle (#114)
         "quiet_ms" | "timeout_ms" => Int,
+        // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
+        "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" => Int,
         // network_replay (#648): the seq of the flow to send again.
@@ -882,6 +884,14 @@ mod tests {
             })),
             (_, "network_replay") => text(crate::inspect::replay_options(p)),
             (_, "perf_check") => text(crate::perf::check_options(p)),
+            // It needs the app to read the rest, and refuses nothing else the base carries.
+            #[cfg(target_os = "macos")]
+            (Platform::Ios, "startup_time") => {
+                text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+                    crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
+                }))
+            }
+            (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
@@ -900,6 +910,13 @@ mod tests {
             (Platform::Ios, "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history") => text(Ok(crate::ios::mem_deadline(p))),
             _ => None,
         }
+    }
+
+    /// `p` with the app `startup_time` needs before it reads anything else.
+    fn with_app(p: &Value) -> Value {
+        let mut p = p.clone();
+        p["bundle_id"] = json!("com.example.app");
+        p
     }
 
     /// Every `default` a schema advertises is what the server does when the key is left out (#223:
