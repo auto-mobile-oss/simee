@@ -940,19 +940,17 @@ mod tests {
         proxy.flows_since(0, true)
     }
 
-    /// The log once nothing more arrives for a while: a row logged late (twice for one exchange,
-    /// or the tunnel's own) shows up here.
-    fn settled(proxy: &Proxy) -> Vec<Flow> {
-        let mut last = proxy.flows_since(0, true).len();
-        for _ in 0..5 {
-            std::thread::sleep(Duration::from_millis(100));
-            let now = proxy.flows_since(0, true);
-            if now.len() == last {
-                return now;
-            }
-            last = now.len();
+    /// The log once every decrypted connection's relay has returned: `intercept` drops its
+    /// `live` guard only after the watcher's last rows and any tunnel row, so a row logged late
+    /// (twice for one exchange, or the tunnel's own) shows up here. A relay that never returns
+    /// (#1840) fails here, not at a guessed wait.
+    fn finished(r: &Rig) -> Vec<Flow> {
+        let until = Instant::now() + Duration::from_secs(10);
+        while r.proxy.live_connections() > 0 {
+            assert!(Instant::now() < until, "a relay never returned: {:?}", r.proxy.flows_since(0, false));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        proxy.flows_since(0, true)
+        r.proxy.flows_since(0, true)
     }
 
     fn ca_der(ca: &Ca) -> CertificateDer<'static> {
@@ -1857,7 +1855,7 @@ mod tests {
         let next = flows.iter().find(|f| f.path.as_deref() == Some("/next")).expect("the next flow");
         assert!(next.breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", next.breakpoint);
         // #1840: the relay ends with the connection, and logs no second row for the reset stream.
-        let flows = settled(&r.proxy);
+        let flows = finished(&r);
         assert_eq!(flows.iter().filter(|f| f.path.as_deref() == Some("/gone")).count(), 1, "{flows:?}");
         std::fs::remove_dir_all(&r.dir).ok();
     }
@@ -1895,7 +1893,7 @@ mod tests {
             // A held request is answered locally, to nobody: its flow names that answer, not an edit.
             let mocked = if on == "request" { Some("bp:h1:app-gone") } else { None };
             assert_eq!(flows[0].mocked.as_deref(), mocked, "{tag}");
-            assert_eq!(settled(&r.proxy).len(), 1, "{tag}: one row (#1840)");
+            assert_eq!(finished(&r).len(), 1, "{tag}: one row (#1840)");
             std::fs::remove_dir_all(&r.dir).ok();
         }
     }
@@ -1932,8 +1930,114 @@ mod tests {
             "{:?}",
             left[0].breakpoint
         );
-        let flows = settled(&r.proxy);
+        let flows = finished(&r);
         assert_eq!(flows.len(), 1, "no second row, and no row for the tunnel: {flows:?}");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// The app's side of an HTTP/2 connection: the preface, SETTINGS and a GET on each of
+    /// `streams` (stream id, path).
+    fn h2_gets(streams: &[(u32, &str)]) -> Vec<u8> {
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        for &(id, path) in streams {
+            out.extend(frame(
+                1,
+                0x5,
+                id,
+                &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", path)]),
+            ));
+        }
+        out
+    }
+
+    /// #1850: over decrypted HTTP/2 a connection that once had a hold, released normally, still
+    /// ends when its app closes it (#1849: the hold's waker kept the relay's timer thread alive):
+    /// the relay returns, the stream's flow is logged once, and no tunnel row joins it (a
+    /// connection whose exchanges were logged has none).
+    #[test]
+    fn an_http2_connection_whose_hold_was_released_ends_when_its_app_closes_it() {
+        let r = rig("bp-released-close-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        tls.write_all(&h2_gets(&[(1, "/once")])).expect("request");
+        let held = wait_held(&r, 1);
+        r.proxy.release(&held[0].id, None).expect("release");
+        read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        let flows = settle(&r.proxy, 1);
+        assert_eq!(flows.len(), 1, "{flows:?}");
+        let _ = tls.sock.shutdown(Shutdown::Both);
+        drop(tls);
+        let flows = finished(&r);
+        assert_eq!(flows.len(), 1, "the stream's row once, and no row for the tunnel: {flows:?}");
+        assert_eq!(flows[0].path.as_deref(), Some("/once"));
+        assert!(flows[0].breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", flows[0].breakpoint);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1850: two streams held on one HTTP/2 connection whose app closes it: each leaves
+    /// `network_paused` and logs one row saying it was held until the app went away.
+    #[test]
+    fn two_http2_holds_whose_app_closes_the_connection_log_a_row_each() {
+        let r = rig("bp-two-close-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "on": "response", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        tls.write_all(&h2_gets(&[(1, "/a"), (3, "/b")])).expect("requests");
+        let held = wait_held(&r, 2);
+        let t = Instant::now();
+        let _ = tls.sock.shutdown(Shutdown::Both);
+        drop(tls);
+        wait_unheld(&r);
+        assert!(t.elapsed() < Duration::from_secs(20), "not at their 60 s timeout");
+        for h in &held {
+            let err = r.proxy.release(&h.id, None).expect_err("its app is gone");
+            assert!(err.contains("the app went away") && err.contains("closed the connection"), "{err}");
+        }
+        let flows = finished(&r);
+        assert_eq!(flows.len(), 2, "a row for each held stream, none for the tunnel: {flows:?}");
+        for path in ["/a", "/b"] {
+            let rows: Vec<_> = flows.iter().filter(|f| f.path.as_deref() == Some(path)).collect();
+            assert_eq!(rows.len(), 1, "{path}: {flows:?}");
+            assert!(
+                rows[0].breakpoint.as_deref().is_some_and(|b| b.contains("the app went away (it closed the connection)")),
+                "{path}: {:?}",
+                rows[0].breakpoint
+            );
+        }
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1850: a response held on an HTTP/2 connection whose app closes it: one row, saying it was
+    /// held until the app went away.
+    #[test]
+    fn an_http2_response_hold_whose_app_closes_the_connection_logs_its_flow() {
+        let r = rig("bp-resp-close-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "resp", "on": "response", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        tls.write_all(&h2_gets(&[(1, "/left")])).expect("request");
+        let held = wait_held(&r, 1);
+        assert_eq!(held[0].stage, crate::breakpoint::Stage::Response);
+        let t = Instant::now();
+        let _ = tls.sock.shutdown(Shutdown::Both);
+        drop(tls);
+        wait_unheld(&r);
+        assert!(t.elapsed() < Duration::from_secs(20), "not at its 60 s timeout");
+        let err = r.proxy.release(&held[0].id, None).expect_err("its app is gone");
+        assert!(err.contains("the app went away") && err.contains("closed the connection"), "{err}");
+        let flows = finished(&r);
+        assert_eq!(flows.len(), 1, "one row, none for the tunnel: {flows:?}");
+        assert_eq!(flows[0].path.as_deref(), Some("/left"));
+        assert!(
+            flows[0]
+                .breakpoint
+                .as_deref()
+                .is_some_and(|b| b.contains("`resp`") && b.contains("the app went away (it closed the connection)")),
+            "{:?}",
+            flows[0].breakpoint
+        );
         std::fs::remove_dir_all(&r.dir).ok();
     }
 
