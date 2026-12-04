@@ -1,6 +1,7 @@
 //! The device's framebuffer: a shared surface the simulated OS renders into.
 
 use std::ffi::c_void;
+use std::sync::{Arc, OnceLock};
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
@@ -10,6 +11,7 @@ use sim_core::frame::Frame;
 use sim_core::framebuffer::{self, Port};
 use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
+use sim_core::screen_events::ScreenEvents;
 use sim_core::shot::{Stamp, hash_rows};
 
 use crate::error::{Error, Result};
@@ -211,6 +213,48 @@ impl Display {
         Ok(FrameWatch { descriptor: self.descriptor.clone(), uuid, _block: block })
     }
 
+    /// Follows the screen through SimulatorKit's screen callbacks until the returned watch drops:
+    /// frames, surface swaps (CarPlay attaching, `(nil, nil)` on detach) and property changes
+    /// (rotation), recorded in [`ScreenWatch::events`] for the consumer to drain (#1242). The
+    /// callbacks run on a private serial queue and only record; read the orientation after a
+    /// property change from [`Display::ui_orientation`], and the surface after a surface change
+    /// from [`Display::surface`]. A runtime without the calls is `Error::Unavailable`: keep
+    /// [`Display::watch_frames`] and the timed looks there.
+    pub fn watch_screen(&self) -> Result<ScreenWatch> {
+        let register = sel!(registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:);
+        let unregister = sel!(unregisterScreenCallbacksWithUUID:);
+        rt::require(&self.descriptor, register)?;
+        rt::require(&self.descriptor, unregister)?;
+        // SAFETY: `+[NSUUID UUID]` returns a new random UUID.
+        let uuid: Obj = unsafe { msg_send![class!(NSUUID), UUID] };
+        let events = Arc::new(ScreenEvents::new());
+        let (on_frame, on_surfaces, on_props) = (events.clone(), events.clone(), events.clone());
+        let frame = RcBlock::with_encoding::<_, _, _, rt::VoidBlock>(move || on_frame.frame());
+        let surfaces = RcBlock::with_encoding::<_, _, _, rt::ObjObjBlock>(move |surface: *mut AnyObject, masked: *mut AnyObject| {
+            on_surfaces.surfaces_changed(!surface.is_null(), !masked.is_null());
+        });
+        let props = RcBlock::with_encoding::<_, _, _, rt::ObjBlock>(move |_properties: *mut AnyObject| on_props.properties_changed());
+        let queue = serial_queue();
+        type RegisterFn = unsafe extern "C" fn(
+            *const AnyObject,
+            Sel,
+            *const AnyObject,
+            *const c_void,
+            *const Block<dyn Fn()>,
+            *const Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+            *const Block<dyn Fn(*mut AnyObject)>,
+        );
+        // SAFETY: the method's signature is (NSUUID *, dispatch_queue_t, void (^)(void),
+        // void (^)(id, id), void (^)(id)) -> void; the descriptor is a remote proxy, so it's called
+        // through `objc_msgSend`, not `msg_send!`.
+        let send: RegisterFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+        // SAFETY: the descriptor responds to the selector (checked); the service copies the
+        // blocks, and the watch keeps ours (and the queue, never released) alive until it
+        // unregisters.
+        unsafe { send(&*self.descriptor, register, &*uuid, queue, &*frame, &*surfaces, &*props) };
+        Ok(ScreenWatch { descriptor: self.descriptor.clone(), uuid, events, _blocks: (frame, surfaces, props) })
+    }
+
     /// The current surface's ID, seed and size, from one fetch of it (no pixels are read): what
     /// the screenshot cache ([`sim_core::shot`]) checks before it reads anything.
     pub fn stamp(&self) -> Result<Stamp> {
@@ -300,6 +344,47 @@ impl Drop for FrameWatch {
         // registration's.
         unsafe { send(&*self.descriptor, sel!(unregisterDamageRectanglesCallbackWithUUID:), &*self.uuid) };
     }
+}
+
+type ScreenBlocks = (RcBlock<dyn Fn()>, RcBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>, RcBlock<dyn Fn(*mut AnyObject)>);
+
+/// A registered screen callback set ([`Display::watch_screen`]); dropping it unregisters it.
+pub struct ScreenWatch {
+    descriptor: Obj,
+    uuid: Obj,
+    events: Arc<ScreenEvents>,
+    _blocks: ScreenBlocks,
+}
+
+impl ScreenWatch {
+    /// What the callbacks recorded; drain it with [`ScreenEvents::take`].
+    pub fn events(&self) -> &ScreenEvents {
+        &self.events
+    }
+}
+
+impl Drop for ScreenWatch {
+    fn drop(&mut self) {
+        type UnregisterFn = unsafe extern "C" fn(*const AnyObject, Sel, *const AnyObject);
+        // SAFETY: the method's signature is (NSUUID *) -> void; called through `objc_msgSend` as
+        // the descriptor is a remote proxy.
+        let send: UnregisterFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+        // SAFETY: the descriptor responds to the selector (checked at registration); `uuid` is the
+        // registration's.
+        unsafe { send(&*self.descriptor, sel!(unregisterScreenCallbacksWithUUID:), &*self.uuid) };
+    }
+}
+
+#[link(name = "System")]
+unsafe extern "C" {
+    fn dispatch_queue_create(label: *const std::ffi::c_char, attr: *const c_void) -> *mut c_void;
+}
+
+/// The private serial queue the screen callbacks run on, created once and never released.
+fn serial_queue() -> *const c_void {
+    static QUEUE: OnceLock<usize> = OnceLock::new();
+    // SAFETY: a NUL-terminated label and a null attribute make a serial queue.
+    *QUEUE.get_or_init(|| unsafe { dispatch_queue_create(c"simee.screen".as_ptr(), std::ptr::null()) } as usize) as *const c_void
 }
 
 /// The descriptors of the device's framebuffer ports, in port order.

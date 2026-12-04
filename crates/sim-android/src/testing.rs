@@ -1170,6 +1170,12 @@ stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 
 d="$(dirname "$0")"
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$1" in
+# `exec-out uiautomator dump ...` (sim_android::a11y): the file `uiautomator.xml` beside the script, else one TextView.
+exec-out)
+  case "$2" in
+    "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
+    *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+  esac;;
 # `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
 # (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
 # keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
@@ -1437,6 +1443,10 @@ shell)
     "am force-stop com.example.hang") echo $$ > "$(dirname "$0")/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     "ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE") ps_rows;;
+    # sim_core::app_usage::COMMAND: the process table, then uptime and `stat|statm` per process.
+    "ps -A -o PID,PPID,NAME; echo @stat;"*)
+      printf '  PID  PPID NAME\n  310     1 zygote64\n 4321   310 com.example.app\n@stat\n500.50\n'
+      printf '4321 (com.example.app) S 310 310 310 0 -1 0 0 0 0 0 90 30 0 0 20 0 30 0 1000 3000000000 30000 1|900000 30000 1 1 0 100 0\n';;
     "ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE; echo @packages; pm list packages")
       ps_rows; echo @packages; printf 'package:android\npackage:com.android.systemui\npackage:com.example.app\n';;
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;

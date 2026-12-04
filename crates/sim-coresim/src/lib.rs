@@ -9,6 +9,7 @@
 //! gate their iOS backend on `target_os = "macos"` and the shared core still builds and tests.
 #![cfg(target_os = "macos")]
 
+mod ax;
 mod bundle;
 mod carplay;
 mod display;
@@ -27,7 +28,7 @@ pub mod videotoolbox;
 mod watch;
 
 pub use bundle::Bundles;
-pub use display::{Display, FrameWatch, Surface};
+pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
 pub use hid::{Hid, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};

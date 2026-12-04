@@ -257,7 +257,10 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
         Plan::Thermal(status) => run_all(sh, &Fault::Thermal(*status), &mut ran)?,
         Plan::AlwaysFinish(on) => run_all(sh, &Fault::AlwaysFinishActivities(*on), &mut ran)?,
         Plan::Trim { target, level } => run_all(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran)?,
-        Plan::Kill { package } => run_all(sh, &Fault::Kill { package: package.clone() }, &mut ran)?,
+        Plan::Kill { package } => {
+            run_all(sh, &Fault::Kill { package: package.clone() }, &mut ran)?;
+            survivor(sh, package, &mut ran)?;
+        }
         Plan::Inactive { package, on } => {
             run_all(sh, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
             record.note_inactive(package, *on);
@@ -309,6 +312,26 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     out["commands"] = json!(ran);
     out["state"] = serde_json::to_value(st).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// `am kill` ends only background processes and exits 0 for a foreground one: an app still running
+/// after it (given a moment to die) is an error that says why, not a success that did nothing.
+fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(), String> {
+    let pidof = fault::pidof(package)?;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // pidof exits 1 with no output when nothing runs: not a failure here.
+        let (out, _) = sh.run(&pidof)?;
+        ran.push(pidof.join(" "));
+        if !out.split_whitespace().any(|w| w.parse::<u32>().is_ok()) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "`am kill {package}` left it running: it is in the foreground, and `am kill` ends only background processes (send it to the background first, or use `terminate`)"
+    ))
 }
 
 /// Doze or battery saver: on, they unplug the battery first, so a later step that fails plugs it
@@ -463,6 +486,38 @@ mod tests {
         let off = apply(&saver, None, &Plan::Doze(false)).expect("off");
         assert_eq!(off["commands"], json!(["dumpsys deviceidle unforce"]));
         assert_eq!(off["state"]["active"], json!(["battery_saver"]));
+    }
+
+    #[test]
+    fn kill_of_a_foreground_app_says_it_is_still_running() {
+        let sh = fake(|line| match line {
+            "pidof -s com.example.app" => ("4321\n".into(), 0),
+            l => quiet(l),
+        });
+        let plan = Plan::Kill { package: "com.example.app".into() };
+        let e = apply(&sh, None, &plan).expect_err("foreground");
+        assert!(e.contains("in the foreground") && e.contains("terminate"), "{e}");
+        assert_eq!(sh.log.borrow()[0], "am kill com.example.app");
+        // Background: pidof finds nothing (exit 1), and the kill is a success.
+        let sh = fake(|line| if line.starts_with("pidof") { (String::new(), 1) } else { quiet(line) });
+        let out = apply(&sh, None, &plan).expect("killed");
+        assert_eq!(out["commands"], json!(["am kill com.example.app", "pidof -s com.example.app"]));
+    }
+
+    #[test]
+    fn a_background_trim_of_a_foreground_app_names_its_cause() {
+        let sh = fake(|line| {
+            match line {
+            l if l.starts_with("am send-trim-memory") => (
+                "Exception occurred while executing 'send-trim-memory':\njava.lang.IllegalArgumentException: Unable to set a background trim level on a foreground process\n".into(),
+                0,
+            ),
+            l => quiet(l),
+        }
+        });
+        let plan = Plan::Trim { target: fault::Target::Package("com.example.app".into()), level: "COMPLETE" };
+        let e = apply(&sh, None, &plan).expect_err("foreground");
+        assert!(e.contains("Unable to set a background trim level") && e.contains("running_critical"), "{e}");
     }
 
     #[test]

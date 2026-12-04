@@ -315,10 +315,25 @@ pub fn ballast_size(free: u64, target_free: u64) -> Result<u64, String> {
     }
 }
 
+/// `pidof -s <package>`: the package's process, printing nothing when none runs (exit 1).
+pub fn pidof(package: &str) -> Result<Vec<String>, String> {
+    check_package(package)?;
+    Ok(argv(&["pidof", "-s", package]))
+}
+
+/// What `am send-trim-memory` says of a background level asked of a foreground process.
+const FOREGROUND_TRIM: &str = "Unable to set a background trim level on a foreground process";
+
 /// Why output a command printed (and exited 0 with) says it failed: its first line that reads as an
 /// error (`dumpsys deviceidle force-idle` prints "Unable to go deep idle; not enabled", `am`
 /// prints "Error: …" or an exception, `cmd` "Can't find service: …").
 pub fn refusal(output: &str) -> Option<String> {
+    // An exception's first line hides its cause, which `am` prints below it.
+    if output.contains(FOREGROUND_TRIM) {
+        return Some(format!(
+            "{FOREGROUND_TRIM} (a foreground app takes only running_moderate, running_low and running_critical; send it to the background for the others)"
+        ));
+    }
     const STARTS: &[&str] = &[
         "Error",
         "Exception",
@@ -687,6 +702,8 @@ mod tests {
         assert_eq!(refusal("Now forced in to deep idle mode\n"), None);
         assert_eq!(refusal("cmd: Can't find service: thermalservice\n").as_deref(), Some("cmd: Can't find service: thermalservice"));
         assert_eq!(refusal("Exception occurred while executing 'set-standby-bucket':\njava.lang.IllegalArgumentException: Cannot set the standby bucket\n").as_deref(), Some("Exception occurred while executing 'set-standby-bucket':"));
+        let trim = "Exception occurred while executing 'send-trim-memory':\njava.lang.IllegalArgumentException: Unable to set a background trim level on a foreground process\n";
+        assert!(refusal(trim).expect("cause").starts_with("Unable to set a background trim level"));
         assert_eq!(refusal(""), None);
         assert!(missing_service("cmd: Can't find service: thermalservice"));
         assert!(!missing_service("Error: bad status"));

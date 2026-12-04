@@ -468,6 +468,9 @@ simee call farm_ceiling '{"ceiling": 8}'   # at most 8 devices running on this h
 simee call farm_status                     # the ceiling, devices running, the queue, headroom
 ```
 
+- **From the CLI.** `simee boot <device> --admission ignore|refuse|wait` and the same on
+  `simee boot-many`, with `--admission-timeout <seconds>` for `wait` (default 600); they send the
+  API's `admission` and `admission_timeout_s`, and nothing when not given (`ignore`).
 - **The queue.** A `boot` or `boot_many` with `admission: "wait"` joins the queue at its end and
   only the head may start: the others wait behind it, first come, first served, whichever process
   they run in, with the boot ahead in their reason (`queue: 1 boot ahead of this one (first: pid

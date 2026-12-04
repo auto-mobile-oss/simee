@@ -17,13 +17,18 @@
 //! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
 //! are fsynced before the manifest says `webm`, and `video/` goes only after that.
 //!
+//! Audio a job kept after an I/O failure (`audio_kept:`: the WebM committed, `audio/` left) is
+//! retried by [`retry_audio`] on a worker's next pass (#1904): the video is copied, not
+//! re-encoded, `audio/` goes only after a successful mux (which clears the warning), and each
+//! failed attempt adds `audio_retry_failed:<reason>`, up to [`MAX_AUDIO_RETRIES`].
+//!
 //! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_core::recording::queue`]);
 //! who starts a worker (the startup scan, the detached child of the foreground `simee record
 //! start`) is `record/worker.rs`.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -32,8 +37,9 @@ use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
 use sim_core::fmp4_read;
+use sim_core::recording::audio as pcm;
 use sim_core::recording::queue::{self, TranscodeLock};
-use sim_core::recording::{Manifest, RecordingStore, Transcode, VideoState};
+use sim_core::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState};
 use sim_core::webm;
 
 /// The host-wide lock's file name, in `recordings/`.
@@ -52,6 +58,12 @@ const PGID_FILE: &str = "ffmpeg.pgid";
 const MAX_INTERRUPTS: usize = 5;
 /// The warning an interrupted transcode leaves; its count is the retry count.
 const INTERRUPTED: &str = "transcode_interrupted:";
+/// The warning of audio kept after an I/O failure; the audio retry's marker.
+const AUDIO_KEPT: &str = "audio_kept:";
+/// The warning of one failed audio retry (`audio_retry_failed:<reason>`); their count is the attempts made.
+const AUDIO_RETRY_FAILED: &str = "audio_retry_failed:";
+/// How many times a worker re-muxes a kept take's audio before it leaves it, with the reasons recorded.
+const MAX_AUDIO_RETRIES: usize = 3;
 /// How often the watcher looks for a shutdown while ffmpeg runs.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
@@ -179,12 +191,21 @@ pub(crate) struct Plan<'a> {
     pub input: Input<'a>,
     pub out: &'a Path,
     pub pass_log: &'a Path,
-    pub audio: Option<&'a [&'a str]>,
+    pub audio: Option<AudioIn<'a>>,
     /// The option that keeps each frame's own time, the one the probed ffmpeg knows: `-fps_mode`,
     /// or `-vsync` on an ffmpeg older than 5.1 (#1617).
     pub sync: &'a str,
     /// The last frame held to the span's end ([`hold_for`]).
     pub hold: Option<Hold>,
+}
+
+/// The recording's audio (#1057): its PCM segments laid out from the video's first frame
+/// ([`pcm::assemble`]) as one s16le stereo file, and the Opus encoder's arguments.
+#[derive(Clone, Copy)]
+pub(crate) struct AudioIn<'a> {
+    pub pcm: &'a Path,
+    pub rate: u32,
+    pub encoder: &'a [&'a str],
 }
 
 /// A still tail (#1792): an Android display sends nothing while the screen doesn't change, so a
@@ -249,6 +270,15 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
         Input::File(p) => a.extend(["-i".into(), p.display().to_string()]),
         Input::Concat(p) => a.extend(["-f", "concat", "-safe", "0", "-i"].map(String::from).into_iter().chain([p.display().to_string()])),
     }
+    let last = pass >= plan.preset.passes();
+    // Only the pass that writes the WebM reads the audio. It starts at the video's first frame
+    // (the assembly placed every segment by its `t_ns` less `offset_ns`), as ffmpeg starts the
+    // output there.
+    let audio = plan.audio.filter(|_| last);
+    if let Some(audio) = audio {
+        a.extend(["-f", "s16le", "-ar"].map(String::from));
+        a.extend([audio.rate.to_string(), "-ac".into(), pcm::CHANNELS.to_string(), "-i".into(), audio.pcm.display().to_string()]);
+    }
     let (crf, cpu) = if plan.preset == Preset::Fast { ("38", "5") } else { ("36", "2") };
     a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
     a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
@@ -257,7 +287,6 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     if let Some(hold) = plan.hold {
         a.extend(["-vf".into(), hold.filter()]);
     }
-    let last = pass >= plan.preset.passes();
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
     }
@@ -265,9 +294,10 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
         a.extend(["-an", "-f", "null", "-"].map(String::from));
         return a;
     }
-    match plan.audio {
+    match audio {
         Some(audio) => {
-            a.extend(audio.iter().map(|s| (*s).to_owned()));
+            a.extend(["-map".into(), "1:a:0".into()]);
+            a.extend(audio.encoder.iter().map(|s| (*s).to_owned()));
             a.extend(["-b:a", "48k", "-vbr", "on", "-application", "audio"].map(String::from));
         }
         None => a.push("-an".into()),
@@ -306,6 +336,21 @@ pub(crate) fn is_pending(m: &Manifest) -> bool {
     queue::is_pending(m)
 }
 
+/// Whether the recording's audio waits for a retry: its WebM is committed, `audio/` was kept after
+/// an I/O failure (`audio_kept:`), and fewer than [`MAX_AUDIO_RETRIES`] retries have failed.
+pub(crate) fn is_audio_pending(m: &Manifest) -> bool {
+    !m.state.is_live()
+        && m.video.as_ref().is_some_and(|v| v.state == VideoState::Webm)
+        && m.audio.as_ref().is_some_and(|a| a.state == VideoState::Segments)
+        && m.warnings.iter().any(|w| w.starts_with(AUDIO_KEPT))
+        && m.warnings.iter().filter(|w| w.starts_with(AUDIO_RETRY_FAILED)).count() < MAX_AUDIO_RETRIES
+}
+
+/// Whether the host has any recording to transcode or any kept audio to retry.
+pub(crate) fn has_work(store: &RecordingStore) -> io::Result<bool> {
+    Ok(store.list(None)?.iter().any(|m| is_pending(m) || is_audio_pending(m)))
+}
+
 /// How a job ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -342,6 +387,16 @@ fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Op
     Ok(next)
 }
 
+/// The next recording whose kept audio waits for a retry and `tried` doesn't hold.
+fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
+    let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
+        is_audio_pending(m)
+            && !tried.contains(&(m.device.id.clone(), m.id.clone()))
+            && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+    });
+    Ok(next)
+}
+
 /// How long [`retake_lock`] waits for a lock this process just released.
 const RETAKE_WAIT: Duration = Duration::from_secs(2);
 
@@ -368,6 +423,7 @@ fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
 fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
     let mut done = 0;
     let mut tried: Vec<(String, String)> = Vec::new();
+    let mut tried_audio: Vec<(String, String)> = Vec::new();
     let mut released = false;
     loop {
         let lock = if released { retake_lock(store.root())? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
@@ -379,11 +435,17 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
             run_job(store, env, &m.device.id, &m.id)?;
             done += 1;
         }
+        // Then the audio an earlier transcode kept, once each per worker.
+        while let Some(m) = next_audio_pending(store, &tried_audio)? {
+            tried_audio.push((m.device.id.clone(), m.id.clone()));
+            retry_audio(store, env, &m.device.id, &m.id)?;
+            done += 1;
+        }
         settled();
         drop(_lock);
         released = true;
         // A worker that came while we held the lock went away empty-handed: look once more now it is free.
-        if next_pending(store, &tried)?.is_none() {
+        if next_pending(store, &tried)?.is_none() && next_audio_pending(store, &tried_audio)?.is_none() {
             return Ok(done);
         }
     }
@@ -503,7 +565,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
     match result {
-        Ok(bytes) => {
+        Ok((bytes, fate)) => {
             let seconds = started.elapsed().as_secs_f64();
             let tool = format!("ffmpeg {}", env.ffmpeg.version);
             store
@@ -515,11 +577,34 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
                         v.bytes = bytes;
                         v.transcode = Some(Transcode { preset: preset.as_str().into(), tool, seconds, extra: Default::default() });
                     }
+                    // The WebM replaces `audio/` when it carries it or there was nothing to carry; audio
+                    // that couldn't be read for a reason that may pass is kept, entry and all.
+                    let warnings = match &fate {
+                        AudioFate::Absent => Vec::new(),
+                        AudioFate::Kept(why) => vec![why.clone()],
+                        AudioFate::Muxed(warnings) => {
+                            m.audio =
+                                Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() });
+                            warnings.clone()
+                        }
+                        AudioFate::Dropped(why) => {
+                            m.audio = None;
+                            why.iter().cloned().collect()
+                        }
+                    };
+                    for w in warnings {
+                        if !m.warnings.contains(&w) {
+                            m.warnings.push(w);
+                        }
+                    }
                 })
                 .map_err(|e| e.to_string())?;
             // The manifest says `webm` (and the WebM is durable, see `encode`) before the segments
             // go: a crash between leaves both.
             let _ = fs::remove_dir_all(dir.join("video"));
+            if matches!(fate, AudioFate::Muxed(_) | AudioFate::Dropped(_)) {
+                let _ = fs::remove_dir_all(dir.join(pcm::DIR));
+            }
             Ok(Outcome::Committed)
         }
         Err(Stop::Interrupted(reason)) => {
@@ -538,6 +623,111 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         }
         Err(Stop::Failed(reason)) => fail(store, device, id, &dir, reason),
     }
+}
+
+/// Re-muxes the audio a transcode kept into the recording's committed WebM, copying its video
+/// (no re-encode). The WebM is replaced only by a checked, fsynced result; `audio/` goes only after
+/// the manifest says the audio is in it, and the `audio_kept:` warning with it. A failure leaves
+/// the WebM and `audio/` as they were and adds `audio_retry_failed:<reason>` (the attempt count,
+/// bounded by [`MAX_AUDIO_RETRIES`]). `Err` is a host problem; nothing is recorded then.
+pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &str) -> Result<Outcome, String> {
+    let recording = store.open(device, id).map_err(|e| e.to_string())?;
+    let m = recording.manifest;
+    if !is_audio_pending(&m) {
+        return Ok(Outcome::Failed("not pending".into()));
+    }
+    let dir = recording.dir;
+    while (env.busy)() {
+        std::thread::sleep(BUSY_POLL);
+    }
+    let result = remux_audio(env, &dir, &m, id);
+    progress_map().remove(id);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    let failed = |why: String| -> Result<Outcome, String> {
+        let warning = format!("{AUDIO_RETRY_FAILED}{why}");
+        store.update(device, id, |m| m.warnings.push(warning)).map_err(|e| e.to_string())?;
+        Ok(Outcome::Failed(why))
+    };
+    match result {
+        Ok((bytes, fate)) => {
+            let warnings = match &fate {
+                AudioFate::Muxed(warnings) => warnings.clone(),
+                AudioFate::Dropped(why) => why.iter().cloned().collect(),
+                AudioFate::Kept(why) => return failed(why.clone()),
+                AudioFate::Absent => Vec::new(),
+            };
+            store
+                .update(device, id, |m| {
+                    if let Some(v) = m.video.as_mut().filter(|_| bytes > 0) {
+                        v.bytes = bytes;
+                    }
+                    m.audio = if matches!(fate, AudioFate::Muxed(_)) {
+                        Some(Audio { state: VideoState::Webm, codec: "opus".into(), bitrate_bps: 48_000, ..Audio::default() })
+                    } else {
+                        None
+                    };
+                    m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
+                    for w in warnings {
+                        if !m.warnings.contains(&w) {
+                            m.warnings.push(w);
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            let _ = fs::remove_dir_all(dir.join(pcm::DIR));
+            Ok(Outcome::Committed)
+        }
+        Err(Stop::Interrupted(reason)) => Ok(Outcome::Interrupted(reason)),
+        Err(Stop::Failed(reason)) => failed(reason),
+    }
+}
+
+/// Muxes `audio/` into a copy of the WebM and swaps the copy in: the new size (0 when nothing was
+/// muxed) and what became of the audio.
+fn remux_audio(env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, AudioFate), Stop> {
+    reap_stale(dir);
+    let _ = fs::remove_file(dir.join(PART));
+    let _ = fs::remove_dir_all(dir.join(WORK));
+    let work = dir.join(WORK);
+    fs::create_dir_all(&work).map_err(|e| format!("{WORK}: {e}"))?;
+    let offset_ns = m.video.as_ref().map_or(0, |v| v.offset_ns);
+    let (audio_pcm, fate) = assemble_audio(dir, m, &work, offset_ns, m.span.t1_ns);
+    let encoder = env.ffmpeg.audio_args();
+    let Some((pcm_path, rate)) = audio_pcm else {
+        return Ok((0, fate));
+    };
+    if encoder.is_empty() {
+        return Ok((0, AudioFate::Kept("audio_kept:no Opus encoder".into())));
+    }
+    let webm_path = dir.join(WEBM);
+    let out = dir.join(PART);
+    let mut a: Vec<String> =
+        ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1"].map(String::from).into();
+    a.extend(["-i".into(), webm_path.display().to_string()]);
+    a.extend(["-f", "s16le", "-ar"].map(String::from));
+    a.extend([rate.to_string(), "-ac".into(), pcm::CHANNELS.to_string(), "-i".into(), pcm_path.display().to_string()]);
+    a.extend(["-map", "0:v:0", "-c:v", "copy", "-map", "1:a:0"].map(String::from));
+    a.extend(encoder.iter().map(|s| (*s).to_owned()));
+    a.extend(["-b:a", "48k", "-vbr", "on", "-application", "audio", "-f", "webm"].map(String::from));
+    a.push(out.display().to_string());
+    let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
+    run_ffmpeg(
+        &command_line(env, a),
+        &work,
+        env.stop,
+        |frac| {
+            progress_map().insert(id.to_owned(), frac.clamp(0.0, 1.0));
+        },
+        span_ns,
+    )?;
+    let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
+    (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
+    let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
+    (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
+    fs::rename(&out, &webm_path).map_err(|e| format!("rename: {e}"))?;
+    (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
+    Ok((bytes, fate))
 }
 
 /// Keeps the segments and records why the transcode failed.
@@ -559,8 +749,68 @@ fn set_state(m: &mut Manifest, state: VideoState) {
     }
 }
 
-/// Builds the inputs, runs the passes, checks and renames the output: the committed file's size.
-fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Result<u64, Stop> {
+/// What the transcode did with a recording's live audio (`audio/`).
+#[derive(Debug, PartialEq, Eq)]
+enum AudioFate {
+    /// It had none.
+    Absent,
+    /// In the WebM, with the warnings it raised (segments whose files are gone, left silent).
+    Muxed(Vec<String>),
+    /// Nothing to mux (no index lines, or every segment's file gone), and why when it isn't
+    /// simply empty: `audio/` goes with the segments.
+    Dropped(Option<String>),
+    /// Not in the WebM for a reason that may pass (an I/O error reading it or writing the work
+    /// file, no Opus encoder): `audio/` and the manifest's entry stay, for a later transcode.
+    /// Audio never fails the video.
+    Kept(String),
+}
+
+/// Lays the recording's audio segments out in `work/audio.pcm` from `from_ns` to `to_ns` (the
+/// video's first frame to the span's end) at the rate most of it is at, each segment's rate read
+/// from its index line (a recovered manifest has none). The file and its rate when there is
+/// something to mux, and what becomes of the audio.
+fn assemble_audio(dir: &Path, m: &Manifest, work: &Path, from_ns: u64, to_ns: u64) -> (Option<(PathBuf, u32)>, AudioFate) {
+    let live = m.audio.as_ref().is_some_and(|a| a.state == VideoState::Segments) || dir.join(pcm::DIR).is_dir();
+    if !live {
+        return (None, AudioFate::Absent);
+    }
+    let kept = |why: String| (None, AudioFate::Kept(format!("audio_kept:{why}")));
+    let lines = match pcm::read_index(dir) {
+        Ok(lines) => lines,
+        Err(e) => return kept(format!("{}: {e}", pcm::INDEX)),
+    };
+    if lines.is_empty() {
+        return (None, AudioFate::Dropped(None));
+    }
+    let rate = pcm::output_rate(&lines);
+    let path = work.join("audio.pcm");
+    let written = File::create(&path).and_then(|file| {
+        let mut out = BufWriter::new(file);
+        let done = pcm::assemble(dir, &lines, rate, from_ns, to_ns, &mut out)?;
+        out.flush()?;
+        Ok(done)
+    });
+    let done = match written {
+        Ok(done) => done,
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            return kept(format!("audio: {e}"));
+        }
+    };
+    let unreadable = (!done.missing.is_empty()).then(|| {
+        let seqs: Vec<String> = done.missing.iter().map(u64::to_string).collect();
+        format!("segments_missing:{}", seqs.join(","))
+    });
+    if done.frames == 0 {
+        let _ = fs::remove_file(&path);
+        return (None, AudioFate::Dropped(unreadable.map(|u| format!("audio_dropped:{u}"))));
+    }
+    (Some((path, rate)), AudioFate::Muxed(unreadable.map(|u| format!("audio_gaps:{u}")).into_iter().collect()))
+}
+
+/// Builds the inputs, runs the passes, checks and renames the output: the committed file's size,
+/// and whether it carries the recording's audio.
+fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Result<(u64, AudioFate), Stop> {
     reap_stale(dir);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -584,7 +834,13 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
     let frame_interval_ns = 1_000_000_000 / u64::from(fps);
     let hold = hold_for(source_times(&dir.join("video")), webm::time_of(m.span.t1_ns, offset_ns), frame_interval_ns);
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None, sync, hold };
+    let (audio_pcm, mut fate) = assemble_audio(dir, m, &work, offset_ns, m.span.t1_ns);
+    let encoder = env.ffmpeg.audio_args();
+    if audio_pcm.is_some() && encoder.is_empty() {
+        fate = AudioFate::Kept("audio_kept:no Opus encoder".into());
+    }
+    let audio = audio_pcm.as_ref().filter(|_| !encoder.is_empty()).map(|(pcm, rate)| AudioIn { pcm, rate: *rate, encoder: &encoder });
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));
@@ -603,7 +859,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
     fs::rename(&out, dir.join(WEBM)).map_err(|e| format!("rename: {e}"))?;
     (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
-    Ok(bytes)
+    Ok((bytes, fate))
 }
 
 /// Whether `file` is the recording's WebM ([`webm::check`]).

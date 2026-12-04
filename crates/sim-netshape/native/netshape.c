@@ -504,6 +504,11 @@ enum {
 static _Atomic uint32_t g_fd[MAX_FD];
 // libSystem's own socket calls can call each other (recv -> recvfrom); count only the outermost.
 static __thread int g_depth;
+// Set by the constructor, once the process's libSystem is initialized. Until then no hook touches
+// `g_depth` (thread-local storage isn't safe before libSystem init: iOS 26.5's distnoted crash-looped
+// on it) or any other shaper state: it calls the real function. A plain atomic, never TLS.
+static _Atomic int g_ready;
+static inline int shaping_idle(void) { return atomic_load_explicit(&g_ready, memory_order_acquire) && g_depth == 0; }
 
 static uint32_t fd_get(int fd) { return fd >= 0 && fd < MAX_FD ? atomic_load_explicit(&g_fd[fd], memory_order_relaxed) : 0; }
 
@@ -819,11 +824,12 @@ static int my_connect(int fd, const struct sockaddr *sa, socklen_t len) {
 }
 DYLD_INTERPOSE(my_connect, connect)
 
-#define OUTER(call) (g_depth++, _r = (call), g_depth--, g_depth == 0)
+// Runs `call`; true when it was the outermost call and the shaper is ready (so the caller paces).
+#define OUTER(call) (atomic_load_explicit(&g_ready, memory_order_acquire) ? (g_depth++, _r = (call), g_depth--, shaping_idle()) : ((_r = (call)), 0))
 
 static ssize_t my_send(int fd, const void *b, size_t n, int fl) {
     ssize_t _r;
-    if (g_depth == 0) {
+    if (shaping_idle()) {
         int gate = send_gate(fd, NULL, b, n);
         if (gate < 0) return -1;
         if (gate > 0) return (ssize_t)n;
@@ -835,7 +841,7 @@ DYLD_INTERPOSE(my_send, send)
 
 static ssize_t my_sendto(int fd, const void *b, size_t n, int fl, const struct sockaddr *to, socklen_t tl) {
     ssize_t _r;
-    if (g_depth == 0) {
+    if (shaping_idle()) {
         int gate = send_gate(fd, to, b, n);
         if (gate < 0) return -1;
         if (gate > 0) return (ssize_t)n;
@@ -853,7 +859,7 @@ static ssize_t iov_total(const struct iovec *v, int c) {
 
 static ssize_t my_sendmsg(int fd, const struct msghdr *m, int fl) {
     ssize_t _r;
-    if (g_depth == 0) {
+    if (shaping_idle()) {
         int first = m && m->msg_iovlen > 0;
         int gate = send_gate(fd, m ? (const struct sockaddr *)m->msg_name : NULL, first ? m->msg_iov[0].iov_base : NULL,
                              first ? m->msg_iov[0].iov_len : 0);
@@ -868,7 +874,7 @@ DYLD_INTERPOSE(my_sendmsg, sendmsg)
 static ssize_t my_recv(int fd, void *b, size_t n, int fl) {
     ssize_t _r;
     profile_t up;
-    if (g_depth == 0 && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, NULL, NULL, &up);
+    if (shaping_idle() && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, NULL, NULL, &up);
     if (OUTER(recv(fd, b, n, fl))) pace(fd, _r, 0);
     return _r;
 }
@@ -877,7 +883,7 @@ DYLD_INTERPOSE(my_recv, recv)
 static ssize_t my_recvfrom(int fd, void *b, size_t n, int fl, struct sockaddr *from, socklen_t *fl2) {
     ssize_t _r;
     profile_t up;
-    if (g_depth == 0 && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, from, fl2, &up);
+    if (shaping_idle() && udp_delayed(fd, &up)) return udp_recv(fd, b, n, fl, from, fl2, &up);
     if (OUTER(recvfrom(fd, b, n, fl, from, fl2))) pace(fd, _r, 0);
     return _r;
 }
@@ -886,7 +892,7 @@ DYLD_INTERPOSE(my_recvfrom, recvfrom)
 static ssize_t my_recvmsg(int fd, struct msghdr *m, int fl) {
     ssize_t _r;
     profile_t up;
-    int delayed = g_depth == 0 && udp_delayed(fd, &up);
+    int delayed = shaping_idle() && udp_delayed(fd, &up);
     if (OUTER(recvmsg(fd, m, fl))) {
         if (delayed && _r >= 0 && !(fl & MSG_PEEK)) deliver_at(cmsg_arrival(m), &up);
         pace(fd, _r, 0);
@@ -897,7 +903,7 @@ DYLD_INTERPOSE(my_recvmsg, recvmsg)
 
 static ssize_t my_write(int fd, const void *b, size_t n) {
     ssize_t _r;
-    if (g_depth == 0 && inspect_first(fd, fd_get(fd), b, n) < 0) return -1;
+    if (shaping_idle() && inspect_first(fd, fd_get(fd), b, n) < 0) return -1;
     if (OUTER(write(fd, b, n))) pace(fd, _r, 1);
     return _r;
 }
@@ -912,7 +918,7 @@ DYLD_INTERPOSE(my_read, read)
 
 static ssize_t my_writev(int fd, const struct iovec *v, int c) {
     ssize_t _r;
-    if (g_depth == 0 && c > 0 && inspect_first(fd, fd_get(fd), v[0].iov_base, v[0].iov_len) < 0) return -1;
+    if (shaping_idle() && c > 0 && inspect_first(fd, fd_get(fd), v[0].iov_base, v[0].iov_len) < 0) return -1;
     if (OUTER(writev(fd, v, c))) pace(fd, _r, 1);
     return _r;
 }
@@ -1030,7 +1036,7 @@ static ssize_t datalen(const struct msghdr_x *m, ssize_t count) {
 
 static ssize_t my_sendmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, int fl) {
     ssize_t _r;
-    if (g_depth == 0 && cnt > 0) {
+    if (shaping_idle() && cnt > 0) {
         int first = m[0].msg_iovlen > 0;
         int gate = send_gate(fd, (const struct sockaddr *)m[0].msg_name, first ? m[0].msg_iov[0].iov_base : NULL,
                              first ? m[0].msg_iov[0].iov_len : 0);
@@ -1049,7 +1055,7 @@ DYLD_INTERPOSE(my_sendmsg_x, sendmsg_x)
 static ssize_t my_recvmsg_x(int fd, const struct msghdr_x *m, unsigned int cnt, int fl) {
     ssize_t _r;
     profile_t up;
-    int delayed = g_depth == 0 && udp_delayed(fd, &up);
+    int delayed = shaping_idle() && udp_delayed(fd, &up);
     if (OUTER(recvmsg_x(fd, m, cnt, fl)) && _r > 0) {
         if (delayed) {
             // The batch becomes visible when its newest datagram is due.
@@ -1155,6 +1161,7 @@ static const struct sockaddr *my_dnssd_get_address(dnssd_getaddrinfo_result_t re
 DYLD_INTERPOSE(my_dnssd_get_address, dnssd_getaddrinfo_result_get_address)
 
 __attribute__((constructor)) static void netshape_init(void) {
+    atomic_store_explicit(&g_ready, 1, memory_order_release);
     const char *marker = getenv("SIMEE_NETSHAPE_MARK");
     if (marker) {
         int fd = open(marker, O_WRONLY | O_CREAT | O_APPEND, 0644);

@@ -107,6 +107,14 @@ impl Adb {
         Ok(rows)
     }
 
+    /// The guest's app processes' CPU ticks and resident memory (#666), from one adb call
+    /// ([`sim_core::app_usage::COMMAND`]): the shell user reads `/proc/<pid>/stat` and `statm`.
+    pub fn app_snapshot(&self) -> Result<sim_core::app_usage::Snapshot, String> {
+        let command = sim_core::app_usage::COMMAND;
+        let out = self.shell(command, self.deadlines.query)?;
+        sim_core::app_usage::parse_snapshot(&out).ok_or_else(|| crate::apps::failure("the app usage snapshot", &out))
+    }
+
     /// Sends `signal` (0 to 64) to `pid`, one of the device's processes, as the shell user, or as
     /// root (`su 0`, which google_apis images have) when the shell user may not. A process the
     /// device can't run without (`ESSENTIAL`) is refused unless `force`, before either.
@@ -420,6 +428,18 @@ garbage line
         assert_eq!(rows[0].pid, 4321);
         assert_eq!(rows.iter().find(|p| p.pid == 900).and_then(|p| p.package.as_deref()), Some("com.android.systemui"));
         assert_eq!(f.calls.calls(), ["shell ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE; echo @packages; pm list packages"]);
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn app_snapshot_reads_the_guests_apps_in_one_adb_call() {
+        let f = fixture("appusage");
+        let snap = f.adb.app_snapshot().expect("snapshot");
+        assert_eq!(snap.uptime_s, 500.5);
+        assert_eq!(snap.procs.len(), 1);
+        assert_eq!(snap.procs[0].package.as_deref(), Some("com.example.app"));
+        assert_eq!((snap.procs[0].cpu_ticks, snap.procs[0].rss_bytes), (120, 30000 * 4096));
+        assert_eq!(f.calls.calls().len(), 1);
         std::fs::remove_dir_all(&f.root).ok();
     }
 

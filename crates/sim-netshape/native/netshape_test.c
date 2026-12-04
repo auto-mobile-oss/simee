@@ -326,6 +326,37 @@ static void test_unshaped_paths(void) {
     set_conf("");
 }
 
+/// Before the constructor has run (libSystem may still be initializing), every hook calls the real
+/// function and touches neither the thread-local depth nor any shaper state.
+static void test_not_ready(void) {
+    set_conf("latency_ms=500\nup_kbps=8\ndown_kbps=8\nrule * latency_ms=500\n");
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+    atomic_store(&g_fd[sp[0]], FD_SHAPED | FD_TYPED | FD_DGRAM); // would be gated, delayed and paced if ready
+    atomic_store(&g_ready, 0);
+    g_depth = 7; // a poisoned depth: a hook that read or wrote it would change it or skip the real call
+    unsigned long m0 = atomic_load(&test_matches), s0 = atomic_load(&test_sockopts);
+    int64_t t0 = now_ns();
+    char buf[4096] = {0};
+    struct iovec v = {buf, 5};
+    struct msghdr m = {0};
+    m.msg_iov = &v;
+    m.msg_iovlen = 1;
+    CHECK(my_send(sp[0], buf, 1000, 0) == 1000 && my_recv(sp[1], buf, sizeof buf, 0) == 1000);
+    CHECK(my_sendto(sp[0], buf, 3, 0, NULL, 0) == 3 && my_recvfrom(sp[1], buf, 3, 0, NULL, NULL) == 3);
+    CHECK(my_sendmsg(sp[0], &m, 0) == 5 && my_recvmsg(sp[1], &m, 0) == 5);
+    CHECK(my_write(sp[1], buf, 10) == 10 && my_read(sp[0], buf, sizeof buf) == 10);
+    CHECK(my_writev(sp[0], &v, 1) == 5 && my_readv(sp[1], &v, 1) == 5);
+    CHECK(g_depth == 7);
+    CHECK(atomic_load(&test_matches) == m0 && atomic_load(&test_sockopts) == s0);
+    CHECK(elapsed_ms(t0) < 400);
+    g_depth = 0;
+    atomic_store(&g_ready, 1);
+    my_close(sp[0]);
+    my_close(sp[1]);
+    set_conf("");
+}
+
 /// A connected TCP pair over loopback, the client end marked shaped as if its peer were remote.
 static void tcp_pair(int *client, int *server) {
     int l = my_socket(AF_INET, SOCK_STREAM, 0);
@@ -612,6 +643,7 @@ int main(int argc, char **argv) {
     const char *tmp = getenv("TMPDIR");
     snprintf(conf_path, sizeof conf_path, "%s/netshape-test-%d.conf", tmp && *tmp ? tmp : "/tmp", getpid());
     setenv("SIMEE_NETSHAPE", conf_path, 1);
+    atomic_store(&g_ready, 1); // what the injected build's constructor does
     if (argc >= 2 && !strcmp(argv[1], "bench")) {
         bench();
     } else {
@@ -621,6 +653,7 @@ int main(int argc, char **argv) {
         test_fd_state();
         test_datagram_gate_and_cache();
         test_unshaped_paths();
+        test_not_ready();
         test_bucket();
         test_tcp_pacing();
         test_inspect_first();

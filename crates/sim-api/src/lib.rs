@@ -17,6 +17,7 @@
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
 
+mod a11y;
 mod android;
 mod android_car;
 mod android_clipboard;
@@ -72,6 +73,7 @@ mod methods;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
+mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;

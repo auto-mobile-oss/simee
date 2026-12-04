@@ -204,6 +204,9 @@ pub struct Audio {
     pub codec: String,
     #[serde(default)]
     pub bitrate_bps: u64,
+    /// The live PCM's rate (`audio/`, s16le stereo; [`super::audio`]), while `state` is `segments`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
     #[serde(flatten)]
     pub extra: Extra,
 }

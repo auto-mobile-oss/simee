@@ -60,6 +60,19 @@ unsafe impl RefEncode for CGPoint {
     const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
 }
 
+/// `CGRect`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CGRect {
+    pub origin: CGPoint,
+    pub size: CGSize,
+}
+
+// SAFETY: `#[repr(C)]` struct of a `CGPoint` and a `CGSize`, matching CoreGraphics' `CGRect` on 64-bit hosts.
+unsafe impl Encode for CGRect {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
+}
+
 /// Block signatures. A block handed to a remote proxy (the screen adapter and framebuffer
 /// descriptors are ROCKit proxies under CoreSimulator 1174) is forwarded by its signature, and
 /// ROCKit throws an Objective-C exception, which aborts the process, for a block without one
@@ -75,6 +88,28 @@ unsafe impl ManualBlockEncoding for ObjBlock {
     type Arguments = (*mut AnyObject,);
     type Return = ();
     const ENCODING_CSTR: &'static CStr = c"v16@?0@8";
+}
+
+/// `void (^)(void)`.
+pub(crate) struct VoidBlock;
+
+// SAFETY: a block returning void and taking nothing: an 8-byte frame holding the block (what clang
+// emits for `^{}`).
+unsafe impl ManualBlockEncoding for VoidBlock {
+    type Arguments = ();
+    type Return = ();
+    const ENCODING_CSTR: &'static CStr = c"v8@?0";
+}
+
+/// `void (^)(id, id)`.
+pub(crate) struct ObjObjBlock;
+
+// SAFETY: a block returning void and taking two objects: a 24-byte frame, the block at 0, the
+// objects at 8 and 16 (what clang emits for `^(id a, id b) {}`).
+unsafe impl ManualBlockEncoding for ObjObjBlock {
+    type Arguments = (*mut AnyObject, *mut AnyObject);
+    type Return = ();
+    const ENCODING_CSTR: &'static CStr = c"v24@?0@8@16";
 }
 
 /// `void (^)(NSError *)`.
@@ -361,6 +396,8 @@ mod tests {
         assert_eq!(ErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ErrorBlock>().as_str()));
         assert_eq!(ObjErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjErrorBlock>().as_str()));
         assert_eq!(void_block_signature::<ObjErrorBlock>(), "v24@?0@8@16");
+        assert_eq!(VoidBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<VoidBlock>().as_str()));
+        assert_eq!(ObjObjBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjObjBlock>().as_str()));
     }
 
     #[test]

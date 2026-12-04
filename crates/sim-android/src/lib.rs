@@ -9,6 +9,7 @@
 //! An AVD's name is its identifier (the `udid` of its [`DeviceInfo`]): AVD names are unique within
 //! an AVD home, and Android has no other stable id for a device that isn't running.
 
+pub mod a11y;
 pub mod apps;
 pub mod audio;
 pub mod certs;
@@ -21,6 +22,7 @@ pub mod dhu;
 pub mod display;
 pub mod files;
 pub mod forward;
+pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod listing;
@@ -274,7 +276,13 @@ impl Android {
     }
 
     pub fn new(env: Env) -> Self {
-        Android::with_host(env, std::sync::Arc::new(host::Native))
+        Android::with_stock(env, listing::shared())
+    }
+
+    /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
+    /// holds it (every `Android` of [`Android::new`] shares the process's one).
+    pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
+        Android { env, running_dir: emu_avd::running_dir(), stock }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.

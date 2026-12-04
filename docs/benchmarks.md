@@ -1549,6 +1549,15 @@ Claims that would belong in the README once someone runs them:
   seek latency on segments and WebM at 1 s and 2 s GOPs, event-to-frame skew, transcode cost,
   owner forwarding and the capture proxy, and OpenH264 cost per ringed device on Linux.
 
+- The shared encoder (#1039): one `sim_encode::hub::Hub` serving a stream, a recorder and the ring
+  against an encoder per consumer, on the same synthetic screen: encoder sessions, encode calls,
+  process CPU, and each consumer's frame pacing (gap between access units, share of gaps over 1.5
+  frames, units lost). Only ungated smoke runs exist (2026-12-04, a 4 vCPU Linux VM, 3 s per arm:
+  nothing is published). The macOS VideoToolbox arm and the end-to-end `stream_start` latency rows
+  of "Encode cost" with and without the hub are the local gate in #1039 and not run yet. Under the
+  quiet-host protocol, 3 rounds: `scripts/bench/hub.sh --consumers "1 3"` (`--dry-run` prints the
+  plan).
+
 - iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
   the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
   under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
@@ -1697,10 +1706,23 @@ Claims that would belong in the README once someone runs them:
   idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
   protocol; and any vCPU stall while the guest reports free pages during settle.
 
-- What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
-  cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
-  the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
-  "Overhead"). Neither is a publishable row.
+- What `ui_updates` costs the app it measures, per source (#1241): the SwiftUI tracer
+  (`launch {ui_trace}`, `source: "trace"`), the Compose trace source and the Compose inspector.
+  The app's CPU and frame rate or frame time with the source off, idle or after its window, and
+  recording; the trace bytes per second (iOS: the kept `.ag-trace`; the Android result carries no
+  capture size); and the call's wall time beyond its window. Both scripts are written and
+  smoke-tested for their plan and call helper only (`scripts/bench/test-ui-updates.sh`); neither has
+  run on a device under the quiet-host protocol, so there is no row. iOS (a Mac):
+  `scripts/bench/ui-updates-ios.sh --rounds 3`; Android (an Apple silicon Mac or a KVM host, after
+  `gradle assemble` in `docs/research/compose-trace/sample`): `scripts/bench/ui-updates-android.sh
+  --rounds 3`; each result goes through `python3 -I scripts/bench/summarize.py check <result.json>`
+  before a row is written. SwiftUI trace level 3 (skips and causes, #733, #735) is not in the iOS
+  script, since `ui_updates` starts level 1. The figures in
+  [research/swiftui-updates.md](research/swiftui-updates.md) (host load 35 to 130),
+  [research/compose-trace.md](research/compose-trace.md) "Overhead" (one trace section 0.7 µs under
+  capture against 0.02 µs without; per-composable tracing +3% to +37% on the median recomposition
+  pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
+  3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
 - Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
   (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each

@@ -1,0 +1,8 @@
+{"role":"AXApplication","label":"RL14","frame":{"x":0,"y":0,"width":402,"height":874},"children":[
+  {"role":"AXHeading","label":"RL14 title","frame":{"x":20,"y":80,"width":300,"height":40}},
+  {"role":"AXStaticText","label":"low contrast text","frame":{"x":20,"y":125,"width":300,"height":30}},
+  {"role":"AXButton","identifier":"icon_button","frame":{"x":20,"y":170,"width":48,"height":48},"enabled":true,"actions":["AXPress"]},
+  {"role":"AXButton","label":"S","frame":{"x":80,"y":170,"width":30,"height":30},"enabled":true,"actions":["AXPress"]},
+  {"role":"AXTextField","value":"","help":"Your name","frame":{"x":20,"y":230,"width":300,"height":36},"enabled":true,"actions":["AXPress"]},
+  {"role":"AXCheckBox","label":"Toggle me","value":"1","frame":{"x":20,"y":280,"width":300,"height":40},"enabled":true,"actions":["AXPress"]}
+]}
