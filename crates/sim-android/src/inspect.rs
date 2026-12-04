@@ -10,7 +10,7 @@
 //!   `/apex/com.android.conscrypt/cacerts`) that tmpfs is bind-mounted over the APEX store in
 //!   zygote's mount namespace and each app's. Nothing on the image's disks changes: a reboot
 //!   drops them. The names simee added are listed in [`ADDED`]; removing one deletes its file,
-//!   and the mounts go when the last one does.
+//!   and simee's mounts (source [`MOUNT_SOURCE`]; another tool's stay) go when the last one does.
 //! - **Its user CA store** (`certs.rs`): `/data/misc/user/0/cacerts-added`, which only apps that
 //!   opt in through their network security config trust, and Chrome, which reads no other local
 //!   roots (#873).
@@ -53,6 +53,43 @@ pub const ADDED: &str = "/data/local/tmp/simee-ca.added";
 /// The guest's boot id (`/proc/sys/kernel/random/boot_id`) when [`ADDED`] was last written.
 pub(crate) const ADDED_BOOT: &str = "/data/local/tmp/simee-ca.added.boot";
 
+/// The source name simee mounts its tmpfs under (`mount -t tmpfs simee-ca ...`), so `/proc/mounts`
+/// tells its mounts from another tool's: the tmpfs over the system store shows it, and so does
+/// each APEX bind of that tmpfs (a bind keeps its source's name). Removal unmounts only mounts
+/// with this source (#1837).
+pub const MOUNT_SOURCE: &str = "simee-ca";
+
+/// What the remove script prints when it left mounts over a store that aren't simee's.
+pub(crate) const FOREIGN: &str = "@simee-ca:foreign";
+/// What it prints when simee's own mount stayed because another covers it.
+pub(crate) const COVERED: &str = "@simee-ca:covered";
+
+/// What it prints when the top mount over the system store isn't simee's and still holds the CA.
+pub(crate) const BLOCKED: &str = "@simee-ca:blocked";
+
+/// The mount sources the scripts take as simee's when [`legacy_test`] holds: its own, and plain
+/// `tmpfs`, the source an older simee mounted under before [`MOUNT_SOURCE`] (#1837).
+const LEGACY_SOURCES: &str = "simee-ca|tmpfs";
+
+/// A shell test (needs `$B`, the boot id) that holds when the top mount over the system store is
+/// an older simee's: its source is plain `tmpfs`, no mount there is [`MOUNT_SOURCE`]'s, and
+/// [`ADDED`], written this boot, names `name` (or any CA, for an install). An older simee
+/// mounted its tmpfs and its APEX binds that way, so those count as simee's too (#1837).
+fn legacy_test(name: Option<&str>) -> String {
+    let store = SYSTEM_STORE;
+    let names = match name {
+        Some(n) => format!("grep -qx {n} {ADDED} 2>/dev/null"),
+        None => format!("[ -s {ADDED} ]"),
+    };
+    format!(
+        "{names} && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ] && ! grep -q \"^{MOUNT_SOURCE} {store} \" /proc/mounts \
+         && grep \" {store} \" /proc/mounts | tail -n 1 | grep -q \"^tmpfs \""
+    )
+}
+
+/// What `cert_remove` says when [`Adb::distrust_ca`] left another tool's mount in place.
+pub const FOREIGN_NOTE: &str = "another mount over the system CA store (not simee's) was left in place: simee unmounts only its own";
+
 /// Where a guest keeps its boot id: new on every boot.
 pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
@@ -81,6 +118,18 @@ pub(crate) fn as_root(adb: &Adb, mark: &str, script: &str) -> Result<String, Str
         return Err("this image has no root shell (`su`): changing its CA stores (and so HTTPS inspection) needs a google_apis system \
                     image, not google_play"
             .into());
+    }
+    if out.contains(BLOCKED) {
+        return Err(format!(
+            "CA {mark}: the top mount over {SYSTEM_STORE} isn't simee's (mounted by an older simee for a CA it no longer \
+             lists, or by another tool), so simee leaves it and the CA stays trusted; reboot the device to clear it"
+        ));
+    }
+    if out.contains(COVERED) {
+        return Err(format!(
+            "CA {mark}: another mount covers simee's over {SYSTEM_STORE} or {APEX_STORE}; simee leaves that one in place, so its own \
+             stays until the other goes or the device reboots"
+        ));
     }
     if !out.contains(OK) {
         let detail: Vec<&str> = out.lines().filter(|l| !l.starts_with("@simee-ca:")).take(3).collect();
@@ -169,16 +218,24 @@ impl Adb {
         }
         let (store, apex) = (SYSTEM_STORE, APEX_STORE);
         let (first, last) = merge_order(self.conscrypt_store()?);
+        let src = MOUNT_SOURCE;
+        // `$R`: the sources that are simee's here, an older simee's `tmpfs` too when the tmpfs
+        // over the system store is one of its (#1837): the CA joins that tmpfs, and its binds
+        // (which show `tmpfs`) count as simee's. A bind goes on top of whatever covers the APEX
+        // store unless simee's is already the top one there (a namespace that forked after the
+        // bind has it).
         let bind = in_app_namespaces(&format!(
-            "nsenter --mount=$NS -- sh -c \"grep -q \\\" {apex} \\\" /proc/self/mounts || mount --bind {store} {apex}\""
+            "nsenter --mount=$NS -- sh -c \"grep \\\" {apex} \\\" /proc/self/mounts | tail -n 1 | grep -Eq \\\"^($R) \\\" || mount --bind {store} {apex}\""
         ));
+        let legacy = legacy_test(None);
         let script = format!(
             "T=/data/local/tmp/simee-ca; rm -rf $T; mkdir -p $T; \
              B=$(cat {BOOT_ID}); [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ] || rm -f {ADDED}; \
-             grep -q \" {store} \" /proc/mounts || rm -f {ADDED}; \
+             R={src}; {legacy} && R=\"{LEGACY_SOURCES}\"; \
+             grep -Eq \"^($R) {store} \" /proc/mounts || rm -f {ADDED}; \
              for D in {first} {last}; do [ -d $D ] && cp $D/* $T/ 2>/dev/null; done; \
              printf \"%s\" \"{pem}\" > $T/{name}; \
-             grep -q \" {store} \" /proc/mounts || mount -t tmpfs tmpfs {store} || exit 1; \
+             grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \" || mount -t tmpfs {src} {store} || exit 1; \
              cp $T/* {store}/ && chown root:root {store}/* && chmod 644 {store}/* && chcon u:object_r:system_file:s0 {store} {store}/* || exit 1; \
              rm -rf $T; {bind}; \
              grep -qx {name} {ADDED} 2>/dev/null || echo {name} >> {ADDED}; chmod 644 {ADDED}; \
@@ -189,39 +246,69 @@ impl Adb {
     }
 
     /// Removes the CA file `name` that [`Adb::trust_ca`] added. When it was the last one simee
-    /// added (or [`ADDED`] is gone: an install from before the list existed), the mounts go too:
-    /// the APEX bind mounts in every process's mount namespace that has one (not only zygote's
-    /// children: an app_zygote's or webview_zygote's child copied the bind when it forked), then
-    /// the tmpfs over the system store, so the guest's stores are the image's again. It succeeds
-    /// only when the CA file is gone from the system store and, once the mounts went, no process
-    /// still sees a bind over the APEX store. A list from an earlier boot is cleared and nothing
-    /// is unmounted: the mounts it described went with that boot.
-    pub fn distrust_ca(&self, name: &str) -> Result<(), String> {
+    /// added (or [`ADDED`] is gone: an install from before the list existed), simee's mounts go
+    /// too: the APEX bind mounts in every process's mount namespace that has one (not only
+    /// zygote's children: an app_zygote's or webview_zygote's child copied the bind when it
+    /// forked), then the tmpfs over the system store, so the guest's stores are what they were.
+    /// Only mounts named [`MOUNT_SOURCE`] go, and only from the top of a store's stack: another
+    /// tool's mount stays, and the answer is [`FOREIGN_NOTE`] when one does (#1837). An older
+    /// simee's tmpfs (source `tmpfs`) counts as simee's when it is the top one and [`ADDED`]
+    /// names the CA; any other top mount still holding the CA is an error that says to reboot,
+    /// and [`ADDED`] keeps the name. It succeeds only when the CA file is gone from the system
+    /// store and, once the mounts went, no process still sees one of simee's; simee's own mount
+    /// under another tool's is an error that says so.
+    /// A list from an earlier boot is cleared and nothing is unmounted: the mounts it described
+    /// went with that boot.
+    pub fn distrust_ca(&self, name: &str) -> Result<Option<&'static str>, String> {
         if !valid_name(name) {
             return Err("not a CA file name simee made".into());
         }
-        let (store, apex) = (SYSTEM_STORE, APEX_STORE);
+        let (store, apex, src) = (SYSTEM_STORE, APEX_STORE, MOUNT_SOURCE);
+        // `$R`: the sources that are simee's here, an older simee's plain `tmpfs` too when its
+        // tmpfs is the top one over the system store and its list names the CA (#1837). In each
+        // namespace that has a simee bind, unmount from the top while the top is simee's.
         let unbind = format!(
             "for C in /proc/[0-9]*; do \
-               grep -q \" {apex} \" $C/mounts 2>/dev/null || continue; \
-               nsenter --mount=$C/ns/mnt -- sh -c \"while grep -q \\\" {apex} \\\" /proc/self/mounts; do umount {apex} || break; done\"; \
+               grep -Eq \"^($R) {apex} \" $C/mounts 2>/dev/null || continue; \
+               nsenter --mount=$C/ns/mnt -- sh -c \"while grep \\\" {apex} \\\" /proc/self/mounts | tail -n 1 | grep -Eq \\\"^($R) \\\"; do umount {apex} || break; done\"; \
              done"
         );
-        let check = format!("for C in /proc/[0-9]*; do grep -q \" {apex} \" $C/mounts 2>/dev/null && left=1; done");
+        let check = format!(
+            "for C in /proc/[0-9]*; do \
+               grep -q \"^{src} {apex} \" $C/mounts 2>/dev/null && left=1; \
+               grep \" {apex} \" $C/mounts 2>/dev/null | grep -vq \"^{src} \" && foreign=1; \
+             done; \
+             grep -q \"^{src} {store} \" /proc/mounts && left=1; \
+             grep \" {store} \" /proc/mounts | grep -vq \"^{src} \" && foreign=1"
+        );
+        let legacy = legacy_test(Some(name));
+        // The list changes only once the top check passed: a CA simee can't take out stays
+        // listed, so a retry still knows it as simee's.
         let script = format!(
-            "left=0; stale=0; B=$(cat {BOOT_ID}); \
+            "left=0; foreign=0; stale=0; top=0; blocked=0; R={src}; B=$(cat {BOOT_ID}); \
              if [ -f {ADDED} ] && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" != \"$B\" ]; then stale=1; rm -f {ADDED} {ADDED_BOOT}; fi; \
-             [ $stale = 0 ] && grep -q \" {store} \" /proc/mounts && rm -f {store}/{name}; \
-             if [ -f {ADDED} ]; then grep -vx {name} {ADDED} > {ADDED}.n; mv {ADDED}.n {ADDED}; fi; \
-             if [ $stale = 0 ] && [ ! -s {ADDED} ]; then \
+             {legacy} && R=\"{LEGACY_SOURCES}\"; \
+             grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \" && top=1; \
+             if [ $stale = 0 ] && [ $top = 1 ]; then rm -f {store}/{name}; \
+             elif [ $stale = 0 ] && grep -q \" {store} \" /proc/mounts; then \
+               if grep -q \"^{src} {store} \" /proc/mounts; then left=1; elif [ -e {store}/{name} ]; then blocked=1; fi; \
+             fi; \
+             if [ -f {ADDED} ] && [ $left = 0 ] && [ $blocked = 0 ]; then grep -vx {name} {ADDED} > {ADDED}.n; mv {ADDED}.n {ADDED}; fi; \
+             if [ $stale = 0 ] && [ $left = 0 ] && [ $blocked = 0 ] && [ ! -s {ADDED} ]; then \
                {unbind}; \
-               n=0; while grep -q \" {store} \" /proc/mounts && [ $n -lt 8 ]; do umount {store} || break; n=$((n+1)); done; \
+               n=0; while [ $n -lt 8 ] && grep \" {store} \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \"; do \
+                 umount {store} || break; n=$((n+1)); \
+               done; \
                rm -rf /data/local/tmp/simee-ca {ADDED} {ADDED_BOOT}; \
                {check}; \
+               [ $foreign = 1 ] && echo {FOREIGN}; \
              fi; \
+             [ $left = 1 ] && echo {COVERED}; \
+             [ $blocked = 1 ] && echo {BLOCKED}; \
              [ ! -e {store}/{name} ] && [ $left = 0 ] && echo {OK}"
         );
-        as_root(self, &format!("remove system {name}"), &script).map(|_| ())
+        let out = as_root(self, &format!("remove system {name}"), &script)?;
+        Ok(out.contains(FOREIGN).then_some(FOREIGN_NOTE))
     }
 
     /// The guest's boot id: new on every boot, so a record made under another one is stale.
@@ -339,12 +426,14 @@ impl Adb {
             match ours(Store::System, name) {
                 // Still the simee CA, in simee's tmpfs.
                 Some(true) if listed || pre_list => {
-                    self.distrust_ca(name)?;
+                    let _ = self.distrust_ca(name)?;
                     removed = true;
                 }
                 // Gone already (cert_remove): only simee's list may still name it. Never a
                 // tmpfs or APEX bind simee can't prove is its own.
-                None if listed => self.distrust_ca(name)?,
+                None if listed => {
+                    let _ = self.distrust_ca(name)?;
+                }
                 // Replaced, the image's own, or gone with the tmpfs (a reboot).
                 _ => {}
             }
@@ -467,12 +556,12 @@ mod tests {
         adb.distrust_ca("1a2b3c4d.0").expect("distrust");
         assert!(!adb.trusts_ca("1a2b3c4d.0").expect("trusts"));
         let calls = rig.fake.calls();
-        assert!(calls.iter().any(|c| c.contains("mount -t tmpfs tmpfs /system/etc/security/cacerts")), "{calls:?}");
+        assert!(calls.iter().any(|c| c.contains("mount -t tmpfs simee-ca /system/etc/security/cacerts")), "{calls:?}");
         assert!(calls.iter().any(|c| c.contains("/apex/com.android.conscrypt/cacerts")), "Android 14's store too");
         assert!(calls.contains(&"shell settings put global http_proxy :0".to_owned()), "{calls:?}");
         // Removal reaches every process's namespace and checks the APEX store too.
         let remove = calls.iter().find(|c| c.contains("@simee-ca:remove")).expect("remove");
-        assert!(remove.contains("for C in /proc/[0-9]*; do grep -q \" /apex/com.android.conscrypt/cacerts \" $C/mounts"), "{remove}");
+        assert!(remove.contains("for C in /proc/[0-9]*; do grep -Eq \"^($R) /apex/com.android.conscrypt/cacerts \" $C/mounts"), "{remove}");
         assert!(remove.contains("[ $left = 0 ] && echo @simee-ca:ok"), "{remove}");
         assert!(!remove.contains("PPid"), "not only zygote's direct children: {remove}");
     }
@@ -498,7 +587,7 @@ mod tests {
         let remove = calls.iter().find(|c| c.contains("@simee-ca:remove system 1a2b3c4d.0")).expect("remove");
         assert!(remove.contains("grep -vx 1a2b3c4d.0 /data/local/tmp/simee-ca.added"), "{remove}");
         assert!(
-            remove.contains("if [ $stale = 0 ] && [ ! -s /data/local/tmp/simee-ca.added ]; then"),
+            remove.contains("if [ $stale = 0 ] && [ $left = 0 ] && [ $blocked = 0 ] && [ ! -s /data/local/tmp/simee-ca.added ]; then"),
             "the mounts go only with the last: {remove}"
         );
     }
@@ -535,6 +624,138 @@ mod tests {
         assert_eq!(rig.fake.ca_read("ca.ovl", NAME), other);
         let last = installs(&rig).pop().expect("install");
         assert!(last.contains("for D in /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts;"), "{last}");
+        assert_scripts_parse(&rig);
+    }
+
+    /// #1837: another tool's mount over the APEX store under simee's bind: removing the last CA
+    /// takes only simee's bind and says what it left; removing again changes nothing; a foreign
+    /// mount alone (no simee install) is left and reported too.
+    #[test]
+    fn removal_unmounts_only_simees_mounts() {
+        let rig = AdbRig::new("inspect-stacked");
+        let adb = rig.adb("emulator-5584");
+        rig.fake.ca_mount_apex("tmpfs");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs", "simee-ca"], "simee's bind goes on top of the other");
+        adb.trust_ca("2b3c4d5e.0", PEM).expect("trust another");
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs", "simee-ca"], "once");
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("distrust one"), None, "the mounts stay with a CA left");
+        assert_eq!(adb.distrust_ca("2b3c4d5e.0").expect("distrust the last"), Some(super::FOREIGN_NOTE));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"], "the other tool's mount stays");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty() && !rig.fake.ca_trusted(), "simee's tmpfs is gone");
+        // Again: nothing of simee's is left to take.
+        assert_eq!(adb.distrust_ca("2b3c4d5e.0").expect("again"), Some(super::FOREIGN_NOTE));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"]);
+        let remove = rig.fake.calls().into_iter().rfind(|c| c.contains("@simee-ca:remove system")).expect("remove");
+        assert!(
+            remove.contains(
+                "while grep \\\" /apex/com.android.conscrypt/cacerts \\\" /proc/self/mounts | tail -n 1 | grep -Eq \\\"^($R) \\\"; do umount"
+            ),
+            "only while the top mount is simee's: {remove}"
+        );
+        assert!(
+            remove.contains("grep \" /system/etc/security/cacerts \" /proc/mounts | tail -n 1 | grep -Eq \"^($R) \"; do umount"),
+            "{remove}"
+        );
+        assert!(!remove.contains("while grep -q \\\" /apex"), "never every mount: {remove}");
+        assert_scripts_parse(&rig);
+
+        // A foreign mount alone, no simee list: left, and the answer says so.
+        let rig = AdbRig::new("inspect-foreign-alone");
+        let adb = rig.adb("emulator-5584");
+        rig.fake.ca_mount_apex("tmpfs");
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("nothing of simee's"), Some(super::FOREIGN_NOTE));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"]);
+        // With no mount at all there is nothing to report.
+        let rig = AdbRig::new("inspect-no-mounts");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("distrust"), None);
+        assert!(rig.fake.ca_apex_mounts().is_empty());
+    }
+
+    /// #1837: another tool mounted over simee's bind: simee leaves both and says why it can't
+    /// finish, rather than unmounting the other tool's to reach its own.
+    #[test]
+    fn simees_mount_under_another_is_left_with_an_error() {
+        let rig = AdbRig::new("inspect-covered");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_mount_apex("tmpfs");
+        let err = adb.distrust_ca("1a2b3c4d.0").expect_err("covered");
+        assert!(err.contains("another mount covers simee's"), "{err}");
+        assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca", "tmpfs"], "both stay");
+    }
+
+    /// #1837: what an older simee installed this boot (its tmpfs and binds under the source
+    /// `tmpfs`, its list naming the CAs) is still simee's: an install joins that tmpfs without
+    /// stacking another or forgetting the list, and removing the last CA takes it and its binds.
+    #[test]
+    fn an_older_simees_tmpfs_is_still_simees() {
+        let rig = AdbRig::new("inspect-legacy");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_as_older_simee();
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"]);
+        adb.trust_ca("2b3c4d5e.0", PEM).expect("trust over the older tmpfs");
+        assert_eq!(rig.fake.ca_added(), ["1a2b3c4d.0", "2b3c4d5e.0"], "the older list is kept");
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"], "no second bind");
+        let install = rig.fake.calls().into_iter().rfind(|c| c.contains("@simee-ca:install system")).expect("install");
+        assert!(
+            install.contains("R=\"simee-ca|tmpfs\"") && install.contains("grep -Eq \"^($R) /system/etc/security/cacerts \""),
+            "{install}"
+        );
+        assert_eq!(adb.distrust_ca("1a2b3c4d.0").expect("distrust one"), None);
+        assert_eq!(rig.fake.ca_added(), ["2b3c4d5e.0"]);
+        assert_eq!(adb.distrust_ca("2b3c4d5e.0").expect("distrust the last"), None, "nothing foreign left");
+        assert!(rig.fake.ca_apex_mounts().is_empty(), "the older binds went");
+        assert!(rig.fake.ca_names("ca.ovl").is_empty() && !rig.fake.ca_trusted(), "and its tmpfs");
+        let remove = rig.fake.calls().into_iter().rfind(|c| c.contains("@simee-ca:remove system")).expect("remove");
+        assert!(remove.contains("grep -qx 2b3c4d5e.0 /data/local/tmp/simee-ca.added"), "only a CA the list names: {remove}");
+        assert_scripts_parse(&rig);
+    }
+
+    /// #1837: a `tmpfs` over the system store that simee's list doesn't name the CA for (an
+    /// install from before the list, or another tool's) is left, with a reboot hint, and the
+    /// list is unchanged.
+    #[test]
+    fn a_tmpfs_simee_cannot_prove_is_its_own_is_left_with_a_reboot_hint() {
+        let rig = AdbRig::new("inspect-legacy-unlisted");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_as_older_simee();
+        rig.fake.ca_file("ca.ovl", "2b3c4d5e.0", PEM.as_bytes());
+        let err = adb.distrust_ca("2b3c4d5e.0").expect_err("not listed");
+        assert!(err.contains("older simee") && err.contains("reboot"), "{err}");
+        assert_eq!(rig.fake.ca_added(), ["1a2b3c4d.0"], "the list is unchanged");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&"2b3c4d5e.0".to_owned()), "the CA stays");
+        assert_eq!(rig.fake.ca_apex_mounts(), ["tmpfs"]);
+        // From before the list: no list at all.
+        rig.fake.forget_ca_added();
+        let err = adb.distrust_ca("1a2b3c4d.0").expect_err("pre-list");
+        assert!(err.contains("reboot"), "{err}");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&"1a2b3c4d.0".to_owned()));
+        assert_scripts_parse(&rig);
+    }
+
+    /// #1837: another tool's mount over simee's tmpfs on the system store: the remove changes
+    /// nothing, the list included, so a retry still knows the CA as simee's.
+    #[test]
+    fn a_covered_remove_keeps_the_list() {
+        let rig = AdbRig::new("inspect-covered-system");
+        let adb = rig.adb("emulator-5584");
+        adb.trust_ca("1a2b3c4d.0", PEM).expect("trust");
+        rig.fake.ca_mount_system("tmpfs");
+        let err = adb.distrust_ca("1a2b3c4d.0").expect_err("covered");
+        assert!(err.contains("another mount covers simee's"), "{err}");
+        assert_eq!(rig.fake.ca_added(), ["1a2b3c4d.0"], "the list is unchanged");
+        assert!(rig.fake.ca_names("ca.ovl").contains(&"1a2b3c4d.0".to_owned()));
+        assert_eq!(rig.fake.ca_apex_mounts(), ["simee-ca"], "the bind stays");
+        let remove = rig.fake.calls().into_iter().rfind(|c| c.contains("@simee-ca:remove system")).expect("remove");
+        assert!(
+            remove.contains("if [ -f /data/local/tmp/simee-ca.added ] && [ $left = 0 ] && [ $blocked = 0 ]; then grep -vx"),
+            "the list changes after the top check: {remove}"
+        );
         assert_scripts_parse(&rig);
     }
 

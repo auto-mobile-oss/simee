@@ -19,7 +19,7 @@
 use base64::Engine as _;
 
 use crate::apps::Adb;
-use crate::inspect::{ADDED, ADDED_BOOT, APEX_STORE, BOOT_ID, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
+use crate::inspect::{ADDED, ADDED_BOOT, APEX_STORE, BOOT_ID, MOUNT_SOURCE, NO_ROOT, OK, SYSTEM_STORE, as_root, valid_name, valid_pem};
 
 pub use sim_core::ca_trust::USER_STORE;
 use sim_core::ca_trust::{TRUST_STORE_CHANGED, conscrypt_store};
@@ -93,13 +93,17 @@ pub fn parse_probe(out: &str) -> Option<&'static str> {
 }
 
 /// The listing script: runs as root when it can (the user store is root's), else as the shell.
-/// `store` is the one Conscrypt reads when simee's tmpfs doesn't cover the system store.
+/// `store` is the one Conscrypt reads when simee's tmpfs doesn't cover the system store. An older
+/// simee's tmpfs (source `tmpfs`, the top mount, with this boot's [`ADDED`]) counts as simee's
+/// (#1837).
 fn list_script(store: &str) -> String {
     let s = SYSTEM_STORE;
     format!(
-        "S={s}; O=0; grep -q \" $S \" /proc/mounts && O=1; \
+        "S={s}; O=0; B=$(cat {BOOT_ID}); grep -q \"^{MOUNT_SOURCE} $S \" /proc/mounts && O=1; \
+         [ $O = 0 ] && [ -s {ADDED} ] && [ \"$(cat {ADDED_BOOT} 2>/dev/null)\" = \"$B\" ] \
+           && grep \" $S \" /proc/mounts | tail -n 1 | grep -q \"^tmpfs \" && O=1; \
          [ $O = 0 ] && S={store}; \
-         B=$(cat {BOOT_ID}); echo \"@simee-ca:boot $B\"; \
+         echo \"@simee-ca:boot $B\"; \
          echo \"@simee-ca:store $O $S\"; \
          for f in $S/*; do [ -f \"$f\" ] && echo \"@simee-ca:file system ${{f##*/}}\" && base64 \"$f\" 2>/dev/null; done; \
          if [ -f {ADDED} ]; then \
