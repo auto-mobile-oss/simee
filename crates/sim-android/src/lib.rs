@@ -1956,7 +1956,7 @@ impl Device {
     }
 
     /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
-    /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
+    /// the Alt chord of [`textedit::ALL_WITHOUT_CTRL`], then Backspace ([`textedit::clear_events`]).
     pub fn clear_text(&self, android: &Android) -> Result<(), String> {
         self.key_events(&textedit::clear_events(sim_core::goldfish::keyboard_has_ctrl(self.api_level(android))))
     }

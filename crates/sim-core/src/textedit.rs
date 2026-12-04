@@ -128,6 +128,28 @@ pub fn android_paste_command() -> String {
     format!("input keyevent {KEYCODE_PASTE}")
 }
 
+/// Select-all with no Ctrl (Android before API 34): Alt+Right, Alt+Down, Shift+Alt+Up,
+/// Shift+Alt+Left, as (Shift held, arrow key), each with Alt held. In AOSP's
+/// `BaseMovementMethod.handleMovementKey` (frameworks/base, core/java/android/text/method/) Alt
+/// with Left or Right is `lineStart`/`lineEnd` and Alt with Up or Down is `top`/`bottom`; Shift
+/// is stripped from the movement meta state and makes `ArrowKeyMovementMethod` extend the
+/// selection from its anchor instead of moving the caret. Compose's Android key mapping reads the
+/// same chords (`SELECT_LINE_LEFT`, `SELECT_HOME`, ...).
+///
+/// Up and Down alone fail in a field with a dropdown (#1831): `AutoCompleteTextView.onKeyDown`
+/// offers every key to its popup first, and while the popup shows `ListPopupWindow.onKeyDown`
+/// keeps D-pad Up and Down (it returns true once its `ListView` takes them, and `ListView` takes
+/// them with Alt as `fullScroll`), so Alt+Down then Shift+Alt+Up selected nothing and the
+/// Backspace after deleted one character. The popup's `ListView` takes Left and Right only with
+/// no modifier (`handleHorizontalFocusWithinListItem`), so Alt+Left and Alt+Right reach the text.
+/// Hence the order: Alt+Right puts the caret, the selection's anchor, at the end of its line
+/// (the end of a one-line field's text); Alt+Down moves it on to the end of a multi-line text;
+/// Shift+Alt+Up extends the selection to the start of the text; Shift+Alt+Left extends it to the
+/// start of the line its moving end is on, a no-op once Up reached the start, and the step that
+/// selects a one-line dropdown field's text whole when its popup kept Up and Down. A multi-line
+/// field whose popup shows (`MultiAutoCompleteTextView`) gets only the caret's line.
+pub const ALL_WITHOUT_CTRL: [(bool, u32); 4] = [(false, KEY_RIGHT), (false, KEY_DOWN), (true, KEY_UP), (true, KEY_LEFT)];
+
 /// Empties the focused field: Ctrl+A then Delete, or with no Ctrl (`ctrl` false) the selection
 /// [`select_events`] makes for `all` then Backspace.
 pub fn clear_events(ctrl: bool) -> Vec<KeyEvent> {
@@ -141,19 +163,22 @@ pub fn clear_events(ctrl: bool) -> Vec<KeyEvent> {
 /// held across the repeats and released last.
 ///
 /// `ctrl` false is a keyboard with no Ctrl (#1410), where the Alt forms TextView and Compose both
-/// take stand in: `all` is Alt+Down (the end of the text) then Shift+Alt+Up (select to its
-/// start), and the line ends are Shift+Alt+Left and Right, since that keyboard's Home and End
-/// codes are the Home button and End Call. Word steps need Ctrl and have no stand-in: an error.
+/// take stand in: the line ends are Shift+Alt+Left and Right, since that keyboard's Home and End
+/// codes are the Home button and End Call, and `all` is [`ALL_WITHOUT_CTRL`]. Word steps need
+/// Ctrl and have no stand-in: an error.
 pub fn select_events(extent: Extent, count: u32, ctrl: bool) -> Result<Vec<KeyEvent>, String> {
     let count = count.clamp(1, MAX_SELECT_COUNT);
     let mut out = Vec::new();
     let (mods, key, repeat): (&[u32], u32, u32) = match (extent, ctrl) {
         (Extent::All, true) => (&[KEY_LEFT_CTRL], KEY_A, 1),
         (Extent::All, false) => {
-            out.push(KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down });
-            tap(&mut out, KEY_DOWN);
-            out.push(KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up });
-            (&[KEY_LEFT_SHIFT, KEY_LEFT_ALT], KEY_UP, 1)
+            for &(shift, key) in &ALL_WITHOUT_CTRL {
+                let mods: &[u32] = if shift { &[KEY_LEFT_SHIFT, KEY_LEFT_ALT] } else { &[KEY_LEFT_ALT] };
+                out.extend(mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }));
+                tap(&mut out, key);
+                out.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
+            }
+            return Ok(out);
         }
         (Extent::Left, _) => (&[KEY_LEFT_SHIFT], KEY_LEFT, count),
         (Extent::Right, _) => (&[KEY_LEFT_SHIFT], KEY_RIGHT, count),
@@ -252,6 +277,10 @@ mod tests {
         let (sh, alt) = (KEY_LEFT_SHIFT, KEY_LEFT_ALT);
         let all = [
             (alt, true),
+            (KEY_RIGHT, true),
+            (KEY_RIGHT, false),
+            (alt, false),
+            (alt, true),
             (KEY_DOWN, true),
             (KEY_DOWN, false),
             (alt, false),
@@ -259,6 +288,12 @@ mod tests {
             (alt, true),
             (KEY_UP, true),
             (KEY_UP, false),
+            (alt, false),
+            (sh, false),
+            (sh, true),
+            (alt, true),
+            (KEY_LEFT, true),
+            (KEY_LEFT, false),
             (alt, false),
             (sh, false),
         ];
@@ -278,6 +313,101 @@ mod tests {
             assert!(select_events(e, 1, false).expect_err("no Ctrl").contains("needs Ctrl"));
         }
         assert_eq!(select_events(Extent::Right, 2, false), select_events(Extent::Right, 2, true), "Shift alone is the same");
+    }
+
+    /// A text field as AOSP's movement methods treat the Alt chords (see [`ALL_WITHOUT_CTRL`]),
+    /// with `popup` standing for a dropdown that keeps D-pad Up and Down. Returns the text left
+    /// after `events`.
+    fn edit(text: &str, caret: usize, popup: bool, events: &[KeyEvent]) -> String {
+        let mut text = text.to_owned();
+        let (mut anchor, mut focus) = (caret, caret);
+        let (mut shift, mut alt) = (false, false);
+        for e in events {
+            let down = e.direction == Direction::Down;
+            match e.usage {
+                KEY_LEFT_SHIFT => shift = down,
+                KEY_LEFT_ALT => alt = down,
+                KEY_UP | KEY_DOWN if popup => {}
+                KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if down => {
+                    assert!(alt, "only the Alt forms are modeled");
+                    let start = text[..focus].rfind('\n').map_or(0, |i| i + 1);
+                    let end = text[focus..].find('\n').map_or(text.len(), |i| focus + i);
+                    let to = match e.usage {
+                        KEY_LEFT => start,
+                        KEY_RIGHT => end,
+                        KEY_UP => 0,
+                        _ => text.len(),
+                    };
+                    focus = to;
+                    if !shift {
+                        anchor = to;
+                    }
+                }
+                KEY_BACKSPACE if down => {
+                    let (a, b) = (anchor.min(focus), anchor.max(focus));
+                    let a = if a == b { a.saturating_sub(1) } else { a };
+                    text.replace_range(a..b, "");
+                    (anchor, focus) = (a, a);
+                }
+                _ => {}
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn without_ctrl_clear_empties_a_dropdown_field_and_a_multi_line_one() {
+        let clear = clear_events(false);
+        for caret in 0..=3 {
+            assert_eq!(edit("abc", caret, false, &clear), "", "one line, caret at {caret}");
+            assert_eq!(edit("abc", caret, true, &clear), "", "a popup keeps Up and Down (#1831), caret at {caret}");
+        }
+        for caret in [0, 2, 3, 4, 6, 9] {
+            assert_eq!(edit("ab\ncd\nefg", caret, false, &clear), "", "multi-line, caret at {caret}");
+        }
+        // What #1831 saw: the old chord, Alt+Down then Shift+Alt+Up, kept by the popup.
+        let mut old = Vec::new();
+        old.push(KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down });
+        tap(&mut old, KEY_DOWN);
+        old.push(KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up });
+        for usage in [KEY_LEFT_SHIFT, KEY_LEFT_ALT] {
+            old.push(KeyEvent { usage, direction: Direction::Down });
+        }
+        tap(&mut old, KEY_UP);
+        for usage in [KEY_LEFT_ALT, KEY_LEFT_SHIFT] {
+            old.push(KeyEvent { usage, direction: Direction::Up });
+        }
+        tap(&mut old, KEY_BACKSPACE);
+        assert_eq!(edit("abc", 3, true, &old), "ab");
+    }
+
+    #[test]
+    fn select_all_per_api_level() {
+        let ctrl_a = [(KEY_LEFT_CTRL, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_CTRL, false)];
+        for api in [31, 32, 33] {
+            let all = select_events(Extent::All, 1, crate::goldfish::keyboard_has_ctrl(Some(api))).expect("all");
+            assert!(all.iter().all(|k| k.usage != KEY_LEFT_CTRL), "API {api}: no Ctrl key");
+            assert_eq!(
+                all[..4],
+                [
+                    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down },
+                    KeyEvent { usage: KEY_RIGHT, direction: Direction::Down },
+                    KeyEvent { usage: KEY_RIGHT, direction: Direction::Up },
+                    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up },
+                ],
+                "API {api}: Alt+Right first, which a dropdown doesn't keep"
+            );
+            assert_eq!(edit("abc", 1, true, &all), "abc", "selecting removes nothing");
+        }
+        for api in [34, 35, 36] {
+            let all = select_events(Extent::All, 1, crate::goldfish::keyboard_has_ctrl(Some(api))).expect("all");
+            assert_eq!(shape(&all), ctrl_a, "API {api}: Ctrl+A unchanged");
+        }
+        assert_ne!(
+            shape(&select_events(Extent::All, 1, crate::goldfish::keyboard_has_ctrl(None)).expect("all")),
+            ctrl_a,
+            "unknown level: the Alt form"
+        );
     }
 
     #[test]
