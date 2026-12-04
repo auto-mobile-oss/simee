@@ -63,6 +63,7 @@ ios-api-launch|ios|ios-api.py --suite launch|launch, with and without restart
 ios-api-input|ios|ios-api.py --suite input|iOS input defaults (timings)
 ios-api-pointer|ios|ios-api.py --suite pointer|iPad pointer click (timings)
 ios-api-prefs|ios|ios-api.py --suite prefs|iOS app preferences
+ios-api-prefs-app|ios|ios-api.py --suite prefs-app|iOS app preferences (writes and the feed)
 ios-api-mem|ios|ios-api.py --suite mem|iOS memory tools
 host-paths|host|host-paths.sh|Emulator internals (device-free rows)
 build-times|host|build-times.sh|Build times (local)

@@ -1368,13 +1368,19 @@ Pro, iOS 27.2, M3 Max, 2026-11-27, a test app reading and writing an app-group s
 | `prefs_stores`, first call in a process | 133 ms (n=1) |
 | `prefs_read {fresh: true}` (one in-device spawn) | 182 ms (n=5) |
 | A 10-key write batch | 180-187 ms; the running app had every key 1.7 ms after the call returned |
-| Feed: cfprefsd writes the file to the feed's event | 1.0 ms (0.8–1.1, n=6) |
-| Feed: an in-app write to the event | 1.5 s from the newest write a flush covers, 8.5 s from the oldest (n=6): cfprefsd flushes about every 10 s |
+| Feed through the files (its fallback): cfprefsd writes the file to the feed's event | 1.0 ms (0.8–1.1, n=6) |
+| Feed through the files (its fallback): an in-app write to the event | 1.5 s from the newest write a flush covers, 8.5 s from the oldest (n=6): cfprefsd flushes about every 10 s |
 | Feed end after `simctl shutdown` begins | 3.5 s |
 
+The feed rows are the file path the feed falls back to; since #235 it hears in-app writes through
+an in-device observer of cfprefsd, whose latency is under "Not yet measured".
+
 Reproduce the reads: `python3 -I scripts/bench/ios-api.py --suite prefs --bundle <app>` (default
-Settings, whose stores differ from the test app's). The writes and the feed need the test app
-ios.md describes, which isn't in the repository: no script.
+Settings, whose stores differ from the test app's). `python3 -I scripts/bench/ios-api.py --suite
+prefs-app` (it builds and installs the test app in `scripts/bench/ios-prefs-app/`) measures single
+writes of each type and a delete to the running app having them, and the feed through its in-device
+observer (the "Not yet measured" entry); it reproduces neither the 10-key batch row nor the
+file-fallback feed rows, which have no script.
 
 ## iOS: memory tools
 
@@ -1504,6 +1510,11 @@ comes from it.
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
+
+- iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
+  the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
+  under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
+  ungated smoke run exists (2026-12-04), so nothing is published yet.
 
 - The Android memory tools (#698): `mem_vmmap`, `mem_meminfo`, `mem_leaks` and `mem_heap` on a
   small debuggable app, each call's wall time, output size and how long the app is paused (from the

@@ -117,12 +117,15 @@ The observer's mechanism was checked on iOS 27.2 (iPhone 17, 2026-11-28) with a 
 the device. The app wrote a counter every 3 s, and the prototype heard each write 1.4 to 2.1 ms after
 the app logged it (n=4). Writes from another process were heard the same way: a new key, a deleted
 key, and the app-group suite. The prototype exited with its host process. The feed's own latency
-from an in-app write to the `prefs_watch` event has not been measured yet.
+from an in-app write to the `prefs_watch` event awaits a gated run ([benchmarks.md "Not yet
+measured"](benchmarks.md#not-yet-measured)).
 
-Reproduce: build a test app that shows its `UserDefaults` and logs its writes and what it sees with
-wall-clock times, entitled to an app group through `-Xlinker -sectcreate -Xlinker __TEXT -Xlinker
-__entitlements`; run `simee serve`, then time `prefs_*` calls over the socket and match `prefs_watch`
-events against the app's log.
+Reproduce: `python3 -I scripts/bench/ios-api.py --suite prefs-app` builds the test app in
+`scripts/bench/ios-prefs-app/` (it logs its own writes and every change it sees, with wall-clock
+times, to `Documents/seen.log`), times `prefs_write` and `prefs_delete` to the running app having
+the change, and matches `prefs_watch` events against the app's writes. The app uses only its own
+domain; for an app-group suite, entitle it to a group through `-Xlinker -sectcreate -Xlinker
+__TEXT -Xlinker __entitlements`.
 
 ## Camera
 
