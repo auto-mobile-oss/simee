@@ -82,10 +82,20 @@ fn finding(r: &Region) -> Value {
     })
 }
 
+/// Whether two findings' boxes are the same thing seen twice: their intersection over union is at
+/// least one half. A simulation (blur above all) moves an edge a pixel or two, so equal boxes
+/// would call a shifted one new.
+fn same_box(a: Rect, b: Rect) -> bool {
+    let overlap = |a0: u32, an: u32, b0: u32, bn: u32| (a0 + an).min(b0 + bn).saturating_sub(a0.max(b0));
+    let inter = u64::from(overlap(a.x, a.width, b.x, b.width)) * u64::from(overlap(a.y, a.height, b.y, b.height));
+    let union = u64::from(a.width) * u64::from(a.height) + u64::from(b.width) * u64::from(b.height) - inter;
+    union > 0 && inter * 2 >= union
+}
+
 /// One screen's check: its findings and the annotated PNG (`png`, or written to `path`).
 ///
 /// Under a simulation ([`simulation`]) the screen is judged as that viewer sees it and annotated
-/// so; a finding says `collapsed` when the same box passes on the unsimulated screen: a pair
+/// so; a finding says `collapsed` when no overlapping box fails on the unsimulated screen: a pair
 /// told apart by color alone (WCAG 1.4.1).
 fn check(frame: &Frame, opts: &Options, sim: Option<&Simulation>, path: Option<String>) -> Result<(Report, Value), String> {
     let seen;
@@ -102,7 +112,7 @@ fn check(frame: &Frame, opts: &Options, sim: Option<&Simulation>, path: Option<S
         .map(|r| {
             let mut f = finding(r);
             if let Some(plain) = &plain {
-                f["collapsed"] = json!(!plain.findings().any(|p| p.rect == r.rect));
+                f["collapsed"] = json!(!plain.findings().any(|p| same_box(p.rect, r.rect)));
             }
             f
         })
@@ -371,6 +381,28 @@ mod tests {
         );
         assert!(run(&mut t, &json!({"simulate": "red"})).is_err());
         assert!(run(&mut t, &json!({"severity": 0.5})).expect_err("alone").contains("needs `simulate`"));
+    }
+
+    #[test]
+    fn boxes_match_by_overlap_not_equality() {
+        let r = |x, y, width, height| Rect { x, y, width, height };
+        assert!(same_box(r(40, 50, 90, 30), r(40, 50, 90, 30)));
+        assert!(same_box(r(40, 50, 90, 30), r(41, 51, 88, 29)), "a blur moves edges a pixel");
+        assert!(!same_box(r(40, 50, 90, 30), r(300, 50, 90, 30)), "far apart");
+        assert!(!same_box(r(0, 0, 10, 10), r(10, 0, 10, 10)), "touching only");
+        assert!(!same_box(r(0, 0, 0, 0), r(0, 0, 0, 0)));
+    }
+
+    /// Grey text that fails on its own is not a collapse under a simulation (a shifted box is the
+    /// unit test above; this fixture's crisp glyphs have no findings once blurred).
+    #[test]
+    fn a_failure_that_was_already_there_is_not_a_collapse() {
+        let (mut t, _) = fake(Some(2.0), true);
+        let plain = run(&mut t, &json!({})).expect("plain");
+        assert!(!plain["findings"].as_array().expect("findings").is_empty());
+        let simulated = run(&mut t, &json!({"simulate": "achromatopsia"})).expect("grey");
+        let findings = simulated["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f["collapsed"] == json!(false)), "{findings:?}");
     }
 
     #[test]
