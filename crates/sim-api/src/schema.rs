@@ -833,6 +833,7 @@ mod tests {
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
+            (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Ios, "ui_updates") => text(
                 crate::ui_trace::window(p)
                     .and_then(|w| Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?))),

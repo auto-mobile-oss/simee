@@ -358,6 +358,7 @@ An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phon
 | `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120), save? | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed; save keeps it as a memory artifact |
 | `mem_alloc_sites` | Android | device, bundle_id \| pid, raw?, timeout_s?(120), limit?(500), save? | Where a running app's live native memory is allocated from (malloc_debug's `backtrace` heap dump, `am dumpheap -n`; needs the app launched with malloc_stack_logging, a userdebug image): its allocation stacks with the live count and bytes of each, most bytes first, the sizes allocated and each frame's image and file offset. The dump has no pointers, so this is Android's answer in place of mem_history, not a join by address. raw adds the dump as printed; save keeps it as a memory artifact |
 | `ui_updates` | Android, iOS | device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?; Android: mapping? | Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's own AttributeGraph trace, launched with ui_trace; skips or causes true traces at level 3, about 2.7 times the bytes, and fills skips and causes as classes) or instruments (xctrace's SwiftUI template, the default device set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, keep_trace keeps the raw .ag-trace or .trace in it too (trace_file) |
+| `method_trace` | Android | device, app, duration_s?(3), top?(30) | ART method tracing of a running Android app over a window of duration_s (at most 8; the caller drives the app meanwhile): every method entry counted, so the calls are exact, with each method's wall time (total and self), CPU time and threads. composables lists the Compose functions (methods that take the compiler's Composer) by calls, methods every method by total time, threads each thread's calls. The app must be debuggable or have <profileable android:shell="true"/>; any other writes an empty trace and the call says so. A traced app writes about 25 to 30 MB a second, read back over adb and dropped (nothing is kept), and runs slower while it is traced; calls include a composable's skipped runs. Android only; the exact version of ui_updates' counts, with time |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -1689,6 +1690,25 @@ recording as `ui_updates.trace` (open it in Instruments). `trace_file` in the re
 and the manifest's `summary.trace_file` its name; it counts toward the record's `bytes` and goes
 with the record (`perf_record_delete`, retention). When it can't be moved there, `trace_file` is null
 and `limits` says why.
+
+## Method trace (`method_trace`)
+
+`method_trace {device, app, duration_s?, top?}` (Android) traces a running app with ART's instrumentation
+(`am profile start --streaming`, then `stop`) for `duration_s` seconds (3 by default, at most 8) and counts
+every method entry, so the calls are exact where `ui_updates` counts restart groups. It answers `calls`,
+`composable_calls`, the `top` (30) `composables` by calls, the `top` `methods` by total time, each
+`{name, signature, file, calls, total_ms, self_ms, cpu_ms, threads}` (thread names, or ids the trace
+never named), `composables_truncated` and `methods_truncated` (not listed), every `threads` entry's calls,
+`trace_bytes`, `exact` (false when the read was cut) and `limits`. A composable is a method that takes the Compose
+compiler's `Composer` and isn't the runtime's own code; a minified build lists its obfuscated names (retracing
+through `mapping` is not built for this method). A call that skips is still a call.
+
+The app must be debuggable or carry `<profileable android:shell="true"/>`: any other app makes ART write an
+empty file and no error, which the call reports as what it needs. The trace is about 25 to 30 MB a second,
+written on the device, read back over one `adb exec-out cat` (at most 256 MiB, parsed in memory) and removed
+from both; nothing is kept. Traced code runs slower, and the times with it. Over MCP it is a task. The
+format and the reader are `sim_core::art_trace`; docs/research/compose-method-trace.md has the measurements
+and what is not yet measured.
 
 ## App preferences (`prefs_*`)
 

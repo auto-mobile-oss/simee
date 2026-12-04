@@ -740,6 +740,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
+        "method_trace" => crate::android_method_trace::call(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);

@@ -133,6 +133,12 @@ const DEFS: &[(&str, &str)] = &[
     ("perf_retention", "{raw_h: number, mid_d: number, long_d: number, records_gb: number}"),
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
+    // One method of a `method_trace` window (#723).
+    (
+        "trace_node",
+        "{name: string, signature: string, file: string|null, calls: number, total_ms: number, self_ms: number, cpu_ms: number,
+            threads: [string]}",
+    ),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
     (
@@ -657,6 +663,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             nodes: [{name: string, file: string|null, line: number|null, updates: number, skips: number|null, total_ms: number|null,
             causes: [string]}], truncated: number, per_frame: [{t_ms: number, updates: number, update_ms: number}]|null,
             record: string|null, limits: [string]}",
+    ),
+    (
+        "method_trace",
+        "{platform: string, framework: string, source: string, app: string, pid: number, duration_ms: number, exact: boolean,
+            trace_bytes: number, records: number, calls: number, composable_calls: number,
+            composables: [@trace_node], composables_truncated: number, methods: [@trace_node], methods_truncated: number,
+            threads: [{id: number, name: string, calls: number}], limits: [string]}",
     ),
     (
         "mem_history",

@@ -29,6 +29,7 @@ pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;
 pub mod mem;
+pub mod method_trace;
 pub mod net;
 pub mod notify;
 pub mod procs;

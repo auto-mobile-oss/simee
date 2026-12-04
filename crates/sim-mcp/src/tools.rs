@@ -62,6 +62,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "db_exec",
     // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
     "ui_updates",
+    // A window of up to 8 s, then the trace's transfer over adb (about 25 to 30 MB a second of it).
+    "method_trace",
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",

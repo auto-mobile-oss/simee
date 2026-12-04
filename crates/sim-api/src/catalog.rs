@@ -75,6 +75,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
         // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
+        // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
+        "method_trace" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -379,7 +381,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "ui_updates" | "a11y_tree" | "a11y_element" => Observe,
+        | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
