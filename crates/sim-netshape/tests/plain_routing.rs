@@ -528,6 +528,52 @@ mod breakpoints {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Pin (#1835): plain TCP can't tell a half-close from a client that left, so a client that
+    /// shuts its write side while its request is held ends the hold at once, as if it closed:
+    /// the origin never hears of the request and the client gets no answer from it.
+    #[test]
+    fn a_half_close_during_a_hold_ends_it() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("half-held", serde_json::json!([{"id": "h1", "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/half").as_bytes()).expect("request");
+        let h = held(&p, "/half");
+        let t = Instant::now();
+        c.shutdown(Shutdown::Write).expect("half-close");
+        while !p.paused().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(20), "still held after the half-close");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let err = p.release(&h.id, None).expect_err("its app counts as gone");
+        assert!(err.contains("closed the connection"), "{err}");
+        let mut got = Vec::new();
+        let _ = c.read_to_end(&mut got);
+        let got = String::from_utf8_lossy(&got);
+        assert!(!got.contains("a/half") && !got.starts_with("HTTP/1.1 200"), "{got}");
+        assert!(seen(&a_seen).is_empty(), "{:?}", seen(&a_seen));
+        let f = flows(&p, 1);
+        assert_eq!(f[0].mocked.as_deref(), Some("bp:h1:app-gone"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Pin: outside a hold, with breakpoints set that hold nothing here, a client that
+    /// half-closes after its request still gets the origin's response, as before #1835.
+    #[test]
+    fn a_half_close_outside_a_hold_still_gets_its_response() {
+        let (a, a_seen) = origin("a");
+        let (p, dir) = holding("half-free", serde_json::json!([{"id": "h1", "match": {"path": "/never"}, "timeout_ms": 60000}]));
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        c.write_all(get(a, "/free").as_bytes()).expect("request");
+        c.shutdown(Shutdown::Write).expect("half-close");
+        let mut buf = Vec::new();
+        assert_eq!(response(&mut c, &mut buf), "a/free");
+        assert_eq!(seen(&a_seen), ["GET /free HTTP/1.1"]);
+        assert!(p.paused().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// Requests the client pipelines while one is held (the reader has the client's side then)
     /// are served whole and in order once it is released: one with a body to another origin,
     /// then one back to the first, sent in pieces during the hold.

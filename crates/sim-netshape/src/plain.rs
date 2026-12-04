@@ -23,6 +23,19 @@
 //! side while a request is held (#1835): a client that closes then ends the hold at once, as over
 //! decrypted HTTP/1.1 (`mitm.rs`'s `take_over`), and what it pipelined meanwhile is kept, in
 //! order, for the requests after it.
+//!
+//! Plain TCP can't tell a client that half-closes (shuts its write side, then waits for the
+//! response) from one that is gone without writing to it, so while a request is held, the end
+//! of the client's bytes means it went away: the hold ends at once and the client gets no answer
+//! from the origin. HTTP/1.1 clients that half-close with a request outstanding are rare, and a
+//! client that leaves while held is the case #1835 is about. Outside a hold, a half-close is
+//! relayed as before: the upstream's write side closes and the responses still owed reach the
+//! client. A hold the proxy itself ended (a relay failed, or it refused a request) says so, not
+//! that the client closed.
+//!
+//! When the client's socket can't be cloned for a reader, the segment's breakpoint connection
+//! takes none: a held request then waits in the client's direction until it is let go, as
+//! before.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -159,6 +172,19 @@ struct Client {
 struct Side {
     conn: Arc<breakpoint::Conn>,
     stash: Arc<Mutex<Stash>>,
+    /// The reader's clone of the client's socket, until the relay starts the reader with it.
+    rd: Option<TcpStream>,
+}
+
+/// A segment's breakpoint connection on `reg`, and its reader's [`Side`] when `rd`, the reader's
+/// clone of the client's socket, could be made. Without one no reader starts, so the connection
+/// takes no reader either: a hold then leaves the client's direction waiting for its release,
+/// as before #1835, never for a reader that doesn't exist.
+fn breakpoint_side(reg: Arc<breakpoint::Registry>, rd: std::io::Result<TcpStream>) -> (Arc<breakpoint::Conn>, Option<Side>) {
+    let rd = rd.ok();
+    let conn = breakpoint::Conn::new(reg, rd.is_some());
+    let side = rd.map(|rd| Side { conn: conn.clone(), stash: Arc::default(), rd: Some(rd) });
+    (conn, side)
 }
 
 /// What the reader took from the client while it had the client's side, for the requests after.
@@ -368,10 +394,11 @@ impl Segment<'_> {
         // a held request stops the client's direction reading, so a reader takes over meanwhile
         // (#1824, #1835).
         let mocking = (limit.is_some() && (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty())).then(|| {
-            let conn = breakpoint::Conn::new(s.breakpoints.clone(), true);
-            reader.side = Some(Side { conn: conn.clone(), stash: Arc::default() });
-            Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(breakpoint::Source::Conn(conn))))
+            let (conn, side) = breakpoint_side(s.breakpoints.clone(), self.client.try_clone());
+            reader.side = side;
+            (conn.clone(), Mocking::new(Box::new(crate::mock_h1::MockH1::with_breakpoints(breakpoint::Source::Conn(conn)))))
         });
+        let (conn, mocking) = mocking.unzip();
         let relay = Relay {
             s,
             host: &self.host,
@@ -380,7 +407,7 @@ impl Segment<'_> {
             upstream: &upstream,
             watch: watch.as_ref(),
             mocking: mocking.as_ref(),
-            conn: reader.side.as_ref().map(|s| s.conn.clone()),
+            conn,
             dev: Mutex::new(()),
             org: Mutex::new(()),
             state: Mutex::new(State {
@@ -456,8 +483,22 @@ enum Answers {
 enum Up {
     /// A request for another origin, the responses before it all relayed.
     Next(Request),
-    /// The client closed, or the relay failed: the connection ends.
-    Done,
+    /// The client closed its side: the connection ends once what it is owed is relayed.
+    Closed,
+    /// The proxy ended the connection: the relay failed, or it refused a request.
+    Ended,
+}
+
+impl Up {
+    /// Why the holds of a connection that ended this way end (#1824): the client went away, or
+    /// the proxy ended the connection under it.
+    fn why(&self) -> Option<&'static str> {
+        match self {
+            Up::Next(_) => None,
+            Up::Closed => Some(breakpoint::CLOSED),
+            Up::Ended => Some(breakpoint::ENDED),
+        }
+    }
 }
 
 struct Relay<'a> {
@@ -488,8 +529,11 @@ impl Relay<'_> {
     fn run(&self, reader: &mut Client, first: Request, path: String) -> (Option<Request>, u64, u64) {
         let _ = self.client.set_nodelay(true);
         let _ = self.upstream.set_nodelay(true);
-        let side = reader.side.as_ref().map(|s| (s.conn.clone(), s.stash.clone()));
-        let reader_rd = side.as_ref().and_then(|_| self.client.try_clone().ok());
+        let side = reader.side.as_mut().and_then(|s| Some((s.conn.clone(), s.stash.clone(), s.rd.take()?)));
+        let (side, reader_rd) = match side {
+            Some((conn, stash, rd)) => (Some((conn, stash)), Some(rd)),
+            None => (None, None),
+        };
         std::thread::scope(|scope| {
             if let (Some((conn, stash)), Some(rd)) = (&side, reader_rd) {
                 scope.spawn(move || take_over(conn, stash, rd));
@@ -497,16 +541,16 @@ impl Relay<'_> {
             let up = scope.spawn(|| {
                 let (how, total) = self.up(reader, first, path);
                 // The client is done with the connection: what it holds ends (#1824).
-                if let (Up::Done, Some(conn)) = (&how, &self.conn) {
+                if let (Some(why), Some(conn)) = (how.why(), &self.conn) {
                     if let Some(w) = self.watch {
                         self.mark_held(w);
                     }
-                    conn.closed(breakpoint::CLOSED);
+                    conn.closed(why);
                 }
                 (how, total)
             });
             let down = self.down();
-            let (next, up) = up.join().unwrap_or((Up::Done, 0));
+            let (next, up) = up.join().unwrap_or((Up::Ended, 0));
             // Both directions are done: the reader ends with the segment's connection.
             if let Some((conn, _)) = &side {
                 conn.shut();
@@ -514,7 +558,7 @@ impl Relay<'_> {
             (
                 match next {
                     Up::Next(r) => Some(r),
-                    Up::Done => None,
+                    Up::Closed | Up::Ended => None,
                 },
                 up,
                 down,
@@ -612,7 +656,7 @@ impl Relay<'_> {
         drop(st);
         let _ = self.upstream.shutdown(Shutdown::Both);
         let _ = self.client.shutdown(Shutdown::Both);
-        Up::Done
+        Up::Ended
     }
 
     /// Waits until every request sent has its response relayed, the upstream went away, the
@@ -652,7 +696,7 @@ impl Relay<'_> {
                 self.fail();
             }
         }
-        Up::Done
+        Up::Closed
     }
 
     /// Answers the client with `reply` once the responses it is owed are in, and ends both sides.
@@ -675,7 +719,7 @@ impl Relay<'_> {
             }
             if !reader.fill() {
                 let _ = self.upstream.shutdown(Shutdown::Write);
-                return Up::Done;
+                return Up::Closed;
             }
         }
     }
@@ -854,4 +898,28 @@ fn take_over(conn: &breakpoint::Conn, stash: &Mutex<Stash>, mut rd: TcpStream) {
 fn gone(conn: &breakpoint::Conn, stash: &Mutex<Stash>) {
     Stash::of(stash).eof = true;
     conn.closed(breakpoint::CLOSED);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// #1835: a segment whose client socket can't be cloned for a reader gets a breakpoint
+    /// connection that takes no reader, so a hold never makes `fill` wait for one that doesn't
+    /// exist; one that can gets both.
+    #[test]
+    fn a_reader_only_with_a_socket_to_read() {
+        let reg = Arc::new(breakpoint::Registry::default());
+        let (conn, side) = breakpoint_side(reg.clone(), Err(std::io::Error::other("no clone")));
+        assert!(side.is_none());
+        assert!(!conn.takes_reader());
+
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let c = TcpStream::connect(l.local_addr().expect("addr")).expect("connect");
+        let (conn, side) = breakpoint_side(reg, c.try_clone());
+        assert!(side.is_some_and(|s| s.rd.is_some()));
+        assert!(conn.takes_reader());
+    }
 }
