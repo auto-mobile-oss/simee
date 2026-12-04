@@ -10,7 +10,8 @@
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
 # one); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
-# installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
+# installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
+# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
@@ -45,6 +46,8 @@ total=$(date +%s)
 fix_hint() {
   case $1 in
     "sim-core (wasm32-unknown-unknown)") echo 'the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it' ;;
+    "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
+    "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     *) ;;
   esac
 }
@@ -145,6 +148,10 @@ no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
+# desktop/ and website/ are their own workspaces linking root crates: a dependency change there
+# leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
+step "desktop lockfile" cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml
+step "website lockfile" cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml
 # The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
 # One crate, seconds warm, so before the workspace's clippy.
 if [[ $mode != quick ]]; then
