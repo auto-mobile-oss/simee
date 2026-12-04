@@ -734,11 +734,33 @@ fn the_android_scripts_run_under_a_posix_shell() {
         assert_eq!(parse_sets(&ran.stdout).expect("sets")[0].rows, vec![vec![json!(1)], vec![json!(2)]], "snapshot {snapshot:?}");
         let stamp = sim_core::db_stamp::DbStamp::parse(&ran.stderr).expect("this host's stat and cksum give readings");
         assert!(stamp.wal_header.is_some(), "{stamp:?}");
+        // The app's connection is open, so the WAL index is there: a broken -shm read would drop
+        // the token back to one a same-tick commit doesn't move.
+        assert!(std::fs::metadata(format!("{}-shm", db.display())).is_ok(), "the -shm exists");
+        assert!(stamp.shm_header.is_some(), "{stamp:?}");
         // The stamp alone reads the same files the same way.
         let only = run_host(&data, &stamp_script(&at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("stamp");
         assert_eq!((only.code, sim_core::db_stamp::DbStamp::parse(&only.stderr)), (Some(0), Some(stamp)), "{only:?}");
     }
     assert!(!data.join("cache/.simee-db-t").exists(), "the snapshot's copy is removed");
+
+    // A rollback-journal database: no WAL, so no headers; the token holds until a write.
+    let journal = data.join("databases/journal.db");
+    sql(&journal, "PRAGMA journal_mode=DELETE; CREATE TABLE j(a); INSERT INTO j VALUES (1);");
+    let journal_at = android_locate("com.a", "data/user/0/com.a/databases/journal.db").expect("locate");
+    let read = || {
+        let ran = run_host(&data, &stamp_script(&journal_at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("stamp");
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        sim_core::db_stamp::DbStamp::parse(&ran.stderr).expect("a rollback-journal database has readings")
+    };
+    let first = read();
+    assert_eq!((&first.wal, &first.wal_header, &first.shm_header), (&sim_core::db_stamp::FileStamp::Missing, &None, &None), "{first:?}");
+    assert_eq!(read().token(), first.token(), "no write, the same token");
+    // Pages enough to grow the file, so a coarse mtime clock can't hide the write.
+    sql(&journal, "INSERT INTO j SELECT randomblob(65536);");
+    let written = read();
+    assert_ne!(written.token(), first.token(), "{first:?} {written:?}");
+    assert_eq!(read().token(), written.token(), "settled again");
     let missing = Plan { sql: vec!["SELECT 1".into()], params: Vec::new(), write: false, head: None, snapshot: None };
     let ran = run_host(&data, &script(&missing, "databases/none.db"), std::time::Duration::from_secs(30), 1 << 20).expect("run");
     assert_eq!(outcome(&ran, None), Err("no such database: databases/none.db".into()));
