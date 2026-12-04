@@ -15,11 +15,10 @@ else
 fi
 bytes=$(sed -n 's/.*"active_caches_size_in_bytes": *\([0-9]*\).*/\1/p' <<<"$json")
 count=$(sed -n 's/.*"active_caches_count": *\([0-9]*\).*/\1/p' <<<"$json")
-case $bytes in '')
+if [ -z "$bytes" ]; then
   echo "no usage in the answer: $json" >&2
   exit 2
-  ;;
-esac
+fi
 gb=$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1e9 }')
 echo "Actions cache: $gb GB in $count entries (warn at $warn, fail at $fail bytes)"
 if [ -z "${1:-}" ]; then
