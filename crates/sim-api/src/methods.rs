@@ -832,7 +832,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
     ),
     (

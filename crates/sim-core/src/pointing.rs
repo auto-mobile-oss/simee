@@ -8,6 +8,7 @@
 use crate::form_factor::{FormFactor, Kind};
 use crate::gesture::Phase;
 use crate::platform::Platform;
+use crate::rotation::Rotation;
 use crate::vision::{PinchPhase, VisionCommand};
 use crate::xr::{XrCommand, XrPress};
 
@@ -29,6 +30,12 @@ pub fn pointing(kind: Option<Kind>) -> Pointing {
         Some(Kind { form_factor: FormFactor::Vision, platform: Platform::Android, .. }) => Pointing::XrHand,
         _ => Pointing::Touch,
     }
+}
+
+/// The turn an iOS input call maps its points through: none with `panel` (the framebuffer's own
+/// pixels), else the upright turn, read only then (it costs service calls, #948).
+pub fn input_turn(panel: bool, upright: impl FnOnce() -> Rotation) -> Rotation {
+    if panel { Rotation::Deg0 } else { upright() }
 }
 
 /// What one sample of a press at screen pixel `(x, y)` is sent as.
@@ -69,6 +76,13 @@ mod tests {
     use crate::form_factor::FormFactor::*;
 
     const SIZE: (u32, u32) = (1366, 1024);
+
+    #[test]
+    fn panel_input_never_reads_the_orientation() {
+        let read = || Rotation::Deg90;
+        assert_eq!(input_turn(false, read), Rotation::Deg90);
+        assert_eq!(input_turn(true, || unreachable!("panel input reads no orientation")), Rotation::Deg0);
+    }
 
     fn kind(platform: Platform, form: FormFactor) -> Option<Kind> {
         Kind::new(platform, form).ok()
