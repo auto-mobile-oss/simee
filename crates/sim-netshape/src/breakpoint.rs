@@ -17,8 +17,8 @@
 //! A hold whose app went away (#1824) leaves the registry at once: an HTTP/2 stream the app reset
 //! (RST_STREAM), a GOAWAY from the app, or a connection it closed. Its flow says so, the exchange
 //! goes nowhere (a held request never reaches the origin), and `network_release` on its id says
-//! the app is gone. A relay learns this through its connection's [`Conn`], which tags each
-//! breakpoint it finds with the connection ([`Source::Conn`]) so the hold opened from it is the
+//! the app is gone. A relay learns this through its connection's `Conn`, which tags each
+//! breakpoint it finds with the connection (`Source::Conn`) so the hold opened from it is the
 //! connection's.
 
 use std::collections::{HashMap, VecDeque};
