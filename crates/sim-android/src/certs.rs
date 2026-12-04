@@ -70,7 +70,7 @@ fn probe_command() -> String {
     format!("echo {PROBE}; [ -d {APEX_STORE} ] && echo @simee-ca:apex; echo \"@simee-ca:opts $(getprop dalvik.vm.extra-opts)\"")
 }
 
-/// Reads [`probe_command`]'s output: the store Conscrypt reads when simee's tmpfs doesn't cover
+/// Reads `probe_command`'s output: the store Conscrypt reads when simee's tmpfs doesn't cover
 /// the system store ([`conscrypt_store`]). `None` when the probe didn't answer.
 pub fn parse_probe(out: &str) -> Option<&'static str> {
     if !out.contains(PROBE) {
