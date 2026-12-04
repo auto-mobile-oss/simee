@@ -7,7 +7,10 @@
 //! RGB, converted on the way in. A choice keeps the body's own surfaces (aluminum, glass, ...) and
 //! swaps the colors, so a body's look stays its own and only its color changes.
 
-use crate::body::{Body, Finish};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use crate::body::{self, Body, Colorway, Finish, colorways};
 use crate::form_factor::FormFactor;
 
 /// The name of the body's own finish.
@@ -110,9 +113,47 @@ const GENERIC: &[Swatch] = &[
     sw("red", "Red", 0xb3322e, 0xc2423d),
 ];
 
-/// The finishes `body` is offered in. A body whose maker sells one finish has none: only its own
-/// ([`DEFAULT`]) and a custom color apply (a TV, a head unit, a headset).
+/// The finishes `body` is offered in. A body with [`colorways`] (the one table of what a device is
+/// sold in) is offered exactly those, each swatch derived from its colorway, so the two can't
+/// disagree; any other body gets the maker's list below, or none: only its own ([`DEFAULT`]) and a
+/// custom color apply (a TV, a head unit, a headset).
 pub fn swatches(body: &Body) -> &'static [Swatch] {
+    let ways = colorways(body.id.as_str());
+    if ways.is_empty() {
+        return legacy(body);
+    }
+    static CACHE: Mutex<BTreeMap<String, &'static [Swatch]>> = Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // One leaked list per body, bounded by the body table.
+    cache.entry(body.id.to_string()).or_insert_with(|| Box::leak(ways.iter().map(from_colorway).collect::<Vec<_>>().into_boxed_slice()))
+}
+
+/// The swatch id of a colorway's name: `Rose Quartz` is `rose-quartz`.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+fn srgb(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+fn from_colorway(c: &Colorway) -> Swatch {
+    let rgb = |l: [f32; 3]| [srgb(l[0]), srgb(l[1]), srgb(l[2])];
+    Swatch { id: Box::leak(slug(c.name).into_boxed_str()), label: c.name, frame: rgb(c.finish.frame_color), back: rgb(c.finish.back_color) }
+}
+
+/// The maker's list for a body with no colorways, and the older ids a saved choice may still name.
+fn legacy(body: &Body) -> &'static [Swatch] {
     let id = body.id.as_str();
     match body.form_factor {
         FormFactor::Phone | FormFactor::Foldable if id.starts_with("pixel_") => match id {
@@ -139,7 +180,7 @@ pub fn swatches(body: &Body) -> &'static [Swatch] {
 /// Whether some body is offered a finish by this id (what a device's choice may name before its
 /// body is known).
 pub fn known(id: &str) -> bool {
-    ALL.iter().any(|set| set.iter().any(|s| s.id == id))
+    ALL.iter().any(|set| set.iter().any(|s| s.id == id)) || body::all().iter().any(|b| swatches(b).iter().any(|s| s.id == id))
 }
 
 const ALL: &[&[Swatch]] = &[
@@ -221,7 +262,8 @@ pub fn resolve(body: &Body, choice: &Choice) -> Result<Finish, String> {
         Choice::Custom(c) => (*c, *c),
         Choice::Named(name) => {
             let all = swatches(body);
-            let s = all.iter().find(|s| s.id == name).ok_or_else(|| {
+            // A saved id from before the colorway table still resolves where the old list had it.
+            let s = all.iter().chain(legacy(body)).find(|s| s.id == name).ok_or_else(|| {
                 let ids: Vec<&str> = all.iter().map(|s| s.id).collect();
                 format!("`{name}` is not a finish of {}: {} (or default, or #rrggbb)", body.name, ids.join(", "))
             })?;
@@ -234,7 +276,6 @@ pub fn resolve(body: &Body, choice: &Choice) -> Result<Finish, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body;
 
     fn body(id: &str) -> std::sync::Arc<Body> {
         body::get(id).unwrap_or_else(|| panic!("{id}"))
@@ -275,8 +316,8 @@ mod tests {
         assert!(ids("iPhone-17-Pro").contains(&"cosmic-orange") && ids("iPhone-17-Pro").contains(&"deep-blue"));
         assert!(ids("pixel_9").contains(&"peony") && ids("pixel_9_pro").contains(&"rose-quartz"));
         assert!(ids("Apple-Watch-Ultra-3-49mm").contains(&"natural"));
-        assert!(ids("wearos_large_round").contains(&"champagne-gold"));
-        assert!(ids("iPad-Pro-13-inch-M4").contains(&"space-gray"));
+        assert!(ids("wearos_small_round").contains(&"champagne-gold"));
+        assert!(ids("iPad-Pro-13-inch-M4").contains(&"space-black"));
     }
 
     #[test]
@@ -297,6 +338,45 @@ mod tests {
             assert!(Choice::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(Choice::parse("").expect("empty"), Choice::Default);
+    }
+
+    #[test]
+    fn every_colorway_has_a_swatch_and_every_swatch_a_colorway() {
+        let mut with = 0;
+        for b in body::all() {
+            let ways = colorways(&b.id);
+            let sw = swatches(b);
+            if ways.is_empty() {
+                continue;
+            }
+            with += 1;
+            assert_eq!(sw.len(), ways.len(), "{}", b.id);
+            for (w, s) in ways.iter().zip(sw) {
+                assert_eq!((s.label, s.id), (w.name, slug(w.name).as_str()), "{}", b.id);
+                assert_eq!(s.frame, from_colorway(w).frame);
+                let f = resolve(b, &Choice::Named(s.id.into())).expect("resolves");
+                for (got, want) in f.frame_color.iter().zip(w.finish.frame_color) {
+                    assert!((got - want).abs() < 0.01, "{}: {}", b.id, s.id);
+                }
+            }
+        }
+        assert!(with > 20, "{with} bodies with colorways");
+    }
+
+    #[test]
+    fn the_foldables_and_duos_offer_their_real_colors() {
+        let ids = |id| swatches(&body(id)).iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids("surface_duo"), ["glacier"]);
+        assert!(ids("iPhone-Duo").contains(&"cosmic-orange"));
+        assert!(!ids("pixel_tablet").contains(&"graphite"));
+        // a saved id from the generic list still resolves
+        assert!(resolve(&body("surface_duo"), &Choice::Named("graphite".into())).is_ok());
+    }
+
+    #[test]
+    fn slugs_read_back() {
+        assert_eq!(slug("Rose Quartz"), "rose-quartz");
+        assert_eq!(slug("Natural Titanium"), "natural-titanium");
     }
 
     #[test]
