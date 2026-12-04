@@ -179,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 23] = [
+pub const SHARED_LABELS: [&str; 24] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -191,6 +191,7 @@ pub const SHARED_LABELS: [&str; 23] = [
     "ios-safe-areas test",
     "golden-cache test",
     "apt-install test",
+    "cache-usage test",
     "fmt",
     "fmt (desktop)",
     "desktop lockfile",
@@ -250,6 +251,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
         steps.push(skip("apt-install test", "bash not installed"));
+        steps.push(skip("cache-usage test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
         // Needs jq, like scripts/check.sh's step: with none it says so and passes.
@@ -271,6 +273,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
+        steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -638,6 +641,7 @@ mod tests {
                 "ios-safe-areas test",
                 "golden-cache test",
                 "apt-install test",
+                "cache-usage test",
                 "build",
             ]
         );
