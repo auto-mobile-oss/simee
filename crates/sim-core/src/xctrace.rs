@@ -355,6 +355,7 @@ fn summarize(updates: &Table, groups: Option<&Table>, pid: Option<i64>, visited:
                 updates: sum.updates,
                 total_ms: sum.ns as f64 / 1e6,
                 instances: 0,
+                skips: None,
                 causes: causes.into_iter().take(MAX_CAUSES).map(|(c, _)| c).collect(),
             }
         })
