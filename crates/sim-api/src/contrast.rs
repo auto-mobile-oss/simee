@@ -82,27 +82,28 @@ fn finding(r: &Region) -> Value {
     })
 }
 
-/// Whether two findings' boxes are the same thing seen twice: their intersection over union is at
-/// least one half. A simulation (blur above all) moves an edge a pixel or two, so equal boxes
-/// would call a shifted one new.
+/// Whether two findings' boxes are the same thing seen twice: the smaller one lies at least half
+/// inside the other. A simulation moves an edge a pixel or two, or merges neighbors into one
+/// larger box (or splits one), so equal boxes would call each of those new.
 fn same_box(a: Rect, b: Rect) -> bool {
     let overlap = |a0: u32, an: u32, b0: u32, bn: u32| (a0 + an).min(b0 + bn).saturating_sub(a0.max(b0));
     let inter = u64::from(overlap(a.x, a.width, b.x, b.width)) * u64::from(overlap(a.y, a.height, b.y, b.height));
-    let union = u64::from(a.width) * u64::from(a.height) + u64::from(b.width) * u64::from(b.height) - inter;
-    union > 0 && inter * 2 >= union
+    let smaller = (u64::from(a.width) * u64::from(a.height)).min(u64::from(b.width) * u64::from(b.height));
+    smaller > 0 && inter * 2 >= smaller
 }
 
 /// One screen's check: its findings and the annotated PNG (`png`, or written to `path`).
 ///
 /// Under a simulation ([`simulation`]) the screen is judged as that viewer sees it and annotated
-/// so; a finding says `collapsed` when no overlapping box fails on the unsimulated screen: a pair
-/// told apart by color alone (WCAG 1.4.1).
+/// so; under a color mode a finding says `collapsed` when no overlapping box fails on the unsimulated
+/// screen: a pair told apart by color alone (WCAG 1.4.1). Blur isn't a color loss, so its findings
+/// carry no `collapsed`.
 fn check(frame: &Frame, opts: &Options, sim: Option<&Simulation>, path: Option<String>) -> Result<(Report, Value), String> {
     let seen;
     let (frame, plain) = match sim {
         Some(sim) => {
             seen = sim.frame(frame);
-            (&seen, Some(contrast::check(frame, opts)))
+            (&seen, (sim.mode != VisionMode::Blur).then(|| contrast::check(frame, opts)))
         }
         None => (frame, None),
     };
@@ -387,7 +388,9 @@ mod tests {
     fn boxes_match_by_overlap_not_equality() {
         let r = |x, y, width, height| Rect { x, y, width, height };
         assert!(same_box(r(40, 50, 90, 30), r(40, 50, 90, 30)));
-        assert!(same_box(r(40, 50, 90, 30), r(41, 51, 88, 29)), "a blur moves edges a pixel");
+        assert!(same_box(r(40, 50, 90, 30), r(41, 51, 88, 29)), "an edge moves a pixel");
+        assert!(same_box(r(40, 50, 90, 30), r(30, 40, 200, 100)), "contained in a larger box");
+        assert!(same_box(r(30, 40, 200, 100), r(40, 50, 90, 30)), "and the other way round");
         assert!(!same_box(r(40, 50, 90, 30), r(300, 50, 90, 30)), "far apart");
         assert!(!same_box(r(0, 0, 10, 10), r(10, 0, 10, 10)), "touching only");
         assert!(!same_box(r(0, 0, 0, 0), r(0, 0, 0, 0)));
@@ -403,6 +406,28 @@ mod tests {
         let simulated = run(&mut t, &json!({"simulate": "achromatopsia"})).expect("grey");
         let findings = simulated["findings"].as_array().expect("findings");
         assert!(!findings.is_empty() && findings.iter().all(|f| f["collapsed"] == json!(false)), "{findings:?}");
+    }
+
+    /// Blur lowers contrast but isn't a loss of color: its findings are never `collapsed`.
+    #[test]
+    fn blur_findings_carry_no_collapsed_flag() {
+        struct Soft;
+        impl Target for Soft {
+            fn capture(&mut self) -> Result<Frame, String> {
+                // A big flat low-contrast block: still found after a mild blur.
+                Ok(text(200, 120, [255, 255, 255], [0x77, 0x77, 0x77]))
+            }
+            fn scale(&mut self) -> Option<f64> {
+                Some(2.0)
+            }
+            fn set_appearance(&mut self, _: Mode) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let r = run(&mut Soft, &json!({"simulate": "blur", "severity": 0.0})).expect("blur");
+        let findings = r["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f.get("collapsed").is_none()), "{findings:?}");
+        assert_eq!(r["simulate"], "blur");
     }
 
     #[test]

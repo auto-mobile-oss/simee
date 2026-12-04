@@ -754,8 +754,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, \
          checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are \
          {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1). simulate judges the screen as a viewer with that vision sees it \
-         (as screenshot's) and boxes that; a finding with `collapsed: true` passes on the unsimulated screen, so it is told apart by \
-         color alone (WCAG 1.4.1)",
+         (as screenshot's) and boxes that; under a color mode a finding with `collapsed: true` passes on the unsimulated screen, so it is told apart by \
+         color alone (WCAG 1.4.1); blur findings carry no `collapsed`",
     ),
     (
         "a11y_tree",
