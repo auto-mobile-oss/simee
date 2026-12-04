@@ -240,6 +240,7 @@ impl Control {
     }
 
     /// Starts a trace at level 1. See [`Control::start_at`].
+    #[cfg(test)]
     pub fn start(&self) -> Result<(), String> {
         self.start_at(1)
     }
@@ -323,6 +324,7 @@ impl Drop for Window {
 /// next window's [`Control::start`] doesn't take it for a stale trace of its own). `wait` sleeps:
 /// the caller's, so a test doesn't. A second window on the same process, while this one is open,
 /// is refused.
+#[cfg(test)]
 pub fn measure(
     control: &Control,
     window: Duration,
