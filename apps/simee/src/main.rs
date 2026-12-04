@@ -7,6 +7,7 @@
 //! otherwise (and always for `boot`, see `sim_api::IN_CALLER`) they run in this process. The
 //! output is the same either way.
 
+mod a11y_cli;
 mod autostart;
 mod doctor;
 mod mcp_install;
@@ -877,6 +878,13 @@ enum Cmd {
     Certs {
         #[command(subcommand)]
         command: CertsCmd,
+    },
+    /// A device's accessibility tree, read from the host with nothing installed in the device or
+    /// the app: `tree` prints each element's role, label, bounds and state in reading order;
+    /// `element` names the one at a screen pixel
+    A11y {
+        #[command(subcommand)]
+        command: a11y_cli::A11yCmd,
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
     /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
@@ -2207,6 +2215,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
+        Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => {

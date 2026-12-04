@@ -60,6 +60,19 @@ unsafe impl RefEncode for CGPoint {
     const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
 }
 
+/// `CGRect`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CGRect {
+    pub origin: CGPoint,
+    pub size: CGSize,
+}
+
+// SAFETY: `#[repr(C)]` struct of a `CGPoint` and a `CGSize`, matching CoreGraphics' `CGRect` on 64-bit hosts.
+unsafe impl Encode for CGRect {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
+}
+
 /// Block signatures. A block handed to a remote proxy (the screen adapter and framebuffer
 /// descriptors are ROCKit proxies under CoreSimulator 1174) is forwarded by its signature, and
 /// ROCKit throws an Objective-C exception, which aborts the process, for a block without one
