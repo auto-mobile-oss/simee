@@ -2639,8 +2639,6 @@ fn boot_line(d: &Value) -> String {
     line
 }
 
-/// `boot-many`'s output for result `r` of `n` devices: a line per device and a summary (or the
-/// JSON), a note per device that booted but didn't settle; an error only when one failed to boot.
 /// The API's `admission` and `admission_timeout_s`, each only when given.
 fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Option<u64>) {
     if let Some(mode) = mode {
@@ -2651,6 +2649,8 @@ fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Optio
     }
 }
 
+/// `boot-many`'s output for result `r` of `n` devices: a line per device and a summary (or the
+/// JSON), a note per device that booted but didn't settle; an error only when one failed to boot.
 fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(r)?)?;
@@ -4324,9 +4324,6 @@ mod tests {
     #[cfg(unix)]
     type Seen<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
 
-    /// #409: the device set is this command's, said on every call: `--set`, else this process's
-    /// `SIMEE_IOS_DEVICE_SET` (made absolute), else the default set (`""`). A server with another
-    /// set in its environment never picks the set (it would be the owner's default set).
     /// #207: `--admission` and `--admission-timeout` on `boot` and `boot-many` reach the call's params as
     /// the API's `admission` and `admission_timeout_s`, and are absent unless given.
     #[test]
@@ -4354,6 +4351,9 @@ mod tests {
         }
     }
 
+    /// #409: the device set is this command's, said on every call: `--set`, else this process's
+    /// `SIMEE_IOS_DEVICE_SET` (made absolute), else the default set (`""`). A server with another
+    /// set in its environment never picks the set (it would be the owner's default set).
     #[cfg(unix)]
     #[test]
     fn the_commands_own_device_set_reaches_a_server_on_every_call() {
