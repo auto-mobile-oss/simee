@@ -788,7 +788,10 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 - `/stream.avcc`, the device view's video, is the one path a page of another origin may read: it
   takes no bearer token but a ticket (`?t=`, 256 random bits) that a `device_view` call made
   through the client's policy, naming one device and holding that client's policy, kept 10 minutes
-  past its last use. It shows video only. `Host` is checked as above. At most 8 streams run at once,
+  past its last use and never past an hour in all. Where the server authenticates, the ticket is
+  bound to the token that made the call: every claim checks that token again (a rotated token file
+  or a revoked OAuth key ends it), and an open stream checks every second and ends with the reason.
+  It shows video only. `Host` is checked as above. At most 8 streams run at once,
   and a viewer whose write blocks for 2 s is dropped.
 - Framing is strict, so a proxy and this server can't read one request two ways: `Content-Length`
   is ASCII digits only, chunk sizes hex digits only, `Transfer-Encoding` at most once and exactly

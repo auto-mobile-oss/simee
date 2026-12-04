@@ -29,6 +29,10 @@ use crate::backend::{Backend, Video};
 pub const PATH: &str = "/stream.avcc";
 /// How long a ticket lasts unused.
 pub const TICKET_IDLE: Duration = Duration::from_secs(600);
+/// The longest a ticket lasts, used or not: a stream is never held open past it either.
+pub const TICKET_MAX: Duration = Duration::from_secs(3600);
+/// How often an open stream looks at whether its credential still holds.
+pub const RECHECK: Duration = Duration::from_secs(1);
 /// Tickets kept at once.
 pub const MAX_TICKETS: usize = 64;
 /// Streams served at once.
@@ -42,6 +46,19 @@ struct Ticket {
     device: String,
     backend: Arc<dyn Backend>,
     used: Instant,
+    born: Instant,
+    /// The `Authorization` header of the request that got the ticket, once the transport said it.
+    credential: Option<String>,
+}
+
+/// A live ticket's claim: what it opens, and until when.
+pub struct Claimed {
+    pub device: String,
+    pub backend: Arc<dyn Backend>,
+    /// The credential the ticket was minted under, to check again while the stream runs.
+    pub credential: Option<String>,
+    /// When the ticket's absolute lifetime ends.
+    pub expires: Instant,
 }
 
 /// The HTTP transport's streams: where they are served, and the tickets that open them.
@@ -49,12 +66,21 @@ pub struct Viewer {
     origin: String,
     tickets: Mutex<HashMap<String, Ticket>>,
     active: AtomicUsize,
+    /// Whether the server authenticates: a ticket then opens only once bound to the credential it
+    /// was minted under, and only while that credential still checks out.
+    authenticated: bool,
 }
 
 impl Viewer {
     /// Streams served at `origin` (`http://127.0.0.1:8377`).
     pub fn new(origin: impl Into<String>) -> Viewer {
-        Viewer { origin: origin.into(), tickets: Mutex::default(), active: AtomicUsize::new(0) }
+        Viewer { origin: origin.into(), tickets: Mutex::default(), active: AtomicUsize::new(0), authenticated: false }
+    }
+
+    /// The same viewer for a server that authenticates its clients.
+    pub fn authenticated(mut self) -> Viewer {
+        self.authenticated = true;
+        self
     }
 
     /// Where the streams are served: what the view's CSP lets it connect to.
@@ -67,25 +93,50 @@ impl Viewer {
     pub fn issue(&self, device: &str, backend: Arc<dyn Backend>, now: Instant) -> io::Result<String> {
         let ticket = sim_core::entropy::hex(32)?;
         let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        tickets.retain(|_, t| now.saturating_duration_since(t.used) < TICKET_IDLE);
+        tickets.retain(|_, t| live(t, now));
         while tickets.len() >= MAX_TICKETS {
             let Some(oldest) = tickets.iter().min_by_key(|(_, t)| t.used).map(|(k, _)| k.clone()) else { break };
             tickets.remove(&oldest);
         }
-        tickets.insert(ticket.clone(), Ticket { device: device.to_owned(), backend, used: now });
+        tickets.insert(ticket.clone(), Ticket { device: device.to_owned(), backend, used: now, born: now, credential: None });
         Ok(format!("{}{PATH}?t={ticket}", self.origin))
     }
 
-    /// The device and backend `ticket` opens, if it is live; using it keeps it live.
-    pub fn claim(&self, ticket: &str, now: Instant) -> Option<(String, Arc<dyn Backend>)> {
+    /// Binds the tickets whose URLs `text` (a response to the client) carries to `credential`, the
+    /// `Authorization` header that request passed. A ticket already bound keeps its first.
+    pub fn bind(&self, text: &str, credential: &str) {
+        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        for (at, _) in text.match_indices("/stream.avcc?t=") {
+            let after = &text[at + "/stream.avcc?t=".len()..];
+            let id = &after[..after.bytes().take_while(u8::is_ascii_hexdigit).count()];
+            if let Some(t) = tickets.get_mut(id)
+                && t.credential.is_none()
+            {
+                t.credential = Some(credential.to_owned());
+            }
+        }
+    }
+
+    /// What `ticket` opens, if it is live and its credential still `valid`; using it keeps it
+    /// idle-live, never past [`TICKET_MAX`]. A ticket whose credential fails is forgotten.
+    pub fn claim(&self, ticket: &str, now: Instant, valid: &dyn Fn(&str) -> bool) -> Option<Claimed> {
         let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         let t = tickets.get_mut(ticket)?;
-        if now.saturating_duration_since(t.used) >= TICKET_IDLE {
+        let credential_ok = match &t.credential {
+            Some(c) => valid(c),
+            None => !self.authenticated,
+        };
+        if !live(t, now) || !credential_ok {
             tickets.remove(ticket);
             return None;
         }
         t.used = now;
-        Some((t.device.clone(), t.backend.clone()))
+        Some(Claimed {
+            device: t.device.clone(),
+            backend: t.backend.clone(),
+            credential: t.credential.clone(),
+            expires: t.born + TICKET_MAX,
+        })
     }
 
     /// A place among the running streams, if one is free; held until dropped.
@@ -109,6 +160,10 @@ impl Drop for Admitted {
     }
 }
 
+fn live(t: &Ticket, now: Instant) -> bool {
+    now.saturating_duration_since(t.used) < TICKET_IDLE && now.saturating_duration_since(t.born) < TICKET_MAX
+}
+
 /// The ticket in a request's query (`t=`), or in a URL's.
 pub fn ticket_of(query: &str) -> Option<&str> {
     let query = query.split_once('?').map_or(query, |(_, q)| q);
@@ -120,8 +175,8 @@ pub fn ticket_of(query: &str) -> Option<&str> {
 pub enum Ended {
     /// The encoder stopped; the viewer was told why.
     Source(String),
-    /// The server is stopping; the viewer was told.
-    Stopping,
+    /// The server is stopping, or the viewer's credential no longer holds; the viewer was told.
+    Stopping(&'static str),
     /// A write failed or blocked past [`STALL`]: the viewer is gone or too slow.
     Viewer(io::ErrorKind),
     /// The viewer closed its side.
@@ -130,14 +185,19 @@ pub enum Ended {
 
 /// Sends `video` to `out` as envelopes until the source ends, `stopping` says so, `closed` says
 /// the viewer left, or a write fails (`out` is expected to time out writes at [`STALL`]).
-pub fn pump(video: &mut dyn Video, out: &mut dyn Write, stopping: &dyn Fn() -> bool, closed: &mut dyn FnMut() -> bool) -> Ended {
+pub fn pump(
+    video: &mut dyn Video,
+    out: &mut dyn Write,
+    stopping: &dyn Fn() -> Option<&'static str>,
+    closed: &mut dyn FnMut() -> bool,
+) -> Ended {
     let mut framer = Framer::new();
     let mut buf = Vec::new();
     let send = |out: &mut dyn Write, bytes: &[u8]| out.write_all(bytes).and_then(|()| out.flush()).map_err(|e| Ended::Viewer(e.kind()));
     loop {
-        if stopping() {
-            let _ = send(out, &avcc_stream::end("the server is stopping"));
-            return Ended::Stopping;
+        if let Some(why) = stopping() {
+            let _ = send(out, &avcc_stream::end(why));
+            return Ended::Stopping(why);
         }
         match video.next(POLL) {
             Next::Unit(unit) => {
@@ -250,7 +310,7 @@ mod tests {
             video.steps.push_back((false, unit(n, key)));
         }
         let mut out = Vec::new();
-        let ended = pump(&mut video, &mut out, &|| false, &mut || false);
+        let ended = pump(&mut video, &mut out, &|| None, &mut || false);
         assert_eq!(ended, Ended::Source("script over".into()));
         let env = envelopes(&out);
         assert!(matches!(env[0], Envelope::Config(_)), "{env:?}");
@@ -269,7 +329,7 @@ mod tests {
             (false, unit(7, true)),
         ]);
         let mut out = Vec::new();
-        pump(&mut video, &mut out, &|| false, &mut || false);
+        pump(&mut video, &mut out, &|| None, &mut || false);
         assert_eq!(frames(&envelopes(&out)), vec![(1, true), (2, false), (7, true)]);
     }
 
@@ -285,7 +345,7 @@ mod tests {
         }));
         video.steps.extend([(false, bare), (false, unit(2, false)), (false, unit(3, true))]);
         let mut out = Vec::new();
-        pump(&mut video, &mut out, &|| false, &mut || false);
+        pump(&mut video, &mut out, &|| None, &mut || false);
         assert_eq!(video.keyframes_asked.get(), 1);
         assert_eq!(frames(&envelopes(&out)), vec![(3, true)]);
     }
@@ -307,7 +367,7 @@ mod tests {
     fn a_slow_viewer_is_dropped_at_its_first_stalled_write() {
         let mut video = Script::default();
         video.steps.extend([(false, unit(1, true)), (false, unit(2, false))]);
-        assert_eq!(pump(&mut video, &mut Stalled, &|| false, &mut || false), Ended::Viewer(io::ErrorKind::WouldBlock));
+        assert_eq!(pump(&mut video, &mut Stalled, &|| None, &mut || false), Ended::Viewer(io::ErrorKind::WouldBlock));
         assert_eq!(video.steps.len(), 1, "it stopped at the first write");
     }
 
@@ -316,9 +376,12 @@ mod tests {
         let mut video = Script::default();
         video.steps.push_back((false, Next::Idle));
         let mut out = Vec::new();
-        assert_eq!(pump(&mut video, &mut out, &|| true, &mut || false), Ended::Stopping);
+        assert_eq!(
+            pump(&mut video, &mut out, &|| Some("the server is stopping"), &mut || false),
+            Ended::Stopping("the server is stopping")
+        );
         assert_eq!(envelopes(&out), vec![Envelope::End("the server is stopping".into())]);
-        assert_eq!(pump(&mut video, &mut Vec::new(), &|| false, &mut || true), Ended::Closed);
+        assert_eq!(pump(&mut video, &mut Vec::new(), &|| None, &mut || true), Ended::Closed);
     }
 
     struct Nothing;
@@ -337,24 +400,56 @@ mod tests {
         assert!(url.starts_with("http://127.0.0.1:8377/stream.avcc?t="), "{url}");
         let ticket = ticket_of(&url).expect("ticket in the url");
         assert_eq!(ticket.len(), 64);
-        let (device, _) = viewer.claim(ticket, t0 + TICKET_IDLE / 2).expect("live");
+        let Claimed { device, .. } = viewer.claim(ticket, t0 + TICKET_IDLE / 2, &|_| true).expect("live");
         assert_eq!(device, "phone");
         // Using it kept it live past its first deadline; idle past it, it's gone.
-        assert!(viewer.claim(ticket, t0 + TICKET_IDLE).is_some());
-        assert!(viewer.claim(ticket, t0 + TICKET_IDLE * 3).is_none());
-        assert!(viewer.claim(ticket, t0).is_none(), "forgotten");
-        assert!(viewer.claim("00", t0).is_none());
+        assert!(viewer.claim(ticket, t0 + TICKET_IDLE, &|_| true).is_some());
+        assert!(viewer.claim(ticket, t0 + TICKET_IDLE * 3, &|_| true).is_none());
+        assert!(viewer.claim(ticket, t0, &|_| true).is_none(), "forgotten");
+        assert!(viewer.claim("00", t0, &|_| true).is_none());
 
         let first = viewer.issue("a", Arc::new(Nothing), t0).expect("first");
         for n in 0..MAX_TICKETS {
             viewer.issue("b", Arc::new(Nothing), t0 + Duration::from_millis(n as u64 + 1)).expect("more");
         }
-        assert!(viewer.claim(ticket_of(&first).expect("t"), t0 + Duration::from_secs(1)).is_none(), "the oldest went first");
+        assert!(viewer.claim(ticket_of(&first).expect("t"), t0 + Duration::from_secs(1), &|_| true).is_none(), "the oldest went first");
 
         assert_eq!(ticket_of("/stream.avcc?x=1&t=abc"), Some("abc"));
         assert_eq!(ticket_of("/stream.avcc?t=zz"), None);
         assert_eq!(ticket_of("/stream.avcc"), None);
         assert_eq!(ticket_of("t=ab12"), Some("ab12"));
+    }
+
+    #[test]
+    fn an_authenticated_ticket_opens_only_bound_and_only_while_its_credential_holds() {
+        let viewer = Arc::new(Viewer::new("http://127.0.0.1:1").authenticated());
+        let t0 = Instant::now();
+        let url = viewer.issue("phone", Arc::new(Nothing), t0).expect("ticket");
+        let id = ticket_of(&url).expect("id");
+        assert!(viewer.claim(id, t0, &|_| true).is_none(), "unbound: refused, and forgotten");
+        let url = viewer.issue("phone", Arc::new(Nothing), t0).expect("ticket");
+        let id = ticket_of(&url).expect("id");
+        viewer.bind(&format!("{{\"stream\":{{\"url\":\"{url}\"}}}}"), "Bearer one");
+        viewer.bind(&url, "Bearer two");
+        let claimed = viewer.claim(id, t0, &|c| c == "Bearer one").expect("bound to the first credential");
+        assert_eq!(claimed.credential.as_deref(), Some("Bearer one"));
+        assert!(viewer.claim(id, t0, &|_| false).is_none(), "the credential was revoked");
+        assert!(viewer.claim(id, t0, &|_| true).is_none(), "and the ticket went with it");
+    }
+
+    #[test]
+    fn a_ticket_ends_at_its_absolute_lifetime_however_often_it_is_used() {
+        let viewer = Arc::new(Viewer::new("http://127.0.0.1:1"));
+        let t0 = Instant::now();
+        let url = viewer.issue("phone", Arc::new(Nothing), t0).expect("ticket");
+        let id = ticket_of(&url).expect("id");
+        let mut now = t0;
+        while now + TICKET_IDLE / 2 < t0 + TICKET_MAX {
+            now += TICKET_IDLE / 2;
+            let claimed = viewer.claim(id, now, &|_| true).expect("in use, within its lifetime");
+            assert_eq!(claimed.expires, t0 + TICKET_MAX);
+        }
+        assert!(viewer.claim(id, t0 + TICKET_MAX, &|_| true).is_none());
     }
 
     #[test]

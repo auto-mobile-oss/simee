@@ -180,6 +180,49 @@ fn a_stream_without_a_live_ticket_is_refused() {
     assert!(asked.lock().expect("asked").is_empty(), "no refused request reached the encoder");
 }
 
+/// Rotates the rig's token file, which revokes `token`.
+fn revoke(scratch: &Scratch) {
+    std::fs::write(scratch.0.join("state/mcp-token"), "a-rotated-token-0123456789-abcdefghij\n").expect("rewrite");
+}
+
+#[test]
+fn a_ticket_does_not_outlive_the_token_that_minted_it() {
+    let scratch = Scratch::new("stream-revoked");
+    let (rig, token, asked, _) = streaming(&scratch, 16, Duration::from_millis(5));
+    let url = view_url(&rig, &token, "phone");
+    revoke(&scratch);
+    let (_, status, _) = get(rig.running.addr(), path_of(&url), "");
+    assert_eq!(status, 403, "a revoked token's ticket opens nothing");
+    assert!(asked.lock().expect("asked").is_empty(), "and never reached the encoder");
+}
+
+#[test]
+fn an_open_stream_ends_when_its_token_is_revoked() {
+    let scratch = Scratch::new("stream-revoked-open");
+    let (rig, token, _, gone) = streaming(&scratch, 16, Duration::from_millis(5));
+    let url = view_url(&rig, &token, "phone");
+    let (mut stream, status, _) = get(rig.running.addr(), path_of(&url), "");
+    assert_eq!(status, 200);
+    revoke(&scratch);
+    // A stream that is still running keeps sending: read until it ends or the deadline passes.
+    let deadline = Instant::now() + WAIT;
+    let mut reader = Reader::new();
+    let mut last = None;
+    let mut buf = [0u8; 4096];
+    while Instant::now() < deadline {
+        let n = stream.read(&mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        reader.feed(&buf[..n]);
+        while let Some(e) = reader.envelope().expect("envelope") {
+            last = Some(e);
+        }
+    }
+    assert!(matches!(&last, Some(Envelope::End(why)) if why.contains("no longer valid")), "the stream outlived its token: {last:?}");
+    assert!(gone.load(Ordering::SeqCst), "its feed was released");
+}
+
 #[test]
 fn a_backend_with_no_video_is_a_503_that_says_why() {
     let scratch = Scratch::new("stream-none");
