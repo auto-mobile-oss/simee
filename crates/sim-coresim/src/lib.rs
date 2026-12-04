@@ -9,6 +9,7 @@
 //! gate their iOS backend on `target_os = "macos"` and the shared core still builds and tests.
 #![cfg(target_os = "macos")]
 
+mod ax;
 mod bundle;
 mod carplay;
 mod display;

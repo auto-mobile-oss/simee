@@ -1170,6 +1170,12 @@ stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 
 d="$(dirname "$0")"
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$1" in
+# `exec-out uiautomator dump ...` (sim_android::a11y): the file `uiautomator.xml` beside the script, else one TextView.
+exec-out)
+  case "$2" in
+    "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
+    *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+  esac;;
 # `forward [--no-rebind] tcp:<host> tcp:<device>`, `forward --remove tcp:<host>` and `forward --list`
 # (sim_android::dhu) on one table for every serial, `forwards` beside the script, as adb's server
 # keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a

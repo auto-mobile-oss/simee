@@ -289,6 +289,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `perf_baselines` | Android, iOS | device?, name? | List saved baselines (one device's), or one baseline's statistics with `name` |
 | `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | Read or set how long performance data is kept; setting deletes what the new limits drop (`records_gb: 0` every record) |
 | `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay); iOS: set? | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colors and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1) |
+| `a11y_tree` | Android, iOS | device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set? | The screen's accessibility tree, read from the host with no agent in the device or the app (#671): each element has id (its path, `0.2.1`), role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app through the host's accessibility translator (about 3 s the first time in a process, about 10 ms after) and needs the simulator service; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree \| elements} |
+| `a11y_element` | Android, iOS | device, x, y, display?(main), app?; iOS: set? | The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car); iOS: set?, repair? | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center) |
 | `scroll` | Android, iOS | device, x, y, dx?, dy?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes} |
@@ -2412,3 +2414,31 @@ does too when the call fails), and its tool description and the `help` table say
 | --- | --- | --- |
 | `defaults_read` | `prefs_read` | #177 |
 | `defaults_write` | `prefs_write` | #177 |
+
+## Accessibility tree (`a11y_tree`, `a11y_element`)
+
+One schema for both platforms (`sim_core::a11y::A11yNode`). What fills each field:
+
+| Field | iOS (AXPTranslator) | Android (`uiautomator dump`) |
+| --- | --- | --- |
+| `role` | the AX role (`AXCheckBox` is a `switch`: UIKit has no checkbox) | the widget class; a clickable bare `View` with no children is a `button` |
+| `label` | `accessibilityLabel` | `content-desc`, else `text` (a field's text is its `value`) |
+| `value` | `accessibilityValue` (a switch's goes to `checked`) | a field's `text` |
+| `hint` | `accessibilityHelp` | `hint` |
+| `identifier` | `accessibilityIdentifier` | `resource-id` |
+| `bounds` | the frame in points times the screen's scale | `bounds`, in pixels |
+| `enabled`, `selected` | read | read |
+| `focusable` | null | read |
+| `focused` | read | read (input focus) |
+| `checked` | a switch, checkbox or radio's `0`/`1` | `checked` where `checkable` |
+| `heading` | true for `AXHeading` | null (not in the dump) |
+| `actions` | the AX action names, snake case (`press`) | `click`, `long_click`, `scroll` |
+
+Reading order is the device's own on iOS, and top to bottom then left to right among siblings on Android
+(the order Android's own traversal uses). `id` is the element's path and stays the same when `max_nodes`
+trims others. Bounds are in the space `tap` takes (iOS: the upright screen in pixels, the points times
+the scale `a11y_tree` reports). Not yet: a heading flag, state description, pane title and accessibility
+focus on Android (the dump has none; #671 follow-up decides a small accessibility service), the focused
+element and traits on iOS, another display than `main`, and the `app` parameter on iOS (it reads the
+frontmost app). The iOS reader is built from the translator's selectors at run time: a host without them
+answers `unavailable`. Measured cost and the decision: `docs/research/a11y-tree.md`.
