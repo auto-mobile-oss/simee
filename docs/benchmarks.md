@@ -1538,6 +1538,15 @@ Claims that would belong in the README once someone runs them:
   (API 36) was refused by the quiet gate (other lanes' emulators and simulators were running), so
   its numbers stay out of the tables; it was the whole method's first run, not a result.
 
+- Android app lifecycle (#157): `install`, `launch` (cold, and `restart: false` on the running
+  app), `open_url`, `terminate` and `uninstall` through `simee serve` against `adb install` and
+  `am`/`pm` (`am start -W -S`, `am force-stop`), median of 3 cycles per round, 3 rounds, on an
+  emu-booted API 36 `google_apis` phone: `python3 -I scripts/bench/android-lifecycle.py --device
+  <avd> --serial emulator-<port>`. It builds its test app in a temporary directory from
+  `scripts/bench/android-lifecycle-app/` with the SDK's tools. Not run under the quiet-host
+  protocol yet, so there are no values. A smoke run on 2026-12-04 put every simee call near 350 to
+  400 ms (the floor is an adb spawn); that is not a result.
+
 - Android `prefs_watch` latency (#179): from a debuggable app's SharedPreferences `apply()` and its
   DataStore `edit` to the feed's event, median and p90 of 20 writes 1.3 s apart, 3 rounds, on an
   emu-booted API 36 `google_apis` phone. Guest write times come from the app's log, mapped onto the
