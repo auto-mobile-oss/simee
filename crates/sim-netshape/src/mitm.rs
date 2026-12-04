@@ -176,15 +176,21 @@ pub(crate) fn intercept(
     };
     let watch = Watch::new(watcher, &host, flow.port, "decrypted", generation).with_origin(&flow);
     // Mock rules (#708) and breakpoints (#709) apply to connections opened while there are some.
-    let bps = crate::breakpoint::Source::Live(s.breakpoints.clone());
+    // The connection says when its app goes away, so what it holds ends then (#1824); over
+    // HTTP/1.1 a held request stops the relay reading the app, so a reader takes over meanwhile.
+    let h2 = chosen.as_deref() == Some(b"h2");
+    let app = crate::breakpoint::Conn::new(s.breakpoints.clone(), !h2);
+    let bps = crate::breakpoint::Source::Conn(app.clone());
     let mocking = (!s.mocks.rules().is_empty() || !s.breakpoints.rules().is_empty()).then(|| {
-        Mocking::new(match chosen.as_deref() {
-            Some(b"h2") => Box::new(crate::mock_h2::MockH2::with_breakpoints(bps)) as Box<dyn crate::mock::Mocker>,
-            _ => Box::new(crate::mock_h1::MockH1::with_breakpoints(bps)),
+        Mocking::new(if h2 {
+            Box::new(crate::mock_h2::MockH2::with_breakpoints(bps)) as Box<dyn crate::mock::Mocker>
+        } else {
+            Box::new(crate::mock_h1::MockH1::with_breakpoints(bps))
         })
     });
     let shook = Instant::now();
-    let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking.as_ref());
+    let mocking = mocking.as_ref().map(|m| (m, &*app));
+    let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking);
     let now = Instant::now();
     if watch.finish(s, now) > 0 {
         ins.forgive(&host);
@@ -315,11 +321,14 @@ fn relay(
     origin: Connection,
     origin_tcp: TcpStream,
     watch: &Watch,
-    mocking: Option<&Mocking>,
+    mocking: Option<(&Mocking, &crate::breakpoint::Conn)>,
 ) -> (u64, u64) {
     let _ = device_tcp.set_nodelay(true);
     let _ = origin_tcp.set_nodelay(true);
-    let (Ok(device_rd), Ok(origin_rd)) = (device_tcp.try_clone(), origin_tcp.try_clone()) else { return (0, 0) };
+    let (Ok(device_rd), Ok(origin_rd), Ok(reader_rd)) = (device_tcp.try_clone(), origin_tcp.try_clone(), device_tcp.try_clone()) else {
+        return (0, 0);
+    };
+    let (mocking, app) = (mocking.map(|(m, _)| m), mocking.map(|(_, c)| c));
     let mut device = device;
     let mut origin = origin;
     device.set_buffer_limit(None);
@@ -354,20 +363,94 @@ fn relay(
     let ends = Ends { device: &d, origin: &o };
     let later: &(dyn Fn(Later) + Sync) = &later;
     let mocked: Option<Mocked<'_, '_>> = mocking.map(|m| (m, &ends, later));
+    let stash = Mutex::new(Stash::default());
+    let side = app.map(|conn| AppSide { conn, stash: &stash });
     std::thread::scope(|scope| {
         let txr = &tx;
         if let Some((m, ends, _)) = mocked {
             scope.spawn(move || timers(s, host, m, watch, rx, txr, ends));
         }
-        let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch, mocked));
-        let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch, mocked);
+        if let Some(side) = side {
+            let d = &d;
+            scope.spawn(move || take_over(side, d, reader_rd));
+        }
+        let up = scope.spawn(|| pump(s, host, &d, device_rd, &o, true, &last_up, watch, mocked, side));
+        let down = pump(s, host, &o, origin_rd, &d, false, &last_up, watch, mocked, None);
         let up = up.join().unwrap_or(0);
-        // The pumps are done: the timer thread ends with its channel.
+        // The pumps are done: the timer thread ends with its channel, the reader with its
+        // connection.
         if let Ok(mut tx) = tx.lock() {
             tx.take();
         }
+        if let Some(side) = side {
+            side.conn.shut();
+        }
         (up, down)
     })
+}
+
+/// The app's side of a relay whose breakpoints hear when the app goes away (#1824): its
+/// connection, and what a reader took from the app while a held request kept the relay from it.
+#[derive(Clone, Copy)]
+struct AppSide<'a> {
+    conn: &'a crate::breakpoint::Conn,
+    stash: &'a Mutex<Stash>,
+}
+
+/// What the reader decrypted for the relay while it had the app's side.
+#[derive(Default)]
+struct Stash {
+    plain: Vec<u8>,
+    /// The app ended its side.
+    eof: bool,
+}
+
+/// The most plaintext the reader takes from the app during one hold: past it, the app waits
+/// (its upload stays in the socket) and an app that goes away then is noticed when the hold ends.
+const STASH_MAX: usize = 256 * 1024;
+
+/// Reads the app's side while a held request keeps the relay from it (HTTP/1.1 waits for its
+/// holds in the relay's own thread), so an app that closes the connection meanwhile ends the hold
+/// at once (#1824). What it reads is decrypted into the stash for the relay, which waits for the
+/// reader to give the side back before it reads again, so only one of them reads at a time.
+fn take_over(side: AppSide<'_>, d: &End, mut rd: TcpStream) {
+    let mut buf = vec![0u8; 16 * 1024];
+    while let Some(hold) = side.conn.next_stalled() {
+        loop {
+            // A hold that ended before the reader took it (the relay held the next pipelined
+            // request and let it go while the reader was still on the one before) goes straight
+            // back: reading would wait for the app, which waits for the relay.
+            if hold.ended() {
+                break;
+            }
+            let n = rd.read(&mut buf).unwrap_or(0);
+            let mut eof = n == 0;
+            if n > 0 {
+                let Ok(mut g) = d.conn.lock() else { break };
+                let mut slice = &buf[..n];
+                let mut st = side.stash.lock().unwrap_or_else(|p| p.into_inner());
+                while !slice.is_empty() && !eof {
+                    if g.read_tls(&mut slice).is_err() || g.process_new_packets().is_err() {
+                        eof = true;
+                    }
+                    drain(&mut g, &mut st.plain, &mut eof);
+                }
+                // An alert for a bad record goes back to the app, as the relay's own read sends it.
+                let _ = flush(d, g);
+                st.eof |= eof;
+                if !eof && (hold.ended() || st.plain.len() >= STASH_MAX) {
+                    break;
+                }
+            } else {
+                side.stash.lock().unwrap_or_else(|p| p.into_inner()).eof = true;
+            }
+            if eof {
+                side.conn.closed(crate::breakpoint::CLOSED);
+                break;
+            }
+        }
+        side.conn.resumed();
+    }
 }
 
 /// Both TLS ends, for what a mocker sends either way.
@@ -505,6 +588,7 @@ fn pump(
     last_up: &AtomicBool,
     watch: &Watch,
     mocked: Option<Mocked<'_, '_>>,
+    side: Option<AppSide<'_>>,
 ) -> u64 {
     let mut buf = vec![0u8; 16 * 1024];
     let mut plain = Vec::new();
@@ -514,7 +598,15 @@ fn pump(
     // goes first. Left in the connection, it would wait for bytes that never come.
     let mut first = true;
     'relay: loop {
-        let n = if std::mem::take(&mut first) {
+        // What a reader took from the app while a hold kept this thread from it comes first.
+        let mut handed_eof = false;
+        if let Some(side) = side {
+            side.conn.wait_resumed();
+            let mut st = side.stash.lock().unwrap_or_else(|p| p.into_inner());
+            plain.append(&mut st.plain);
+            handed_eof = std::mem::take(&mut st.eof);
+        }
+        let n = if std::mem::take(&mut first) || handed_eof || !plain.is_empty() {
             0
         } else {
             match rd.read(&mut buf) {
@@ -522,7 +614,7 @@ fn pump(
                 Ok(n) => n,
             }
         };
-        let mut eof = false;
+        let mut eof = handed_eof;
         {
             let Ok(mut g) = from.conn.lock() else { break };
             let mut slice = &buf[..n];
@@ -549,6 +641,9 @@ fn pump(
                 let device = |b: &[u8]| Ends::write(ends.device, b);
                 let origin = |b: &[u8]| Ends::write(ends.origin, b);
                 let go = if up {
+                    if let Some(side) = side {
+                        mark_held(side.conn, watch);
+                    }
                     watch.feed(s, true, &plain, Instant::now());
                     m.up(s, host, Some(watch), &plain, &device, &origin, later)
                 } else {
@@ -575,6 +670,11 @@ fn pump(
             break;
         }
     }
+    // The app is done with the connection: what it holds ends (#1824).
+    if let Some(side) = side {
+        mark_held(side.conn, watch);
+        side.conn.closed(crate::breakpoint::CLOSED);
+    }
     // What the mocker queued for the device goes out before the device hears this side is done.
     if let Some((m, ends, _)) = mocked.filter(|_| !up) {
         let device = |b: &[u8]| Ends::write(ends.device, b);
@@ -590,6 +690,12 @@ fn pump(
         let _ = w.shutdown(Shutdown::Write);
     }
     total
+}
+
+/// Marks the flows of holds `conn` opened that are still undecided, before the watcher sees more of
+/// the app's bytes: a flow that ends while held says so.
+fn mark_held(conn: &crate::breakpoint::Conn, watch: &Watch) {
+    conn.mark_opened(|key, note| watch.mark(key, crate::capture::Mark::Held(note)));
 }
 
 /// Takes the plaintext a connection decrypted; a clean TLS close sets `eof`.
@@ -1555,6 +1661,165 @@ mod tests {
         r.proxy.release(&second.id, None).expect("release second");
         read_until(&mut tls, |g| g.windows(11).filter(|w| *w == br#"{"h2":true}"#.as_slice()).count() >= 2);
         assert!(t.elapsed() < Duration::from_secs(20), "released at once, not at its 60 s timeout: {:?}", t.elapsed());
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// Waits until nothing is held, well before any hold's own timeout.
+    fn wait_unheld(r: &Rig) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !r.proxy.paused().is_empty() {
+            assert!(Instant::now() < until, "still held: {:?}", r.proxy.paused());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// #1824: over decrypted HTTP/2 a held request whose stream the app resets leaves
+    /// `network_paused` at once, its release says the app is gone, and its flow says it went away
+    /// while held; the request held after it on the same connection still releases normally.
+    #[test]
+    fn a_held_http2_request_whose_stream_the_app_resets_leaves_the_paused_list() {
+        let r = rig("bp-reset-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/gone")])));
+        tls.write_all(&out).expect("request");
+        let held = wait_held(&r, 1);
+        assert_eq!(held[0].key, 1);
+        let t = Instant::now();
+        // The app gives up on it (Safari's HTTPS upgrade does, NO_ERROR) and asks for another.
+        let mut out = frame(3, 0, 1, &0u32.to_be_bytes());
+        out.extend(frame(1, 0x5, 3, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/next")])));
+        tls.write_all(&out).expect("reset");
+        let until = Instant::now() + Duration::from_secs(10);
+        let next = loop {
+            let held = r.proxy.paused();
+            if let Some(h) = held.iter().find(|h| h.key == 3) {
+                break h.clone();
+            }
+            assert!(Instant::now() < until, "stream 3 was never held: {held:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(t.elapsed() < Duration::from_secs(20), "not at its 60 s timeout");
+        assert_eq!(r.proxy.paused().len(), 1, "only stream 3 is held");
+        let err = r.proxy.release(&held[0].id, None).expect_err("its app is gone");
+        assert!(err.contains("the app went away") && err.contains("reset the stream"), "{err}");
+        r.proxy.release(&next.id, None).expect("a live hold releases normally");
+        read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        drop(tls);
+        let flows = settle(&r.proxy, 2);
+        let gone = flows.iter().find(|f| f.path.as_deref() == Some("/gone")).expect("the reset flow");
+        assert!(
+            gone.breakpoint.as_deref().is_some_and(|b| b.contains("`all`") && b.contains("the app went away")),
+            "{:?}",
+            gone.breakpoint
+        );
+        let next = flows.iter().find(|f| f.path.as_deref() == Some("/next")).expect("the next flow");
+        assert!(next.breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", next.breakpoint);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1824: over decrypted HTTP/1.1 a hold whose app closes the connection leaves
+    /// `network_paused` at once and its release says the app is gone: a held request (the relay
+    /// waits for it, so a reader notices the close), with and without the app's TLS close_notify,
+    /// and a held response.
+    #[test]
+    fn an_http1_hold_whose_app_closes_the_connection_leaves_the_paused_list() {
+        for (tag, on, notify) in [("req", "request", false), ("req-notify", "request", true), ("resp", "response", false)] {
+            let r = rig(&format!("bp-close-h1-{tag}"), 1024, true);
+            let port = serve(&r.origin, &[b"http/1.1"]);
+            breakpoints(&r, serde_json::json!([{"id": "h1", "on": on, "timeout_ms": 60000}]));
+            let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+            tls.write_all(b"GET /left HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+            let held = wait_held(&r, 1);
+            let t = Instant::now();
+            if notify {
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+            let _ = tls.sock.shutdown(Shutdown::Both);
+            drop(tls);
+            wait_unheld(&r);
+            assert!(t.elapsed() < Duration::from_secs(20), "{tag}: not at its 60 s timeout");
+            let err = r.proxy.release(&held[0].id, None).expect_err("its app is gone");
+            assert!(err.contains("the app went away") && err.contains("closed the connection"), "{tag}: {err}");
+            let flows = settle(&r.proxy, 1);
+            assert!(
+                flows[0].breakpoint.as_deref().is_some_and(|b| b.contains("the app went away (it closed the connection)")),
+                "{tag}: {:?}",
+                flows[0].breakpoint
+            );
+            // A held request is answered locally, to nobody: its flow names that answer, not an edit.
+            let mocked = if on == "request" { Some("bp:h1:app-gone") } else { None };
+            assert_eq!(flows[0].mocked.as_deref(), mocked, "{tag}");
+            std::fs::remove_dir_all(&r.dir).ok();
+        }
+    }
+
+    /// #1824: a GOAWAY(NO_ERROR) from the app ends no hold (RFC 9113 §6.8: its last-stream-id is
+    /// about the origin's streams): the held request stays in `network_paused` and is answered
+    /// once released.
+    #[test]
+    fn a_held_http2_request_survives_the_apps_goaway() {
+        let r = rig("bp-goaway-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        tls.sock.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/kept")])));
+        tls.write_all(&out).expect("request");
+        let held = wait_held(&r, 1);
+        // A graceful GOAWAY: last-stream-id 0 (no pushes), NO_ERROR.
+        tls.write_all(&frame(7, 0, 0, &[0; 8])).expect("goaway");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(r.proxy.paused().len(), 1, "still held after the GOAWAY");
+        r.proxy.release(&held[0].id, None).expect("released");
+        read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        drop(tls);
+        let flows = settle(&r.proxy, 1);
+        assert!(flows[0].breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", flows[0].breakpoint);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1824: two pipelined HTTP/1.1 requests that both meet a breakpoint are both answered, in
+    /// order, once released; the reader that watches the app during the holds hands the app's side
+    /// back to the relay, so the requests after them on the connection are answered too.
+    #[test]
+    fn pipelined_held_http1_requests_are_answered_in_order() {
+        let r = rig("bp-pipe-h1", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "bp", "match": {"path": "/bp/*"}, "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.sock.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        tls.write_all(b"GET /bp/1 HTTP/1.1\r\nHost: localhost\r\n\r\nGET /bp/2 HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("requests");
+        let first = wait_held(&r, 1);
+        assert_eq!(first[0].target, "/bp/1");
+        r.proxy.release(&first[0].id, None).expect("released");
+        let until = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            if let Some(h) = r.proxy.paused().into_iter().find(|h| h.target == "/bp/2") {
+                break h;
+            }
+            assert!(Instant::now() < until, "the second request was never held");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        r.proxy.release(&second.id, None).expect("released");
+        let got = read_until(&mut tls, |g| has(g, br#"{"path":"/bp/2"}"#));
+        let (one, two) = (got.windows(14).position(|w| w == br#"{"path":"/bp/1"#), got.windows(14).position(|w| w == br#"{"path":"/bp/2"#));
+        assert!(one.is_some() && one < two, "in order: {}", String::from_utf8_lossy(&got));
+        // Unheld requests after them go through one at a time: nothing else reads the app's side.
+        for n in 0..3 {
+            let path = format!("/free/{n}");
+            tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).expect("request");
+            read_until(&mut tls, |g| has(g, format!(r#"{{"path":"{path}"}}"#).as_bytes()));
+        }
+        drop(tls);
+        let flows = settle(&r.proxy, 5);
+        assert_eq!(flows.iter().filter(|f| f.breakpoint.as_deref().is_some_and(|b| b.contains("released as it was"))).count(), 2);
         std::fs::remove_dir_all(&r.dir).ok();
     }
 }

@@ -15,6 +15,14 @@
 //!   (its SETTINGS) must come first (RFC 9113 §3.4), and curl and Safari give up on a connection
 //!   whose first frame is anything else (#1811). An answer ready earlier waits for it.
 //!
+//! - A hold whose app went away (#1824) ends there: a held request whose stream the device
+//!   resets never reaches the origin (the frames waiting behind it are read ahead for that); a
+//!   held response's stream the device resets is reset at the origin as it always is. The
+//!   registry hears of it through [`Source::reset`]; a release that came first wins, and the
+//!   request goes on with the reset behind it. A GOAWAY from the device ends nothing: its
+//!   last-stream-id is about the origin's streams (RFC 9113 §6.8), so a held request waits on
+//!   and the GOAWAY goes to the origin behind it.
+//!
 //! Not covered: the device's connection window is assumed large enough for the origin's DATA in
 //! flight plus a mock's (apps' HTTP/2 stacks open it to megabytes); a mock body sent while the
 //! origin fills the window could overrun a peer that keeps the 64 KiB default.
@@ -32,6 +40,8 @@ const PRIORITY: u8 = 2;
 const RST_STREAM: u8 = 3;
 const SETTINGS: u8 = 4;
 const PUSH_PROMISE: u8 = 5;
+#[cfg(test)]
+const GOAWAY: u8 = 7;
 const WINDOW_UPDATE: u8 = 8;
 const CONTINUATION: u8 = 9;
 
@@ -188,6 +198,20 @@ impl Dir {
         let f: Vec<u8> = self.buf.drain(..9 + len).collect();
         let stream = u32::from_be_bytes([f[5], f[6], f[7], f[8]]) & 0x7fff_ffff;
         Ok(Some(Frame { kind: f[3], flags: f[4], stream, payload: f[9..].to_vec() }))
+    }
+
+    /// The (kind, stream) of each whole frame waiting in the buffer, without reading them.
+    fn ahead(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let h = self.buf.get(at..at + 9)?;
+            let len = (usize::from(h[0]) << 16) | (usize::from(h[1]) << 8) | usize::from(h[2]);
+            if self.buf.len() < at + 9 + len {
+                return None;
+            }
+            at += 9 + len;
+            Some((h[3], u32::from_be_bytes([h[5], h[6], h[7], h[8]]) & 0x7fff_ffff))
+        })
     }
 
     /// Adds a HEADERS, PUSH_PROMISE or CONTINUATION frame; the whole block when it is complete.
@@ -351,13 +375,38 @@ impl MockH2 {
                 return;
             }
         }
-        while self.held.is_none() && self.hold.is_none() && !self.failed {
-            let f = match self.up.next() {
-                Ok(Some(f)) => f,
-                Ok(None) => return,
-                Err(e) => return self.fail(e, out),
-            };
-            self.up_frame(f.kind, f.flags, f.stream, &f.payload, rules, out);
+        loop {
+            while self.held.is_none() && self.hold.is_none() && !self.failed {
+                let f = match self.up.next() {
+                    Ok(Some(f)) => f,
+                    Ok(None) => return,
+                    Err(e) => return self.fail(e, out),
+                };
+                self.up_frame(f.kind, f.flags, f.stream, &f.payload, rules, out);
+            }
+            if self.failed || !self.drop_abandoned_hold() {
+                return;
+            }
+        }
+    }
+
+    /// The held request's app gave up on it when what waits behind it resets its stream (#1824):
+    /// it goes nowhere, and the device's frames are read on. Returns whether it did: not when a
+    /// release came first, since the request then goes on and the reset follows it.
+    fn drop_abandoned_hold(&mut self) -> bool {
+        let Some(stream) = self.hold.as_ref().map(|h| h.stream) else { return false };
+        if !self.up.ahead().any(|(kind, s)| kind == RST_STREAM && s == stream) || !self.bps.reset(Stage::Request, stream) {
+            return false;
+        }
+        self.drop_held_request(stream);
+        true
+    }
+
+    /// Forgets the held request on `stream`, which the origin never heard of: the device's frames
+    /// for it are dropped (their credit given back) as for an answered stream, until it is reset.
+    fn drop_held_request(&mut self, stream: u32) {
+        if let Some(h) = self.hold.take_if(|h| h.stream == stream) {
+            self.streams.insert(stream, Stream { mocked: true, answered: true, up_done: h.end_stream, ..Stream::default() });
         }
     }
 
@@ -404,8 +453,9 @@ impl MockH2 {
             }
             WINDOW_UPDATE | PRIORITY if mocked => {}
             _ => {
-                if kind == RST_STREAM {
-                    self.streams.remove(&stream);
+                if kind == RST_STREAM && self.streams.remove(&stream).is_some_and(|st| st.held.is_some()) {
+                    // The app gave up on a response a breakpoint holds.
+                    self.bps.reset(Stage::Response, stream);
                 }
                 out.origin.extend(frame(kind, flags, stream, payload));
             }
@@ -673,9 +723,21 @@ impl Mocker for MockH2 {
         let mut out = Out::default();
         match stage {
             Stage::Request => {
-                let Some(h) = self.hold.take() else { return out };
-                self.dispatch(h.stream, h.end_stream, h.fields, edit, rules, &mut out);
+                if self.bps.is_gone(Stage::Request, key) {
+                    // Its app went away (#1824): the origin never hears of it.
+                    self.drop_held_request(key);
+                } else {
+                    let Some(h) = self.hold.take_if(|h| h.stream == key) else { return out };
+                    self.dispatch(h.stream, h.end_stream, h.fields, edit, rules, &mut out);
+                }
                 self.run_up(rules, &mut out);
+            }
+            Stage::Response if self.bps.is_gone(Stage::Response, key) => {
+                // Its app went away without resetting the stream (it closed the connection):
+                // the origin's side of it ends too.
+                if self.streams.remove(&key).is_some() {
+                    out.origin.extend(frame(RST_STREAM, 0, key, &8u32.to_be_bytes()));
+                }
             }
             Stage::Response => {
                 let Some(held) = self.streams.get_mut(&key).and_then(|st| {
@@ -1102,5 +1164,114 @@ mod tests {
         let down = frames(&out.device);
         assert_eq!((down[1].3.as_slice(), down[2].3.as_slice()), (&b"abc"[..], &b"de"[..]));
         assert!(m.streams.is_empty());
+    }
+
+    /// #1824: a hold whose app went away leaves the registry, and what was held goes nowhere.
+    #[test]
+    fn a_hold_whose_stream_the_app_resets_or_abandons_goes_nowhere() {
+        use crate::breakpoint::{Conn, Registry};
+        let none = rules(json!([]));
+        let reg = Arc::new(Registry::default());
+        reg.set(
+            Breakpoints::new(
+                serde_json::from_value(json!([
+                    {"id": "b", "match": {"path": "/pay"}},
+                    {"id": "r", "on": "response", "match": {"path": "/slow"}},
+                ]))
+                .expect("json"),
+            )
+            .expect("breakpoints"),
+        );
+        let mut m = MockH2::with_breakpoints(Source::Conn(Conn::new(reg.clone(), false)));
+        let open = |out: &Out| out.pauses.iter().map(|p| reg.open(p).expect("room")).collect::<Vec<_>>();
+
+        // A held request, part of its body sent, then reset: the origin never hears of stream 1.
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(SETTINGS, 0, 0, &[]));
+        c.extend(frame(HEADERS, END_HEADERS, 1, &get(&[(":method", "POST"), (":path", "/pay"), (":authority", "api.test")])));
+        c.extend(frame(DATA, 0, 1, b"half"));
+        let out = m.client(&c, &none);
+        let [held] = &open(&out)[..] else { panic!("one hold") };
+        assert_eq!(reg.paused().len(), 1);
+        m.server(&frame(SETTINGS, 0, 0, &[]));
+        let mut c = frame(DATA, 0, 1, b"more");
+        c.extend(frame(RST_STREAM, 0, 1, &8u32.to_be_bytes()));
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 3, &get(&[(":method", "GET"), (":path", "/slow")])));
+        let out = m.client(&c, &none);
+        let up = frames(&out.origin);
+        assert_eq!(up.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 3)], "nothing of stream 1 goes on");
+        let credit: u32 = frames(&out.device)
+            .iter()
+            .filter(|f| f.0 == WINDOW_UPDATE && f.2 == 0)
+            .map(|f| u32::from_be_bytes([f.3[0], f.3[1], f.3[2], f.3[3]]))
+            .sum();
+        assert_eq!(credit, 8, "the dropped body's credit comes back");
+        assert!(reg.paused().is_empty(), "the reset hold left the list");
+        assert!(reg.release(&held.id, None).expect_err("gone").contains("reset the stream"));
+        let out = m.resume_hold(Stage::Request, 1, None, &none);
+        assert!(out.origin.is_empty() && out.device.is_empty(), "its timer finds nothing to send");
+
+        // A held response whose stream the app resets: the origin hears the reset, as always.
+        let out = m.server(&frame(HEADERS, END_HEADERS, 3, &get(&[(":status", "200")])));
+        let [resp] = &open(&out)[..] else { panic!("one hold") };
+        let out = m.client(&frame(RST_STREAM, 0, 3, &8u32.to_be_bytes()), &none);
+        assert_eq!(frames(&out.origin).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(RST_STREAM, 3)]);
+        assert!(reg.paused().is_empty());
+        assert!(reg.release(&resp.id, None).is_err());
+        let out = m.resume_hold(Stage::Response, 3, None, &none);
+        assert!(out.device.is_empty(), "nothing goes to a stream the app reset");
+
+        // A GOAWAY(NO_ERROR) behind a held request ends nothing (RFC 9113 §6.8: its last-stream-id
+        // is about the origin's streams): the request stays held, and once released it goes to the
+        // origin with the GOAWAY behind it.
+        let out = m.client(&frame(HEADERS, END_HEADERS | END_STREAM, 5, &get(&[(":method", "GET"), (":path", "/pay")])), &none);
+        let [last] = &open(&out)[..] else { panic!("one hold") };
+        let out = m.client(&frame(GOAWAY, 0, 0, &[0, 0, 0, 0, 0, 0, 0, 0]), &none);
+        assert!(out.origin.is_empty(), "the GOAWAY waits behind the held request");
+        assert_eq!(reg.paused().len(), 1, "still held");
+        reg.release(&last.id, None).expect("released");
+        let out = m.resume_hold(Stage::Request, 5, None, &none);
+        assert_eq!(frames(&out.origin).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 5), (GOAWAY, 0)]);
+        let out = m.server(&frame(HEADERS, END_HEADERS | END_STREAM, 5, &get(&[(":status", "200")])));
+        assert_eq!(frames(&out.device).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 5)], "answered");
+    }
+
+    /// #1824: a release that came before the app's reset wins: the request goes to the origin and
+    /// the reset follows it, so `released` is never said of a request that is then dropped.
+    #[test]
+    fn a_reset_after_a_release_follows_the_released_request() {
+        use crate::breakpoint::{Conn, Registry};
+        let none = rules(json!([]));
+        let reg = Arc::new(Registry::default());
+        reg.set(Breakpoints::new(serde_json::from_value(json!([{"id": "b"}])).expect("json")).expect("breakpoints"));
+        let mut m = MockH2::with_breakpoints(Source::Conn(Conn::new(reg.clone(), false)));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(SETTINGS, 0, 0, &[]));
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/a")])));
+        let out = m.client(&c, &none);
+        let [held] = &out.pauses.iter().map(|p| reg.open(p).expect("room")).collect::<Vec<_>>()[..] else { panic!("one hold") };
+        m.server(&frame(SETTINGS, 0, 0, &[]));
+        reg.release(&held.id, None).expect("released");
+        // The reset comes before the relay's timer sends the released request on.
+        let out = m.client(&frame(RST_STREAM, 0, 1, &8u32.to_be_bytes()), &none);
+        assert!(out.origin.is_empty(), "the reset waits behind the request");
+        let o = held.poll().expect("released");
+        assert!(o.note.contains("released as it was"), "{}", o.note);
+        let out = m.resume_hold(Stage::Request, 1, o.edit, &none);
+        assert_eq!(frames(&out.origin).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 1), (RST_STREAM, 1)]);
+    }
+
+    /// #1824: the timer of a hold that ended earlier never sends on the request held after it.
+    #[test]
+    fn resuming_an_old_hold_leaves_a_later_one_held() {
+        let none = rules(json!([]));
+        let mut m = MockH2::with_breakpoints(bps(json!([{"id": "b"}])));
+        let mut c = PREFACE.to_vec();
+        c.extend(frame(HEADERS, END_HEADERS | END_STREAM, 1, &get(&[(":method", "GET"), (":path", "/a")])));
+        let out = m.client(&c, &none);
+        assert_eq!(out.pauses.len(), 1);
+        assert!(m.resume_hold(Stage::Request, 9, None, &none).origin.is_empty(), "stream 9 isn't what is held");
+        let out = m.resume_hold(Stage::Request, 1, None, &none);
+        assert_eq!(frames(&out.origin).iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(HEADERS, 1)]);
     }
 }
