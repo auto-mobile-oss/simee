@@ -13,6 +13,8 @@ use crate::capture::{Budget, Exchange, Watcher, header};
 const MAX_HEAD: usize = 64 * 1024;
 /// The most requests waiting for their responses (pipelined) before the watcher gives up.
 pub const MAX_OPEN: usize = 64;
+/// Why watching stopped at a `101`.
+const UPGRADED: &str = "the connection was upgraded";
 
 #[derive(Debug)]
 pub(crate) enum Framing {
@@ -183,6 +185,10 @@ pub struct H1 {
     seen: u32,
     /// Mock rules' marks by request number, for requests not seen yet.
     marks: std::collections::HashMap<u32, crate::capture::Marks>,
+    /// Response bytes fed so far, and how many of them were fed when the last response owed
+    /// ended (no request left open): bytes past that answer nothing.
+    fed: u64,
+    owed_until: u64,
 }
 
 impl H1 {
@@ -200,6 +206,8 @@ impl H1 {
             stopped: None,
             seen: 0,
             marks: std::collections::HashMap::new(),
+            fed: 0,
+            owed_until: 0,
         }
     }
 
@@ -207,6 +215,48 @@ impl H1 {
     pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
         self.budget = Some(budget);
         self
+    }
+
+    /// Requests seen whose responses haven't ended: the plain relay (`crate::plain`) changes
+    /// upstream only when none is.
+    pub(crate) fn waiting(&self) -> usize {
+        self.open.len()
+    }
+
+    /// How many response bytes fed so far lie inside responses to requests seen: everything
+    /// while one is still open, else up to where the last one ended.
+    pub(crate) fn owed(&self) -> u64 {
+        if self.open.is_empty() { self.owed_until } else { self.fed }
+    }
+
+    /// Response bytes fed so far.
+    pub(crate) fn fed(&self) -> u64 {
+        self.fed
+    }
+
+    /// An exchange ended with `remaining` bytes of the input still to read.
+    fn ended(&mut self, remaining: usize, done: &mut Vec<Exchange>) {
+        done.extend(self.open.pop_front());
+        if self.open.is_empty() {
+            self.owed_until = self.fed - remaining as u64;
+        }
+    }
+
+    /// Whether the response side holds no bytes of a head it hasn't finished: after the last
+    /// response, anything held is bytes no request asked for.
+    pub(crate) fn idle(&self) -> bool {
+        matches!(&self.resp.state, State::Head(buf) if buf.is_empty())
+    }
+
+    /// Whether watching stopped (a parse failure or an upgrade): what follows can't be counted.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    /// Whether watching stopped at a `101 Switching Protocols`: what follows is another protocol,
+    /// not a parse failure.
+    pub(crate) fn upgraded(&self) -> bool {
+        self.stopped == Some(UPGRADED)
     }
 
     fn stop(&mut self, why: &'static str) {
@@ -298,12 +348,12 @@ impl H1 {
                     let f = if no_body { Framing::None } else { framing(&head.headers, true)? };
                     x.set_response_headers(head.headers);
                     if status == 101 {
-                        done.extend(self.open.pop_front());
-                        self.stop("the connection was upgraded");
+                        self.ended(rest.len(), done);
+                        self.stop(UPGRADED);
                         return Ok(());
                     }
                     if matches!(f, Framing::None) {
-                        done.extend(self.open.pop_front());
+                        self.ended(rest.len(), done);
                     } else {
                         self.resp.state = State::Body(f);
                     }
@@ -327,7 +377,7 @@ impl H1 {
                             self.sending = false;
                             self.req.state = State::Head(Vec::new());
                         }
-                        done.extend(self.open.pop_front());
+                        self.ended(data.len(), done);
                         self.resp.state = State::Head(Vec::new());
                     }
                 }
@@ -349,6 +399,7 @@ impl Watcher for H1 {
 
     fn server(&mut self, data: &[u8], now: Instant) -> Vec<Exchange> {
         let mut done = Vec::new();
+        self.fed += data.len() as u64;
         if self.stopped.is_none()
             && let Err(why) = self.response(data, now, &mut done)
         {

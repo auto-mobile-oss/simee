@@ -24,6 +24,7 @@ pub mod mock;
 mod mock_h1;
 #[cfg(feature = "inspect")]
 mod mock_h2;
+mod plain;
 pub mod proxy;
 pub mod replay;
 

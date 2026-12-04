@@ -1384,6 +1384,123 @@ mod tests {
         std::fs::remove_dir_all(&r.dir).ok();
     }
 
+    /// A plain origin that keeps each request line it gets and answers `{"origin":name,"path":…}`.
+    fn named_origin(name: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").expect("origin");
+        let port = l.local_addr().expect("addr").port();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let kept = kept.clone();
+                std::thread::spawn(move || {
+                    let mut got = Vec::new();
+                    let mut b = [0u8; 4096];
+                    loop {
+                        while let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&got[..end]).into_owned();
+                            got.drain(..end + 4);
+                            let line = head.split("\r\n").next().unwrap_or_default().to_owned();
+                            let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                            kept.lock().expect("seen").push(line);
+                            let body = format!(r#"{{"origin":"{name}","path":"{path}"}}"#);
+                            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                            if s.write_all(reply.as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                        match s.read(&mut b) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&b[..n]),
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn plain_get(port: u16, path: &str) -> String {
+        format!("GET http://127.0.0.1:{port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+    }
+
+    /// #1823: while inspecting, plain requests to two origins on one kept-alive connection reach
+    /// their own origins in origin form, and each flow's URL names the origin it went to.
+    #[test]
+    fn plain_requests_to_two_origins_on_one_connection_while_inspecting() {
+        let r = rig("plain-two", 1024, true);
+        let (a, a_seen) = named_origin("a");
+        let (b, b_seen) = named_origin("b");
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        c.write_all(format!("{}{}", plain_get(a, "/one"), plain_get(b, "/two")).as_bytes()).expect("requests");
+        let got = read_until(&mut c, |g| has(g, br#""path":"/two"}"#));
+        assert!(
+            has(&got, br#"{"origin":"a","path":"/one"}"#) && has(&got, br#"{"origin":"b","path":"/two"}"#),
+            "{}",
+            String::from_utf8_lossy(&got)
+        );
+        drop(c);
+        assert_eq!(*a_seen.lock().expect("a"), ["GET /one HTTP/1.1"]);
+        assert_eq!(*b_seen.lock().expect("b"), ["GET /two HTTP/1.1"]);
+        let flows = settle(&r.proxy, 2);
+        let urls: Vec<_> = flows.iter().map(|f| (f.url.clone(), f.port, f.status)).collect();
+        assert_eq!(
+            urls,
+            [(Some(format!("http://127.0.0.1:{a}/one")), a, Some(200)), (Some(format!("http://127.0.0.1:{b}/two")), b, Some(200))]
+        );
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1823: a `Host` that names another host than the absolute URI is rewritten to the URI's
+    /// authority, so the flow logs the origin the request went to.
+    #[test]
+    fn a_plain_flow_names_the_uri_authority_not_a_stray_host() {
+        let r = rig("plain-host", 1024, true);
+        let (a, a_seen) = named_origin("a");
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        c.write_all(format!("GET http://127.0.0.1:{a}/h HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n").as_bytes()).expect("request");
+        read_until(&mut c, |g| has(g, br#""path":"/h"}"#));
+        drop(c);
+        assert_eq!(*a_seen.lock().expect("a"), ["GET /h HTTP/1.1"]);
+        let flows = settle(&r.proxy, 1);
+        assert_eq!((flows[0].host.as_str(), flows[0].url.clone()), ("127.0.0.1", Some(format!("http://127.0.0.1:{a}/h"))));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1823: a mock rule that matches only the second request answers it, and the requests on
+    /// either side still reach the origins they name; each flow says where it went.
+    #[test]
+    fn a_mock_rule_for_the_second_origin_on_one_plain_connection() {
+        let r = rig("plain-mock-two", 1024, true);
+        let (a, a_seen) = named_origin("a");
+        let (b, b_seen) = named_origin("b");
+        mocks(&r, serde_json::json!([{"id": "m", "match": {"path": "/two"}, "respond": {"status": 404, "body": "nope"}}]));
+        let mut c = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        c.write_all(format!("{}{}{}", plain_get(a, "/one"), plain_get(b, "/two"), plain_get(b, "/three")).as_bytes()).expect("requests");
+        let got = read_until(&mut c, |g| has(g, br#""path":"/three"}"#));
+        let at = |w: &[u8]| got.windows(w.len()).position(|x| x == w).unwrap_or(usize::MAX);
+        assert!(
+            at(br#"{"origin":"a","path":"/one"}"#) < at(b"HTTP/1.1 404 Not Found")
+                && at(b"nope") < at(br#"{"origin":"b","path":"/three"}"#),
+            "{}",
+            String::from_utf8_lossy(&got)
+        );
+        drop(c);
+        assert_eq!(*a_seen.lock().expect("a"), ["GET /one HTTP/1.1"]);
+        assert_eq!(*b_seen.lock().expect("b"), ["GET /three HTTP/1.1"], "the mocked request never reached the origin");
+        let flows = settle(&r.proxy, 3);
+        let seen: Vec<_> = flows.iter().map(|f| (f.url.clone(), f.port, f.status, f.mocked.as_deref())).collect();
+        assert_eq!(
+            seen,
+            [
+                (Some(format!("http://127.0.0.1:{a}/one")), a, Some(200), None),
+                (Some(format!("http://127.0.0.1:{b}/two")), b, Some(404), Some("m")),
+                (Some(format!("http://127.0.0.1:{b}/three")), b, Some(200), None),
+            ]
+        );
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
     /// #1140: an origin that closes the connection while a rule's delay holds an answer doesn't
     /// take the answer from the app: the relay keeps the device side open for it, over decrypted
     /// HTTP/2 (a timer sends it) and HTTP/1.1 (the request's thread waits). Without the relay's
@@ -1414,7 +1531,7 @@ mod tests {
         }
     }
 
-    /// #1140: the same for plain HTTP through the proxy (`tunnel_mocked`).
+    /// #1140: the same for plain HTTP through the proxy (`crate::plain`).
     #[test]
     fn a_delayed_mock_answer_outlives_a_plain_origin_that_closes() {
         let r = rig("mock-late-plain", 1024, true);

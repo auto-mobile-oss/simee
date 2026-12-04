@@ -241,7 +241,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   shaper, built on demand with Xcode's simulator clang and cached by source hash; its portable
   core is tested on the host by `native/netshape_test.c` through `tests/native.rs`),
   `native/scproxy.m` (sets the device proxy in its `configd_sim`), `proxy.rs` (shaping HTTP/SOCKS
-  proxy), `Profile`/`Rule` (the live profile file format).
+  proxy), `plain.rs` (plain HTTP routed request by request: each to the origin it names, in origin
+  form, the upstream changed only once every response before it reached the client; #1823), `Profile`/`Rule` (the live profile file format).
   Inspecting proxy: `mock.rs` and `mock_h1.rs`/`mock_h2.rs` (mock rules, #708), `breakpoint.rs` (breakpoints, #709: rules, edits, and the
   registry of what is held, every hold with a timeout; the relays hold through the same mockers).
 - `crates/sim-audio` — driverless per-device audio: `native/simaudio.swift` (process-tap helper,
