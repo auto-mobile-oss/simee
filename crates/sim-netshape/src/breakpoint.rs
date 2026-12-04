@@ -15,9 +15,11 @@
 //! (HTTP/2: the other streams go on).
 //!
 //! A hold whose app went away (#1824) leaves the registry at once: an HTTP/2 stream the app reset
-//! (RST_STREAM), a GOAWAY from the app, or a connection it closed. Its flow says so, the exchange
-//! goes nowhere (a held request never reaches the origin), and `network_release` on its id says
-//! the app is gone. A relay learns this through its connection's `Conn`, which tags each
+//! (RST_STREAM), or a connection it closed. Its flow says so, the exchange goes nowhere (a held
+//! request never reaches the origin), and `network_release` on its id says the app is gone. A
+//! GOAWAY from the app is not going away: its last-stream-id covers the streams the origin would
+//! open (RFC 9113 §6.8), and the app's own open streams still wait for their answers. A release
+//! that came first wins: the exchange goes on, and the app's reset follows it. A relay learns this through its connection's `Conn`, which tags each
 //! breakpoint it finds with the connection (`Source::Conn`) so the hold opened from it is the
 //! connection's.
 
@@ -55,8 +57,6 @@ fn untag(id: &str) -> (&str, Option<u64>) {
 /// Why an app went away from a hold.
 #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub(crate) const RESET: &str = "it reset the stream";
-#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
-pub(crate) const GOAWAY: &str = "it sent GOAWAY";
 #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
 pub(crate) const CLOSED: &str = "it closed the connection";
 
@@ -197,19 +197,14 @@ impl Source {
         }
     }
 
-    /// The app reset exchange `key` (an HTTP/2 stream), held at `stage`.
+    /// The app reset exchange `key` (an HTTP/2 stream), held at `stage`. Returns whether what is
+    /// held goes nowhere: not when a release (or the hold's timeout) came first, since then the
+    /// exchange goes on and the reset follows it.
     #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
-    pub fn reset(&self, stage: Stage, key: u32) {
-        if let Source::Conn(c) = self {
-            c.reset(stage, key);
-        }
-    }
-
-    /// The app is done with the whole connection: `why` is [`GOAWAY`] or [`CLOSED`].
-    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
-    pub fn closed(&self, why: &'static str) {
-        if let Source::Conn(c) = self {
-            c.closed(why);
+    pub fn reset(&self, stage: Stage, key: u32) -> bool {
+        match self {
+            Source::Conn(c) => c.reset(stage, key),
+            _ => true,
         }
     }
 
@@ -370,6 +365,8 @@ struct State {
     verdict: Option<Verdict>,
     /// Someone took the outcome.
     taken: bool,
+    /// Its app went away.
+    gone: bool,
 }
 
 /// One exchange held now.
@@ -433,6 +430,7 @@ impl Hold {
         if s.verdict.is_some() || s.taken {
             return false;
         }
+        s.gone = matches!(v, Verdict::Gone(_));
         s.verdict = Some(v);
         drop(s);
         self.cv.notify_all();
@@ -459,9 +457,10 @@ impl Hold {
             Some(Verdict::Cleared) => (None, format!("held {ms} ms by `{by}`, released as it was when the breakpoints changed")),
             Some(Verdict::Gone(why)) => {
                 // A request whose app is gone never reaches the origin: a relay that sends on what
-                // it releases (HTTP/1.1) answers it itself instead, to nobody.
+                // it releases (HTTP/1.1) answers it itself instead, to nobody. Its flow names this
+                // answer `bp:<id>:app-gone`, so it doesn't read as an edit.
                 let edit = (self.blocking && self.stage == Stage::Request).then(|| Rule {
-                    id: format!("bp:{by}"),
+                    id: format!("bp:{by}:app-gone"),
                     respond: Some(Respond { status: 499, headers: Vec::new(), body: None, body_file: None }),
                     ..Rule::default()
                 });
@@ -489,6 +488,13 @@ impl Hold {
         {
             f();
         }
+    }
+
+    /// Whether the exchange goes on: released, let go, or timed out (decided, and not because its
+    /// app went away).
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    fn went_ahead(&self) -> bool {
+        self.state.lock().is_ok_and(|s| (s.verdict.is_some() || s.taken) && !s.gone)
     }
 
     /// Whether the hold has ended: released, gone, or past its deadline.
@@ -592,10 +598,11 @@ impl Registry {
         self.conns.lock().ok()?.get(&id)?.upgrade()
     }
 
-    /// Ends hold `h` because its app went away: it leaves the list at once.
-    fn drop_gone(&self, h: &Hold, why: &'static str) {
+    /// Ends hold `h` because its app went away: it leaves the list at once. Returns whether it did
+    /// (not when something else decided it first).
+    fn drop_gone(&self, h: &Hold, why: &'static str) -> bool {
         if !h.finish(Verdict::Gone(why)) {
-            return;
+            return false;
         }
         if let Ok(mut g) = self.gone.lock() {
             if g.len() >= MAX_GONE {
@@ -604,6 +611,7 @@ impl Registry {
             g.push_back((h.id.clone(), why));
         }
         self.close(h);
+        true
     }
 
     /// Ends the holds connection `conn` opened that `which` picks, because the app went away.
@@ -677,6 +685,8 @@ struct ConnState {
     reset: VecDeque<(Stage, u32)>,
     /// The holds opened since the relay last marked their flows ([`Conn::mark_opened`]).
     opened: Vec<Arc<Hold>>,
+    /// The holds opened lately, newest last: what a reset decides against.
+    recent: VecDeque<Arc<Hold>>,
     /// A waiting hold that keeps the relay from reading the app, for the reader to take.
     stalled: Option<Arc<Hold>>,
     /// The reader has the app's side.
@@ -709,9 +719,14 @@ impl Conn {
     /// Hold `h`, just listed by `reg`, is this connection's.
     fn opened(&self, reg: &Registry, h: &Arc<Hold>) {
         if let Some(why) = self.gone_why(h.stage, h.key) {
-            return reg.drop_gone(h, why);
+            reg.drop_gone(h, why);
+            return;
         }
         let mut s = self.state();
+        if s.recent.len() >= 2 * MAX_HELD {
+            s.recent.pop_front();
+        }
+        s.recent.push_back(h.clone());
         if s.opened.len() < MAX_HELD {
             s.opened.push(h.clone());
         }
@@ -723,16 +738,23 @@ impl Conn {
         }
     }
 
-    /// The app reset exchange `key`, held at `stage`.
-    pub fn reset(&self, stage: Stage, key: u32) {
-        {
-            let mut s = self.state();
-            if s.reset.len() >= 2 * MAX_HELD {
-                s.reset.pop_front();
-            }
-            s.reset.push_back((stage, key));
+    /// The app reset exchange `key`, held at `stage`. Returns whether what is held goes nowhere:
+    /// not when a release or the hold's timeout came first, so `network_release` never says
+    /// `released` of a request that is then dropped. Decided under the connection's lock, so a
+    /// relay asking [`Source::is_gone`] sees the answer.
+    pub fn reset(&self, stage: Stage, key: u32) -> bool {
+        let mut s = self.state();
+        if s.reset.len() >= 2 * MAX_HELD {
+            s.reset.pop_front();
         }
-        self.reg.drop_gone_where(self.id, RESET, |h| h.stage == stage && h.key == key);
+        s.reset.push_back((stage, key));
+        // A reset before the hold is listed is found by `opened`.
+        let Some(h) = s.recent.iter().rev().find(|h| h.stage == stage && h.key == key).cloned() else { return true };
+        if !self.reg.drop_gone(&h, RESET) && h.went_ahead() {
+            s.reset.pop_back();
+            return false;
+        }
+        true
     }
 
     /// The app is done with the connection.
@@ -762,16 +784,25 @@ impl Conn {
                 return None;
             }
             if let Some(h) = s.stalled.take() {
+                s.busy = true;
                 return Some(h);
             }
             s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
         }
     }
 
-    /// The reader gives the app's side back.
+    /// The reader gives the app's side back, unless another hold already waits for it to take
+    /// (the relay held the next pipelined request while the reader was still on this one).
     pub fn resumed(&self) {
-        self.state().busy = false;
+        let mut s = self.state();
+        s.busy = s.stalled.is_some();
+        drop(s);
         self.cv.notify_all();
+    }
+
+    #[cfg(test)]
+    fn busy(&self) -> bool {
+        self.state().busy
     }
 
     /// The relay's side: waits while the reader has the app's side.
@@ -997,5 +1028,73 @@ mod tests {
         drop(c);
         assert!(dropped.upgrade().is_none());
         assert!(r.conns.lock().expect("conns").is_empty(), "a connection leaves the registry with its relay");
+    }
+
+    fn conn_rules() -> Arc<Registry> {
+        let r = Arc::new(Registry::default());
+        r.set(bp(json!([{"id": "b", "timeout_ms": 60_000}])));
+        r
+    }
+
+    /// The pause a connection's relay asks for: `key`, held by breakpoint `b` found on `c` (`r`
+    /// follows [`conn_rules`]).
+    fn held_on(r: &Registry, c: &Arc<Conn>, key: u32) -> Arc<Hold> {
+        let found = Source::Conn(c.clone()).find(Stage::Request, &Request { method: "GET", host: "h", target: "/", headers: &[] });
+        let b = found.expect("matches");
+        r.open(&Pause { key, breakpoint: b.id, ..pause(Stage::Request, 60_000) }).expect("room")
+    }
+
+    /// #1824: the relay held the next pipelined request while the reader was still on the one
+    /// before: the reader takes it before the relay reads the app again, so only one of them
+    /// reads.
+    #[test]
+    fn the_reader_keeps_the_apps_side_for_a_hold_opened_while_it_had_it() {
+        let r = conn_rules();
+        let c = Conn::new(r.clone(), true);
+        let one = held_on(&r, &c, 1);
+        assert!(c.busy());
+        let taken = c.next_stalled().expect("the first hold");
+        assert_eq!(taken.id, one.id);
+        r.release(&one.id, None).expect("released");
+        // The relay goes on and holds request 2 before the reader notices request 1 ended.
+        let two = r.open(&Pause { key: 2, breakpoint: format!("b{CONN_TAG}{}", c.id), ..pause(Stage::Request, 60_000) }).expect("room");
+        c.resumed();
+        assert!(c.busy(), "the app's side stays the reader's: hold 2 waits for it");
+        let taken = c.next_stalled().expect("the second hold");
+        assert_eq!(taken.id, two.id);
+        assert!(c.busy());
+        c.resumed();
+        assert!(!c.busy(), "nothing else waits: the relay reads again");
+        c.wait_resumed();
+    }
+
+    /// #1824: an app's reset drops a hold still undecided, but not one a release decided first:
+    /// that exchange goes on, so `released` is never said of what is then dropped.
+    #[test]
+    fn a_reset_drops_only_an_undecided_hold() {
+        let r = conn_rules();
+        let c = Conn::new(r.clone(), false);
+        let src = Source::Conn(c.clone());
+        let undecided = held_on(&r, &c, 1);
+        assert!(src.reset(Stage::Request, 1), "dropped");
+        assert!(src.is_gone(Stage::Request, 1));
+        assert!(r.release(&undecided.id, None).expect_err("gone").contains("reset the stream"));
+        assert!(undecided.poll().expect("ended").note.contains("until the app went away"));
+
+        let released = held_on(&r, &c, 3);
+        r.release(&released.id, None).expect("released");
+        assert!(!src.reset(Stage::Request, 3), "the release came first");
+        assert!(!src.is_gone(Stage::Request, 3), "the relay sends it on");
+        assert!(released.poll().expect("released").note.contains("released as it was"));
+        // Taken by the relay's timer, then reset before it sends it on: still not gone.
+        let taken = held_on(&r, &c, 5);
+        r.release(&taken.id, None).expect("released");
+        assert!(taken.poll().is_some());
+        assert!(!src.reset(Stage::Request, 5));
+        assert!(!src.is_gone(Stage::Request, 5));
+        // A reset before the hold is listed drops it when it is.
+        assert!(src.reset(Stage::Request, 7));
+        let late = held_on(&r, &c, 7);
+        assert!(late.poll().expect("ended").note.contains("until the app went away"));
     }
 }

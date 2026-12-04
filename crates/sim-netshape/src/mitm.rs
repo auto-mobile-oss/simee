@@ -417,6 +417,12 @@ fn take_over(side: AppSide<'_>, d: &End, mut rd: TcpStream) {
     let mut buf = vec![0u8; 16 * 1024];
     while let Some(hold) = side.conn.next_stalled() {
         loop {
+            // A hold that ended before the reader took it (the relay held the next pipelined
+            // request and let it go while the reader was still on the one before) goes straight
+            // back: reading would wait for the app, which waits for the relay.
+            if hold.ended() {
+                break;
+            }
             let n = rd.read(&mut buf).unwrap_or(0);
             let mut eof = n == 0;
             if n > 0 {
@@ -1745,7 +1751,75 @@ mod tests {
                 "{tag}: {:?}",
                 flows[0].breakpoint
             );
+            // A held request is answered locally, to nobody: its flow names that answer, not an edit.
+            let mocked = if on == "request" { Some("bp:h1:app-gone") } else { None };
+            assert_eq!(flows[0].mocked.as_deref(), mocked, "{tag}");
             std::fs::remove_dir_all(&r.dir).ok();
         }
+    }
+
+    /// #1824: a GOAWAY(NO_ERROR) from the app ends no hold (RFC 9113 §6.8: its last-stream-id is
+    /// about the origin's streams): the held request stays in `network_paused` and is answered
+    /// once released.
+    #[test]
+    fn a_held_http2_request_survives_the_apps_goaway() {
+        let r = rig("bp-goaway-h2", 1024, true);
+        let port = serve(&r.origin, &[b"h2", b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "all", "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"h2"]).expect("tls");
+        tls.sock.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        out.extend(frame(4, 0, 0, &[]));
+        out.extend(frame(1, 0x5, 1, &block(&[(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/kept")])));
+        tls.write_all(&out).expect("request");
+        let held = wait_held(&r, 1);
+        // A graceful GOAWAY: last-stream-id 0 (no pushes), NO_ERROR.
+        tls.write_all(&frame(7, 0, 0, &[0; 8])).expect("goaway");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(r.proxy.paused().len(), 1, "still held after the GOAWAY");
+        r.proxy.release(&held[0].id, None).expect("released");
+        read_until(&mut tls, |g| has(g, br#"{"h2":true}"#));
+        drop(tls);
+        let flows = settle(&r.proxy, 1);
+        assert!(flows[0].breakpoint.as_deref().is_some_and(|b| b.contains("released as it was")), "{:?}", flows[0].breakpoint);
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #1824: two pipelined HTTP/1.1 requests that both meet a breakpoint are both answered, in
+    /// order, once released; the reader that watches the app during the holds hands the app's side
+    /// back to the relay, so the requests after them on the connection are answered too.
+    #[test]
+    fn pipelined_held_http1_requests_are_answered_in_order() {
+        let r = rig("bp-pipe-h1", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        breakpoints(&r, serde_json::json!([{"id": "bp", "match": {"path": "/bp/*"}, "timeout_ms": 60000}]));
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.sock.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        tls.write_all(b"GET /bp/1 HTTP/1.1\r\nHost: localhost\r\n\r\nGET /bp/2 HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("requests");
+        let first = wait_held(&r, 1);
+        assert_eq!(first[0].target, "/bp/1");
+        r.proxy.release(&first[0].id, None).expect("released");
+        let until = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            if let Some(h) = r.proxy.paused().into_iter().find(|h| h.target == "/bp/2") {
+                break h;
+            }
+            assert!(Instant::now() < until, "the second request was never held");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        r.proxy.release(&second.id, None).expect("released");
+        let got = read_until(&mut tls, |g| has(g, br#"{"path":"/bp/2"}"#));
+        let (one, two) = (got.windows(14).position(|w| w == br#"{"path":"/bp/1"#), got.windows(14).position(|w| w == br#"{"path":"/bp/2"#));
+        assert!(one.is_some() && one < two, "in order: {}", String::from_utf8_lossy(&got));
+        // Unheld requests after them go through one at a time: nothing else reads the app's side.
+        for n in 0..3 {
+            let path = format!("/free/{n}");
+            tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).expect("request");
+            read_until(&mut tls, |g| has(g, format!(r#"{{"path":"{path}"}}"#).as_bytes()));
+        }
+        drop(tls);
+        let flows = settle(&r.proxy, 5);
+        assert_eq!(flows.iter().filter(|f| f.breakpoint.as_deref().is_some_and(|b| b.contains("released as it was"))).count(), 2);
+        std::fs::remove_dir_all(&r.dir).ok();
     }
 }

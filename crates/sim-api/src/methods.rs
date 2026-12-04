@@ -1259,8 +1259,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          {path?, set_headers?, remove_headers?}} (the origin gets the changed request; its body can't be edited); a held \
          response takes {rewrite_response: {status?, set_headers?, remove_headers?, body?}}. Bodies are given inline: a \
          string as it is, any other JSON as JSON. A hold that timed out or was released already is refused, and one whose app went away (it reset the \
-         stream, sent GOAWAY or closed the connection) answers that the app is gone: such a hold leaves network_paused at once \
-         and goes nowhere. In MCP this \
+         stream or closed the connection; a GOAWAY ends nothing) answers that the app is gone: such a hold leaves network_paused at once \
+         and goes nowhere. A release that came first wins: the exchange goes on and the app's reset follows it. In MCP this \
          confirms like network_mock, since the app receives what the edit says. Returns released (the id), stage and edited",
     ),
     (
