@@ -89,7 +89,7 @@ impl WindowState {
 /// first), else the first section (a guest whose header carries no id), else the whole text.
 /// A section runs to the next `Display:` header; the text before the first is left out once
 /// there is one, so another display's lines never stand in for display 0's.
-fn display_zero(text: &str) -> &str {
+pub(crate) fn display_zero(text: &str) -> &str {
     let mut starts = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {

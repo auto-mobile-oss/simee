@@ -579,6 +579,25 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_state::is_method(m) => crate::android_state::call(&android, &d, m, p),
         // The guest's layout, which tap, swipe and touch take (a folded foldable's outer screen).
         "screen" => d.layout_size().map(|(w, h)| json!({"width": w, "height": h})),
+        // The guest's own insets and cutout (#190), else simee's screen model with why.
+        "safe_area" => {
+            let (area, note) = match d.safe_area(&android) {
+                Ok(area) => (area, None),
+                Err(why) => {
+                    let (panel, turn) = (d.screen_size()?, d.rotation()?);
+                    let density = d.profile().ok().map(|p| p.density);
+                    let model = sim_core::safe_area::model(&d.info, panel, turn, density)
+                        .ok_or_else(|| format!("{}: no safe area: {why}, and simee has no screen model for it", d.info.name))?;
+                    (model, Some(why))
+                }
+            };
+            let mut v = area.to_json();
+            v["platform"] = json!("android");
+            if let Some(why) = note {
+                v["note"] = json!(format!("simee's screen model: {why}"));
+            }
+            Ok(v)
+        }
         // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
         // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
         "screenshot" => match str_param(p, "path") {

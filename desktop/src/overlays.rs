@@ -405,10 +405,14 @@ fn panel(s: &State) -> (u32, u32) {
 
 /// The keep-out on the screen shown, in its pixels; `None` without a screen model. On an Apple
 /// device type iOS has reported ([`sim_core::ios_display`]), the cutout and the safe area are
-/// iOS's own, not the model's.
+/// iOS's own, not the model's; on a running Android device, the ones its window manager last
+/// reported for the turn shown (`safe_area`, [`os_safe_area`]), until then the model's.
 pub fn keepout(s: &State) -> Option<Keepout> {
     let (panel, turn) = (panel(s), s.screen_rotation());
     let k = Keepout::of(&screen_of(s)?, panel, turn);
+    if let Some(a) = os_safe_area(s) {
+        return Some(k.with_safe_area(a));
+    }
     let measured = s
         .selected_info()
         .filter(|d| d.platform == sim_core::platform::Platform::Ios && !s.carplay_shown())
@@ -417,6 +421,23 @@ pub fn keepout(s: &State) -> Option<Keepout> {
         Some(d) => k.with_display(d, panel, turn),
         None => k,
     })
+}
+
+/// The safe area the selected Android device's guest last reported, when it is for the turn
+/// shown and the frame's shape (a folded foldable's outer screen is another shape).
+pub fn os_safe_area(s: &State) -> Option<&sim_core::safe_area::SafeArea> {
+    let d = s.selected_info().filter(|d| d.platform == sim_core::platform::Platform::Android)?;
+    let (udid, a) = s.debug.safe_area.as_ref()?;
+    let (w, h) = s.screen_size();
+    let same_shape = (a.size.0 as f32 / a.size.1.max(1) as f32 - w as f32 / h.max(1) as f32).abs() < 0.01;
+    (*udid == d.udid && a.rotation == s.screen_rotation() && same_shape).then_some(a)
+}
+
+/// The Android device whose guest the safe-area overlay asks for its insets now (#190): the
+/// selected one while its live screen shows with the safe area on.
+pub fn wants_os_safe_area(s: &State) -> Option<String> {
+    let d = s.selected_info().filter(|d| d.platform == sim_core::platform::Platform::Android)?;
+    (s.overlays.safe_area && shown(s) && s.screen.is_some()).then(|| d.udid.clone())
 }
 
 /// Where the loupe goes, in the screen element's points: below and right of the pointer `p`,
@@ -662,6 +683,30 @@ pub fn scene_android(s: &mut State) {
     (o.grid, o.unit, o.mode, o.zoom) = (true, Unit::Px, Mode::Loupe, 16);
     o.pointer = Some((120.0, 200.0));
     o.picks = vec![[20, 20, 20], [235, 235, 235]];
+}
+
+/// `--scene overlays-android-os`: the Pixel's safe area as its guest reported it (#190): the
+/// `safe_area` answer of a phone at the scene's 360x800 with a 48 px status bar holding a 20 px
+/// punch hole and a 24 px navigation bar, drawn instead of the model's.
+pub fn scene_android_os(s: &mut State) {
+    crate::android_scene(s);
+    s.overlays.safe_area = true;
+    if let Some(udid) = s.selected.clone() {
+        s.debug.safe_area = Some((udid, scene_report(Rotation::Deg0)));
+    }
+}
+
+fn scene_report(rotation: Rotation) -> sim_core::safe_area::SafeArea {
+    use sim_core::overlay::Insets;
+    sim_core::safe_area::SafeArea {
+        source: sim_core::safe_area::Source::Os,
+        size: rotation.turned((360, 800)),
+        rotation,
+        scale: Some(1.0),
+        insets: Insets { top: 48.0, right: 0.0, bottom: 24.0, left: 0.0 },
+        cutouts: vec![[150.0, 0.0, 60.0, 48.0]],
+        cutout_path: Some(("M -10,14 A 10,10 0 1 1 10,14 Z".into(), Some([170.0, 14.0, 20.0, 20.0]))),
+    }
 }
 
 #[cfg(test)]
@@ -1267,6 +1312,58 @@ mod tests {
     }
 
     #[test]
+    fn an_android_guests_reported_safe_area_replaces_the_model_for_its_turn() {
+        // The model's first: the Pixel's own keep-out.
+        let mut rt = window(crate::android_scene);
+        run(&mut rt, Command::SafeArea);
+        let model = info(&rt, "overlay-safe-area").expect("the model's safe area").rect;
+        let rt = window(scene_android_os);
+        let screen = info(&rt, "device-screen").expect("the screen").rect;
+        let safe = info(&rt, "overlay-safe-area").expect("the reported safe area").rect;
+        let hole = info(&rt, "overlay-cutout").expect("the reported hole").rect;
+        let k = screen[3] / 800.0;
+        let near = |got: f32, want: f32| (got - want * k).abs() < 0.75;
+        assert!(near(safe[1] - screen[1], 48.0) && near(screen[1] + screen[3] - (safe[1] + safe[3]), 24.0), "{safe:?} in {screen:?}");
+        assert!(safe != model, "not the model's: {safe:?}");
+        // The hole is the path's bounds, not the wider bounding rect.
+        assert!(near(hole[0] - screen[0], 170.0) && near(hole[1] - screen[1], 14.0) && near(hole[2], 20.0), "{hole:?} in {screen:?}");
+        // A report for another turn (or device) isn't drawn: the model stands until the next one.
+        let mut s = crate::init();
+        scene_android_os(&mut s);
+        let mut turned = s.debug.safe_area.clone().expect("a report");
+        turned.1 = scene_report(Rotation::Deg90);
+        s.debug.safe_area = Some(turned);
+        assert!(os_safe_area(&s).is_none());
+        s.debug.safe_area = Some(("another".into(), scene_report(Rotation::Deg0)));
+        assert!(os_safe_area(&s).is_none());
+        s.debug.safe_area = None;
+        assert_eq!(keepout(&s).map(|k| k.safe()), {
+            let mut m = crate::init();
+            crate::android_scene(&mut m);
+            keepout(&m).map(|k| k.safe())
+        });
+    }
+
+    #[test]
+    fn the_overlay_asks_an_android_guest_once_per_turn_and_again_later() {
+        let mut s = crate::init();
+        crate::android_scene(&mut s);
+        assert_eq!(wants_os_safe_area(&s), None, "the safe area is off");
+        s.overlays.safe_area = true;
+        // A headless scene has no live screen, so nothing is asked of a guest there.
+        assert_eq!(wants_os_safe_area(&s), None);
+        let d = &mut s.debug;
+        assert!(d.safe_area_due("A", Rotation::Deg0, 0.0), "never asked");
+        d.asked_safe_area("A", Rotation::Deg0, 0.0, true);
+        assert!(!d.safe_area_due("A", Rotation::Deg90, 1.0), "one at a time");
+        d.asked_safe_area("A", Rotation::Deg0, 0.0, false);
+        assert!(!d.safe_area_due("A", Rotation::Deg0, 5.0), "fresh");
+        assert!(d.safe_area_due("A", Rotation::Deg90, 5.0), "a turn asks again");
+        assert!(d.safe_area_due("B", Rotation::Deg0, 5.0), "so does another device");
+        assert!(d.safe_area_due("A", Rotation::Deg0, crate::debug::SAFE_AREA_REFRESH), "and time");
+    }
+
+    #[test]
     fn the_scenes_draw_every_overlay() {
         let rt = window(scene);
         assert!(keys(&rt, "overlay-grid-") > 10);
@@ -1275,5 +1372,7 @@ mod tests {
         let rt = window(scene_android);
         assert!(info(&rt, "overlay-loupe").is_some());
         assert_eq!(text_of(&rt, "overlay-contrast").as_deref(), Some("Contrast 15.45:1 · AAA"));
+        let rt = window(scene_android_os);
+        assert!(info(&rt, "overlay-safe-area").is_some() && info(&rt, "overlay-cutout").is_some());
     }
 }

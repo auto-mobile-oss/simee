@@ -1466,6 +1466,40 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     }
 }
 
+/// `safe_area` (#190): the main screen's safe area and cutout for the interface's orientation now.
+/// iOS computes a full-screen app's insets inside an app's scene, where no host process reaches,
+/// so this answers with what iOS reported for the device type on a booted simulator
+/// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
+fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| {
+        let raw = screens.size(d)?;
+        Ok((raw, upright_turn(device, d, raw)))
+    })?;
+    let info = s.device(p)?.info();
+    let row = sim_core::ios_display::get(&info.device_type_id);
+    let area = match row {
+        Some(row) => sim_core::safe_area::SafeArea::ios(row, raw, turn),
+        None => sim_core::safe_area::model(&info, raw, turn, None)
+            .ok_or_else(|| format!("{}: simee has no screen model for {}", info.name, info.device_type_id))?,
+    };
+    let mut v = area.to_json();
+    v["platform"] = json!("ios");
+    match row {
+        Some(row) => {
+            v["measured_on"] = json!(row.measured_on());
+            if !row.measured_on_runtime(&info.runtime_id) {
+                let runtime = info.runtime_id.rsplit('.').next().unwrap_or(&info.runtime_id);
+                v["note"] = json!(format!(
+                    "measured on {}, not this device's {runtime}: another runtime may lay the screen out differently",
+                    row.measured_on().join(" and ")
+                ));
+            }
+        }
+        None => v["note"] = json!("simee's screen model: iOS's own safe area isn't measured for this device type"),
+    }
+    Ok(v)
+}
+
 /// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
 /// stored, unturned (what the desktop window and the display stream send), instead of upright.
 fn opt_panel(p: &Value) -> Result<bool, String> {
@@ -3700,6 +3734,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (w, h) = screen_size(s, p)?;
             Ok(json!({"width": w, "height": h}))
         }
+        "safe_area" => safe_area(s, p),
         "screenshot" => screenshot(s, p),
         "wait_idle" => wait_idle(s, p),
         "frames" => {

@@ -21,6 +21,7 @@ use crate::form_factor::{Density, Shape};
 use crate::frame::Frame;
 use crate::ios_display::IosDisplay;
 use crate::rotation::{Rotation, rotate_rgba_into};
+use crate::safe_area::SafeArea;
 
 /// The most grid lines drawn each way.
 pub const MAX_LINES: usize = 128;
@@ -185,6 +186,18 @@ impl Keepout {
             self.cutout = Some((kind, turn_rect(r, (pw, ph), turn)));
         }
         self.insets = d.safe_area_px(panel, turn);
+        self
+    }
+
+    /// The keep-out as the running OS reported it ([`SafeArea`], the `safe_area` method's answer)
+    /// instead of the model's: its insets and cutout scaled to this frame. The caller checks it is
+    /// for the turn shown. The corners stay the model's.
+    pub fn with_safe_area(mut self, a: &SafeArea) -> Keepout {
+        let (kx, ky) = (self.size.0 / a.size.0.max(1) as f32, self.size.1 / a.size.1.max(1) as f32);
+        let Insets { top, right, bottom, left } = a.insets;
+        self.insets = Insets { top: top * ky, right: right * kx, bottom: bottom * ky, left: left * kx };
+        let kind = self.cutout.map_or(CutoutKind::PunchHole, |(k, _)| k);
+        self.cutout = a.cutout().map(|[x, y, w, h]| (kind, [x * kx, y * ky, w * kx, h * ky]));
         self
     }
 

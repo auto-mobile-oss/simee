@@ -557,6 +557,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned)",
     ),
     (
+        "safe_area",
+        "device; iOS: set?",
+        "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects \
+         (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) \
+         or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
+         largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | \
+         displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's \
+         safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in \
+         measured_on, with a note on another runtime; iOS computes them inside an app, out of a host's reach) or model (simee's screen model, with a note saying why)",
+    ),
+    (
         "screenshot",
         "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
@@ -1797,6 +1808,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "hardware_keyboard",
     "memory_warning",
     "screen",
+    // The OS's insets and cutout (#190): Android's window manager, iOS's measured rows.
+    "safe_area",
     "screenshot",
     // Each device's last frame, small and kept on disk (#1351).
     "thumbnail",
