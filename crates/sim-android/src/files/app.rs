@@ -431,24 +431,33 @@ mod tests {
         fs::write(f.fake.on_device("sdcard/Android/data/com.example.release/files/ext.txt"), b"external").expect("ext");
     }
 
-    /// A tar with a path out of the app, a link out of it and one good file, made by the host's `tar`.
-    fn forged_tar(dir: &Path) -> Vec<u8> {
-        let src = dir.join("src");
-        fs::create_dir_all(src.join("files")).expect("src");
-        fs::write(src.join("files/ok.txt"), b"fine").expect("ok");
-        fs::write(src.join("notes.txt"), b"overwritten").expect("notes");
-        std::os::unix::fs::symlink("/data/data/com.example.app", src.join("evil")).expect("link");
-        let out = dir.join("forged.tar");
-        let status = std::process::Command::new("tar")
-            .args(["-cf"])
-            .arg(&out)
-            .args(["-P", "--transform", "s,^notes.txt$,../../com.example.app/files/notes.txt,", "-C"])
-            .arg(&src)
-            .args(["notes.txt", "evil", "files/ok.txt"])
-            .status()
-            .expect("tar");
-        assert!(status.success());
-        fs::read(out).expect("forged")
+    /// A tar with a path out of the app, a link out of it and one good file, written by hand so it
+    /// needs no particular host `tar`.
+    fn forged_tar(_dir: &Path) -> Vec<u8> {
+        fn entry(out: &mut Vec<u8>, name: &str, flag: u8, data: &[u8], target: &str) {
+            let mut h = [0u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[100..108].copy_from_slice(b"0000644\0");
+            h[124..136].copy_from_slice(format!("{:011o}\0", if flag == b'0' { data.len() } else { 0 }).as_bytes());
+            h[136..148].copy_from_slice(b"00000000000\0");
+            h[156] = flag;
+            h[157..157 + target.len()].copy_from_slice(target.as_bytes());
+            h[257..265].copy_from_slice(b"ustar\x0000");
+            h[148..156].fill(b' ');
+            let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+            h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            out.extend_from_slice(&h);
+            if flag == b'0' {
+                out.extend_from_slice(data);
+                out.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+            }
+        }
+        let mut out = Vec::new();
+        entry(&mut out, "../../com.example.app/files/notes.txt", b'0', b"overwritten", "");
+        entry(&mut out, "evil", b'2', b"", "/data/data/com.example.app");
+        entry(&mut out, "files/ok.txt", b'0', b"fine", "");
+        out.extend_from_slice(&[0u8; 1024]);
+        out
     }
 
     fn files_of(bundle: &Path) -> Reader {
