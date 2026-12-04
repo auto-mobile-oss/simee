@@ -20,7 +20,9 @@
 //! `image_filter(Nearest)` since rune#2823, so the loupe copies nothing and shows the screen as it
 //! is now). Pixels are read only for a press in ruler or magnifier mode, for a snap or a pick: one
 //! capture (iOS) or one read of the shown frame (Android), kept until the next press and dropped
-//! by Clear, a device switch, or the overlays hiding. Off, none of it is built, sampled or polled. It is the
+//! by Clear, a device switch, or the overlays hiding. The ruler, the picks and the loupe belong to the
+//! device they were taken on: a device switch drops them, so a reading is never relabeled with
+//! another device's density (#1862). Off, none of it is built, sampled or polled. It is the
 //! main window's: pop-outs don't show it. The 3D view does: its screen texture is the flat
 //! screen element, layers included, and its pointer reaches `on_point` through the projection.
 
@@ -98,6 +100,10 @@ pub struct Overlays {
     pub picks: Vec<Rgb>,
     /// The frame the last press read.
     snapshot: Option<Snapshot>,
+    /// The device the ruler, the picks and the loupe's pointer were taken on (#1862): another
+    /// device's are never drawn, and go at the next poll, so a reading is never relabeled with a
+    /// density its device never had.
+    marks_of: Option<String>,
 }
 
 impl Default for Overlays {
@@ -113,6 +119,7 @@ impl Default for Overlays {
             zoom: 8,
             picks: Vec::new(),
             snapshot: None,
+            marks_of: None,
         }
     }
 }
@@ -173,7 +180,7 @@ pub fn apply(s: &mut State, c: Command) {
         Command::Loupe => mode(o, Mode::Loupe),
         Command::Zoom => o.zoom = ZOOMS[(ZOOMS.iter().position(|&z| z == o.zoom).unwrap_or(0) + 1) % ZOOMS.len()],
         Command::Clear => {
-            (o.ruler, o.picks, o.snapshot) = (None, Vec::new(), None);
+            (o.ruler, o.picks, o.snapshot, o.marks_of) = (None, Vec::new(), None, None);
         }
     }
 }
@@ -192,11 +199,31 @@ pub fn takes_pointer(s: &State) -> bool {
 }
 
 /// Each poll: drops the snapshot once nothing can read it (the overlays hidden or back to
-/// touch) or it is another device's.
+/// touch) or it is another device's, and the ruler, the picks and the loupe's pointer once
+/// another device is selected (#1862).
 pub fn tidy(s: &mut State) {
     if s.overlays.snapshot.is_some() && (!takes_pointer(s) || snapshot_of(s).is_none()) {
         s.overlays.snapshot = None;
     }
+    if !marks_shown(s) {
+        let o = &mut s.overlays;
+        (o.ruler, o.picks, o.pointer, o.marks_of) = (None, Vec::new(), None, None);
+    }
+}
+
+/// Whether the ruler, the picks and the loupe's pointer are the selected device's: nothing taken,
+/// or taken on it.
+fn marks_shown(s: &State) -> bool {
+    s.overlays.marks_of.is_none() || s.overlays.marks_of == s.selected
+}
+
+/// The ruler, the picks or the loupe's pointer were just taken on the selected device.
+fn mark(s: &mut State) {
+    if !marks_shown(s) {
+        let o = &mut s.overlays;
+        (o.ruler, o.picks, o.pointer) = (None, Vec::new(), None);
+    }
+    s.overlays.marks_of = s.selected.clone();
 }
 
 /// The snapshot, if it is the selected device's.
@@ -291,6 +318,9 @@ pub fn on_point(s: &mut State, phase: Phase, p: (f32, f32)) {
     if phase == Phase::Down {
         s.overlays.snapshot = snapshot(s);
     }
+    if s.overlays.mode != Mode::Touch {
+        mark(s);
+    }
     match s.overlays.mode {
         Mode::Ruler => {
             let at = read(s, p, |img, q, k| {
@@ -329,6 +359,7 @@ fn pick(picks: &mut Vec<Rgb>, c: Rgb) {
 /// the loupe draws the screen as it is drawn.
 pub fn on_pointer(s: &mut State, p: &PointerEvent) {
     if s.overlays.mode == Mode::Loupe && shown(s) {
+        mark(s);
         let (w, h) = s.screen_size();
         s.overlays.pointer = Some((p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
     }
@@ -342,6 +373,7 @@ pub fn follows_pointer(s: &State) -> bool {
 /// The pointer over the drawn screen in the 3D view, at screen pixel `p`: the loupe follows it.
 pub fn on_hover(s: &mut State, p: (f32, f32)) {
     if follows_pointer(s) {
+        mark(s);
         s.overlays.pointer = Some(p);
     }
 }
@@ -522,7 +554,8 @@ pub fn layer(device: El, s: &State) -> El {
     }
     let (vw, vh) = s.screen_points;
     let to_pt = |(x, y): (f32, f32)| (x * vw / size.0.max(1.0), y * vh / size.1.max(1.0));
-    if let Some([a, b]) = o.ruler.filter(|_| vw > 0.0) {
+    let marks = marks_shown(s);
+    if let Some([a, b]) = o.ruler.filter(|_| vw > 0.0 && marks) {
         let (pa, pb) = (to_pt(a), to_pt(b));
         let len = (pb.0 - pa.0).hypot(pb.1 - pa.1);
         let mid = ((pa.0 + pb.0) / 2.0, (pa.1 + pb.1) / 2.0);
@@ -549,7 +582,7 @@ pub fn layer(device: El, s: &State) -> El {
         }
     }
     if o.mode == Mode::Loupe
-        && let Some(p) = o.pointer.filter(|_| vw > 0.0)
+        && let Some(p) = o.pointer.filter(|_| vw > 0.0 && marks)
     {
         out.push(loupe(s, p, to_pt(p), (vw, vh)));
     }
@@ -633,10 +666,13 @@ pub fn readout(s: &State) -> Option<El> {
         .radius(radius::SM)
         .fill(Color::BLACK.alpha(0.6))
         .child(line("overlay-summary", o.summary()));
-    if let Some([a, b]) = o.ruler {
+    // Another device's reading and picks aren't this one's (#1862).
+    let none = Vec::new();
+    let (ruler, picks) = if marks_shown(s) { (o.ruler, &o.picks) } else { (None, &none) };
+    if let Some([a, b]) = ruler {
         panel = panel.child(line("overlay-measure", geo::measure(a, b, px_per_pt(s)).label()));
     }
-    for (i, &c) in o.picks.iter().enumerate() {
+    for (i, &c) in picks.iter().enumerate() {
         let hex = geo::hex(c);
         let copied = hex.clone();
         let swatch = el().size(12.0, 12.0).radius(2.0).fill(rgb(c)).border(1.0, Color::WHITE.alpha(0.5));
@@ -656,7 +692,7 @@ pub fn readout(s: &State) -> Option<El> {
                 }),
         );
     }
-    if let [a, b] = o.picks[..] {
+    if let [a, b] = picks[..] {
         panel = panel.child(line("overlay-contrast", format!("Contrast {}", geo::contrast_label(a, b))));
     }
     Some(panel)
@@ -674,6 +710,7 @@ pub fn scene(s: &mut State) {
     let o = &mut s.overlays;
     (o.grid, o.safe_area, o.mode) = (true, true, Mode::Ruler);
     o.ruler = Some([(60.0, 300.0), (340.0, 420.0)]);
+    o.marks_of = s.selected.clone();
 }
 
 /// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colors.
@@ -683,6 +720,7 @@ pub fn scene_android(s: &mut State) {
     (o.grid, o.unit, o.mode, o.zoom) = (true, Unit::Px, Mode::Loupe, 16);
     o.pointer = Some((120.0, 200.0));
     o.picks = vec![[20, 20, 20], [235, 235, 235]];
+    o.marks_of = s.selected.clone();
 }
 
 /// `--scene overlays-android-os`: the Pixel's safe area as its guest reported it (#190): the
@@ -1120,6 +1158,67 @@ mod tests {
         rt.state.selected = None;
         rt.frame(1.0 / 60.0);
         assert!(rt.state.overlays.snapshot.is_none(), "hiding drops it");
+    }
+
+    /// #1862: a reading and picks taken on one device aren't drawn over the next one, relabeled
+    /// with its density, and don't come back on returning.
+    #[test]
+    fn the_ruler_picks_and_loupe_go_with_a_device_switch() {
+        let drag = |rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32)| {
+            let [x, y, w, h] = info(rt, "device-screen").expect("the screen").rect;
+            let at = |(u, v): (f32, f32)| (x + w * u, y + h * v);
+            let ((ax, ay), (bx, by)) = (at(from), at(to));
+            rt.pointer_move(ax, ay);
+            rt.pointer_down(ax, ay);
+            rt.pointer_move(bx, by);
+            rt.pointer_up(bx, by);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+        };
+        let mut rt = window(crate::android_scene);
+        run(&mut rt, Command::Ruler);
+        drag(&mut rt, (0.2, 0.2), (0.7, 0.6));
+        assert!(info(&rt, "overlay-ruler").is_some() && text_of(&rt, "overlay-measure").is_some(), "a reading on the Pixel");
+        run(&mut rt, Command::Loupe);
+        drag(&mut rt, (0.4, 0.4), (0.4, 0.4));
+        drag(&mut rt, (0.6, 0.6), (0.6, 0.6));
+        assert_eq!(rt.state.overlays.picks.len(), 2);
+        assert!(info(&rt, "overlay-pick-0").is_some() && info(&rt, "overlay-loupe").is_some());
+        // Another device, at another size and density, takes the stage; the loupe stays on.
+        rt.state.selected = Some("pixel_tablet".into());
+        use sim_core::device::DeviceState::{Booted, Shutdown};
+        for d in &mut rt.state.devices {
+            d.state = if d.udid == "pixel_tablet" { Booted } else { Shutdown };
+        }
+        crate::gradient(&mut rt.state, 1280, 800);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(shown(&rt.state), "the overlays still show, on the tablet");
+        for key in [
+            "overlay-ruler",
+            "overlay-ruler-end0",
+            "overlay-measure",
+            "overlay-pick-0",
+            "overlay-pick-1",
+            "overlay-contrast",
+            "overlay-loupe",
+        ] {
+            assert!(info(&rt, key).is_none(), "{key} carried over to the tablet");
+        }
+        let o = &rt.state.overlays;
+        assert!(o.ruler.is_none() && o.picks.is_empty() && o.pointer.is_none(), "{:?} {:?} {:?}", o.ruler, o.picks, o.pointer);
+        // Back on the Pixel: nothing comes back.
+        rt.state.selected = Some("pixel_9".into());
+        crate::gradient(&mut rt.state, 360, 800);
+        rt.frame(1.0 / 60.0);
+        assert!(info(&rt, "overlay-ruler").is_none() && info(&rt, "overlay-pick-0").is_none());
+        // A measure on the tablet is its own.
+        rt.state.selected = Some("pixel_tablet".into());
+        crate::gradient(&mut rt.state, 1280, 800);
+        rt.frame(1.0 / 60.0);
+        run(&mut rt, Command::Ruler);
+        drag(&mut rt, (0.1, 0.1), (0.9, 0.9));
+        assert!(info(&rt, "overlay-ruler").is_some(), "the tablet measures");
     }
 
     #[test]
