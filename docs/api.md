@@ -348,7 +348,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120), save?; iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, as root on a google_apis image, else through `run-as <package>` for a debuggable app, as on a google_apis_playstore image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120), set? | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
 | `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120), save? | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed; save keeps it as a memory artifact |
-| `ui_updates` | Android, iOS | device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?; Android: mapping? | Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's own AttributeGraph trace, launched with ui_trace) or instruments (xctrace's SwiftUI template, the default device set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, keep_trace keeps the raw .ag-trace or .trace in it too (trace_file) |
+| `ui_updates` | Android, iOS | device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?; Android: mapping? | Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's own AttributeGraph trace, launched with ui_trace; skips or causes true traces at level 3, about 2.7 times the bytes, and fills skips and causes as classes) or instruments (xctrace's SwiftUI template, the default device set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, keep_trace keeps the raw .ag-trace or .trace in it too (trace_file) |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -1490,7 +1490,7 @@ alone.
 
 ## UI updates (`ui_updates`)
 
-`ui_updates {device, app, source?, duration_s?, top?, keep_trace?, mapping?}` measures a running app for
+`ui_updates {device, app, source?, duration_s?, top?, keep_trace?, skips?, causes?, mapping?}` measures a running app for
 `duration_s` seconds (5 by default, at most 300) and answers which parts of its UI updated: `frames`, `passes`
 (update passes), `updates`, `skips`, `update_ms`, the `top` nodes (50) that re-ran most,
 each `{name, file, line, updates, skips, total_ms, causes}`, `truncated` (nodes not listed),
@@ -1528,7 +1528,16 @@ was found and measured is in docs/research/swiftui-updates.md.
   SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
   then has the app start a trace, waits `duration_s`, has it stop, reads the trace
   (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
-  stop on the app's clock. It works on debug and release builds and on system apps, in any device
+  stop on the app's clock. `skips: true` or `causes: true` (iOS) starts the trace at level 3
+  (AttributeGraph's `AG_TRACE=3`: about 2.7 times the bytes) and fills them from its input-write and
+  invalidation events. A **skip** is a parent evaluation that wrote no new input for a child that
+  already existed: SwiftUI counts none of its own, and a child whose body ran for another reason
+  (observation) still has skips, so `updates + skips` is not the parent's evaluations. A view that
+  was only skipped has a row with 0 updates. `causes` are classes, not property names, which the
+  trace doesn't carry: `@self (parent V)` (the parent's evaluation wrote its input), `external
+  input #id` (an input written outside any body: a state box, a publisher), `observation` and
+  `initial evaluation`. Without either flag both stay null/empty and `limits` says how to ask. An
+  app launched with an older tracer is told to launch again with `ui_trace`. It works on debug and release builds and on system apps, in any device
   set, and needs no Xcode tool beyond the SDK's compiler.
   - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
     in it. A running app keeps its environment, so `ui_trace` restarts it.

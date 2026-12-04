@@ -619,6 +619,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     let top = ui_trace::top(p)?;
     let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
+    let level = ui_trace::level(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
@@ -636,7 +637,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
             let called = wall_ms();
             let (summary, raw) =
-                ui_trace::measure(&control, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
+                ui_trace::measure_at(&control, level, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
             let mut result = ui_trace::trace_result(&app, &summary, top);
             ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), raw, &mut result);
             Ok(result)

@@ -199,10 +199,10 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 
 | Field | iOS | Why |
 | --- | --- | --- |
-| `skips` | null | SwiftUI keeps no count of the bodies it decided not to evaluate ([#733](https://github.com/kaeawc/simee/issues/733)) |
+| `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/kaeawc/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
 | `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
-| `causes` | empty for `trace` | The trace's edges are not decoded; `instruments` fills them ([#735](https://github.com/kaeawc/simee/issues/735)) |
-| `frames` | null | The trace has update passes, not drawn frames ([#736](https://github.com/kaeawc/simee/issues/736)) |
+| `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`) | Names (`__tick`, `_model`) aren't in the trace: `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)); not yet checked against a device |
+| `frames` | null | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([#736](https://github.com/kaeawc/simee/issues/736)) |
 | Names | no module | Two types of one name are one row ([#737](https://github.com/kaeawc/simee/issues/737)) |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |

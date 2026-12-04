@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use sim_core::agtrace::{self, Summary};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
+use sim_core::signpost;
 
 use crate::perf::RawTrace;
 
@@ -61,12 +62,30 @@ const FRAME_GAP_S: f64 = 0.008;
 
 /// What the measurement can't see, whatever the app.
 const TRACE_LIMITS: &[&str] = &[
-    "skips: SwiftUI doesn't count the bodies it decided not to evaluate",
-    "frames: the trace has update passes, not the frames the app drew",
-    "causes: the trace's edges aren't decoded; source `instruments` reports causes",
     "names carry no module: types of one name (an app's and SwiftUI's own) are one row",
     "no source locations: a trace has type names only",
 ];
+
+/// What a window's limits say about skips, causes and frames: they depend on how it was asked.
+fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str> {
+    let mut limits = Vec::new();
+    limits.push(if summary.skips.is_some() {
+        "skips: parent evaluations that wrote no new input for a child that existed (SwiftUI counts none of its own); a child whose body ran for another reason, observation say, still has them"
+    } else {
+        "skips: not asked for: pass skips: true (trace level 3) for the parent evaluations that left a child's input unchanged"
+    });
+    limits.push(if summary.skips.is_some() {
+        "causes: classes (`@self` with its parent, an external input's attribute id, observation), not property names: the trace has none; source `instruments` names them"
+    } else {
+        "causes: not asked for: pass causes: true (trace level 3); source `instruments` also reports them"
+    });
+    limits.push(if commits.is_some() {
+        "frames: Core Animation `Commit` signposts of the app in the window; a pass belongs to the commit that follows it"
+    } else {
+        "frames: the trace has update passes, not the frames the app drew"
+    });
+    limits
+}
 
 /// `duration_s`: a window in seconds within `(0, MAX_SECONDS]`.
 pub fn window(p: &Value) -> Result<Duration, String> {
@@ -88,6 +107,19 @@ pub fn top(p: &Value) -> Result<usize, String> {
             v.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| "top must be a positive integer".to_owned())
         }
     }
+}
+
+/// The trace level a request asks for: `skips` or `causes` (both read from the level 3 events,
+/// which cost about 2.7 times the bytes of level 1) true: [`agtrace::LEVEL_DETAIL`], else 1.
+pub fn level(p: &Value) -> Result<u32, String> {
+    let mut detail = false;
+    for key in ["skips", "causes"] {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(v) => detail |= v.as_bool().ok_or_else(|| format!("{key} must be true or false"))?,
+        }
+    }
+    Ok(if detail { agtrace::LEVEL_DETAIL } else { 1 })
 }
 
 /// The directory an app whose `TMPDIR` is `tmpdir` shares with this side.
@@ -207,17 +239,29 @@ impl Control {
         found
     }
 
-    /// Starts a trace. A trace left running by a window that never ended (its caller went away, or
-    /// its `stop` timed out) is stopped first, and traces left behind are removed. Only a caller
-    /// holding the process's [`Window`] may call it: then no window of this server owns that trace.
+    /// Starts a trace at level 1. See [`Control::start_at`].
     pub fn start(&self) -> Result<(), String> {
-        match self.send("start", START_TIMEOUT) {
+        self.start_at(1)
+    }
+
+    /// Starts a trace at AttributeGraph's trace `level` (1, or [`agtrace::LEVEL_DETAIL`] for the
+    /// events skips and causes are read from). A trace left running by a window that never ended
+    /// (its caller went away, or its `stop` timed out) is stopped first, and traces left behind are
+    /// removed. Only a caller holding the process's [`Window`] may call it: then no window of this
+    /// server owns that trace. An app launched with an older library has no levels: it answers
+    /// `unknown command`, and the caller is told to launch it again.
+    pub fn start_at(&self, level: u32) -> Result<(), String> {
+        let command = if level <= 1 { "start".to_owned() } else { format!("start {level}") };
+        match self.send(&command, START_TIMEOUT) {
+            Err(why) if why == "unknown command" && level > 1 => {
+                Err("the app's tracer predates trace levels (no skips or causes): launch the app again with ui_trace".to_owned())
+            }
             Err(why) if why == "already tracing" => {
                 self.send("stop", STOP_TIMEOUT)?;
                 for stale in self.traces() {
                     let _ = fs::remove_file(stale);
                 }
-                self.send("start", START_TIMEOUT)
+                self.send(&command, START_TIMEOUT)
             }
             other => {
                 // Not the one just started: AttributeGraph numbers a new file past the old ones.
@@ -285,8 +329,19 @@ pub fn measure(
     keep: bool,
     wait: impl FnOnce(Duration),
 ) -> Result<(Summary, Option<RawTrace>), String> {
+    measure_at(control, 1, window, keep, wait)
+}
+
+/// [`measure`] at a trace `level` ([`Control::start_at`]).
+pub fn measure_at(
+    control: &Control,
+    level: u32,
+    window: Duration,
+    keep: bool,
+    wait: impl FnOnce(Duration),
+) -> Result<(Summary, Option<RawTrace>), String> {
     let _open = control.open()?;
-    control.start()?;
+    control.start_at(level)?;
     wait(window);
     let trace = control.stop()?;
     let read = fs::File::open(&trace).map_err(|e| e.to_string()).and_then(|f| agtrace::summarize(f, None).map_err(|e| e.to_string()));
@@ -327,17 +382,45 @@ pub fn refused(app: &str, why: &str) -> String {
 /// The `ui_updates` result (docs/api.md's shared shape) for a summary: `source` `trace` or
 /// `instruments`, `window_ms` the measured window, at most `top` nodes.
 pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: usize, limits: &[&str]) -> Value {
+    result_with(source, app, summary, window_ms, top, limits, None)
+}
+
+/// [`result`] with the app's `Commit` signposts (seconds on the trace's clock, sorted): `frames` is
+/// how many fell in the trace's span, and `per_frame` has one entry per commit that followed a pass.
+/// Passes after the last commit are grouped by their own gaps, as without commits.
+pub fn result_with(
+    source: &str,
+    app: &str,
+    summary: &Summary,
+    window_ms: f64,
+    top: usize,
+    limits: &[&str],
+    commits: Option<&[f64]>,
+) -> Value {
     let origin = summary.timeline.first().map_or(0.0, |p| p.t_s).min(summary.first_s.unwrap_or(f64::MAX));
     let mut frames: Vec<(f64, u32, f64)> = Vec::new();
+    // The commit a group of passes is keyed by, so the passes of one frame stay together.
+    let mut key: Option<usize> = None;
     for pass in &summary.timeline {
-        match frames.last_mut() {
-            Some(frame) if pass.t_s - frame.0 < FRAME_GAP_S => {
-                frame.1 += pass.updates;
-                frame.2 += pass.update_ms;
-            }
-            _ => frames.push((pass.t_s, pass.updates, pass.update_ms)),
+        let commit = commits.and_then(|c| signpost::next_commit(c, pass.t_s));
+        let joins = match (commit, frames.last()) {
+            (Some(at), Some(_)) => key == Some(at),
+            (None, Some(frame)) => key.is_none() && pass.t_s - frame.0 < FRAME_GAP_S,
+            (_, None) => false,
+        };
+        if joins && let Some(frame) = frames.last_mut() {
+            frame.1 += pass.updates;
+            frame.2 += pass.update_ms;
+        } else {
+            key = commit;
+            let t = commit.and_then(|at| commits.map(|c| c[at])).unwrap_or(pass.t_s);
+            frames.push((t, pass.updates, pass.update_ms));
         }
     }
+    let drawn = commits.map(|c| {
+        let (from, to) = (summary.first_s.unwrap_or(f64::MAX), summary.last_s.unwrap_or(f64::MIN));
+        c.iter().filter(|t| **t >= from && **t <= to).count()
+    });
     let round = |ms: f64| (ms * 1000.0).round() / 1000.0;
     let nodes: Vec<Value> = summary
         .views
@@ -345,7 +428,7 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
         .take(top)
         .map(|v| {
             json!({
-                "name": v.name, "file": null, "line": null, "updates": v.updates, "skips": null,
+                "name": v.name, "file": null, "line": null, "updates": v.updates, "skips": v.skips,
                 "total_ms": round(v.total_ms), "causes": v.causes,
             })
         })
@@ -357,10 +440,10 @@ pub fn result(source: &str, app: &str, summary: &Summary, window_ms: f64, top: u
         "app": app,
         "duration_ms": window_ms.max(0.0).round() as u64,
         "exact": !summary.truncated,
-        "frames": null,
+        "frames": drawn,
         "passes": summary.passes,
         "updates": summary.updates,
-        "skips": null,
+        "skips": summary.skips,
         "update_ms": round(summary.update_ms),
         "nodes": nodes,
         "truncated": summary.views.len().saturating_sub(top),
@@ -395,11 +478,18 @@ pub fn keep(
 
 /// The result of a trace window.
 pub fn trace_result(app: &str, summary: &Summary, top: usize) -> Value {
+    trace_result_with(app, summary, top, None)
+}
+
+/// [`trace_result`] with the app's `Commit` signposts ([`result_with`]).
+pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Option<&[f64]>) -> Value {
     let window_ms = match (summary.first_s, summary.last_s) {
         (Some(first), Some(last)) => (last - first) * 1000.0,
         _ => 0.0,
     };
-    result("trace", app, summary, window_ms, top, TRACE_LIMITS)
+    let mut limits = detail_limits(summary, commits);
+    limits.extend_from_slice(TRACE_LIMITS);
+    result_with("trace", app, summary, window_ms, top, &limits, commits)
 }
 
 #[cfg(test)]
@@ -480,7 +570,8 @@ mod tests {
                     };
                     let _ = fs::remove_file(&claimed);
                     let command = text.trim().to_owned();
-                    let answer = match (command.as_str(), swiftui, tracing) {
+                    let command_name = command.split(' ').next().unwrap_or_default().to_owned();
+                    let answer = match (command_name.as_str(), swiftui, tracing) {
                         (_, false, _) => "error: AttributeGraph is not loaded in this process (not a SwiftUI app)",
                         ("start", _, true) => "error: already tracing",
                         ("start", _, false) => {
@@ -805,6 +896,82 @@ mod tests {
         Control::new(&dir, 12).sweep(|pid| pid == 11);
         assert_eq!(names(&dir), ["11.ready", "12.ready", "notes.txt"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_or_causes_ask_for_trace_level_3_and_the_app_is_sent_it() {
+        assert_eq!((level(&json!({})), level(&json!({"skips": false})), level(&json!({"skips": null}))), (Ok(1), Ok(1), Ok(1)));
+        assert_eq!((level(&json!({"skips": true})), level(&json!({"causes": true}))), (Ok(3), Ok(3)));
+        assert!(level(&json!({"skips": "yes"})).expect_err("a boolean").contains("skips must be true or false"));
+
+        let dir = temp("level");
+        let app = FakeApp::start(&dir, 60, true, false);
+        measure_at(&Control::new(&dir, 60), 3, Duration::ZERO, false, |_| {}).expect("measured");
+        measure(&Control::new(&dir, 60), Duration::ZERO, false, |_| {}).expect("measured");
+        assert_eq!(app.finish(), ["start 3", "stop", "start", "stop"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_with_an_older_tracer_is_told_to_launch_again_for_levels() {
+        let dir = temp("older");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 61);
+        let ack = dir.join("61.ack");
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            fs::write(&ack, "start 3 error: unknown command\n").expect("ack");
+        });
+        let why = control.start_at(3).expect_err("no levels");
+        answer.join().expect("answered");
+        assert!(why.contains("predates trace levels") && why.contains("ui_trace"), "{why}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_level_3_window_reports_skips_and_commits_key_the_frames() {
+        let t = |name: &str| format!("StaticBody<ViewBodyAccessor<{name}>, MainThreadFlags>");
+        let summary = Summary {
+            first_s: Some(10.0),
+            last_s: Some(10.5),
+            updates: 3,
+            skips: Some(4),
+            views: vec![sim_core::agtrace::View {
+                name: t("X"),
+                updates: 3,
+                total_ms: 1.0,
+                instances: 1,
+                skips: Some(4),
+                causes: vec!["@self (parent Root)".into()],
+            }],
+            timeline: vec![
+                sim_core::agtrace::Pass { t_s: 10.001, updates: 1, update_ms: 1.0 },
+                // 12 ms after the first: the gap rule would make two frames; one commit makes one.
+                sim_core::agtrace::Pass { t_s: 10.013, updates: 1, update_ms: 1.0 },
+                sim_core::agtrace::Pass { t_s: 10.100, updates: 1, update_ms: 1.0 },
+            ],
+            ..Summary::default()
+        };
+        let plain = trace_result("a", &summary, 5);
+        assert_eq!((plain["skips"].as_u64(), plain["nodes"][0]["skips"].as_u64(), plain["frames"].is_null()), (Some(4), Some(4), true));
+        assert_eq!(plain["per_frame"].as_array().map(Vec::len), Some(3));
+        assert_eq!(plain["nodes"][0]["causes"], json!(["@self (parent Root)"]));
+
+        let commits = [10.02, 10.12, 10.3, 11.0];
+        let r = trace_result_with("a", &summary, 5, Some(&commits));
+        // Three commits inside the trace's span; the one at 11.0 is after it.
+        assert_eq!(r["frames"].as_u64(), Some(3));
+        let frames = r["per_frame"].as_array().expect("per_frame");
+        assert_eq!(
+            frames.iter().map(|f| (f["t_ms"].as_f64(), f["updates"].as_u64())).collect::<Vec<_>>(),
+            [(Some(20.0), Some(2)), (Some(120.0), Some(1))]
+        );
+        assert!(
+            r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("frames: Core Animation")))
+        );
+        // A pass after the last commit is its own frame.
+        let after = trace_result_with("a", &summary, 5, Some(&[10.02]));
+        assert_eq!(after["per_frame"].as_array().map(Vec::len), Some(2));
     }
 
     #[test]
