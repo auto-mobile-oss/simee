@@ -14,7 +14,7 @@
 //! - as root, gives every file the destination's own owner (`stat` of the data dir: the uid
 //!   differs per device, so the export's is never reused) and relabels the tree with `restorecon`,
 //!   so the SELinux context is the policy's for the path, as on the device it came from;
-//! - through `run-as`, the files are the app's own as they are made, in the labelled directory.
+//! - through `run-as`, the files are the app's own as they are made, in the labeled directory.
 //!
 //! The APKs go in with `adb install-multiple -r`, so Android's own signature check stands.
 
@@ -260,7 +260,7 @@ impl Adb {
 
     /// Puts the app bundle `reader` holds into this device: the APKs installed (when the bundle
     /// has them), then each file part unpacked into the app's data (or external) directory,
-    /// owned by the destination's uid and relabelled. The app is stopped first.
+    /// owned by the destination's uid and relabeled. The app is stopped first.
     pub fn app_import(&self, reader: Reader, allow: Allow) -> Result<Imported, String> {
         let m = reader.manifest().clone();
         let info = app::app_of(&m, sim_core::platform::Platform::Android).map_err(|e| e.to_string())?.clone();

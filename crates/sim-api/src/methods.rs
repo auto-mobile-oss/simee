@@ -450,7 +450,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          booted device), its data replaced and its preferences laid over. Android: each part is read back through the same \
          gate as the export (a path or link that leaves the app's files is dropped and listed in `skipped`), the data directory is \
          emptied but for `lib`, the tar unpacked as `run-as` or root, then, as root, every file given the destination's own uid \
-         (the uid differs per device) and relabelled with `restorecon`; refuses a device whose API level is older than the \
+         (the uid differs per device) and relabeled with `restorecon`; refuses a device whose API level is older than the \
          export's, and an app that is neither in the bundle nor installed. iOS: finds the destination's own containers by the \
          identifier in their metadata (a container's UUID belongs to its device), starts the app once when it has no data \
          container yet, replaces what is in each, keeps the device's metadata files, and skips a group container the device \
