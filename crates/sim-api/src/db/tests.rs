@@ -313,6 +313,8 @@ fn every_parameter_is_checked_before_anything_runs() {
         ("db_query", with(json!({"sql": " .shell ls"})), "dot-commands"),
         ("db_query", with(json!({"sql": "  "})), "`sql` is empty"),
         ("db_query", with(json!({"params": [1]})), "must be an object"),
+        ("db_query", with(json!({"if_changed": 5})), "`if_changed` must be a `token`"),
+        ("db_query", with(json!({"if_changed": ""})), "`if_changed` must be a `token`"),
         ("db_exec", with(json!({"snapshot": true})), "`snapshot` is for reads"),
         ("db_query", with(json!({"path": "data/user/0/com.b/x.db"})), "isn't in com.a's data directory"),
         ("db_query", json!({"path": "x"}), "bundle_id"),
@@ -330,7 +332,10 @@ fn the_methods_answer_through_a_target() {
     let p =
         json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 1, "snapshot": true});
     let mut f = Fake::new(Platform::Android, vec![ran("[{\"a\":1},\n{\"a\":2},\n", "simee-exit:141\n", 0)]);
-    assert_eq!(answer(&mut f, "db_query", &p), Ok(json!({"columns": ["a"], "rows": [[1]], "row_count": 1, "truncated": true})));
+    assert_eq!(
+        answer(&mut f, "db_query", &p),
+        Ok(json!({"columns": ["a"], "rows": [[1]], "row_count": 1, "truncated": true, "token": null}))
+    );
     assert!(f.scripts[0].contains("| head -n 2\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
 
     assert_eq!(
@@ -358,6 +363,80 @@ fn the_methods_answer_through_a_target() {
 
     let mut f = Fake::new(Platform::Android, vec![ran("", "Error: in prepare, no such table: t\nsimee-exit:1\n", 0)]);
     assert_eq!(answer(&mut f, "db_tables", &p), Err("sqlite3: no such table: t".into()));
+}
+
+/// A `db_query` answer without its `token`, which a real file's times make different every run.
+fn untokened(mut v: Value) -> Value {
+    let token = v.as_object_mut().and_then(|o| o.remove("token"));
+    assert!(token.is_some_and(|t| t.as_str().is_some_and(|t| t.starts_with("v1-"))), "a token: {v}");
+    v
+}
+
+/// The readings a script prints for a database whose WAL is `wal` bytes.
+fn stamp_lines(wal: u64) -> String {
+    format!(
+        "simee-stamp:db 4096 2026-12-04 10:00:00.000000000 +0000\nsimee-stamp:wal {wal} 2026-12-04 10:00:0{}.000000000 +0000\n\
+         simee-stamp:walhdr 123 32\n",
+        wal % 10
+    )
+}
+
+#[test]
+fn the_script_stamps_a_read_before_sqlite3_opens_it_and_a_write_not_at_all() {
+    assert!(STAMP.contains(&format!("{}db ", sim_core::db_stamp::STAMP_PREFIX)), "{STAMP}");
+    assert!(!STAMP.contains("-shm"), "readers write the -shm: it is no change");
+    let s = script(&Plan { snapshot: Some("t".into()), ..read_plan() }, "databases/n.db");
+    let (stamp, copy, run) =
+        (s.find("simee-stamp:db").expect("stamp"), s.find("cp \"$f\"").expect("copy"), s.find("{ sqlite3").expect("run"));
+    assert!(stamp < copy && copy < run, "{s}");
+    let write = script(&Plan { write: true, ..read_plan() }, "databases/n.db");
+    assert!(!write.contains("simee-stamp"), "{write}");
+    let only = stamp_script("databases/n.db");
+    assert!(only.contains("simee-stamp:wal") && only.contains("realpath") && !only.contains("sqlite3"), "{only}");
+}
+
+#[test]
+fn if_changed_answers_unchanged_from_the_stamp_alone_and_reads_when_it_moved() {
+    let p = json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT count(*) AS n FROM t"});
+    let rows = |n: u32| format!("[{{\"n\":{n}}}]\n");
+    // A read answers the token its stamp makes.
+    let mut f = Fake::new(Platform::Android, vec![ran(&rows(3), &format!("{}simee-exit:0\n", stamp_lines(1000)), 0)]);
+    let first = answer(&mut f, "db_query", &p).expect("read");
+    assert_eq!(first["rows"], json!([[3]]));
+    let token = first["token"].as_str().expect("a token").to_owned();
+    assert!(!f.scripts[0].is_empty() && f.scripts.len() == 1);
+
+    // The same files: one stamp run, no sqlite3.
+    let mut f = Fake::new(Platform::Android, vec![ran("", &stamp_lines(1000), 0)]);
+    let again = with_key(&p, "if_changed", json!(token));
+    assert_eq!(answer(&mut f, "db_query", &again), Ok(json!({"unchanged": true, "token": token})));
+    assert_eq!(f.scripts.len(), 1);
+    assert!(!f.scripts[0].contains("sqlite3"), "{}", f.scripts[0]);
+
+    // The app committed (the WAL grew): the stamp, then the read, whose stamp is the new token.
+    let mut f = Fake::new(
+        Platform::Android,
+        vec![ran("", &stamp_lines(5120), 0), ran(&rows(4), &format!("{}simee-exit:0\n", stamp_lines(5120)), 0)],
+    );
+    let moved = answer(&mut f, "db_query", &again).expect("read");
+    assert_eq!(moved["rows"], json!([[4]]));
+    assert!(moved["token"].as_str().is_some_and(|t| t != token), "{moved}");
+    assert_eq!(f.scripts.len(), 2);
+
+    // No readings (a system without `stat`): never unchanged, always read, no token.
+    let mut f = Fake::new(Platform::Android, vec![ran("", "", 0), ran(&rows(4), "simee-exit:0\n", 0)]);
+    let blind = answer(&mut f, "db_query", &again).expect("read");
+    assert_eq!((&blind["rows"], &blind["token"]), (&json!([[4]]), &Value::Null));
+
+    // A database that went away is an error, not unchanged.
+    let mut f = Fake::new(Platform::Android, vec![ran("", "simee: no such database: databases/n.db\n", 2)]);
+    assert_eq!(answer(&mut f, "db_query", &again), Err("no such database: databases/n.db".into()));
+}
+
+fn with_key(p: &Value, key: &str, value: Value) -> Value {
+    let mut p = p.clone();
+    p[key] = value;
+    p
 }
 
 /// A fresh directory under the system's temp dir, removed on drop.
@@ -511,6 +590,23 @@ impl Writer {
         assert!(lines.map_while(Result::ok).any(|l| l.trim() == "ready"), "the writer is ready");
         Writer(child)
     }
+
+    /// Runs `statements` on the app's connection and waits until they're done.
+    fn send(&mut self, statements: &str) {
+        use std::io::Write as _;
+        let stdin = self.0.stdin.as_mut().expect("stdin");
+        writeln!(stdin, "{statements}\nSELECT 'done';").expect("write");
+        stdin.flush().expect("flush");
+        let mut line = String::new();
+        let mut out = std::io::BufReader::new(self.0.stdout.as_mut().expect("stdout"));
+        while std::io::BufRead::read_line(&mut out, &mut line).is_ok_and(|n| n > 0) {
+            if line.trim() == "done" {
+                return;
+            }
+            line.clear();
+        }
+        panic!("the writer stopped");
+    }
 }
 
 #[cfg(unix)]
@@ -537,7 +633,7 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
               CREATE VIEW short AS SELECT id FROM note; INSERT INTO note(body) VALUES ('first');",
     );
     // The app's connection: its rows since are only in the WAL while it is open.
-    let _app = Writer::open(&db, "INSERT INTO note(body) VALUES ('it''s\nsecond'); INSERT INTO note(body) VALUES ('third');");
+    let mut app = Writer::open(&db, "INSERT INTO note(body) VALUES ('it''s\nsecond'); INSERT INTO note(body) VALUES ('third');");
     assert!(std::fs::metadata(PathBuf::from(format!("{}-wal", db.display()))).is_ok_and(|m| m.len() > 0), "rows in the WAL");
 
     let mut host = IosHost::new(dir.0.clone());
@@ -554,7 +650,7 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
         let q = json!({"bundle_id": "com.example.app", "path": path, "snapshot": snapshot,
             "sql": "SELECT id, body FROM note WHERE id >= :from ORDER BY id", "params": {"from": 2}});
         assert_eq!(
-            answer(&mut host, "db_query", &q),
+            answer(&mut host, "db_query", &q).map(untokened),
             Ok(json!({"columns": ["id", "body"], "rows": [[2, "it's\nsecond"], [3, "third"]], "row_count": 2, "truncated": false})),
             "snapshot {snapshot}"
         );
@@ -562,7 +658,30 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
     // The limit stops sqlite3 once it is passed.
     let many = json!({"bundle_id": "com.example.app", "path": path, "limit": 2,
         "sql": "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"});
-    assert_eq!(answer(&mut host, "db_query", &many), Ok(json!({"columns": ["i"], "rows": [[1], [2]], "row_count": 2, "truncated": true})));
+    assert_eq!(
+        answer(&mut host, "db_query", &many).map(untokened),
+        Ok(json!({"columns": ["i"], "rows": [[1], [2]], "row_count": 2, "truncated": true}))
+    );
+    // The live view: an unchanged database answers `unchanged` from its stamp; an app's commit
+    // (a WAL append) moves the token and the next read sees the row.
+    let count = json!({"bundle_id": "com.example.app", "path": path, "sql": "SELECT count(*) FROM note"});
+    let first = answer(&mut host, "db_query", &count).expect("count");
+    let token = first["token"].as_str().expect("a token").to_owned();
+    let poll = with_key(&count, "if_changed", json!(token));
+    assert_eq!(answer(&mut host, "db_query", &poll), Ok(json!({"unchanged": true, "token": token})));
+    // A coarse mtime clock can't hide it: the append grows the WAL.
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    let before = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    app.send("INSERT INTO note(body) VALUES ('from the app');");
+    assert!(std::fs::metadata(&wal).is_ok_and(|m| m.len() > before), "the commit is in the WAL");
+    let moved = answer(&mut host, "db_query", &poll).expect("moved");
+    assert_eq!(moved["rows"], json!([[4]]), "{moved}");
+    assert!(moved["token"].as_str().is_some_and(|t| t != token), "{moved}");
+    let after = with_key(&count, "if_changed", moved["token"].clone());
+    assert_eq!(answer(&mut host, "db_query", &after).expect("again")["unchanged"], true);
+    // Gone again, so the write below gets id 4.
+    app.send("DELETE FROM note WHERE body = 'from the app';");
+
     // Read-only, and nothing outside the database.
     let write = json!({"bundle_id": "com.example.app", "path": path, "sql": "DELETE FROM note"});
     assert!(answer(&mut host, "db_query", &write).expect_err("an error").contains("readonly"), "query is read-only");
@@ -610,6 +729,11 @@ fn the_android_scripts_run_under_a_posix_shell() {
         let ran = run_host(&data, &script(&plan, &at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("run");
         assert_eq!(outcome(&ran, plan.head), Ok(()), "{ran:?}");
         assert_eq!(parse_sets(&ran.stdout).expect("sets")[0].rows, vec![vec![json!(1)], vec![json!(2)]], "snapshot {snapshot:?}");
+        let stamp = sim_core::db_stamp::DbStamp::parse(&ran.stderr).expect("this host's stat and cksum give readings");
+        assert!(stamp.wal_header.is_some(), "{stamp:?}");
+        // The stamp alone reads the same files the same way.
+        let only = run_host(&data, &stamp_script(&at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("stamp");
+        assert_eq!((only.code, sim_core::db_stamp::DbStamp::parse(&only.stderr)), (Some(0), Some(stamp)), "{only:?}");
     }
     assert!(!data.join("cache/.simee-db-t").exists(), "the snapshot's copy is removed");
     let missing = Plan { sql: vec!["SELECT 1".into()], params: Vec::new(), write: false, head: None, snapshot: None };

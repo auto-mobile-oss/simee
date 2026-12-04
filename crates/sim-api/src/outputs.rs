@@ -634,7 +634,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "db_tables",
         "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",
     ),
-    ("db_query", "{columns: [string], rows: [[any]], row_count: number, truncated: boolean, other_sets?: number, note?: string}"),
+    (
+        "db_query",
+        "{columns: [string], rows: [[any]], row_count: number, truncated: boolean, token: string|null, other_sets?: number, note?: string} \
+         | {unchanged: boolean, token: string}",
+    ),
     (
         "db_exec",
         r#"{changes: number|null, columns: [string], rows: [[any]], truncated: boolean, app: "untouched"|"stopped", running: boolean|null,

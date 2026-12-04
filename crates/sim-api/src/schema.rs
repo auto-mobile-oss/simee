@@ -73,6 +73,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
         "sql" => Str,
+        // db_query's live view: a token an earlier read answered.
+        "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
         "snapshot" | "stop_app" => Bool,
         // mem_* (and launch's stack logging for them)

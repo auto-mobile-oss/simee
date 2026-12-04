@@ -339,6 +339,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
+| `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
 A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
@@ -346,16 +347,19 @@ reads every second or two. Info, screen, screenshot and processes are read from 
 is; logs, apps and preferences fail saying the device is parked (call the tool, or `unpark`).
 
 `{device}` is a UDID or an AVD name; `{bundle_id}` and `{store}` are as the `prefs_*` tools take
-them. Each is percent-encoded as one path segment. `simee://device/{device}…` is read as
+them. Each is percent-encoded as one path segment. A database's `{path}` is too
+(`data%2Fuser%2F0%2Fcom.example%2Fdatabases%2Fnotes.db`; its own `/` segments are read as the
+same resource), and its `sql` is percent-encoded in the query string, where `+` is a plus sign,
+not a space. `simee://device/{device}…` is read as
 `simee://devices/{device}…`, and a subscription is announced under the spelling the client gave.
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
-nine templates. Preferences are templates only, since every app has some. Android has no log or
+eleven templates. Preferences and database queries are templates only, since every app has some. Android has no log or
 process resource (its console is the `console` tool) and no preferences yet (they answer as
 not found, like the tools' "not yet available"). A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
@@ -379,6 +383,7 @@ state at that moment:
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | `prefs` (an app's stores, or one) | 1 s, a poll of the app's change feed (`prefs_watch`, which reads nothing on the device); 2 s re-reads when there is no feed | A key changed (the feed lists a change, or dropped some, or restarted); with no feed, the bytes differ |
+| `db` (a query of an app's database) | 1 s, `db_query` with `if_changed` (a few `stat`s on the device, no `sqlite3`, while the database's files are unchanged) | The query's columns and rows differ once a commit moved the token; a commit that leaves them alone (another table) says nothing |
 | Everything else (`info`, `apps`, the catalogues) | 2 s | The bytes differ |
 
 **Proxy restarts.** `network` is read by request number, and the numbers begin again when the
@@ -410,6 +415,17 @@ through many stores doesn't fill the server's 64 feeds. Subscriptions are counte
 so `booted` and the device's UDID naming one store are two holds on one feed. A `prefs_watch` tool
 caller following the same feed then gets `"reset": true` and a new cursor at its next poll (a new
 feed: re-read the store); only a caller waiting at the moment of the stop sees `"ended": true`.
+
+**Database queries.** A subscribed `db` resource is polled through `db_query`'s change token
+([api.md](api.md#app-databases-db_), "Changes"): its first read runs the query and keeps the
+`token` it answers; after that each second asks `db_query` with `if_changed: <token>`, which reads
+only the database's and its WAL's size and modification time and the WAL's header and answers
+`unchanged` while they are the same. When the app commits (a WAL append, a checkpoint, a WAL
+restart) the poll runs the query and keeps the new token, and the update is sent only if the
+query's columns and rows differ from the last read. The server keeps nothing but that token and a
+hash of the rows per subscription; the API keeps nothing at all. A read that fails (the device
+stopped, the database is gone) drops the token and counts as a state, so its return is announced.
+On Android each poll is one `run-as` shell through adb, so the app must be a debuggable build.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

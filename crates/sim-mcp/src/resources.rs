@@ -1,6 +1,7 @@
 //! Resources: what a client can read without calling a tool. Devices, runtimes and form factors
 //! as JSON; for each device its info, its screen (agent-sized) and screenshot (full size), its
-//! apps, and on iOS its logs and processes; an app's preferences by template; device links, all of
+//! apps, and on iOS its logs and processes; an app's preferences and a query of one of its SQLite
+//! databases by template; device links, all of
 //! them or one device's; and the device view's page. Each is a read of the same API method a tool calls, so a client can subscribe to
 //! it ([`crate::watch`]) instead of calling the tool again.
 
@@ -65,8 +66,41 @@ pub enum Target {
         bundle_id: String,
         store: Option<String>,
     },
+    /// `simee://devices/{device}/db/{bundle_id}/{path}?sql=…&limit=…`: one query of an app's
+    /// database (`db_query`), its schema when no `sql` is given. `path` is as `db_list` lists it.
+    Db(DbQuery),
     /// The device view's page.
     View,
+}
+
+/// What a database resource reads: `db_query`'s parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbQuery {
+    pub device: String,
+    pub bundle_id: String,
+    /// As `db_list` lists it (`data/user/0/<package>/databases/<name>`), `/` and all.
+    pub path: String,
+    pub sql: Option<String>,
+    pub limit: Option<u64>,
+}
+
+/// What a database resource with no `sql` reads: the database's tables and views.
+pub const DB_SCHEMA_SQL: &str =
+    "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name";
+
+impl DbQuery {
+    /// `db_query`'s parameters, `if_changed` when a token is given.
+    pub fn params(&self, if_changed: Option<&str>) -> Value {
+        let mut p = json!({"device": self.device, "bundle_id": self.bundle_id, "path": self.path,
+            "sql": self.sql.as_deref().unwrap_or(DB_SCHEMA_SQL)});
+        if let Some(limit) = self.limit {
+            p["limit"] = limit.into();
+        }
+        if let Some(token) = if_changed {
+            p["if_changed"] = token.into();
+        }
+        p
+    }
 }
 
 impl Target {
@@ -87,6 +121,7 @@ impl Target {
             Target::Apps(_) => "apps",
             Target::Processes(_) => "processes",
             Target::Prefs { .. } => "prefs_read",
+            Target::Db(_) => "db_query",
             Target::View => tools::VIEW_TOOL,
         }
     }
@@ -113,6 +148,18 @@ impl Target {
             Target::Prefs { device, bundle_id, store } => {
                 let base = leaf(device, &format!("prefs/{}", encode(bundle_id)));
                 store.as_ref().map_or(base.clone(), |s| format!("{base}/{}", encode(s)))
+            }
+            Target::Db(q) => {
+                let mut uri = leaf(&q.device, &format!("db/{}/{}", encode(&q.bundle_id), encode(&q.path)));
+                let mut sep = '?';
+                if let Some(sql) = &q.sql {
+                    let _ = write!(uri, "{sep}sql={}", encode(sql));
+                    sep = '&';
+                }
+                if let Some(limit) = q.limit {
+                    let _ = write!(uri, "{sep}limit={limit}");
+                }
+                uri
             }
         }
     }
@@ -186,7 +233,10 @@ pub fn parse(uri: &str) -> Option<Target> {
     if uri == app::URI {
         return Some(Target::View);
     }
-    let path = uri.strip_prefix(SCHEME)?;
+    let (path, query) = match uri.strip_prefix(SCHEME)?.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (uri.strip_prefix(SCHEME)?, None),
+    };
     match path {
         "devices" => return Some(Target::Devices),
         "runtimes" => return Some(Target::Runtimes),
@@ -217,9 +267,34 @@ pub fn parse(uri: &str) -> Option<Target> {
             };
             Target::Prefs { device, bundle_id, store }
         }
+        "db" => {
+            let bundle_id = segment(parts.next())?;
+            // The path is one encoded segment, or its own segments as they are.
+            let path = parts.map(|p| segment(Some(p))).collect::<Option<Vec<_>>>()?.join("/");
+            if path.is_empty() {
+                return None;
+            }
+            let (sql, limit) = db_query_string(query.unwrap_or(""))?;
+            return Some(Target::Db(DbQuery { device, bundle_id, path, sql, limit }));
+        }
         _ => return None,
     };
-    parts.next().is_none().then_some(target)
+    (parts.next().is_none() && query.is_none()).then_some(target)
+}
+
+/// A database resource's query string: `sql` and `limit`, each at most once, nothing else. `+` is
+/// a plus sign (RFC 3986), not a space: percent-encode a space.
+fn db_query_string(query: &str) -> Option<(Option<String>, Option<u64>)> {
+    let (mut sql, mut limit) = (None, None);
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (key, value) = pair.split_once('=')?;
+        match key {
+            "sql" if sql.is_none() => sql = Some(decode(value)?).filter(|s| !s.trim().is_empty()),
+            "limit" if limit.is_none() => limit = Some(value.parse::<u64>().ok().filter(|n| *n > 0)?),
+            _ => return None,
+        }
+    }
+    Some((sql, limit))
 }
 
 /// `resources/templates/list`: the per-device resources as URI templates, those `toolsets` serves.
@@ -259,9 +334,23 @@ pub fn templates(toolsets: &Toolsets) -> Value {
          "description": "One preference store of an app (a `store` id from `prefs_stores`). A subscription says when a key changes, \
                          within a second, from the app's change feed (`prefs_watch`); with `_meta` `simee/reset` when changes may \
                          have been lost, so re-read it."},
+        {"uriTemplate": "simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}", "name": "db-query", "title": "App database query",
+         "mimeType": "application/json",
+         "description": "One read-only query of an app's SQLite database (the `db_query` method): `path` as `db_list` lists it, \
+                         percent-encoded as one segment; `sql` percent-encoded (the database's tables and views when it is left \
+                         out); `limit` rows (500 unless given). A subscription polls the database's change token once a second \
+                         (a few `stat`s on the device, no query) and re-runs the query only when the app committed, announcing \
+                         it when the query's rows differ (Android: a debuggable build)."},
     ]);
     let served = |t: &Value| {
-        let sample = t["uriTemplate"].as_str().unwrap_or("").replace("{device}", "d").replace("{bundle_id}", "b").replace("{store}", "s");
+        let sample = t["uriTemplate"]
+            .as_str()
+            .unwrap_or("")
+            .replace("{device}", "d")
+            .replace("{bundle_id}", "b")
+            .replace("{store}", "s")
+            .replace("{path}", "p")
+            .replace("{?sql,limit}", "");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
     Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().collect())
@@ -405,6 +494,7 @@ fn fetch(backend: &dyn Backend, target: Target, uri: &str) -> Result<Vec<Value>,
         Target::Apps(d) => json_text(uri, &call("apps", json!({"device": d}))?),
         Target::Processes(d) => json_text(uri, &call("processes", json!({"device": d}))?),
         Target::Prefs { device, bundle_id, store } => json_text(uri, &prefs_call(backend, uri, &device, &bundle_id, store.as_deref())?),
+        Target::Db(q) => json_text(uri, &call("db_query", q.params(None))?),
         Target::Screenshot(d) => json!({"uri": uri, "mimeType": "image/png", "blob": screenshot_png(backend, uri, &d)?}),
         Target::Screen(d) => {
             let png = screenshot_png(backend, uri, &d)?;
@@ -538,6 +628,37 @@ pub fn prefs_poll(backend: &dyn Backend, device: &str, bundle_id: &str, store: O
     Some(PrefsPoll { cursor: (!ended).then_some(next), changed: cursor.is_some() && (events || reset), reset })
 }
 
+/// What one poll of a database resource found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DbPoll {
+    /// The database's token is the one given: nothing was queried.
+    Unchanged,
+    /// The query ran: its rows as a number ([`db_rows_print`]) and the token to poll with next
+    /// (`None` when the device can't stamp the files, and every poll queries).
+    Read { print: u64, token: Option<String> },
+}
+
+/// A `db_query` answer's rows and columns as a number: what a subscriber sees change, without
+/// the token (a commit to another table moves it and leaves these alone).
+pub fn db_rows_print(answer: &Value) -> u64 {
+    let mut rest = answer.clone();
+    if let Some(o) = rest.as_object_mut() {
+        o.remove("token");
+    }
+    hash_of(&rest.to_string())
+}
+
+/// One poll of a database resource: `db_query` with `if_changed: token` when one is held, which
+/// stamps the files and queries only when they moved. `None` when it can't be read (the device
+/// isn't running, the database is gone).
+pub fn db_poll(backend: &dyn Backend, q: &DbQuery, token: Option<&str>) -> Option<DbPoll> {
+    let answer = passive_call(backend, "db_query", q.params(token)).ok()?;
+    if token.is_some() && answer["unchanged"] == true {
+        return Some(DbPoll::Unchanged);
+    }
+    Some(DbPoll::Read { print: db_rows_print(&answer), token: answer["token"].as_str().map(str::to_owned) })
+}
+
 /// Stops a preferences feed now (`prefs_watch` with `stop` and its cursor), rather than leaving it
 /// to end after 5 minutes nobody reads it. Best effort: a feed that has already gone needs nothing.
 pub fn prefs_stop(backend: &dyn Backend, device: &str, bundle_id: &str, store: Option<&str>, cursor: &str) {
@@ -559,6 +680,11 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
         // A feed is watched through `network_poll`'s cursor; with none, the newest request.
         Target::Network(d) => network_poll(backend, &d, None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
+        // A database by its rows, not its token.
+        Target::Db(q) => match db_poll(backend, &q, None)? {
+            DbPoll::Read { print, .. } => Some(print),
+            DbPoll::Unchanged => None,
+        },
         Target::Processes(d) => {
             let list = passive_call(backend, "processes", json!({"device": d})).ok()?;
             let Some(rows) = list.as_array() else { return Some(hash_of(&list.to_string())) };
@@ -695,11 +821,17 @@ mod tests {
         let names: Vec<&str> = templates.as_array().expect("array").iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
-            ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "device-links", "prefs", "prefs-store"]
+            ["device", "screen", "screenshot", "logs", "network", "apps", "processes", "device-links", "prefs", "prefs-store", "db-query"]
         );
         for t in templates.as_array().expect("array") {
-            let uri =
-                t["uriTemplate"].as_str().expect("template").replace("{device}", "d").replace("{bundle_id}", "b").replace("{store}", "s");
+            let uri = t["uriTemplate"]
+                .as_str()
+                .expect("template")
+                .replace("{device}", "d")
+                .replace("{bundle_id}", "b")
+                .replace("{store}", "s")
+                .replace("{path}", "p")
+                .replace("{?sql,limit}", "?sql=SELECT%201&limit=5");
             assert!(parse(&uri).is_some(), "{uri}");
         }
     }
@@ -903,7 +1035,11 @@ mod tests {
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
         assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps"]);
-        assert_eq!(names(&Toolsets::all()).len(), 10);
+        assert_eq!(names(&Toolsets::all()).len(), 11);
+        // A database query reads through `db_query`, the `files` toolset's.
+        let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
+        assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());
+        assert!(names(&Toolsets::parse("core,files").expect("sets")).contains(&"db-query".to_owned()));
         assert!(!uris(&core).iter().any(|u| u == LINKS));
         assert!(uris(&Toolsets::parse("core,lifecycle").expect("sets")).iter().any(|u| u == LINKS));
         // Without `devices` no device is named at all, and the device calls aren't made.
@@ -911,6 +1047,82 @@ mod tests {
         let blind = Toolsets::parse("debug").expect("sets");
         assert!(list(&none, &blind).iter().all(|r| r["uri"].as_str().is_some_and(|u| !u.contains("/devices/"))));
         assert!(none.called("devices").is_empty());
+    }
+
+    const DB_PATH: &str = "data/user/0/com.a/databases/n.db";
+
+    #[test]
+    fn a_database_query_uri_round_trips_and_junk_is_refused() {
+        let q = |sql: Option<&str>, limit: Option<u64>| {
+            Target::Db(DbQuery {
+                device: "phone".into(),
+                bundle_id: "com.a".into(),
+                path: DB_PATH.into(),
+                sql: sql.map(str::to_owned),
+                limit,
+            })
+        };
+        let one = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
+        assert_eq!(parse(one), Some(q(None, None)));
+        assert_eq!(parse(one).map(|t| t.uri()).as_deref(), Some(one));
+        // The path's own segments, and the singular spelling, are the same resource.
+        assert_eq!(spelling(&format!("simee://device/phone/db/com.a/{DB_PATH}")).as_deref(), Some(one));
+        let sql = "SELECT count(*) AS n FROM t WHERE a + 1 > 2";
+        let full = Target::uri(&q(Some(sql), Some(20)));
+        assert_eq!(full, format!("{one}?sql=SELECT%20count%28%2A%29%20AS%20n%20FROM%20t%20WHERE%20a%20%2B%201%20%3E%202&limit=20"));
+        assert_eq!(parse(&full), Some(q(Some(sql), Some(20))));
+        // Either order, and `+` is a plus sign.
+        assert_eq!(parse(&format!("{one}?limit=3&sql=a+b")), Some(q(Some("a+b"), Some(3))));
+        assert_eq!(parse(&format!("{one}?sql=")), Some(q(None, None)), "an empty sql is the schema");
+        for junk in [
+            format!("{one}?limit=0"),
+            format!("{one}?limit=x"),
+            format!("{one}?sql=a&sql=b"),
+            format!("{one}?other=1"),
+            format!("{one}?sql=%ZZ"),
+            "simee://devices/phone/db/com.a".to_owned(),
+            "simee://devices/phone/db/com.a/".to_owned(),
+            "simee://devices/phone/apps?sql=x".to_owned(),
+            "simee://devices/phone/prefs/com.a?sql=x".to_owned(),
+        ] {
+            assert_eq!(parse(&junk), None, "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_database_query_reads_db_query_and_changes_with_its_rows_not_its_token() {
+        let fake = Fake::with_devices();
+        let uri = format!("simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db?sql={}", encode("SELECT n FROM t"));
+        fake.answer("db_query", Ok(json!({"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": false, "token": "v1-a"})));
+        let contents = read(&fake, &Toolsets::all(), &uri).expect("read");
+        assert_eq!(contents[0]["mimeType"], "application/json");
+        assert!(contents[0]["text"].as_str().is_some_and(|t| t.contains("\"token\": \"v1-a\"")), "{contents:?}");
+        let called = fake.called("db_query");
+        assert_eq!(
+            called[0],
+            json!({"device": "phone", "bundle_id": "com.a", "path": DB_PATH, "sql": "SELECT n FROM t", sim_api::PASSIVE: true})
+        );
+        // The schema when no sql is given, and a limit passed on.
+        let schema = parse("simee://devices/phone/db/com.a/n.db?limit=7").expect("uri");
+        let Target::Db(schema) = schema else { panic!("a database") };
+        assert_eq!(
+            schema.params(Some("v1-a")),
+            json!({"device": "phone", "bundle_id": "com.a", "path": "n.db",
+            "sql": DB_SCHEMA_SQL, "limit": 7, "if_changed": "v1-a"})
+        );
+
+        let Some(Target::Db(q)) = parse(&uri) else { panic!("a database") };
+        let first = db_poll(&fake, &q, None).expect("read");
+        let DbPoll::Read { print, token } = first else { panic!("a read") };
+        assert_eq!(token.as_deref(), Some("v1-a"));
+        // A new token over the same rows: the same print.
+        fake.answer("db_query", Ok(json!({"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": false, "token": "v1-b"})));
+        assert_eq!(db_poll(&fake, &q, Some("v1-a")), Some(DbPoll::Read { print, token: Some("v1-b".into()) }));
+        assert_eq!(fake.called("db_query").last().map(|p| p["if_changed"].clone()), Some(json!("v1-a")));
+        fake.answer("db_query", Ok(json!({"unchanged": true, "token": "v1-b"})));
+        assert_eq!(db_poll(&fake, &q, Some("v1-b")), Some(DbPoll::Unchanged));
+        fake.answer("db_query", Err("no such database: databases/n.db".into()));
+        assert_eq!(db_poll(&fake, &q, Some("v1-b")), None);
     }
 
     #[test]

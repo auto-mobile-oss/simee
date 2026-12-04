@@ -27,6 +27,12 @@
 //!   reads the new rows on its next query, but what it cached (Room's observers, Core Data's
 //!   fetched objects) doesn't see a write from another process. On Android `stop_app: true` runs
 //!   `am force-stop` first, and the result says which (`app`).
+//! - **Changes** (the live view): every read answers a `token` ([`sim_core::db_stamp`]: the
+//!   database's and its WAL's size and modification time, and the WAL's header), read on the device
+//!   before `sqlite3` opens the file. `db_query {if_changed: <token>}` reads only those first
+//!   ([`stamp_script`]: a few `stat`s, no `sqlite3`) and answers `{unchanged: true, token}` when the
+//!   token is the same, so a poller (the MCP server's `db` resource subscriptions) costs one shell
+//!   run per poll until the app commits. No state is kept between calls.
 //! - `sqlite3 -json` needs SQLite 3.33, `-safe` 3.37: macOS's has both; on Android the system
 //!   image's has them from API 34. An older one is named in the error.
 
@@ -36,6 +42,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::db_stamp::{self, DbStamp};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
@@ -168,18 +175,27 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             let at = target.locate(app, need_str(p, "path")?)?;
             let snapshot = snapshot_param(target, p)?;
             let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
-            let sets = run_plan(target, app, &at, &plan)?;
+            let (sets, _) = run_plan(target, app, &at, &plan)?;
             Ok(Value::Array(tables(sets.into_iter().next().unwrap_or_default())))
         }
         "db_query" => {
             let sql = checked_sql(need_str(p, "sql")?)?;
             let params = bound(p.get("params"))?;
             let limit = limit(p)?;
+            let if_changed = if_changed(p)?;
             let at = target.locate(app, need_str(p, "path")?)?;
             let snapshot = snapshot_param(target, p)?;
+            if let Some(seen) = if_changed
+                && let Some(stamp) = read_stamp(target, app, &at)?
+                && stamp.same_as(seen)
+            {
+                return Ok(json!({"unchanged": true, "token": stamp.token()}));
+            }
             let plan = Plan { sql: vec![sql.into()], params, write: false, head: Some(limit + 1), snapshot };
-            let sets = run_plan(target, app, &at, &plan)?;
-            Ok(query_result(sets, limit))
+            let (sets, stamp) = run_plan(target, app, &at, &plan)?;
+            let mut out = query_result(sets, limit);
+            out["token"] = stamp.map(|s| s.token()).into();
+            Ok(out)
         }
         "db_exec" => {
             let sql = checked_sql(need_str(p, "sql")?)?;
@@ -196,10 +212,19 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             let state = target.before_write(app, stop)?;
             let plan =
                 Plan { sql: vec![BEFORE_SQL.into(), sql.into(), CHANGES_SQL.into()], params, write: true, head: None, snapshot: None };
-            let sets = run_plan(target, app, &at, &plan)?;
+            let (sets, _) = run_plan(target, app, &at, &plan)?;
             Ok(exec_result(target.platform(), sets, limit, state))
         }
         other => Err(format!("unknown method `{other}`")),
+    }
+}
+
+/// `if_changed`: a token an earlier `db_query` answered.
+fn if_changed(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("if_changed") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) if !t.is_empty() => Ok(Some(t)),
+        Some(_) => Err("`if_changed` must be a `token` an earlier db_query answered".into()),
     }
 }
 
@@ -375,10 +400,19 @@ done
 f="$t/db"
 "#;
 
-/// The script `plan` runs in the database's container: checks `rel` is a regular file there (and
-/// with `realpath`, that no symlink takes it out), takes a snapshot when asked, then runs
-/// `sqlite3` and prints its exit status to stderr after [`EXIT_MARK`].
-pub fn script(plan: &Plan, rel: &str) -> String {
+/// The script's change readings, with `$f` the database: its and its `-wal`'s size and
+/// modification time and the WAL header's `cksum`, as [`db_stamp::STAMP_PREFIX`] lines on stderr
+/// ([`DbStamp::parse`] reads them). The `-shm` is left out: readers write it too. GNU and toybox
+/// `stat -c`, BSD `stat -f`.
+pub const STAMP: &str = r#"st() { [ -e "$1" ] || { echo none; return; }; stat -c '%s %y' "$1" 2>/dev/null || stat -f '%z %Fm' "$1"; }
+echo "simee-stamp:db $(st "$f")" >&2
+echo "simee-stamp:wal $(st "$f-wal")" >&2
+if [ -e "$f-wal" ]; then echo "simee-stamp:walhdr $(head -c 32 "$f-wal" | cksum)" >&2; fi
+"#;
+
+/// The start of every script: `$f` is `rel`, checked to be a regular file in the container (and
+/// with `realpath`, that no symlink takes it out).
+fn guard(rel: &str) -> String {
     use sim_android::apps::shell_quote as q;
     let mut s = format!("f={}\n", q(&format!("./{rel}")));
     s.push_str(&format!("[ -f \"$f\" ] || {{ echo '{SIMEE}no such database: {}' >&2; exit 2; }}\n", rel.replace('\'', "")));
@@ -386,6 +420,23 @@ pub fn script(plan: &Plan, rel: &str) -> String {
         "if command -v realpath >/dev/null 2>&1; then c=$(realpath .) && r=$(realpath \"$f\") || exit 1; \
          case \"$r\" in \"$c\"/*) ;; *) echo '{SIMEE}path escapes the container' >&2; exit 3;; esac; fi\n"
     ));
+    s
+}
+
+/// The script `if_changed` runs first: [`guard`] and [`STAMP`], no `sqlite3`.
+pub fn stamp_script(rel: &str) -> String {
+    format!("{}{STAMP}", guard(rel))
+}
+
+/// The script `plan` runs in the database's container: [`guard`], a read's [`STAMP`] (before the
+/// snapshot's copy or `sqlite3` opens the file, so a commit while it reads moves the next token),
+/// a snapshot when asked, then `sqlite3`, printing its exit status to stderr after [`EXIT_MARK`].
+pub fn script(plan: &Plan, rel: &str) -> String {
+    use sim_android::apps::shell_quote as q;
+    let mut s = guard(rel);
+    if !plan.write {
+        s.push_str(STAMP);
+    }
     s.push_str(&format!("command -v sqlite3 >/dev/null 2>&1 || {{ echo '{SIMEE}no sqlite3 on this system' >&2; exit 127; }}\n"));
     if let Some(dir) = &plan.snapshot {
         s.push_str(&format!("t={}\n", q(dir)));
@@ -400,11 +451,26 @@ pub fn script(plan: &Plan, rel: &str) -> String {
     s
 }
 
-/// Runs `plan` and reads its result sets.
-fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<Vec<Set>, String> {
-    let ran = target.run(app, at, &script(plan, &at.rel))?;
+/// What a run printed, with its change readings taken out of stderr: the stamp (`None` when they
+/// weren't all there) and the rest.
+fn take_stamp(mut ran: Ran) -> (Ran, Option<DbStamp>) {
+    let stamp = DbStamp::parse(&ran.stderr);
+    ran.stderr = db_stamp::strip(&ran.stderr);
+    (ran, stamp)
+}
+
+/// Runs `plan` and reads its result sets, and for a read the database's stamp before it.
+fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<(Vec<Set>, Option<DbStamp>), String> {
+    let (ran, stamp) = take_stamp(target.run(app, at, &script(plan, &at.rel))?);
     outcome(&ran, plan.head)?;
-    parse_sets(&ran.stdout)
+    Ok((parse_sets(&ran.stdout)?, stamp))
+}
+
+/// The database's stamp alone ([`stamp_script`]); `None` when it can't be read whole.
+fn read_stamp(target: &mut dyn Target, app: &str, at: &Located) -> Result<Option<DbStamp>, String> {
+    let (ran, stamp) = take_stamp(target.run(app, at, &stamp_script(&at.rel))?);
+    outcome(&ran, None)?;
+    Ok(stamp)
 }
 
 /// Fails with what went wrong when the run did; `head` is how many lines it kept.
