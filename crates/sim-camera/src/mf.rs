@@ -116,6 +116,11 @@ pub(crate) fn pitched_len(fourcc: u32, width: usize, height: usize, pitch: usize
     planes(fourcc, width, height).iter().map(|&(rows, _, div)| rows * (pitch / div)).sum()
 }
 
+/// Whether `need` bytes starting `offset` bytes into a locked buffer of `len` bytes lie inside it.
+pub(crate) fn fits(offset: usize, len: usize, need: usize) -> bool {
+    offset.checked_add(need).is_some_and(|end| end <= len)
+}
+
 /// A frame whose rows are `pitch` bytes apart (what `IMF2DBuffer::Lock2D` reports) as the unpadded
 /// frame `convert` reads at `Native::row_bytes`. `None` when `src` is shorter than the pitch
 /// implies, the pitch can't hold a row, or `fourcc` has no rows.
@@ -201,18 +206,18 @@ mod host {
     };
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Media::MediaFoundation::{
-        IMF2DBuffer, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaSource, IMFMediaType, IMFSourceReader,
+        IMF2DBuffer2, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaSource, IMFMediaType, IMFSourceReader,
         MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
         MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED,
         MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_MT_FRAME_RATE, MF_MT_FRAME_RATE_RANGE_MAX, MF_MT_FRAME_RATE_RANGE_MIN, MF_MT_FRAME_SIZE,
-        MF_MT_SUBTYPE, MF_VERSION, MFCreateAttributes, MFCreateDeviceSource, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources,
-        MFSTARTUP_LITE, MFStartup,
+        MF_MT_SUBTYPE, MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateDeviceSource,
+        MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFSTARTUP_LITE, MFStartup,
     };
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
-    use super::{Native, formats, offers, pick, pitched_len, transport, unpad};
+    use super::{Native, fits, formats, offers, pick, pitched_len, transport, unpad};
     use crate::catalog::{HostCamera, classify_windows};
     use crate::error::{Error, Result};
     use crate::frame::{CameraFrame, FrameSpec, Tick};
@@ -543,27 +548,27 @@ mod host {
         }
     }
 
-    /// Copies a frame out of `buffer` through `IMF2DBuffer::Lock2D`, which states the pitch the
-    /// rows are really `pitch` bytes apart at, and unpads it; `false` when the buffer isn't 2D, the
-    /// pitch is negative (bottom-up) or the buffer is shorter than the pitch implies.
+    /// Copies a frame out of `buffer` through `IMF2DBuffer2::Lock2DSize`, which states the pitch
+    /// the rows are really `pitch` bytes apart at and the extent of the locked memory (padding
+    /// included, unlike `GetContiguousLength`), and unpads it; `false` when the buffer has no such
+    /// interface, the pitch is negative (bottom-up) or the memory is shorter than the pitch implies.
     fn read_2d(buffer: &IMFMediaBuffer, t: &Native, out: &mut Vec<u8>) -> bool {
-        let Ok(two_d) = buffer.cast::<IMF2DBuffer>() else { return false };
-        let (mut data, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
-        // SAFETY: valid out parameters on a live buffer; on success `data` is the first row.
-        if unsafe { two_d.Lock2D(&mut data, &mut pitch) }.is_err() {
+        let Ok(two_d) = buffer.cast::<IMF2DBuffer2>() else { return false };
+        let (mut first, mut start, mut pitch, mut len) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut::<u8>(), 0i32, 0u32);
+        // SAFETY: valid out parameters on a live buffer; on success `first` is the first row and
+        // `start..start + len` the locked memory.
+        if unsafe { two_d.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut first, &mut pitch, &mut start, &mut len) }.is_err() {
             return false;
         }
         let (w, h) = (t.width as usize, t.height as usize);
-        // SAFETY: the buffer stays locked until `Unlock2D` below; `GetContiguousLength` is the
-        // size of the whole picture at this pitch, which bounds the slice.
-        let copied = unsafe {
-            let len = two_d.GetContiguousLength().unwrap_or(0) as usize;
-            usize::try_from(pitch).ok().filter(|_| !data.is_null()).and_then(|pitch| {
-                let need = pitched_len(t.fourcc, w, h, pitch);
-                (len >= need).then(|| unpad(std::slice::from_raw_parts(data, need), pitch, t.fourcc, w, h)).flatten()
-            })
-        };
-        // SAFETY: balances the successful `Lock2D`.
+        let copied = usize::try_from(pitch).ok().filter(|_| !first.is_null() && !start.is_null()).and_then(|pitch| {
+            let need = pitched_len(t.fourcc, w, h, pitch);
+            let offset = (first as usize).checked_sub(start as usize)?;
+            // SAFETY: the buffer stays locked until `Unlock2D` below, and `fits` has checked that
+            // `need` bytes from `first` lie inside the `len` bytes locked from `start`.
+            fits(offset, len as usize, need).then(|| unpad(unsafe { std::slice::from_raw_parts(first, need) }, pitch, t.fourcc, w, h))?
+        });
+        // SAFETY: balances the successful `Lock2DSize`.
         let _ = unsafe { two_d.Unlock2D() };
         copied.map(|frame| *out = frame).is_some()
     }
@@ -882,6 +887,20 @@ mod tests {
         let bgra = yuv.bgra();
         assert_eq!(bgra.len(), 4 * 2 * 4);
         assert!(bgra.chunks(4).all(|p| p[3] == 255 && p[0].abs_diff(p[2]) < 4), "gray, opaque");
+    }
+
+    /// The locked extent counts the padding the picture's own bytes don't: a padded NV12 buffer
+    /// (1080 rows in 1088, pitch 1984 for 1920 wide) fits its pitch-based need, and shorter doesn't.
+    #[test]
+    fn the_locked_extent_is_checked_at_the_pitch_not_the_pictures_size() {
+        let need = pitched_len(convert::NV12, 1920, 1080, 1984);
+        assert_eq!(need, 1984 * (1080 + 540));
+        assert!(fits(0, need, need));
+        assert!(fits(64, need + 64, need), "the first row may sit past the start of the memory");
+        assert!(!fits(0, need - 1, need));
+        assert!(!fits(64, need, need), "an offset counts against the length");
+        assert!(!fits(usize::MAX, usize::MAX, 2), "no overflow");
+        assert!(1920 * (1080 + 540) < need, "the picture's own bytes are fewer than the padded need");
     }
 
     #[test]
