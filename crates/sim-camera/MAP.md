@@ -7,4 +7,5 @@ Camera sources for devices: the host's cameras, virtual cameras, files, syntheti
 - `avf.rs`: AVFoundation capture (macOS; `unsafe`)
 - `catalog.rs`: lists the host's cameras and the synthetic sources, without needing the camera permission
 - `hub.rs`: the hub that shares one source among the devices linked to it
+- `mf.rs`: Windows Media Foundation capture, device notifications and the camera privacy keys (`unsafe`; its format choice and frame handling are pure and tested on every host)
 - `v4l2.rs`: Linux V4L2 capture (`unsafe` ioctls)

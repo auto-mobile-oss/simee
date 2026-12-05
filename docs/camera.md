@@ -18,19 +18,20 @@ tried again after 0.5 s, doubling to 8 s.
 
 ## What exists
 
-| Piece | macOS | Linux |
-|---|---|---|
-| Host camera listing (`catalog::host_cameras`) | AVFoundation `AVCaptureDeviceDiscoverySession`: built-in, external, Continuity Camera, Desk View, and every CoreMediaIO camera extension | V4L2: every `/dev/video*` node that can capture, with `VIDIOC_QUERYCAP` and the format, size and interval enumerations |
-| Virtual camera marking | transport type `virt` (what camera extensions report), or a known name, maker or model (OBS, Camo, mmhmm, "virtual", …) | the v4l2loopback driver or bus (`platform:v4l2loopback-*`), the vivid and akvcam test drivers |
-| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA, NV12 and I420 kept planar ([details](#capture-details)) |
-| Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) |
-| Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all |
-| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) |
-| Another device's screen (`device:`) | AVDs and simulators | AVDs |
-| Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way |
+| Piece | macOS | Linux | Windows |
+|---|---|---|---|
+| Host camera listing (`catalog::host_cameras`) | AVFoundation `AVCaptureDeviceDiscoverySession`: built-in, external, Continuity Camera, Desk View, and every CoreMediaIO camera extension | V4L2: every `/dev/video*` node that can capture, with `VIDIOC_QUERYCAP` and the format, size and interval enumerations | Media Foundation: `MFEnumDeviceSources` for video capture devices, each opened briefly for its native media types |
+| Virtual camera marking | transport type `virt` (what camera extensions report), or a known name, maker or model (OBS, Camo, mmhmm, "virtual", …) | the v4l2loopback driver or bus (`platform:v4l2loopback-*`), the vivid and akvcam test drivers | a known name, maker or model (OBS, Camo, "virtual", …), or a `root#` / `swd#` device (software-enumerated) |
+| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA, NV12 and I420 kept planar ([details](#capture-details)) | an `IMFSourceReader` on the camera's own format, one read at a time on the shared capture loop; NV12, YUY2, I420 and Motion JPEG as on Linux ([details](#capture-details)) |
+| Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) | the camera privacy settings' registry keys (machine and user, "Let desktop apps access your camera", the `LetAppsAccessCamera` policy); `ms-settings:privacy-webcam` opens the page |
+| Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all | all |
+| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) | not yet |
+| Another device's screen (`device:`) | AVDs and simulators | AVDs | not yet (the feed needs a Unix socket) |
+| Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way | `CM_Register_Notification` for the camera device interface classes, debounced, then a fresh listing diffed against the last |
 
-Each host camera has a stable id: AVFoundation's `uniqueID` on macOS and the V4L2 bus info on
-Linux (`usb-0000:00:14.0-1`, `platform:v4l2loopback-000`), with a name, kind (`built_in`,
+Each host camera has a stable id: AVFoundation's `uniqueID` on macOS, the V4L2 bus info on
+Linux (`usb-0000:00:14.0-1`, `platform:v4l2loopback-000`) and the device's symbolic link on
+Windows (`\\?\usb#vid_046d&pid_085c#…`), with a name, kind (`built_in`,
 `external`, `continuity`, `desk_view`, `virtual`, `unknown`), the virtual flag, maker, model,
 transport, and its formats (size, pixel format, highest frame rate). Listing never needs the
 camera permission.
@@ -172,6 +173,15 @@ then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STR
 - Damaged frames are skipped.
 - A camera already in use (EBUSY) gives `Busy`. EACCES gives a permission error naming the `video`
   group. An unplug (ENODEV) gives `Missing`.
+
+**Capture (Windows):** Media Foundation. The camera's native media types are its formats; simee
+picks the one nearest the request, size first, then rate (the same choice as V4L2's), selects it on
+an `IMFSourceReader` and reads samples on the capture loop's thread. NV12, YUY2 and I420 frames are
+handled as on Linux (NV12 and I420 stay planar); Motion JPEG is decoded here. Rows are copied through `IMF2DBuffer::Lock2D` at the pitch it reports (a plain `Lock`
+otherwise, unpadded). Types in other formats (RGB, H.264) are ignored. Closing a camera shuts its media source down first, which ends a read
+blocked on a stalled camera. An unplug (`MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED`) gives `Missing`,
+another program holding the camera (preempted, sharing violation) gives `Busy`, and access denied
+gives a permission error.
 
 **Webcam size and fps (macOS):** the `AVCaptureDevice` format nearest the request becomes
 `activeFormat`, matched on size first, then rate.
@@ -456,6 +466,12 @@ first and fails with an error that names the fix instead:
 | `restricted` | a configuration profile or Screen Time blocks it; lift the restriction |
 | `not-required` | Linux: access is the device node's mode (usually the `video` group) |
 
+On Windows the status is read from the privacy settings and never prompts: `denied` when camera
+access is off for this machine or user, or for desktop apps (Settings > Privacy & security > Camera,
+"Let desktop apps access your camera"); `restricted` when the `LetAppsAccessCamera` policy forces it
+off; otherwise `authorized`. `tcc::host_advice` answers `open-settings` for `denied`, and the page
+is `tcc::WINDOWS_CAMERA_SETTINGS_URI` (`ms-settings:privacy-webcam`).
+
 Only `tcc::request_access` can show the prompt, and nothing calls it implicitly; the tests read
 the status and never prompt. Synthetic sources need no permission. The permission errors are
 tested with a fake status (`tcc::Authorizer`).
@@ -616,6 +632,12 @@ pix=<YU12>` and reads `frame video=1382400 preview=0 ... time=1`: the same app s
 and the relink to `qr:hello`.
 
 ## Not yet
+
+Windows (#2023): the Media Foundation capture, hot-plug and privacy status are in `sim-camera` and
+build and lint for Windows in CI, but have not been run against a real camera: the format choice,
+the frame layout and the privacy mapping are unit-tested on every host, the COM calls are not.
+`video:` files, the feed to a device and the desktop's Camera sources page on Windows are still to
+do under #2023.
 
 Left of #335, each in an issue of its own:
 

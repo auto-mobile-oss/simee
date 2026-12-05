@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-keywords = ["camera", "webcam", "simulator", "emulator", "v4l2"]
+keywords = ["camera", "webcam", "simulator", "emulator", "v4l2", "media-foundation"]
 categories = ["development-tools::testing", "multimedia::video", "os::macos-apis"]
 include = ["/Cargo.toml", "/LICENSE", "/fixtures", "/src"]
 
@@ -56,11 +56,15 @@ re_rav1d = { workspace = true, optional = true }
 rust_h265 = { workspace = true, optional = true }
 rusty_vp9 = { workspace = true, optional = true }
 
+# Media Foundation capture, device notifications and the camera privacy keys (`src/mf.rs`).
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 
-# FFI boundary: `unsafe` is denied crate-wide and allowed only in the two host modules
-# (`src/avf.rs`, AVFoundation; `src/v4l2.rs`, V4L2 ioctls). Everything else mirrors the workspace
+# FFI boundary: `unsafe` is denied crate-wide and allowed only in the three host modules
+# (`src/avf.rs`, AVFoundation; `src/mf.rs`, Media Foundation; `src/v4l2.rs`, V4L2 ioctls). Everything else mirrors the workspace
 # lints.
 [lints.rust]
 unsafe_code = "deny"

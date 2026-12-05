@@ -38,7 +38,7 @@ pub struct Format {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HostCamera {
     /// Stable across reboots and replugs: AVFoundation's `uniqueID` on macOS, the V4L2 bus info on
-    /// Linux.
+    /// Linux, the device's symbolic link on Windows.
     pub id: String,
     pub name: String,
     pub kind: CameraKind,
@@ -156,7 +156,11 @@ pub fn host_cameras() -> Result<Vec<HostCamera>> {
     {
         crate::v4l2::cameras()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        crate::mf::cameras()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         Ok(Vec::new())
     }
@@ -220,6 +224,23 @@ pub fn classify_v4l2(driver: &str, card: &str, bus_info: &str) -> (CameraKind, b
     (kind, software)
 }
 
+/// Classifies a Media Foundation capture device from its symbolic link (`\\?\usb#vid_046d&pid_085c#...`,
+/// whose first segment is the bus) and friendly name.
+pub fn classify_windows(symbolic_link: &str, name: &str) -> (CameraKind, bool) {
+    let (link, name_l) = (symbolic_link.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let software = VIRTUAL_MARKERS.iter().any(|m| name_l.contains(m)) || link.starts_with(r"\\?\root#") || link.starts_with(r"\\?\swd#");
+    let kind = if software {
+        CameraKind::Virtual
+    } else if ["integrated", "built-in", "internal", "facetime"].iter().any(|m| name_l.contains(m)) {
+        CameraKind::BuiltIn
+    } else if link.starts_with(r"\\?\usb#") {
+        CameraKind::External
+    } else {
+        CameraKind::Unknown
+    };
+    (kind, software)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -264,6 +285,16 @@ pub(crate) mod tests {
         assert_eq!(classify_v4l2("uvcvideo", "OBS Cam", "platform:x"), (CameraKind::Virtual, true));
         assert_eq!(classify_v4l2("uvcvideo", "HD Pro Webcam C920", "usb-0000:00:14.0-1"), (CameraKind::External, false));
         assert_eq!(classify_v4l2("ipu6", "Intel MIPI Camera", "PCI:0000:00:05.0"), (CameraKind::Unknown, false));
+    }
+
+    #[test]
+    fn windows_cameras_are_classified_by_bus_and_name() {
+        let usb = r"\\?\usb#vid_046d&pid_085c&mi_00#6&1a2b&0&0000#{e5323777-f976-4f5b-9b55-b94699c46e44}\global";
+        assert_eq!(classify_windows(usb, "Logitech BRIO"), (CameraKind::External, false));
+        assert_eq!(classify_windows(usb, "Integrated Camera"), (CameraKind::BuiltIn, false));
+        assert_eq!(classify_windows(usb, "OBS Virtual Camera"), (CameraKind::Virtual, true));
+        assert_eq!(classify_windows(r"\\?\root#image#0000#{x}\global", "Cam"), (CameraKind::Virtual, true));
+        assert_eq!(classify_windows(r"\\?\pci#ven_8086#x", "IR Camera"), (CameraKind::Unknown, false));
     }
 
     #[test]

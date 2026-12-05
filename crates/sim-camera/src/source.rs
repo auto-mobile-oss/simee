@@ -115,7 +115,12 @@ fn open_webcam(camera: &HostCamera, spec: FrameSpec) -> Result<Box<dyn Source>> 
     Ok(Box::new(crate::v4l2::open(camera, spec)?))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn open_webcam(camera: &HostCamera, spec: FrameSpec) -> Result<Box<dyn Source>> {
+    Ok(Box::new(crate::mf::open(camera, spec)?))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn open_webcam(camera: &HostCamera, _spec: FrameSpec) -> Result<Box<dyn Source>> {
     Err(crate::Error::Unsupported(format!("capturing from {} isn't supported on this host", camera.name)))
 }
