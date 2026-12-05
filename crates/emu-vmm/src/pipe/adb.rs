@@ -363,8 +363,15 @@ impl Window {
 /// write then says which); false if it can't be polled.
 fn ready(s: &TcpStream, flags: PollFlags) -> bool {
     let mut fds = [PollFd::new(s, flags)];
+    // `shutdown` from another thread (how a closing connection stops its reader) doesn't wake a
+    // WSAPoll already asleep on the socket, as it does a poll(2): a Windows wait is bounded, and
+    // the caller's next read or write then sees the hang-up.
+    #[cfg(windows)]
+    let bound = Some(rustix::event::Timespec { tv_sec: 0, tv_nsec: 50_000_000 });
+    #[cfg(not(windows))]
+    let bound = None;
     loop {
-        match rustix::event::poll(&mut fds, None) {
+        match rustix::event::poll(&mut fds, bound.as_ref()) {
             Ok(_) => return true,
             Err(Errno::INTR) => {}
             Err(_) => return false,

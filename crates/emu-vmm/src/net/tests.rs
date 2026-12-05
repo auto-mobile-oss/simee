@@ -387,7 +387,10 @@ fn a_refused_connect_resets_the_guest_at_once() {
     let h = g.connect(port, 49153);
     let start = Instant::now();
     g.until("RST", |g| g.sock(h).state() == tcp::State::Closed);
-    assert!(start.elapsed() < Duration::from_millis(900), "a RST, not the guest's SYN retransmit timer");
+    // Windows' own TCP retries a refused loopback connect before it reports it, so
+    // there the bound only tells a RST from the guest giving up.
+    let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(900) };
+    assert!(start.elapsed() < bound, "a RST, not the guest's SYN retransmit timer");
     assert_eq!(g.nat.flows(), 0);
 }
 
@@ -508,7 +511,10 @@ fn a_syn_past_the_tcp_cap_is_reset() {
     let c = g.connect(port, 49162);
     let start = Instant::now();
     g.until("the third is reset", |g| g.sock(c).state() == tcp::State::Closed);
-    assert!(start.elapsed() < Duration::from_millis(900), "a RST, not the guest's SYN retransmit timer");
+    // Windows' own TCP retries a refused loopback connect before it reports it, so
+    // there the bound only tells a RST from the guest giving up.
+    let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(900) };
+    assert!(start.elapsed() < bound, "a RST, not the guest's SYN retransmit timer");
     assert_eq!(g.nat.flows(), 2);
     assert_eq!(g.sock(a).state(), tcp::State::Established, "the open ones are untouched");
     drop(listener);
