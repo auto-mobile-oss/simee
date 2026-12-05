@@ -18,7 +18,7 @@
 //!
 //! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|serial|booted>` preselects a device);
 //! `cargo run -- --snap shot.png --scene demo` renders headless (scenes: demo, android, foldable,
-//! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, vision-pro, android-xr,
+//! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, android-car, vision-pro, android-xr,
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
@@ -52,6 +52,7 @@ mod android;
 mod bezel;
 mod breakpoints;
 mod camera_tool;
+mod car;
 mod controls;
 mod data;
 mod database;
@@ -166,6 +167,9 @@ pub enum Action {
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
+    /// Android phones and foldables: the Android Auto head unit on (the API's `car_start`, then the
+    /// view shows it in the phone's place and takes its touches) or off (`car_stop`, the phone again).
+    ToggleCar,
     /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
     /// unlink, through the API ([`link_control`]).
     Link(link_control::Op),
@@ -282,6 +286,8 @@ pub struct State {
     /// A headless scene shows the iPhone's CarPlay display: the iPhone's screen size to go back
     /// to (a live device says itself, [`device::Shared::showing_carplay`]).
     offline_carplay: Option<(u32, u32)>,
+    /// The Android Auto head unit shown in a phone's place ([`car`], #1960).
+    pub car: car::Slot,
     /// The UI thread's simulator service connection, made when an iOS device is first shown
     /// (the scanner has its own).
     ctx: Option<Result<Context, String>>,
@@ -466,6 +472,9 @@ impl State {
     /// The device screen in pixels, upright; the device's configured size (or a phone) until the
     /// first frame.
     pub fn screen_size(&self) -> (u32, u32) {
+        if let Some((_, size)) = self.car_view() {
+            return size;
+        }
         let live = self.live.as_ref().and_then(|l| l.shared.size());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
@@ -474,6 +483,9 @@ impl State {
     /// turns the screen: a live iOS screen's from one snapshot ([`live_view_of`]), so a fold swap
     /// or a turn between the two reads can't pair one screen's size with another's turn (#957).
     pub fn screen_view(&self) -> ((u32, u32), Rotation) {
+        if let Some((_, size)) = self.car_view() {
+            return (size, Rotation::Deg0);
+        }
         let (live, turn) = match &self.live {
             Some(l) => live_view_of(Some(&l.shared)),
             None => (None, self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)),
@@ -485,6 +497,9 @@ impl State {
     /// Duo's inner screen is stored, as a turned iOS device's panel lies) clockwise to show them
     /// upright.
     pub fn screen_rotation(&self) -> Rotation {
+        if self.car_view().is_some() {
+            return Rotation::Deg0;
+        }
         if self.live.is_some() {
             return self.live_turn();
         }
@@ -508,6 +523,11 @@ impl State {
     /// Whether a device screen is shown (live, or a headless scene's).
     pub fn showing_screen(&self) -> bool {
         self.live.is_some() || self.screen.is_some() || self.offline_screen
+    }
+
+    /// The Android Auto head unit shown in the selected phone's place: its pixels and size.
+    pub fn car_view(&self) -> Option<(rune::Pixels, (u32, u32))> {
+        self.car.view(self.selected.as_deref()?)
     }
 
     /// Whether the screen shown is the iPhone's CarPlay display: its size, touches and body
@@ -651,6 +671,10 @@ impl State {
         }
         if self.screen.as_ref().is_some_and(|sc| sc.udid != info.udid) {
             self.pause_screen();
+        }
+        // The head unit is shown for the device it was started on only.
+        if self.car.udid().is_some_and(|u| u != info.udid) {
+            self.car.clear();
         }
         self.shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
         match info.platform {
@@ -853,6 +877,7 @@ fn init() -> State {
         offline_size: (1206, 2622),
         offline_turn: Rotation::Deg0,
         offline_carplay: None,
+        car: car::Slot::default(),
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
@@ -1027,13 +1052,18 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
 /// A synthetic screen of `w` x `h` for headless scenes.
 fn gradient(s: &mut State, w: u32, h: u32) {
     s.offline_size = (w, h);
+    s.pixels.set(w, h, synthetic_rgba(w, h));
+}
+
+/// The synthetic screen's pixels: a gradient of `w` x `h`.
+fn synthetic_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
             rgba.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, 200, 255]);
         }
     }
-    s.pixels.set(w, h, rgba);
+    rgba
 }
 
 /// Fixed data and a synthetic screen for snapshots and tests.
@@ -1120,6 +1150,14 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
 
 fn android_scene(s: &mut State) {
     select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+}
+
+/// A Pixel 9 with the Android Auto head unit on: the DHU's 1280x720 in the phone's place, and the
+/// car button that turns it off (#1960).
+fn android_car_scene(s: &mut State) {
+    android_scene(s);
+    let (w, h) = car::DEFAULT_SIZE;
+    s.car.show(car::Car::synthetic("pixel_9", (w, h), synthetic_rgba(w, h)));
 }
 
 /// A phone turned a quarter clockwise: its frames lie as the panel does (360x800) and the view
@@ -1901,6 +1939,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    if let Some(note) = s.car.take_ended() {
+        s.status = Some(note.into());
+        changed = true;
+    }
     changed |= thumbs::poll(s);
     changed |= timeline::poll(s);
     changed |= events::poll(s, tx);
@@ -1924,6 +1966,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if action == Action::ToggleCarPlay {
             toggle_carplay(s);
+            continue;
+        }
+        if action == Action::ToggleCar {
+            toggle_car(s);
             continue;
         }
         if let Action::Link(op) = action {
@@ -2104,7 +2150,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => vision_nav::toggle(s),
             Action::Head(step) => vision_nav::step(s, step),
             Action::Recenter => vision_nav::recenter(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d
+            | Action::ToggleCarPlay
+            | Action::ToggleCar
+            | Action::Link(_)
+            | Action::View3d(_)
+            | Action::PopOut(_)
+            | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
@@ -2446,6 +2498,39 @@ fn toggle_carplay(s: &mut State) {
     });
 }
 
+/// The toolbar's Android Auto button: `car_start` off the UI thread (it checks the phone and starts
+/// the head unit, seconds), then the view shows the head unit in the phone's place and its touches
+/// are the head unit's; off, the phone comes back at once and `car_stop` ends the head unit
+/// behind it. A headless scene swaps a synthetic head unit.
+fn toggle_car(s: &mut State) {
+    let Some(udid) = s.selected.clone() else { return };
+    let on = !s.car.shows(&udid);
+    if s.offline {
+        if on {
+            let (w, h) = car::DEFAULT_SIZE;
+            s.car.show(car::Car::synthetic(&udid, (w, h), synthetic_rgba(w, h)));
+        } else {
+            s.car.clear();
+        }
+        return;
+    }
+    let Some(backend) = s.android_backend.clone() else { return };
+    let (slot, waker, call) = (s.car.clone(), s.waker.clone(), s.api);
+    if !on {
+        slot.clear();
+    }
+    s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
+        let params = serde_json::json!({"device": udid});
+        if on {
+            call(&mut sim_api::Session::default(), "car_start", &params)?;
+            slot.show(car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
+        } else {
+            call(&mut sim_api::Session::default(), "car_stop", &params)?;
+        }
+        Ok(())
+    });
+}
+
 /// Window shortcuts the focused control left alone: ⌘3 toggles the 3D view; while it shows, ⌘0,
 /// ⌘1 ⌘2 ⌘4 ⌘5, ⌘F and ⌘[ ⌘] move it ([`scene::Command::for_key`]). ⌘S saves a screenshot
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
@@ -2676,6 +2761,9 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
 
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
+    if let Some(udid) = s.selected.as_deref().filter(|u| s.car.shows(u)) {
+        return car_touch(s, udid, input);
+    }
     let (x, y, phase) = match input {
         Input::Down(x, y) => (x, y, Phase::Down),
         Input::Move(x, y) => (x, y, Phase::Move),
@@ -2705,6 +2793,22 @@ fn apply(s: &State, input: Input) {
         }
     } else if let Some(sc) = &s.screen {
         sc.touch(x, y, phase);
+    }
+}
+
+/// A touch on the head unit shown in a phone's place: a press and release is a `tap` or `swipe` on
+/// the head unit's console, in its pixels; typing and hover stay off it.
+fn car_touch(s: &State, udid: &str, input: Input) {
+    let (x, y, phase) = match input {
+        Input::Down(x, y) | Input::Edge(x, y, Phase::Down, _) => (x, y, Phase::Down),
+        Input::Move(x, y) | Input::Edge(x, y, Phase::Move, _) => (x, y, Phase::Move),
+        Input::Up(x, y) | Input::Edge(x, y, Phase::Up, _) => (x, y, Phase::Up),
+        _ => return,
+    };
+    if let Some(command) = s.car.touch(x, y, phase)
+        && let Some(sc) = s.screen.as_ref().filter(|sc| sc.udid == udid)
+    {
+        sc.console(move |d| d.car_command(&command).map(|()| None));
     }
 }
 
@@ -2776,6 +2880,7 @@ static SCENES: &[Scene] = &[
     ("apple-tv", apple_tv_scene),
     ("auto", auto_scene),
     ("carplay", carplay_scene),
+    ("android-car", android_car_scene),
     ("carplay-pair", scene::carplay_pair_scene),
     // The head unit and its cabin in 3D (#1376).
     ("carplay-3d", carplay_3d_scene),
@@ -4814,6 +4919,36 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.state.carplay_shown());
         assert_eq!(rt.state.screen_size(), (800, 480));
+    }
+
+    /// The headless `android-car` scene: a Pixel 9 with the Android Auto head unit in the phone's
+    /// place at the DHU's 1280x720, the car button to turn it off, and the phone back when it is.
+    #[test]
+    fn the_android_car_scene_shows_the_head_unit_in_the_phones_place() {
+        let phone = runtime(android_scene);
+        let mut rt = polled_runtime(android_car_scene);
+        assert!(rt.find("car-button").is_some());
+        assert_eq!(rt.state.screen_size(), car::DEFAULT_SIZE);
+        let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        assert!((w / h - 1280.0 / 720.0).abs() < 0.01, "the head unit's shape: {w}x{h}");
+        press(&mut rt, "car-button");
+        run_for(&mut rt, 0.5);
+        assert_eq!(rt.state.screen_size(), phone.state.screen_size(), "the phone again");
+        let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        assert!(h > w, "the phone's portrait screen: {w}x{h}");
+        press(&mut rt, "car-button");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.screen_size(), car::DEFAULT_SIZE);
+    }
+
+    /// A head unit that exited puts the phone back and says so.
+    #[test]
+    fn an_exited_head_unit_returns_to_the_phone() {
+        let mut rt = polled_runtime(android_car_scene);
+        rt.state.car.end_for_test();
+        run_for(&mut rt, 0.2);
+        assert_eq!(rt.state.screen_size(), (360, 800));
+        assert_eq!(rt.state.status.as_deref(), Some("The Android Auto head unit exited"));
     }
 
     /// What the fake API's calls asked for, in order: `(method, device)`.
