@@ -90,6 +90,25 @@ struct Shared {
     latest: Mutex<Option<Scan>>,
 }
 
+/// The main window's scanner and what its scans decide about the selected device
+/// ([`crate::State::scan`]): the AVD as resolved, and the selection or connection waiting on the
+/// next scan.
+#[derive(Default)]
+pub struct Main {
+    /// Lists devices off the UI thread.
+    pub scanner: Option<Scanner>,
+    /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
+    pub android: Option<sim_android::Device>,
+    pub android_for: Option<String>,
+    /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
+    pub resolve_pending: bool,
+    /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected
+    /// once a scan lists it unless something else is selected first.
+    pub pending_device: Option<String>,
+    /// The next scan should (re)connect the selected device.
+    pub connect_pending: bool,
+}
+
 /// The scanner thread's handle. Dropping it stops the thread after its current scan.
 pub struct Scanner {
     shared: Arc<Shared>,

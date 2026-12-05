@@ -1184,7 +1184,7 @@ fn take_selected(s: &mut State) -> Option<Popped> {
         shape: s.shape,
         backend: s.android_backend.clone(),
         scene_frames: s.hud_scene,
-        android: s.android.clone().filter(|a| a.info.udid == info.udid),
+        android: s.scan.android.clone().filter(|a| a.info.udid == info.udid),
         info,
     };
     // The main window's next device presents into a surface of its own.
@@ -1941,9 +1941,9 @@ fn move_in(s: &mut State, r: Returned) {
     // Back without a connection (it stopped): the scan asked for below connects it if it's
     // running again by then.
     if !s.offline && !s.showing_screen() {
-        s.connect_pending = true;
+        s.scan.connect_pending = true;
     }
-    if let Some(sc) = &s.scanner {
+    if let Some(sc) = &s.scan.scanner {
         sc.follow(s.selected.as_deref());
         sc.ask(s.selected.as_deref());
     }
@@ -4276,7 +4276,7 @@ mod tests {
         main.frame(1.0 / 60.0);
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
         assert!(main.state.screen.is_none() && main.find("device-screen").is_none(), "no frozen frame came back");
-        assert!(main.state.connect_pending, "the next scan connects it if it's running again");
+        assert!(main.state.scan.connect_pending, "the next scan connects it if it's running again");
         let _ = std::fs::remove_dir_all(dir);
     }
 

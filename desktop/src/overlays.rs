@@ -407,7 +407,7 @@ fn snapshot(s: &State) -> Option<Snapshot> {
 /// dpi), scaled when the frame is drawn at another size than the panel's (a headless scene).
 pub fn px_per_pt(s: &State) -> f32 {
     let Some(d) = s.selected_info() else { return 1.0 };
-    let running = s.android.as_ref().filter(|a| a.info.udid == d.udid).and_then(|a| a.profile().ok());
+    let running = s.scan.android.as_ref().filter(|a| a.info.udid == d.udid).and_then(|a| a.profile().ok());
     let Some(density) = running.or_else(|| d.kind().map(|k| k.profile())).map(|p| p.density) else { return 1.0 };
     let (w, h) = s.screen_size();
     let panel = screen_of(s).map(|sc| sc.px.0.max(sc.px.1) as f32);

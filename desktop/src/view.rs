@@ -784,7 +784,7 @@ impl Empty {
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let selected = s.selected.as_deref();
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
-    let device = s.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected);
+    let device = s.scan.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected);
     let empty = Empty::of(booting, device.and_then(|d| d.running.as_ref()));
     let motion = if booting { sim_core::mark::Motion::Boot } else { sim_core::mark::Motion::Idle };
     let mut body = col()
@@ -1869,7 +1869,7 @@ mod tests {
             let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
             s.devices.push(info.clone());
             s.selected = Some("lane".into());
-            s.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
         assert!(info(&rt, "restart-unavailable").is_none(), "an unreadable image doesn't block");
@@ -1899,7 +1899,7 @@ mod tests {
             s.selected = Some("lane".into());
             let avd =
                 sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
-            s.android = Some(sim_android::Device { info, avd: Some(avd), running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: Some(avd), running: Some(advertised(false)) });
         });
         settle(&mut rt);
         let why = info(&rt, "restart-unavailable").and_then(|e| e.text).expect("says why");

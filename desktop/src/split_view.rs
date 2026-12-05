@@ -479,7 +479,7 @@ fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_core::body::Body
         None if s.selected.as_deref() == Some(udid) && s.showing_screen() => (s.screen_view(), None),
         None => return None,
     };
-    let body = crate::scene::body_with(info, android.or(s.android.as_ref()))?;
+    let body = crate::scene::body_with(info, android.or(s.scan.android.as_ref()))?;
     crate::scene::place(&body, size, turn)?;
     Some((body, size, turn))
 }
@@ -561,7 +561,7 @@ fn park(s: &mut State) {
         shape: s.shape,
         backend: s.android_backend.clone(),
         scene_frames: s.hud_scene,
-        android: s.android.clone().filter(|a| a.info.udid == info.udid),
+        android: s.scan.android.clone().filter(|a| a.info.udid == info.udid),
         info,
     };
     // The next device presents into a surface of its own.
