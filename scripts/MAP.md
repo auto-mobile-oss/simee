@@ -1,0 +1,29 @@
+# scripts: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+- `android-bench.sh`
+- `android-jank.sh` (frame pacing under launcher swipes)
+- `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
+- `automobile-harness-android.sh`
+- `automobile-harness.sh`
+- `brand.sh` (redraws `assets/brand/` from `sim_core::mark`)
+- `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
+- `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)
+- `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` and `emu-desktop` to the owner's `simee-mac` runners or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `mac-runner-lost.sh` warns when a job ended because its runner was stopped (#1662), `test-mac-pool.sh` tests them; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"; `apt-install.sh`, every CI apt install with each download bounded and a slow Azure mirror dropped, #1716)
+- `desktop-app.sh` (the desktop as `simee.app` with its icon)
+- `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
+- `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
+- `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
+- `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it)
+- `mediamtx.sh` (MediaMTX on free ports by hand)
+- `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT)
+- `parity.sh`
+- `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
+- `sdk-shim.sh` (SDK overlay whose `emulator` is simee)
+- `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
+
+- `test-check-map.sh`: `check-map.py` on a fixture tree
+- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
+- `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)

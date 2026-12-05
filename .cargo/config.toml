@@ -20,6 +20,12 @@ runner = "scripts/sign-run.sh"
 # binary built for this target and run under Rosetta on Apple silicon signed like the native one.
 [target.x86_64-apple-darwin]
 runner = "scripts/sign-run.sh"
+# The WebRTC publisher's CryptoKit shim (`str0m-apple-crypto`) links the Swift runtime as
+# `@rpath/libswiftCore.dylib` and an x86_64 binary gets no `LC_RPATH`, so every test binary that
+# links `simee-rtc` aborts in dyld at launch (nextest's `--list` on the hosted Intel runner, #1961).
+# The runtime ships with macOS. `apps/simee/build.rs` adds the same rpath for `cargo install`, where
+# this file isn't read.
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
 # Windows: the C runtime is linked in, so `simee.exe` and `emu.exe` run without the Visual C++
 # redistributable installed. Hosts build with the same flags (no `--target`), so build scripts and

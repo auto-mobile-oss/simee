@@ -124,6 +124,9 @@ jobs:
       # The macOS test list names every crate with macOS-specific code, and Software mode's
       # pull_request paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
+      # Every module is named in its crate's MAP.md (#1763).
+      - run: scripts/test-check-map.sh
+      - run: python3 scripts/check-map.py
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
 

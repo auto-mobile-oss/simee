@@ -1393,6 +1393,12 @@ fn back_angle(s: &mut State) {
     s.view3d.view.camera = scene::Motion::still(camera);
 }
 
+/// The 3D view square to a body's rail from the right, a little above: the keys' side, the rail's
+/// thickness and the camera's relief in profile (#1470).
+fn side_angle(s: &mut State) {
+    view_3d(s, scene::Preset::Side);
+}
+
 /// [`android_scene`]'s Pixel 9 from behind: its visor, matte back and keys.
 fn android_back_scene(s: &mut State) {
     android_scene(s);
@@ -1402,9 +1408,14 @@ fn android_back_scene(s: &mut State) {
 /// An Android phone no row knows (no hardware definition) from behind: its generic body wears a
 /// Pixel 9's visor and finish.
 fn android_generic_back_scene(s: &mut State) {
+    android_generic_scene(s);
+    back_angle(s);
+}
+
+/// An Android phone no row knows: the generic body.
+fn android_generic_scene(s: &mut State) {
     let phone = android_info("generic_phone", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
     select_added(s, phone, (360, 800), Shape::Rounded);
-    back_angle(s);
 }
 
 /// [`pixel_pro_scene`]'s Pixel 9 Pro from behind: three lenses and a polished band.
@@ -2810,6 +2821,79 @@ static SCENES: &[Scene] = &[
     ("duo-back", duo_back_scene),
     ("surface-duo", surface_duo_scene),
     ("surface-duo-back", surface_duo_back_scene),
+    // Each body from its rail (#1470).
+    ("android-side", |s| {
+        android_scene(s);
+        side_angle(s);
+    }),
+    ("android-generic-side", |s| {
+        android_generic_scene(s);
+        side_angle(s);
+    }),
+    ("pixel-pro-side", |s| {
+        pixel_pro_scene(s);
+        side_angle(s);
+    }),
+    ("foldable-side", |s| {
+        foldable_scene(s);
+        side_angle(s);
+    }),
+    ("tablet-side", |s| {
+        tablet_scene(s);
+        side_angle(s);
+    }),
+    ("pro-fold-folded-side", |s| {
+        pro_fold_folded_scene(s);
+        side_angle(s);
+    }),
+    ("iphone-pro-side", |s| {
+        iphone_pro_scene(s);
+        side_angle(s);
+    }),
+    ("watch-side", |s| {
+        watch_scene(s);
+        side_angle(s);
+    }),
+    ("apple-watch-side", |s| {
+        apple_watch_scene(s);
+        side_angle(s);
+    }),
+    ("watch-ultra-side", |s| {
+        watch_ultra_scene(s);
+        side_angle(s);
+    }),
+    ("ipad-side", |s| {
+        ipad_scene(s);
+        side_angle(s);
+    }),
+    ("tv-side", |s| {
+        tv_scene(s);
+        side_angle(s);
+    }),
+    ("apple-tv-side", |s| {
+        apple_tv_scene(s);
+        side_angle(s);
+    }),
+    ("android-xr-side", |s| {
+        android_xr_scene(s);
+        side_angle(s);
+    }),
+    ("glasses-side", |s| {
+        glasses_scene(s);
+        side_angle(s);
+    }),
+    ("duo-side", |s| {
+        duo_scene(s);
+        side_angle(s);
+    }),
+    ("surface-duo-side", |s| {
+        surface_duo_scene(s);
+        side_angle(s);
+    }),
+    ("vision-pro-side", |s| {
+        vision_pro_scene(s);
+        side_angle(s);
+    }),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
@@ -4483,6 +4567,34 @@ mod tests {
         let (w, h, _) = sim_core::form_factor::ANDROID_GLASSES_SCREEN;
         let p = d.kind().expect("a kind").image_profile(tag);
         assert_eq!((p.width, p.height), (w, h));
+    }
+
+    /// #1470: every body with a `-back` scene has a `-side` one, and each side scene shows a body in
+    /// the 3D view from the side preset.
+    #[test]
+    fn every_back_scene_has_a_side_scene_that_draws_its_body() {
+        let name = |n: &str| SCENES.iter().find(|(name, _)| *name == n).map(|(_, f)| *f);
+        let mut sides = 0;
+        for (scene_name, _) in SCENES {
+            let Some(stem) = scene_name.strip_suffix("-back") else { continue };
+            let side = format!("{stem}-side");
+            // The folded Pro Fold's scene is `pro-fold-folded`, not `pro-fold`.
+            let side = if stem == "pro-fold" { "pro-fold-folded-side".to_string() } else { side };
+            assert!(name(&side).is_some(), "{scene_name} has no {side}");
+        }
+        for (scene_name, f) in SCENES {
+            if !scene_name.ends_with("-side") {
+                continue;
+            }
+            let mut s = init();
+            f(&mut s);
+            assert!(s.view3d.on, "{scene_name}: the 3D view is on");
+            assert!(scene::body_for(&s).is_some(), "{scene_name}: a body is drawn");
+            let camera = s.view3d.view.camera_now();
+            assert!((camera.yaw - scene::Camera::preset(scene::Preset::Side).yaw).abs() < 1e-4, "{scene_name}: the side camera");
+            sides += 1;
+        }
+        assert!(sides >= 18, "{sides} side scenes");
     }
 
     #[test]
