@@ -402,6 +402,9 @@ pub struct Stream {
     pub paused: crate::breakpoints::Paused,
     /// The device's breakpoints and their editor (#1866).
     pub breakpoint_rules: crate::breakpoint_rules::BreakpointRules,
+    /// The open detail's laid-out height and its tabs' height, as last drawn (0 until then): the
+    /// tabs stay pinned only while they leave the body room (#2055).
+    detail_fit: (f32, f32),
 }
 
 /// A Run of a captured request, shown under the original in its detail.
@@ -1588,7 +1591,7 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
     let below = match st.selection() {
         Some(r) => {
             let replay = st.replay.as_ref().filter(|x| x.id == r.id).map(|x| &x.state);
-            detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], replay, t)
+            detail::<S>(r, st.detail, st.utc_offset, android, [st.image(r.id, true), st.image(r.id, false)], replay, st.detail_fit, t)
         }
         None => note("requests-hint", "Select a request to inspect headers and timing", t).font(type_::LABEL),
     };
@@ -1674,6 +1677,7 @@ fn body_view<S: Streams>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn detail<S: Streams>(
     r: &Request,
     tab: Detail,
@@ -1681,6 +1685,7 @@ fn detail<S: Streams>(
     android: bool,
     images: [Option<&Pixels>; 2],
     replay: Option<&ReplayState>,
+    fit: (f32, f32),
     t: Theme,
 ) -> El {
     // The tabs wrap onto a second line rather than run past the sidebar's edge at its narrowest
@@ -1755,18 +1760,27 @@ fn detail<S: Streams>(
         }
         Err(why) => crate::view::toggle_button("detail-break", &icons::PAUSE, "Break", false, Some(why), t),
     };
-    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(mock).child(brk).child(
-        row()
-            .key("detail-close")
-            .role("button")
-            .label("Close the detail")
-            .size(24.0, 24.0)
-            .center()
-            .radius(radius::SM)
-            .hover(t.hover)
-            .on_press(|s: &mut S| s.requests().selected = None)
-            .child(icon(&icons::CLOSE, 12.0).color(t.text_secondary)),
-    );
+    let tabs = row()
+        .key("detail-tabs")
+        .w_full()
+        .gap(4.0)
+        .on_layout(|s: &mut S, r: [f32; 4]| s.requests().detail_fit.1 = r[3])
+        .child(list)
+        .child(run)
+        .child(mock)
+        .child(brk)
+        .child(
+            row()
+                .key("detail-close")
+                .role("button")
+                .label("Close the detail")
+                .size(24.0, 24.0)
+                .center()
+                .radius(radius::SM)
+                .hover(t.hover)
+                .on_press(|s: &mut S| s.requests().selected = None)
+                .child(icon(&icons::CLOSE, 12.0).color(t.text_secondary)),
+        );
     let why = |g: Gap| g.why(r.source, android);
     let body = match tab {
         Detail::Overview => {
@@ -1836,6 +1850,10 @@ fn detail<S: Streams>(
         Some(state) => col().w_full().gap(6.0).child(replay_view(state, t)).child(body),
         None => body,
     };
+    // Pinned tabs taller than half the detail would leave the body at most the other half, and at
+    // the 60-point minimum a wrapped pair covers it at every offset (#2055): then they scroll away
+    // with the body. Until a layout reports, pin.
+    let pinned = fit.0 <= 0.0 || fit.1 * 2.0 <= fit.0;
     // One scroll, its tabs pinned at its top: at the narrowest sidebar the tabs wrap taller than
     // a short window leaves the detail, and a body scrolled on its own under them would get no
     // height at all.
@@ -1846,8 +1864,9 @@ fn detail<S: Streams>(
         .shrink()
         .min_h(DETAIL_MIN_H)
         .gap(6.0)
-        .child(tabs.sticky_top(0.0).fill(crate::panes::pane_fill(t)))
+        .child(if pinned { tabs.sticky_top(0.0) } else { tabs }.fill(crate::panes::pane_fill(t)))
         .child(body)
+        .on_layout(|s: &mut S, r: [f32; 4]| s.requests().detail_fit.0 = r[3])
         .scroll(ScrollSpec { stick_bottom: false })
 }
 
