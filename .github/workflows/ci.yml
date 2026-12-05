@@ -668,6 +668,35 @@ jobs:
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
       - run: cd desktop && cargo test --locked --profile ci
 
+  # The same on Windows (#2009, x86_64-pc-windows-msvc): the window builds there with Rune's own
+  # Windows stack, the iOS side a stub as on Linux, and Inspect HTTPS's aws-lc built by the MSVC
+  # runner as the `windows` workflow builds it for `simee`. Its own rust-cache entry, saved by main.
+  # Not in `ci-ok` until it has been green on main: then a change that breaks the Windows window
+  # blocks the merge like any other job.
+  desktop-windows:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: desktop-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cargo doc --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo test --locked --profile ci
+
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
   # Main's runs print the usage and the largest entries, warn past 8 GB and fail past 9.5 GB. Not

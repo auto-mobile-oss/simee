@@ -229,7 +229,9 @@ mod tests {
         Scope::parse(None, None, Some("emulator-5700")).unwrap().apply_to_api();
         assert_eq!(sim_api::default_device_set(), Ok(None), "serials alone don't change the iOS set");
         Scope::parse(Some("/lane/sims"), None, None).unwrap().apply_to_api();
-        assert_eq!(sim_api::default_device_set(), Ok(Some("/lane/sims".into())));
+        // The set is made absolute: `\\?\<drive>:\lane\sims` on Windows.
+        let set = sim_api::default_device_set().unwrap().expect("a set");
+        assert!(std::path::Path::new(&set).ends_with("lane/sims"), "{set}");
     }
 
     #[test]

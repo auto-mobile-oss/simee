@@ -3276,6 +3276,7 @@ mod tests {
 
     /// The main window live (not a headless scene) on a running Pixel whose screen is connected
     /// to a display socket that records what it's sent; its AVD lookups find nothing.
+    #[cfg(unix)]
     fn live_pixel(name: &str) -> (Runtime<State>, std::path::PathBuf, Arc<Mutex<Vec<String>>>) {
         let (dir, lines) = crate::tests::recording_display(&format!("popout-{name}"));
         let mut main = main_window(crate::android_scene);
@@ -4151,6 +4152,7 @@ mod tests {
     /// stream, popping it back in shows the same screen in the main window (no reconnect) and
     /// streams again; nothing it does reaches the main window's input.
     #[test]
+    #[cfg(unix)]
     fn an_android_pop_out_moves_its_live_screen_and_back() {
         let (mut main, dir, lines) = live_pixel("roundtrip");
         let signature = main.state.screen.as_ref().map(|sc| sc.pixels.signature());
@@ -4177,9 +4179,11 @@ mod tests {
     }
 
     /// The device of every `logs` call [`logcat_call`] answered.
+    #[cfg(unix)]
     static LOG_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// A stand-in for the API's `logs`: one line naming the device it was asked for.
+    #[cfg(unix)]
     fn logcat_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
         if method != "logs" {
             return Ok(serde_json::json!([]));
@@ -4190,6 +4194,7 @@ mod tests {
         Ok(serde_json::json!([line]))
     }
 
+    #[cfg(unix)]
     fn log_reads() -> usize {
         LOG_CALLS.lock().expect("calls").len()
     }
@@ -4198,6 +4203,7 @@ mod tests {
     /// own API lane (the main window reads nothing for it), keeps reading while it shows and
     /// stops asking once another pane is selected.
     #[test]
+    #[cfg(unix)]
     fn an_android_pop_outs_logs_pane_reads_its_own_device() {
         let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
         let (mut main, dir, _lines) = live_pixel("popout-log");
@@ -4231,15 +4237,18 @@ mod tests {
     }
 
     /// A stand-in resources API where every shutdown works.
+    #[cfg(unix)]
     fn shutdown_call(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!({}))
     }
 
     /// One where every shutdown is refused.
+    #[cfg(unix)]
     fn refusing_call(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err("device busy".into())
     }
 
+    #[cfg(unix)]
     fn with_api(rt: &mut Runtime<State>, call: crate::resources::Call) {
         rt.update(|s, _| {
             s.resources = crate::resources::Resources::with_call(call);
@@ -4251,6 +4260,7 @@ mod tests {
     /// window lets go of the connection, so popping it back in brings no frozen frame to the main
     /// window.
     #[test]
+    #[cfg(unix)]
     fn shutting_down_a_popped_device_drops_its_connection() {
         let (mut main, dir, _lines) = live_pixel("shutdown");
         with_api(&mut main, shutdown_call);
@@ -4273,6 +4283,7 @@ mod tests {
     /// A Shut down the API refuses leaves the device running: its pop-out keeps its connection
     /// and the error shows.
     #[test]
+    #[cfg(unix)]
     fn a_failed_shutdown_keeps_the_pop_out_connected() {
         let (mut main, dir, _lines) = live_pixel("shutdown-fails");
         with_api(&mut main, refusing_call);
@@ -4317,6 +4328,7 @@ mod tests {
 
     /// An Android pop-out's console work reports in the pop-out, not the main window.
     #[test]
+    #[cfg(unix)]
     fn a_pop_out_shows_its_own_console_results() {
         let (mut main, dir, _lines) = live_pixel("console");
         act(&mut main, Action::PopOut("pixel_9".into()));
@@ -4332,6 +4344,7 @@ mod tests {
     /// Once popped back in, the screen's console work reports in the main window again, and the
     /// pop-out it left (closed) isn't told.
     #[test]
+    #[cfg(unix)]
     fn console_results_return_to_the_main_window_after_pop_back_in() {
         let (mut main, dir, _lines) = live_pixel("console-back");
         act(&mut main, Action::PopOut("pixel_9".into()));

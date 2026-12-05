@@ -985,6 +985,7 @@ static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How many strokes a test has had noted for `device`.
 #[cfg(test)]
+#[cfg(unix)]
 pub fn noted_strokes(device: &str) -> usize {
     NOTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|d| *d == device).count()
 }

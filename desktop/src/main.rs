@@ -5034,6 +5034,7 @@ mod tests {
     /// #1969: while the head unit shows, home, lock and ⌘V never reach the hidden phone (no key
     /// line on its display socket, no paste), and each says why; with it off they do.
     #[test]
+    #[cfg(unix)]
     fn home_lock_and_paste_do_not_reach_the_phone_under_the_head_unit() {
         let (dir, lines) = recording_display("car-drops");
         let mut rt = polled_runtime(android_car_scene);
@@ -5104,6 +5105,7 @@ mod tests {
     /// #1976: while the head unit shows, rotate and a foldable's Fold buttons never reach the
     /// hidden phone and say why; with it off they go to the phone again.
     #[test]
+    #[cfg(unix)]
     fn rotate_and_fold_do_not_reach_the_phone_under_the_head_unit() {
         let (dir, _lines) = recording_display("car-rotate");
         let mut rt = polled_runtime(android_car_scene);
@@ -6252,6 +6254,7 @@ mod tests {
     }
 
     /// A display socket that takes one client and records its lines.
+    #[cfg(unix)]
     pub(crate) fn recording_display(name: &str) -> (std::path::PathBuf, Arc<Mutex<Vec<String>>>) {
         use std::io::BufRead;
         let dir = std::path::PathBuf::from("/tmp").join(format!("rs-main-{name}-{}", std::process::id()));
@@ -6275,6 +6278,7 @@ mod tests {
     /// staying paused): that write is what finds an emulator that went away meanwhile. The log
     /// panel never shows the device switched away from.
     #[test]
+    #[cfg(unix)]
     fn a_paused_device_shows_its_last_frame_when_switched_back() {
         for visible in [true, false] {
             let (dir, lines) = recording_display(&format!("paused{visible}"));
@@ -6326,6 +6330,7 @@ mod tests {
     /// A stop keeps the device's paused screen until it finishes: a refused one gives it back, one
     /// that worked drops it.
     #[test]
+    #[cfg(unix)]
     fn a_refused_stop_keeps_the_paused_screen() {
         let (dir, _lines) = recording_display("refused-stop");
         let mut rt = polled_runtime(android_scene);
@@ -6508,6 +6513,7 @@ mod tests {
 
     /// #1959: on an Android screen the host's Shift stays on a named key, so Shift+← selects.
     #[test]
+    #[cfg(unix)]
     fn android_named_keys_keep_the_hosts_shift() {
         let (dir, _lines) = recording_display("shift");
         let mut rt = runtime(android_scene);
@@ -6553,6 +6559,7 @@ mod tests {
     /// box (⌘K, a query typed) or not, flat or in the 3D view, a click on the screen and then the
     /// number row's digits reach the socket as the number row's evdev keys, in order.
     #[test]
+    #[cfg(unix)]
     fn host_digits_over_an_android_canvas_reach_the_display_socket() {
         for (case, search, view3d) in [("flat", false, false), ("search", true, false), ("3d", false, true), ("3d-search", true, true)] {
             let (dir, lines) = recording_display(&format!("digits-{case}"));

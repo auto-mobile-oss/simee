@@ -214,10 +214,12 @@ fn the_screenshot_folder_must_be_absolute_and_empty_is_the_desktop() {
     assert_eq!(rt.state.prefs.current.screenshot_dir, None, "refused");
     let why = info(&rt, "settings-screenshot-dir-error").and_then(|e| e.text).expect("says why");
     assert!(why.contains("isn't an absolute path"), "{why}");
-    type_into(&mut rt, "settings-screenshot-dir", "/tmp/shots", |m| &mut m.shots);
-    assert_eq!(rt.state.prefs.current.screenshot_dir, Some(PathBuf::from("/tmp/shots")));
+    // An absolute path on this host (Windows wants a drive).
+    let shots = if cfg!(windows) { r"C:\shots" } else { "/tmp/shots" };
+    type_into(&mut rt, "settings-screenshot-dir", shots, |m| &mut m.shots);
+    assert_eq!(rt.state.prefs.current.screenshot_dir, Some(PathBuf::from(shots)));
     assert!(info(&rt, "settings-screenshot-dir-error").is_none());
-    assert_eq!(rt.state.status.as_deref(), Some("Screenshots save to /tmp/shots"));
+    assert_eq!(rt.state.status.as_deref(), Some(format!("Screenshots save to {shots}").as_str()));
     press(&mut rt, "settings-screenshot-desktop");
     assert_eq!(rt.state.prefs.current.screenshot_dir, None, "Use the Desktop clears it");
     assert_eq!(model(&rt).shots.text, "");

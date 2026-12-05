@@ -296,7 +296,6 @@ desktop/scope.rs
 desktop/settings.rs
 desktop/shot_preview.rs
 desktop/sidebar/
-desktop/signals.rs
 desktop/stylus.rs
 desktop/thumbs.rs
 desktop/vision_nav.rs
