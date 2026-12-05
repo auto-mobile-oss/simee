@@ -1,0 +1,17 @@
+# crates/sim-mcp: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no FFI; its one optional dependency set is the `tls` feature, on by default in `simee` (#714): rustls on the aws-lc-rs provider, rcgen, aws-lc-rs; `http/conn.rs` is what a connection reads and writes through, plain or TLS, with reads bounded by one deadline, and `http/tls.rs` the certificates and handshake): `rpc.rs` (messages, versions, error codes)
+
+- `audit.rs`
+- `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations, the policy's guarded backend, which devices a call names)
+- `docs/mcp-clients.md` (`simee mcp install`).
+- `drain.rs` (stop taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`
+- `policy.rs`
+- `resources.rs` (`simee://` URIs)
+- `server.rs` (which request does what; the current revision statelessly, `initialize` for older clients)
+- `tasks.rs` (the Tasks extension)
+- `tools.rs` (one tool per `METHODS` entry, annotations, results, which methods are tasks)
+- `viewer.rs` (its `/stream.avcc` over HTTP, #1175: tickets that name a device and carry the client's guarded backend, the pump, backpressure)
+- `watch.rs` (polled change notifications), `app.rs` + `app.html` (the device view, an MCP App: a WebCodecs player for the HTTP stream, screenshots otherwise)

@@ -1,0 +1,17 @@
+# crates/sim-encode: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the H.264 encoder (safe; its FFI is `sim-coresim`'s `videotoolbox.rs` behind the `videotoolbox` feature, and `linux.rs`'s one call): `annexb.rs` (length-prefixed to Annex B, SPS/PPS before every IDR)
+
+- `android_frames.rs` (the display-socket reader both platforms' `AndroidSource` use)
+- `build.rs` (a cargo warning when the feature builds OpenH264 on x86 without `nasm`, 2.4x slower)
+- `examples/encode_bench.rs` (scripts/bench/encode.sh)
+- `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.
+- `examples/publish_device.rs` (a device to WHIP). Linux: `linux.rs` (`OpenH264Encoder`, OpenH264 built from source, behind the off-by-default `openh264` feature so the Linux cross-clippy from macOS needs no C++ toolchain)
+- `i420.rs` (BGRA/RGBA to BT.709 I420 and the `max_size` downscale, on reused buffers)
+- `linux_source.rs`
+- `pacing.rs` (fps cap, idle heartbeat, strictly increasing PTS)
+- `source.rs` (`IosSource` wraps the framebuffer IOSurface, `AndroidSource` copies emu's ring frames into an IOSurface pool; macOS)
+- `stream.rs` (the loop: `Source`, `Encoder`, `Controls`)
+- `vt.rs` (`VtEncoder`, `Decoder`; macOS)
