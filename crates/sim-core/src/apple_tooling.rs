@@ -9,6 +9,10 @@
 //! (`chosenRuntimeBuild`). A pairing to a build that isn't installed is a mismatch: on the Mac the
 //! fixtures come from, the tvOS 27.2 SDK (24K122) is paired with 24K122, but the installed tvOS
 //! 27.2 runtime is 24K150.
+//!
+//! [`stage`] holds what staging and adding a runtime decide (#867).
+
+pub mod stage;
 
 use std::collections::BTreeMap;
 

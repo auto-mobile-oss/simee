@@ -441,7 +441,9 @@ fn options_are_checked() {
     assert!(rollback_options(&json!({})).expect_err("item").contains("missing `item`"));
     assert!(apply_options(&json!({"when": "later"})).expect_err("when").contains("`now` or `idle`"));
     assert!(apply_options(&json!({"items": "platform-tools"})).expect_err("items").contains("list"));
-    assert!(stage_options(&json!({"platform": "ios"})).expect_err("platform").contains("Android"));
+    assert!(stage_options(&json!({"platform": "web"})).expect_err("platform").contains("Android"));
+    // iOS runtimes are `apple_change`'s (#867), dispatched before these options are read.
+    assert!(stage_options(&json!({"platform": "ios"})).expect_err("platform").contains("apple_change"));
     let o = apply_options(&json!({"when": "idle", "wait_secs": 999_999_999, "items": [ID]})).expect("options");
     assert_eq!((o.timing.idle, o.timing.wait, o.items), (true, MAX_WAIT, Some(vec![ID.to_owned()])));
     assert_eq!(apply_options(&json!({})).expect("defaults").timing, Timing { idle: false, wait: DEFAULT_WAIT });

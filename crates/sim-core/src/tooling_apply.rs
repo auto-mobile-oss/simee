@@ -16,12 +16,36 @@ pub fn space_needed(archive: u64) -> u64 {
     archive.saturating_mul(3).saturating_add(MARGIN)
 }
 
+/// What a simulator runtime disk image is assumed to take when nothing better is known: the
+/// largest one measured (iOS 26.5, 10.6 GB, docs/research/tooling-updates.md), rounded up.
+pub const RUNTIME_ESTIMATE: u64 = 11_000_000_000;
+
+/// Bytes a runtime stage (#867) needs free where its disk image lands: the image (`estimate`, the
+/// largest installed runtime of that OS when known, else [`RUNTIME_ESTIMATE`]) and [`MARGIN`].
+/// Nothing unpacks: `simctl runtime add --move` later moves (or clones) the image in.
+pub fn runtime_space_needed(estimate: Option<u64>) -> u64 {
+    estimate.unwrap_or(RUNTIME_ESTIMATE).saturating_add(MARGIN)
+}
+
 /// `Err` naming the numbers when `free` bytes can't take a stage that needs `need`. An unknown
 /// `free` (no `statvfs` on this host) passes: the download itself fails if the disk fills.
 pub fn check_space(free: Option<u64>, need: u64, what: &str) -> Result<(), String> {
     match free {
         Some(free) if free < need => Err(format!(
             "not enough disk space to stage {what}: it needs about {} free (the archive, the unpacked package and {} of margin) and {} is free",
+            size(need),
+            size(MARGIN),
+            size(free)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`check_space`] for a runtime's disk image (`step`: `stage` or `add`), which has no unpacked copy.
+pub fn check_runtime_space(free: Option<u64>, need: u64, step: &str, what: &str) -> Result<(), String> {
+    match free {
+        Some(free) if free < need => Err(format!(
+            "not enough disk space to {step} {what}: it needs about {} free (the runtime's disk image and {} of margin) and {} is free",
             size(need),
             size(MARGIN),
             size(free)
@@ -115,6 +139,16 @@ mod tests {
         assert_eq!(space_needed(0), MARGIN);
         assert_eq!(space_needed(1_000_000_000), 3_000_000_000 + MARGIN);
         assert_eq!(space_needed(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn a_runtime_stage_needs_its_image_and_a_margin() {
+        assert_eq!(runtime_space_needed(Some(3_753_865_700)), 3_753_865_700 + MARGIN);
+        assert_eq!(runtime_space_needed(None), RUNTIME_ESTIMATE + MARGIN);
+        assert_eq!(runtime_space_needed(Some(u64::MAX)), u64::MAX);
+        let e = check_runtime_space(Some(1_000_000_000), runtime_space_needed(None), "stage", "tvos:24K122").expect_err("no room");
+        assert!(e.contains("stage tvos:24K122") && e.contains("11.5 GB") && e.contains("1.0 GB is free"), "{e}");
+        assert_eq!(check_runtime_space(None, 1, "add", "x"), Ok(()));
     }
 
     #[test]

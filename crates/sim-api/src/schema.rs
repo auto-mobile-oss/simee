@@ -304,6 +304,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
+        // tooling_apply {platform: ios} (#867)
+        "prewarm" => Bool,
         // tooling_cleanup (#864)
         "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
         "older_than_days" => Int,

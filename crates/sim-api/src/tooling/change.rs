@@ -59,7 +59,7 @@ fn check_items(items: &[String], managed: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn items_param(p: &Value) -> Result<Option<Vec<String>>, String> {
+pub(super) fn items_param(p: &Value) -> Result<Option<Vec<String>>, String> {
     match p.get("items") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(a)) => a
@@ -73,6 +73,10 @@ fn items_param(p: &Value) -> Result<Option<Vec<String>>, String> {
 
 fn android_only(p: &Value, method: &str) -> Result<(), String> {
     match str_param(p, "platform") {
+        Some("ios") if method == "tooling_rollback" => Err("an iOS runtime has no rollback copy: `tooling_apply {platform: ios}` adds a \
+             runtime beside those installed, which stay until `tooling_cleanup {platform: ios}` offers them; a new one goes the same way"
+            .into()),
+        Some("ios") => Err(format!("{method} with platform ios runs in `apple_change` (#867)")),
         Some(platform) if platform != "android" => Err(format!("{method} changes Android's tools; '{platform}' has none yet (#865)")),
         _ => Ok(()),
     }
@@ -104,7 +108,7 @@ pub struct Timing {
     pub wait: Duration,
 }
 
-fn timing(p: &Value) -> Result<Timing, String> {
+pub(super) fn timing(p: &Value) -> Result<Timing, String> {
     let idle = match str_param(p, "when") {
         None | Some("now") => false,
         Some("idle") => true,
@@ -217,7 +221,7 @@ pub fn managed_ids(inventory: &Value) -> Vec<String> {
     policy::installed_from(inventory).into_iter().map(|(id, _)| id).collect()
 }
 
-fn result(id: &str, status: &str, fields: Value) -> Value {
+pub(super) fn result(id: &str, status: &str, fields: Value) -> Value {
     let mut v = json!({"id": id, "status": status});
     if let (Some(out), Some(extra)) = (v.as_object_mut(), fields.as_object()) {
         out.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -291,7 +295,7 @@ fn consequences(id: &str, avds: &[String]) -> Vec<String> {
     notes
 }
 
-fn ask_fields(why: Option<String>, mut extra: Value) -> Value {
+pub(super) fn ask_fields(why: Option<String>, mut extra: Value) -> Value {
     extra["reason"] = json!(why.unwrap_or_else(|| "the policy asks a person first".into()));
     extra
 }
@@ -378,12 +382,13 @@ fn newest_stage(staged: &[Staged], path: &str) -> Option<Staged> {
     staged.iter().filter(|s| s.meta.package == path).max_by_key(|s| s.meta.revision.parse::<Revision>().ok()).cloned()
 }
 
-/// Waits (when `t.idle`) until nothing uses `id`; returns the final use. Refuses to wait on an
-/// unknown use. `Err` is the result to report.
-fn settle_use(h: &HostView, id: &str, t: Timing) -> Result<Use, Value> {
+/// Waits (when `t.idle`) until nothing uses `id`, reading its use with `use_now` every `poll`;
+/// returns the final use. Refuses to wait on an unknown use. `Err` is the result to report. The
+/// Android switches and the Apple runtimes' apply (`apple_change.rs`) wait the same way.
+pub(super) fn settle(id: &str, t: Timing, poll: Duration, use_now: &dyn Fn() -> Use) -> Result<Use, Value> {
     let started = Instant::now();
     loop {
-        let u = use_state(&(h.inventory)(), id);
+        let u = use_now();
         if tooling_apply::may_switch(&u, t.idle) {
             return Ok(u);
         }
@@ -409,7 +414,7 @@ fn settle_use(h: &HostView, id: &str, t: Timing) -> Result<Use, Value> {
             return Err(result(id, "canceled", json!({"reason": format!("canceled while waiting: {why}"), "in_use_by": by})));
         }
         call_progress(&format!("{id}: waiting for {} to stop", if let Use::Busy(b) = &u { b.join(", ") } else { String::new() }));
-        std::thread::sleep(h.poll);
+        std::thread::sleep(poll);
     }
 }
 
@@ -422,29 +427,40 @@ fn in_use_of(u: &Use) -> Option<bool> {
 }
 
 /// The switch both `apply` and `rollback` make once the checks pass.
-struct Switch<'a> {
-    id: &'a str,
+pub(super) struct Switch<'a> {
+    pub(super) id: &'a str,
     /// The revision it leads to.
-    to: &'a str,
-    timing: Timing,
-    confirm: bool,
-    what: &'a str,
+    pub(super) to: &'a str,
+    pub(super) timing: Timing,
+    pub(super) confirm: bool,
+    pub(super) what: &'a str,
 }
 
 /// Policy and in-use checks for a switch; `Ok(who)` when it may go on, `Err(result)` otherwise.
 fn clear(h: &HostView, rules: &Rules, s: &Switch) -> Result<&'static str, Value> {
+    clear_with(rules, h.minute, h.poll, &|| use_state(&(h.inventory)(), s.id), s)
+}
+
+/// [`clear`] over any reading of the target's use: the Apple runtimes' apply shares it.
+pub(super) fn clear_with(
+    rules: &Rules,
+    minute: Option<u32>,
+    poll: Duration,
+    use_now: &dyn Fn() -> Use,
+    s: &Switch,
+) -> Result<&'static str, Value> {
     let id = s.id;
     // First as if the target were idle when the caller waits for that, so a person is asked
     // before a long wait, not after it.
-    let assumed = if s.timing.idle { Some(false) } else { in_use_of(&use_state(&(h.inventory)(), id)) };
+    let assumed = if s.timing.idle { Some(false) } else { in_use_of(&use_now()) };
     let ask = |why: Option<String>| result(id, "needs_confirmation", ask_fields(why, json!({"revision": s.to, "would": s.what})));
-    let decision = |in_use| rules.decide(h.minute, &Action { class: Class::Apply, id, revision: Some(s.to), in_use, unreferenced: false });
+    let decision = |in_use| rules.decide(minute, &Action { class: Class::Apply, id, revision: Some(s.to), in_use, unreferenced: false });
     match tooling_apply::gate(decision(assumed), s.confirm) {
         Gate::Refused(why) => return Err(result(id, "refused", json!({"reason": why, "revision": s.to}))),
         Gate::NeedsPerson(why) => return Err(ask(why)),
         Gate::Go { .. } => {}
     }
-    let u = settle_use(h, id, s.timing)?;
+    let u = settle(id, s.timing, poll, use_now)?;
     // Again with what the devices really are now.
     match tooling_apply::gate(decision(in_use_of(&u)), s.confirm) {
         Gate::Refused(why) => Err(result(id, "refused", json!({"reason": why, "revision": s.to}))),
