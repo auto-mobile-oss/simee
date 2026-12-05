@@ -960,8 +960,8 @@ enum Cmd {
         command: a11y_cli::A11yCmd,
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
-    /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
-    /// `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`).
+    /// how long they are kept; budgets, baselines and checks. The store is `$SIMEE_PERF_DIR`, else
+    /// `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows).
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,

@@ -1,6 +1,6 @@
 //! Performance history, kept twice (#664): a compact time-series store queryable by device, metric
 //! and time range, and in-depth records (capture artifacts, detailed events) that link to it by
-//! device and span. Both live under `~/.simee/perf/` ([`store::Store::default_root`]):
+//! device and span. Both live under `~/.simee/perf/` (`%LOCALAPPDATA%\simee\perf\` on Windows; [`store::Store::default_root`]):
 //!
 //! ```text
 //! series/<device>/{raw,10s,1m}/<start>.seg   Gorilla-style blocks (codec), one tier each (tier)

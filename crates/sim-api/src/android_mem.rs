@@ -138,9 +138,7 @@ fn store() -> Result<Store, String> {
         Ok(Store::new(ROOT.get_or_init(|| PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone()))
     }
     #[cfg(not(test))]
-    Store::default_root(|k| std::env::var(k).ok())
-        .map(Store::new)
-        .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
+    Store::default_root(|k| std::env::var(k).ok()).map(Store::new).ok_or_else(Store::no_default_root)
 }
 
 /// Free space to leave on the host's disk after a dump is pulled (tests ask for none, so a full CI

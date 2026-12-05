@@ -2348,7 +2348,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 
 ## Performance store (`perf_*`)
 
-simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows):
+simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows, or `%USERPROFILE%\.simee\perf` when `LOCALAPPDATA` is unset). A store an older build wrote at `%USERPROFILE%\.simee\perf` is not moved: point `SIMEE_PERF_DIR` at it to keep using it.
 
 - **Series**: a compact time-series store per device, queryable by device, metric and time
   range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90

@@ -110,6 +110,12 @@ fn forget(device_dir: &Path, path: &Path) {
 /// The variable that names the user's home: `HOME` on unix, `USERPROFILE` on Windows.
 const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// [`Store::no_default_root`] for a Windows host or another (an argument, so every host tests both).
+fn no_root_message(windows: bool) -> String {
+    let missing = if windows { "LOCALAPPDATA or USERPROFILE" } else { "HOME" };
+    format!("no performance store: set SIMEE_PERF_DIR (or SIMEE_STATE_DIR), or {missing}, to an absolute path")
+}
+
 /// [`Store::default_root`] for a Windows host or another (an argument, so every host tests both).
 fn default_root_for(var: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
     let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
@@ -311,6 +317,11 @@ impl Store {
     /// `var` reads the environment.
     pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         default_root_for(var, cfg!(windows))
+    }
+
+    /// The error when [`Store::default_root`] is `None`: names what is missing on this host.
+    pub fn no_default_root() -> String {
+        no_root_message(cfg!(windows))
     }
 
     pub fn root(&self) -> &Path {
@@ -1433,6 +1444,12 @@ mod tests {
 
     /// #2014: on Windows the store sits beside the state directory, under `%LOCALAPPDATA%`; the
     /// two variables still move it, and the home directory is the last resort.
+    #[test]
+    fn the_missing_root_message_names_the_hosts_variables() {
+        assert!(no_root_message(true).contains("LOCALAPPDATA or USERPROFILE"));
+        assert!(no_root_message(false).contains("HOME") && !no_root_message(false).contains("USERPROFILE"));
+    }
+
     #[test]
     fn the_default_root_on_windows() {
         let local = std::env::temp_dir().join("local-l");
