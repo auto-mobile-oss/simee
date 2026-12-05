@@ -14,6 +14,7 @@ Rune app, one window for both platforms:
 - `debug.rs` (debug panel: tabs, API worker thread, views)
 - `device.rs` (the live iOS device facade; a stub where there's no simulator service, so the window builds and tests on Linux)
 - `events.rs` (the playing recording's rows, #1056: the Events pane (`PaneId::Events`) and the Logs and Network panes in playback, read through `recording_events` with the search as `q`, the session's cursor lighting a row in each, click and ↑/↓ to seek, Follow and its chip, a flow's detail; scenes `playback-events`, `playback-logs`, `playback-network`)
+- `host_look.rs` (what the host's look gives the window, #2019: `Look` (the host's, or Windows by `SIMEE_LOOK=windows` or a scene), `HostLook`'s theme (the macOS one, the Windows neutrals table, or a contrast theme's system colors), accent (Windows 11's default until Rune reads the real one, #2005), Mica's fills (window and list transparent, the stage and inspector on the layer), the ambient `accent()`, `configure` (Mica and the transparent window it needs), `follow_system`; scenes `windows-main`, `windows-main-light`, `windows-high-contrast`)
 - `host_terms.rs` (what each host calls things, #2016: the file manager, quit, the trash, settings, one table per host the labels read from; the reveal command per host and the camera privacy page; a test fails on Finder, Quit, Trash or Preferences in a Windows string)
 - `icons.rs` (SVG icons)
 - `ios.rs` (live iOS device, capture thread; macOS)
