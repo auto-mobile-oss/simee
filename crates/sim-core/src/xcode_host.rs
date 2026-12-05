@@ -20,7 +20,7 @@ pub struct Resolution {
     pub tried: Vec<Candidate>,
 }
 
-fn candidate(dir: &str, source: Source) -> Candidate {
+pub fn candidate(dir: &str, source: Source) -> Candidate {
     let dir = dir.trim_end_matches('/').to_owned();
     let exists = Path::new(&dir).is_dir();
     let simulator_kit = exists && simulator_kit_paths(&dir).iter().any(|p| Path::new(p).is_file());
@@ -32,7 +32,7 @@ fn candidate(dir: &str, source: Source) -> Candidate {
 }
 
 /// The Xcode apps in `/Applications` and `~/Applications` (`Xcode*.app`), as developer directories.
-fn installed() -> Vec<Candidate> {
+pub fn installed() -> Vec<Candidate> {
     installed_dirs().iter().map(|d| candidate(d, Source::Installed)).collect()
 }
 
@@ -89,17 +89,90 @@ fn probe() -> Resolution {
     Resolution { chosen, tried }
 }
 
-/// The Xcode to use: `DEVELOPER_DIR`, else the first that works in the order of
-/// [`crate::xcode`]. The environment is read on every call, the rest once per process (every
+/// The file under the state directory that holds simee's Xcode pin: one developer directory.
+pub const PIN_FILE: &str = "xcode-pin";
+
+/// The pin's file in `state_dir`.
+pub fn pin_path(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join(PIN_FILE)
+}
+
+/// The developer directory pinned in `state_dir`, when a pin is saved and says one.
+pub fn read_pin(state_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(pin_path(state_dir)).ok()?;
+    let dir = text.trim().trim_end_matches('/');
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+/// Saves `developer_dir` as simee's pin. The caller has checked it (see [`pin_target`]).
+pub fn write_pin(state_dir: &Path, developer_dir: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let path = pin_path(state_dir);
+    let tmp = state_dir.join(format!(".{PIN_FILE}.{}", std::process::id()));
+    std::fs::write(&tmp, format!("{developer_dir}\n"))?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Removes the pin; `Ok(false)` when there was none.
+pub fn clear_pin(state_dir: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(pin_path(state_dir)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The developer directory a user's argument means: an Xcode app (`/Applications/Xcode.app`) or
+/// its `Contents/Developer`, absolute, existing and with SimulatorKit. The error says which of
+/// those it lacks.
+pub fn pin_target(arg: &str) -> Result<Candidate, String> {
+    let arg = arg.trim().trim_end_matches('/');
+    if !arg.starts_with('/') {
+        return Err(format!("'{arg}' isn't an absolute path; name an Xcode app or its Contents/Developer"));
+    }
+    let dir = if arg.ends_with(".app") { format!("{arg}/Contents/Developer") } else { arg.to_owned() };
+    let c = candidate(&dir, Source::Pinned);
+    if !c.exists {
+        return Err(format!("{dir} doesn't exist"));
+    }
+    if !c.simulator_kit {
+        return Err(format!("{dir} has no SimulatorKit, so simee couldn't use it (the Command Line Tools have none)"));
+    }
+    Ok(c)
+}
+
+/// The Xcode to use: `DEVELOPER_DIR`, else simee's pin, else the first that works in the order of
+/// [`crate::xcode`]. The environment and the pin's file are read on every call (a pin set by
+/// `tooling_xcode` applies to the next call of every process), the rest once per process (every
 /// context, API connection, capture and boot thread asks). A fallback to an installed Xcode is
 /// logged to stderr once.
 pub fn resolve() -> Resolution {
-    if let Some(dir) = std::env::var("DEVELOPER_DIR").ok().filter(|d| !d.is_empty()) {
+    let pin = crate::state_dir::state_dir().and_then(|d| read_pin(&d));
+    resolve_with(std::env::var("DEVELOPER_DIR").ok(), pin, || {
+        static SELECTED: OnceLock<Resolution> = OnceLock::new();
+        SELECTED.get_or_init(probe).clone()
+    })
+}
+
+/// [`resolve`] over what it read: the environment's `DEVELOPER_DIR`, the saved pin and the
+/// probe of the host (asked only when neither names a working Xcode).
+fn resolve_with(env: Option<String>, pin: Option<String>, probed: impl FnOnce() -> Resolution) -> Resolution {
+    if let Some(dir) = env.filter(|d| !d.is_empty()) {
         let c = candidate(&dir, Source::Env);
         return Resolution { chosen: choose(std::slice::from_ref(&c)).ok_or_else(String::new), tried: vec![c] };
     }
-    static SELECTED: OnceLock<Resolution> = OnceLock::new();
-    SELECTED.get_or_init(probe).clone()
+    let Some(pin) = pin else { return probed() };
+    let c = candidate(&pin, Source::Pinned);
+    if let Some(chosen) = choose(std::slice::from_ref(&c)) {
+        return Resolution { chosen: Ok(chosen), tried: vec![c] };
+    }
+    // A pin whose Xcode was removed is passed over, and the choice says so.
+    let mut tried = vec![c];
+    tried.extend(probed().tried);
+    let chosen = choose(&tried).ok_or_else(|| not_found(&tried));
+    Resolution { chosen, tried }
 }
 
 /// The developer directory to use, or the message naming what was tried.
@@ -165,5 +238,86 @@ mod tests {
         let mut bare = Command::new("/usr/bin/true");
         apply_dir(&mut bare, None);
         assert!(bare.get_envs().next().is_none());
+    }
+
+    #[cfg(unix)]
+    fn fake_xcode(root: &Path, name: &str, kit: bool) -> String {
+        let dev = root.join(name).join("Contents/Developer");
+        std::fs::create_dir_all(&dev).unwrap();
+        if kit {
+            let k = root.join(name).join("Contents/SharedFrameworks/SimulatorKit.framework");
+            std::fs::create_dir_all(&k).unwrap();
+            std::fs::write(k.join("SimulatorKit"), b"").unwrap();
+        }
+        dev.to_str().unwrap().to_owned()
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("simee-xcode-pin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn base() -> Resolution {
+        let c = Candidate {
+            dir: "/Applications/Xcode-27.2.0.app/Contents/Developer".into(),
+            source: Source::Installed,
+            exists: true,
+            simulator_kit: true,
+            version: None,
+        };
+        Resolution { chosen: choose(std::slice::from_ref(&c)).ok_or_else(String::new), tried: vec![c] }
+    }
+
+    #[test]
+    fn the_pin_file_round_trips_and_clears() {
+        let dir = scratch("file");
+        assert_eq!(read_pin(&dir), None);
+        write_pin(&dir, "/x/Xcode.app/Contents/Developer").unwrap();
+        assert_eq!(read_pin(&dir).as_deref(), Some("/x/Xcode.app/Contents/Developer"));
+        assert!(clear_pin(&dir).unwrap());
+        assert!(!clear_pin(&dir).unwrap());
+        assert_eq!(read_pin(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pin_target_is_an_absolute_xcode_with_simulator_kit() {
+        let root = scratch("target");
+        let good = fake_xcode(&root, "Xcode-26.6.app", true);
+        let bare = fake_xcode(&root, "Xcode-bare.app", false);
+        let app = good.strip_suffix("/Contents/Developer").unwrap();
+        assert_eq!(pin_target(app).unwrap().dir, good);
+        assert_eq!(pin_target(&format!("{good}/")).unwrap().dir, good);
+        assert!(pin_target("Xcode.app").unwrap_err().contains("absolute"));
+        assert!(pin_target(&format!("{}/nope.app", root.display())).unwrap_err().contains("doesn't exist"));
+        assert!(pin_target(&bare).unwrap_err().contains("no SimulatorKit"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_working_pin_is_chosen_without_probing_and_the_environment_still_wins() {
+        let root = scratch("choose");
+        let pinned = fake_xcode(&root, "Xcode-26.6.app", true);
+        let other = fake_xcode(&root, "Xcode-27.2.0.app", true);
+        let got = resolve_with(None, Some(pinned.clone()), || panic!("a working pin needs no probe"));
+        let chosen = got.chosen.unwrap();
+        assert_eq!((chosen.dir.as_str(), chosen.source), (pinned.as_str(), Source::Pinned));
+        let got = resolve_with(Some(other.clone()), Some(pinned), || panic!("DEVELOPER_DIR needs no probe"));
+        assert_eq!(got.chosen.unwrap().source, Source::Env);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pin_that_is_gone_is_passed_over_and_says_so() {
+        let got = resolve_with(None, Some("/nope/Xcode-26.6.app/Contents/Developer".into()), base);
+        let chosen = got.chosen.unwrap();
+        assert_eq!(chosen.source, Source::Installed);
+        assert!(chosen.reason.contains("simee pin /nope/Xcode-26.6.app/Contents/Developer (missing)"), "{}", chosen.reason);
+        // No pin: the probe alone.
+        assert_eq!(resolve_with(None, None, base).tried.len(), 1);
     }
 }

@@ -189,6 +189,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed runtime. Nothing is bundled: every command is the user's own tool",
     ),
     (
+        "tooling_xcode",
+        "developer_dir?, unpin?",
+        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only): with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+    ),
+    (
         "tooling_setup",
         "platform?(ios), xcode?, runtimes?, select?, plan_token",
         "Run a reviewed guided-setup plan (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
@@ -1455,12 +1460,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_inspect",
-        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
+        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"|\"image\"); iOS: set?",
         "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
          system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store \
          image, is refused unless trust: \"manual\", which leaves the CA in Download for the person to install from \
          Settings and says how in trust_note; trust: \"manual\" on an image with a root shell is refused: simee installs \
-         the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes \
+         the CA itself, omit trust). On an AVD simee's emu runs, an image without root takes the CA through emu's \
+         system image instead (no su, at every boot until off, #713; trust: \"image\" asks for it on any image): the \
+         answer says reboot_required, and dm-verity is off while it is declared; off withdraws it, effective at the \
+         next boot. Pinned hosts pass through. Off closes decrypted connections and removes \
          the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and \
          its proxy setting, from any simee process (after one that crashed too); after trust: \"manual\" it removes \
          only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays \

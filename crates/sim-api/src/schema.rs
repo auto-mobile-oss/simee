@@ -294,6 +294,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
+        // tooling_xcode (#866)
+        "developer_dir" => Str,
         // tooling_check (#860)
         "refresh" => Bool,
         "channel" => Str,

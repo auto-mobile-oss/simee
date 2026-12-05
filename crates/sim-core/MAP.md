@@ -4,7 +4,6 @@
 
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
-- and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source)
 - and `hprof.rs` (a heap dump's class histogram)
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `apple_tooling.rs` (`simctl runtime list`/`match list`/`list devices` and `xcodes` output: the Apple tooling inventory, SDK-to-runtime mismatches and check; fixtures in `testdata/`)
@@ -88,6 +87,7 @@
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
 - `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight)
 - `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic, `video_blocks`: where each frame's bytes are, for the player's decoder; truncated or malformed input is an error or `truncated`, never a panic; #1046)
-- `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path)
+- `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, simee's own pin (#866, `tooling_xcode`), the selection and installed apps, ties to the non-beta then the smaller path)
+- `xcode_host.rs` (its filesystem probe, once per process, and the pin file `<state dir>/xcode-pin` read on every call, from `state_dir.rs`, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source)
 - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's)
 - `xr.rs` (Android XR commands and the `xr_service` messages)

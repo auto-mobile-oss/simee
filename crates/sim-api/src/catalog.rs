@@ -144,6 +144,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "storage_mark" => Set,
         "reclaim" => Destroy,
         "tooling_setup" => Danger,
+        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
+        "tooling_xcode" => Set,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
@@ -267,6 +269,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
+    if method == "tooling_xcode" && !crate::tooling::xcode_sets(params) {
+        return Some(Effect::Read);
+    }
     // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
     if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
         return Some(Effect::Set);
@@ -376,7 +381,7 @@ pub fn group(method: &str) -> Option<Group> {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
         | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "tooling_inventory" | "tooling_check" | "tooling_policy"
         | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan"
-        | "tooling_setup" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

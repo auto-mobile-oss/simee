@@ -295,6 +295,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             plan_token: string, notes: [string], blocked?: string, next: string}"#,
     ),
     (
+        "tooling_xcode",
+        r#"{pin: {dir: string, exists: boolean, simulator_kit: boolean, version: string|null}|null,
+            in_use: {dir: string, source: string, reason: string}|{error: string}, state_file: string,
+            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}"#,
+    ),
+    (
         "tooling_setup",
         r#"{platform: "ios", executed: boolean, plan_token: string, status?: "replanned", note?: string,
             results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"failed"|"cancelled"|"not_run",
