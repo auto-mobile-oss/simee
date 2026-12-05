@@ -149,41 +149,21 @@ pub const PASSIVE: &str = "_passive";
 /// here (`parked/`), saved finishes and environments, and the MCP server's token, certificate and
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {
-    STATE_DIR.get().cloned().or_else(user_state_dir)
+    sim_core::state_dir::state_dir()
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
 /// process was given instead ([`state_dir`] is the one to use).
 pub fn user_state_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/simee"));
-    }
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".local/state")))
-        .map(|d| d.join("simee"))
+    sim_core::state_dir::user_state_dir()
 }
-
-static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Makes `dir` this process's state directory, ahead of `$SIMEE_STATE_DIR` and the home
 /// directory, for a run that must not read or write the user's state (a headless desktop run,
 /// the desktop's tests; #1565, #1566). Every method resolves it through [`state_dir`]. The first
 /// call wins; a later one naming another directory is an error naming the one in use.
 pub fn use_state_dir(dir: PathBuf) -> Result<(), PathBuf> {
-    match STATE_DIR.set(dir) {
-        Ok(()) => Ok(()),
-        Err(dir) => match STATE_DIR.get() {
-            Some(set) if *set == dir => Ok(()),
-            Some(set) => Err(set.clone()),
-            None => Err(dir),
-        },
-    }
+    sim_core::state_dir::use_state_dir(dir)
 }
 
 /// What every private state directory's name starts with: `simee-state-<tag>-<pid>-<random>`.
