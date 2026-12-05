@@ -164,6 +164,7 @@ pub mod wear_direct;
 pub mod webm;
 pub mod whep;
 pub mod window;
+pub mod window_place;
 pub mod worker;
 pub mod xcode;
 pub mod xcode_host;

@@ -1,0 +1,523 @@
+//! Where a desktop window reopens (#2025, after #288's saved placement): a saved frame put back
+//! onto the monitors there are now.
+//!
+//! A frame is saved as its top-left in desktop pixels, its content size in points, and, when they
+//! are known, the scale, the monitor and its work area it was on, and its state: normal,
+//! maximized, or snapped to a zone of the work area (a half, a quarter, a Snap Layouts column).
+//! [`capture`] makes one from what the window system reports; [`restore`] puts it back:
+//!
+//! - on the same monitor when it is still there, at the same place;
+//! - on that monitor at its new place when the monitors were rearranged (one monitor of its size
+//!   and scale, somewhere else);
+//! - else on the monitor the frame overlaps most, else the nearest one (the primary breaks a tie),
+//!   moved onto it;
+//! - at its size in points, so a monitor of another scale shows it as large as before, never
+//!   larger than the work area;
+//! - inside the work area, which leaves out the taskbar, Dock and menu bar on whatever edge they
+//!   are: a frame whose title bar is out of it, or that was moved, is put wholly inside it;
+//! - maximized or snapped as it was: a snapped frame fills the same zone of the new work area.
+//!
+//! Pure geometry, no window system: the desktop turns its displays into [`Monitor`]s.
+
+use serde::{Deserialize, Serialize};
+
+/// A rectangle in desktop pixels; origins may be negative.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    /// From the `(origin, size)` pairs window systems report.
+    pub const fn of(((x, y), (width, height)): ((i32, i32), (u32, u32))) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    fn right(&self) -> i64 {
+        i64::from(self.x) + i64::from(self.width)
+    }
+
+    fn bottom(&self) -> i64 {
+        i64::from(self.y) + i64::from(self.height)
+    }
+
+    fn contains(&self, (x, y): (i64, i64)) -> bool {
+        x >= i64::from(self.x) && y >= i64::from(self.y) && x < self.right() && y < self.bottom()
+    }
+
+    /// How many pixels this and `other` share.
+    fn overlap(&self, other: &Rect) -> u64 {
+        let w = self.right().min(other.right()) - i64::from(self.x).max(i64::from(other.x));
+        let h = self.bottom().min(other.bottom()) - i64::from(self.y).max(i64::from(other.y));
+        if w <= 0 || h <= 0 { 0 } else { w as u64 * h as u64 }
+    }
+
+    /// How far apart this and `other` are: the gaps across and down, added; 0 when they touch.
+    fn distance(&self, other: &Rect) -> i64 {
+        let gap = |lo: i64, hi: i64, olo: i64, ohi: i64| (olo - hi).max(lo - ohi).max(0);
+        gap(i64::from(self.x), self.right(), i64::from(other.x), other.right())
+            + gap(i64::from(self.y), self.bottom(), i64::from(other.y), other.bottom())
+    }
+}
+
+/// One monitor: its bounds and its work area (the bounds less the taskbar, Dock, menu bar and
+/// docked panels) in desktop pixels, its pixels per point, and whether it is the primary one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub bounds: Rect,
+    pub work: Rect,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+impl Monitor {
+    /// Its scale, 1 when the system gave none that makes sense.
+    fn scale(&self) -> f64 {
+        sane_scale(self.scale).unwrap_or(1.0)
+    }
+}
+
+fn sane_scale(scale: f64) -> Option<f64> {
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
+/// A zone of a work area, each part a fraction of it: `{0, 0, 0.5, 1}` is its left half.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Zone {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Zone {
+    /// This zone of `work`, in pixels.
+    pub fn of(&self, work: Rect) -> Rect {
+        let at = |frac: f32, len: u32| (f64::from(frac) * f64::from(len)).round() as i64;
+        let (x0, y0) = (at(self.x, work.width), at(self.y, work.height));
+        let (x1, y1) = (at(self.x + self.width, work.width), at(self.y + self.height, work.height));
+        Rect {
+            x: (i64::from(work.x) + x0) as i32,
+            y: (i64::from(work.y) + y0) as i32,
+            width: (x1 - x0).max(1) as u32,
+            height: (y1 - y0).max(1) as u32,
+        }
+    }
+}
+
+/// How a window was: as its frame says, maximized, or snapped to a zone of its work area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Normal,
+    Maximized,
+    Snapped {
+        zone: Zone,
+    },
+}
+
+/// A window's saved place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    /// The frame's top-left, in desktop pixels. While maximized, the frame it restores to.
+    pub position: (i32, i32),
+    /// The content's size in points; while maximized, the restored frame's.
+    pub size: (f32, f32),
+    /// The monitor's scale when it was saved; none in a frame from before #2025.
+    #[serde(default)]
+    pub scale: Option<f64>,
+    /// The bounds of the monitor it was on.
+    #[serde(default)]
+    pub monitor: Option<Rect>,
+    #[serde(default)]
+    pub state: State,
+}
+
+impl Saved {
+    /// A frame as #288 saved it: a place and a size, nothing about its monitor or state.
+    pub fn frame(position: (i32, i32), size: (f32, f32)) -> Saved {
+        Saved { position, size, scale: None, monitor: None, state: State::Normal }
+    }
+}
+
+/// How [`restore`] found the monitor a window reopens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The monitor it was saved on, where it was.
+    Same,
+    /// The monitor it was saved on, somewhere else now (the monitors were rearranged).
+    Moved,
+    /// The monitor the saved frame overlaps most.
+    Overlap,
+    /// None it overlaps: the nearest.
+    Nearest,
+    /// No monitors to check (a headless run): where it was.
+    Unchecked,
+}
+
+/// Where a window reopens: its frame's top-left in desktop pixels, its content size in points,
+/// the scale of the monitor it is on, and how it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Restored {
+    pub position: (i32, i32),
+    pub size: (f32, f32),
+    pub scale: f64,
+    pub state: State,
+    pub found: Found,
+}
+
+/// How far into a frame, in points, the place that drags it is: on its title bar.
+const GRAB: (f64, f64) = (40.0, 5.0);
+
+/// Puts `saved` back onto `monitors` (the module's rules).
+pub fn restore(saved: &Saved, monitors: &[Monitor]) -> Restored {
+    let size = (positive(saved.size.0), positive(saved.size.1));
+    let Some((m, found)) = pick(saved, size, monitors) else {
+        return Restored {
+            position: saved.position,
+            size,
+            scale: saved.scale.and_then(sane_scale).unwrap_or(1.0),
+            state: saved.state,
+            found: Found::Unchecked,
+        };
+    };
+    let scale = m.scale();
+    let old_scale = saved.scale.and_then(sane_scale).unwrap_or(scale);
+    // Its place: the same offset from its monitor's corner, in points, when the monitor it was on
+    // is known and it moves off where it was; else where it was.
+    let position = match (found, saved.monitor) {
+        (Found::Same | Found::Moved | Found::Nearest, Some(old)) => {
+            let at = |p: i32, old: i32, new: i32| {
+                let points = (f64::from(p) - f64::from(old)) / old_scale;
+                (f64::from(new) + points * scale).round() as i32
+            };
+            (at(saved.position.0, old.x, m.bounds.x), at(saved.position.1, old.y, m.bounds.y))
+        }
+        _ => saved.position,
+    };
+    // Never larger than the work area.
+    let w = m.work;
+    let size = (size.0.min((f64::from(w.width) / scale) as f32), size.1.min((f64::from(w.height) / scale) as f32));
+    let px = |points: f32| (f64::from(points) * scale).round() as i64;
+    let grab = (i64::from(position.0) + (GRAB.0 * scale) as i64, i64::from(position.1) + (GRAB.1 * scale) as i64);
+    let stays = matches!(found, Found::Same | Found::Overlap) && w.contains(grab);
+    let position = if stays {
+        position
+    } else {
+        let clamp = |v: i32, lo: i32, len: u32, size: i64| {
+            let hi = (i64::from(lo) + i64::from(len) - size).max(i64::from(lo));
+            i64::from(v).clamp(i64::from(lo), hi) as i32
+        };
+        (clamp(position.0, w.x, w.width, px(size.0)), clamp(position.1, w.y, w.height, px(size.1)))
+    };
+    match saved.state {
+        State::Snapped { zone } => {
+            let r = zone.of(w);
+            let points = |len: u32| (f64::from(len) / scale) as f32;
+            Restored { position: (r.x, r.y), size: (points(r.width), points(r.height)), scale, state: saved.state, found }
+        }
+        state => Restored { position, size, scale, state, found },
+    }
+}
+
+fn positive(points: f32) -> f32 {
+    if points.is_finite() && points >= 1.0 { points } else { 1.0 }
+}
+
+/// The monitor a saved frame of `size` points reopens on, and how it was found.
+fn pick(saved: &Saved, size: (f32, f32), monitors: &[Monitor]) -> Option<(Monitor, Found)> {
+    let first = *monitors.first()?;
+    if let Some(old) = saved.monitor {
+        let same_scale = |m: &Monitor| saved.scale.is_none_or(|s| (s - m.scale).abs() < 1e-6);
+        if let Some(m) = monitors.iter().find(|m| m.bounds == old) {
+            return Some((*m, Found::Same));
+        }
+        let mut like = monitors.iter().filter(|m| (m.bounds.width, m.bounds.height) == (old.width, old.height) && same_scale(m));
+        if let (Some(m), None) = (like.next(), like.next()) {
+            return Some((*m, Found::Moved));
+        }
+    }
+    let frame = |m: &Monitor| {
+        let scale = saved.scale.and_then(sane_scale).unwrap_or_else(|| m.scale());
+        let px = |points: f32| (f64::from(points) * scale).round().min(f64::from(u32::MAX)) as u32;
+        Rect { x: saved.position.0, y: saved.position.1, width: px(size.0), height: px(size.1) }
+    };
+    let best = monitors.iter().map(|m| (m, m.bounds.overlap(&frame(m)))).max_by_key(|&(m, area)| (area, m.primary));
+    if let Some((m, area)) = best
+        && area > 0
+    {
+        return Some((*m, Found::Overlap));
+    }
+    let nearest = monitors.iter().min_by_key(|m| (m.bounds.distance(&frame(m)), !m.primary)).copied().unwrap_or(first);
+    Some((nearest, Found::Nearest))
+}
+
+/// What a window system reports of a window's place (Rune's `WindowPlacement`), in desktop pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Observed {
+    /// The frame's top-left.
+    pub position: (i32, i32),
+    /// The content: its top-left and size.
+    pub content: Rect,
+    pub scale: f64,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub full_screen: bool,
+    /// While maximized or minimized, the frame restoring returns to (its top-left and content
+    /// size), where the system keeps one.
+    pub restore: Option<Rect>,
+    /// The monitor it is on, and that monitor's work area.
+    pub monitor: Option<Rect>,
+    pub work: Option<Rect>,
+}
+
+/// What to save of a window's place: none while it is minimized or full screen with no frame to
+/// return to, or when its scale makes no sense. A maximized window saves the frame it restores to;
+/// a frame that fills a zone of its work area is saved as snapped there ([`snap_zone`]).
+pub fn capture(o: &Observed) -> Option<Saved> {
+    let scale = sane_scale(o.scale)?;
+    let points = |px: u32| (f64::from(px) / scale) as f32;
+    let saved = |position: (i32, i32), size: (u32, u32), state| Saved {
+        position,
+        size: (points(size.0), points(size.1)),
+        scale: Some(scale),
+        monitor: o.monitor,
+        state,
+    };
+    if o.full_screen || o.minimized {
+        let r = o.restore.filter(|_| !o.full_screen)?;
+        return Some(saved((r.x, r.y), (r.width, r.height), if o.maximized { State::Maximized } else { State::Normal }));
+    }
+    if o.maximized {
+        let r = o.restore.unwrap_or(Rect { x: o.position.0, y: o.position.1, ..o.content });
+        return Some(saved((r.x, r.y), (r.width, r.height), State::Maximized));
+    }
+    let state = o.work.and_then(|w| snap_zone(o.content, w)).map_or(State::Normal, |zone| State::Snapped { zone });
+    Some(saved(o.position, (o.content.width, o.content.height), state))
+}
+
+/// The fractions a snapped frame's size takes of its work area, and those its offset takes.
+const SIZES: [f32; 6] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0];
+const OFFSETS: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
+
+/// The zone of `work` a frame fills, as snapping makes them: it spans the work area's height or
+/// width (halves, Snap Layouts' columns and a portrait monitor's rows) or is a quarter in a
+/// corner, each edge on a quarter or third of it, within 8 pixels or 1% of it (Windows' invisible
+/// resize borders). None for any other frame.
+pub fn snap_zone(frame: Rect, work: Rect) -> Option<Zone> {
+    if work.width == 0 || work.height == 0 {
+        return None;
+    }
+    let axis = |at: i32, len: u32, lo: i32, span: u32| -> Option<(f32, f32)> {
+        let tolerance = (f64::from(span) / 100.0).max(8.0);
+        let near = |px: f64, frac: f32| (px - f64::from(frac) * f64::from(span)).abs() <= tolerance;
+        let offset = f64::from(at) - f64::from(lo);
+        let o = OFFSETS.iter().copied().find(|&f| near(offset, f))?;
+        let s = SIZES.iter().copied().find(|&f| near(f64::from(len), f))?;
+        // It ends inside the work area.
+        (o + s <= 1.0 + 1e-4).then_some((o, s))
+    };
+    let (x, width) = axis(frame.x, frame.width, work.x, work.width)?;
+    let (y, height) = axis(frame.y, frame.height, work.y, work.height)?;
+    let full = |f: f32| (f - 1.0).abs() < 1e-4;
+    let half = |f: f32| (f - 0.5).abs() < 1e-4;
+    let corner = |o: f32| o.abs() < 1e-4 || half(o);
+    let quarter = half(width) && half(height) && corner(x) && corner(y);
+    (full(width) || full(height) || quarter).then_some(Zone { x, y, width, height })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 2x laptop, 3024 x 1964, its menu bar 74 px.
+    fn laptop() -> Monitor {
+        Monitor { bounds: Rect::new(0, 0, 3024, 1964), work: Rect::new(0, 74, 3024, 1890), scale: 2.0, primary: true }
+    }
+
+    /// A 1.5x 4K monitor right of it, its taskbar along the bottom (72 px).
+    fn monitor_at(x: i32, y: i32) -> Monitor {
+        Monitor { bounds: Rect::new(x, y, 3840, 2160), work: Rect::new(x, y, 3840, 2088), scale: 1.5, primary: false }
+    }
+
+    fn saved_on(m: &Monitor, position: (i32, i32), size: (f32, f32), state: State) -> Saved {
+        Saved { position, size, scale: Some(m.scale), monitor: Some(m.bounds), state }
+    }
+
+    #[test]
+    fn a_frame_on_a_monitor_still_there_reopens_where_it_was() {
+        let (l, m) = (laptop(), monitor_at(3024, 0));
+        let s = saved_on(&m, (3500, 200), (800.0, 600.0), State::Normal);
+        let r = restore(&s, &[l, m]);
+        assert_eq!((r.position, r.size, r.scale, r.found), ((3500, 200), (800.0, 600.0), 1.5, Found::Same));
+        // A frame from before #2025 knows no monitor: the one it overlaps.
+        let r = restore(&Saved::frame((3500, 200), (800.0, 600.0)), &[l, m]);
+        assert_eq!((r.position, r.scale, r.found), ((3500, 200), 1.5, Found::Overlap));
+    }
+
+    #[test]
+    fn rearranged_monitors_carry_the_window_with_its_monitor() {
+        let (l, m) = (laptop(), monitor_at(3024, 0));
+        let s = saved_on(&m, (3500, 200), (800.0, 600.0), State::Normal);
+        // The monitor now left of the laptop and lower.
+        let moved = monitor_at(-3840, 300);
+        let r = restore(&s, &[l, moved]);
+        assert_eq!(r.found, Found::Moved);
+        assert_eq!(r.position, (-3840 + 476, 300 + 200), "the same offset from its corner");
+        // Two monitors like it: which one is unknown, so the frame's own place decides.
+        let r = restore(&s, &[l, moved, monitor_at(0, -2160)]);
+        assert_ne!(r.found, Found::Moved);
+    }
+
+    #[test]
+    fn an_unplugged_monitors_window_comes_onto_one_there_whole() {
+        let (l, m) = (laptop(), monitor_at(3024, 0));
+        let s = saved_on(&m, (6000, 1500), (800.0, 600.0), State::Normal);
+        let r = restore(&s, &[l]);
+        assert_eq!((r.found, r.scale), (Found::Nearest, 2.0));
+        assert_eq!(r.size, (800.0, 600.0), "as large in points on the 2x laptop");
+        let (x, y) = r.position;
+        assert!(x >= 0 && x + 1600 <= 3024, "{x}");
+        assert!(y >= 74 && y + 1200 <= 1964, "{y}: below the menu bar, wholly on it");
+        // With no monitor recorded, the nearest by its frame: below the laptop, onto it.
+        let r = restore(&Saved::frame((100, 5000), (500.0, 400.0)), &[l]);
+        assert_eq!((r.found, r.position), (Found::Nearest, (100, 1964 - 800)));
+        // Left of a lone monitor at a negative origin.
+        let r = restore(&Saved::frame((100, 60), (500.0, 400.0)), &[monitor_at(-3840, 0)]);
+        assert_eq!(r.position, (-750, 60), "flush with its right edge: 500 pt at 1.5x is 750 px");
+    }
+
+    #[test]
+    fn a_monitor_whose_scale_changed_keeps_the_window_size_in_points() {
+        let m = monitor_at(3024, 0);
+        let s = saved_on(&m, (3024 + 300, 150), (800.0, 600.0), State::Normal);
+        let rescaled = Monitor { scale: 1.0, ..m };
+        let r = restore(&s, &[laptop(), rescaled]);
+        assert_eq!(r.found, Found::Same);
+        assert_eq!((r.size, r.scale), ((800.0, 600.0), 1.0));
+        assert_eq!(r.position, (3024 + 200, 100), "its offset in points, at the new scale");
+        // A window larger than the work area at the new scale shrinks to fit it.
+        let big = saved_on(&m, (3024, 0), (2400.0, 1300.0), State::Normal);
+        let r = restore(&big, &[Monitor { scale: 2.0, ..m }]);
+        assert_eq!(r.size, (1920.0, 1044.0));
+        assert_eq!(r.position, (3024, 0));
+    }
+
+    #[test]
+    fn the_work_area_leaves_out_a_taskbar_on_any_edge() {
+        let bounds = Rect::new(0, 0, 1920, 1080);
+        for (work, edge) in [
+            (Rect::new(0, 48, 1920, 1032), "top"),
+            (Rect::new(0, 0, 1920, 1032), "bottom"),
+            (Rect::new(62, 0, 1858, 1080), "left"),
+            (Rect::new(0, 0, 1858, 1080), "right"),
+        ] {
+            let m = Monitor { bounds, work, scale: 1.0, primary: true };
+            // At the top-left corner, under a top or left taskbar's edge.
+            let r = restore(&Saved::frame((0, 0), (800.0, 600.0)), &[m]);
+            assert!(work.contains((i64::from(r.position.0) + 40, i64::from(r.position.1) + 5)), "{edge}: {r:?}");
+            // A window as large as the monitor: no larger than the work area, inside it.
+            let r = restore(&Saved::frame((0, 0), (1920.0, 1080.0)), &[m]);
+            assert_eq!((r.position, r.size), ((work.x, work.y), (work.width as f32, work.height as f32)), "{edge}");
+        }
+        // A window left hanging past the bottom edge with its title bar in reach stays put.
+        let m = Monitor { bounds, work: Rect::new(0, 0, 1920, 1032), scale: 1.0, primary: true };
+        assert_eq!(restore(&Saved::frame((100, 600), (800.0, 600.0)), &[m]).position, (100, 600));
+    }
+
+    #[test]
+    fn maximized_and_snapped_windows_restore_as_such() {
+        let (l, m) = (laptop(), monitor_at(3024, 0));
+        let s = saved_on(&m, (3324, 200), (800.0, 600.0), State::Maximized);
+        let r = restore(&s, &[l, m]);
+        assert_eq!((r.state, r.position, r.found), (State::Maximized, (3324, 200), Found::Same), "maximized there");
+        // Its monitor gone: maximized on the laptop, its restored frame there.
+        let r = restore(&s, &[l]);
+        assert_eq!(r.state, State::Maximized);
+        assert!(r.position.0 >= 0 && r.position.0 < 3024);
+        // Snapped to the monitor's right half: the laptop's right half when it's gone.
+        let zone = Zone { x: 0.5, y: 0.0, width: 0.5, height: 1.0 };
+        let s = saved_on(&m, (3024 + 1920, 0), (1280.0, 1392.0), State::Snapped { zone });
+        let r = restore(&s, &[l, m]);
+        assert_eq!((r.position, r.size), ((3024 + 1920, 0), (1280.0, 1392.0)));
+        let r = restore(&s, &[l]);
+        assert_eq!(r.state, State::Snapped { zone });
+        assert_eq!((r.position, r.size), ((1512, 74), (756.0, 945.0)), "the laptop's work area's right half");
+    }
+
+    #[test]
+    fn snapped_zones_are_halves_quarters_and_columns() {
+        let work = Rect::new(0, 0, 2560, 1392);
+        let zone = |x, y, width, height| Some(Zone { x, y, width, height });
+        assert_eq!(snap_zone(Rect::new(0, 0, 1280, 1392), work), zone(0.0, 0.0, 0.5, 1.0), "left half");
+        assert_eq!(snap_zone(Rect::new(1287, -7, 1280, 1399), work), zone(0.5, 0.0, 0.5, 1.0), "right half, invisible borders");
+        assert_eq!(snap_zone(Rect::new(1280, 696, 1280, 696), work), zone(0.5, 0.5, 0.5, 0.5), "bottom-right quarter");
+        let third = 1.0 / 3.0;
+        assert_eq!(snap_zone(Rect::new(853, 0, 853, 1392), work), zone(third, 0.0, third, 1.0), "the middle column");
+        assert_eq!(snap_zone(Rect::new(0, 0, 1707, 1392), work), zone(0.0, 0.0, 2.0 * third, 1.0), "two thirds");
+        assert_eq!(snap_zone(Rect::new(0, 0, 2560, 1392), work), zone(0.0, 0.0, 1.0, 1.0), "the whole work area");
+        // Not snapped: floating, a quarter's size off its corner, a half's width short of full height.
+        assert_eq!(snap_zone(Rect::new(300, 200, 1280, 900), work), None);
+        assert_eq!(snap_zone(Rect::new(640, 348, 1280, 696), work), None);
+        assert_eq!(snap_zone(Rect::new(0, 0, 1280, 1000), work), None);
+        assert_eq!(snap_zone(Rect::new(0, 0, 10, 10), Rect::new(0, 0, 0, 0)), None);
+    }
+
+    #[test]
+    fn capture_saves_the_frame_a_window_returns_to() {
+        let l = laptop();
+        let base = Observed {
+            position: (200, 300),
+            content: Rect::new(200, 300, 1600, 1200),
+            scale: 2.0,
+            monitor: Some(l.bounds),
+            work: Some(l.work),
+            ..Observed::default()
+        };
+        let s = capture(&base).expect("a frame");
+        assert_eq!((s.position, s.size, s.scale, s.state), ((200, 300), (800.0, 600.0), Some(2.0), State::Normal));
+        assert_eq!(s.monitor, Some(l.bounds));
+        // Maximized: the frame it restores to.
+        let max = Observed { maximized: true, restore: Some(Rect::new(10, 100, 1000, 800)), ..base };
+        let s = capture(&max).expect("maximized");
+        assert_eq!((s.position, s.size, s.state), ((10, 100), (500.0, 400.0), State::Maximized));
+        // Snapped to the left half of the work area.
+        let half = Observed { position: (0, 74), content: Rect::new(0, 74, 1512, 1890), ..base };
+        assert_eq!(capture(&half).expect("snapped").state, State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } });
+        // Minimized with a frame to return to keeps it; full screen and a broken scale save nothing.
+        let min = Observed { minimized: true, restore: Some(Rect::new(10, 100, 1000, 800)), ..base };
+        assert_eq!(capture(&min).map(|s| s.position), Some((10, 100)));
+        assert_eq!(capture(&Observed { minimized: true, ..base }), None);
+        assert_eq!(capture(&Observed { full_screen: true, ..base }), None);
+        assert_eq!(capture(&Observed { scale: 0.0, ..base }), None);
+    }
+
+    #[test]
+    fn no_monitors_reopens_where_it_was() {
+        let r = restore(&Saved::frame((-800, 60), (500.0, f32::NAN)), &[]);
+        assert_eq!((r.position, r.size, r.found), ((-800, 60), (500.0, 1.0), Found::Unchecked));
+    }
+
+    #[test]
+    fn saved_places_round_trip_and_old_ones_read() {
+        let s = Saved {
+            position: (1, 2),
+            size: (3.0, 4.0),
+            scale: Some(1.5),
+            monitor: Some(Rect::new(0, 0, 10, 10)),
+            state: State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } },
+        };
+        let json = serde_json::to_string(&s).expect("json");
+        assert_eq!(serde_json::from_str::<Saved>(&json).expect("back"), s);
+        let old: Saved = serde_json::from_str(r#"{"position":[1,2],"size":[3.0,4.0]}"#).expect("old");
+        assert_eq!(old, Saved::frame((1, 2), (3.0, 4.0)));
+    }
+}

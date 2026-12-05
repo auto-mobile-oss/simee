@@ -9,9 +9,17 @@
 //!
 //! [`crate::popout`] runs it: the `Hub` the windows share keeps each window's [`Geometry`] and pane
 //! rectangles, and carries a moving pane's connection from one window to the other.
+//!
+//! A saved window reopens on the monitors there are now through `sim_core::window_place`
+//! ([`reopen`], #2025): Rune's displays become its monitors here, the one place this module reads
+//! Rune. A pop-out's own title names its device ([`popout_title`]), which Alt+Tab and the taskbar
+//! show.
 
 use std::collections::BTreeMap;
 
+use sim_core::window_place::{self, Monitor, Rect, Restored, Saved};
+
+use crate::settings::WindowFrame;
 use crate::split::{self, PaneId, Tree, Zone};
 
 /// The main window's key, in the settings' `stage_splits` and in the hub.
@@ -98,6 +106,32 @@ pub fn drop_at(windows: &[Window], from: &str, at: (i32, i32)) -> Drop {
     Drop::Outside(at)
 }
 
+/// Rune's displays as `window_place` sees them, each with its work area (the taskbar, Dock and
+/// menu bar left out; a headless display's is its bounds).
+pub fn monitors(displays: &[rune::Display]) -> Vec<Monitor> {
+    displays
+        .iter()
+        .map(|d| Monitor { bounds: Rect::of((d.position, d.size)), work: Rect::of(d.work_area()), scale: d.scale, primary: d.primary })
+        .collect()
+}
+
+/// Where a window saved at `frame` reopens on `displays`: on the monitor it overlaps most, else
+/// the nearest, its size in points no larger than that monitor's work area and its title bar
+/// inside the work area. With no displays (headless), where it was.
+pub fn reopen(frame: WindowFrame, displays: &[rune::Display]) -> Restored {
+    window_place::restore(&Saved::frame((frame.x, frame.y), (frame.width, frame.height)), &monitors(displays))
+}
+
+/// A pop-out's own title: its device's name and kind (`iPhone 17 · iOS 26.5`), which the taskbar,
+/// Alt+Tab and the Window menu show; the app's name before it has a device.
+pub fn popout_title(name: &str, label: &str) -> String {
+    match (name.trim(), label.trim()) {
+        ("", _) => "simee".to_owned(),
+        (name, "") => name.to_owned(),
+        (name, label) => format!("{name} · {label}"),
+    }
+}
+
 /// The pop-outs to reopen at launch, from the saved trees (`stage_splits`) and the keys that were
 /// open when the app quit, in key order: each tree repaired, with a device the main window (or an
 /// earlier pop-out) already shows taken out of it, since a device is in one window at a time, and
@@ -160,6 +194,30 @@ mod tests {
         assert_eq!(g.local((900, 200)), None, "past its right edge");
         assert_eq!(g.local((99, 300)), None);
         assert_eq!(Geometry { scale: 0.0, ..g }.local((150, 250)), None);
+    }
+
+    #[test]
+    fn a_saved_frame_reopens_on_the_displays_there_are() {
+        let display = |position, size, scale, primary| rune::Display { id: None, name: None, position, size, scale, primary };
+        let laptop = display((0, 0), (3024, 1964), 2.0, true);
+        let monitor = display((3024, 0), (3840, 2160), 1.5, false);
+        let m = monitors(&[laptop.clone(), monitor.clone()]);
+        assert_eq!(m[1].bounds, Rect::new(3024, 0, 3840, 2160));
+        assert_eq!(m[1].work, m[1].bounds, "a headless display's work area is its bounds");
+        let frame = WindowFrame { x: 3500, y: 200, width: 800.0, height: 600.0 };
+        let r = reopen(frame, &[laptop.clone(), monitor]);
+        assert_eq!((r.position, r.scale), ((3500, 200), 1.5), "on the monitor, at its scale");
+        // The monitor unplugged: on the laptop, whole, as large in points.
+        let r = reopen(frame, &[laptop]);
+        assert_eq!((r.position, r.size, r.scale), ((3024 - 1600, 200), (800.0, 600.0), 2.0));
+        assert_eq!(reopen(frame, &[]).position, (3500, 200), "headless: where it was");
+    }
+
+    #[test]
+    fn a_pop_outs_title_names_its_device() {
+        assert_eq!(popout_title("Pixel 9", "Android 16 · phone"), "Pixel 9 · Android 16 · phone");
+        assert_eq!(popout_title("Pixel 9", " "), "Pixel 9");
+        assert_eq!(popout_title("", "iOS 26.5"), "simee");
     }
 
     fn windows() -> Vec<Window> {

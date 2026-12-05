@@ -1441,25 +1441,7 @@ pub fn drop_outside_main(s: &mut State, source: Source, at: (i32, i32)) {
 /// one breaks a tie), whole where it fits. With no displays to check (a headless run), where it
 /// was.
 fn placed(frame: WindowFrame, displays: &[rune::Display]) -> (i32, i32) {
-    let at = (frame.x, frame.y);
-    if displays.is_empty() || displays.iter().any(|d| crate::panes::in_title_bar(at, d)) {
-        return at;
-    }
-    let distance = |d: &rune::Display| {
-        let gap = |v: i32, lo: i32, len: u32| {
-            let (v, lo) = (i64::from(v), i64::from(lo));
-            (lo - v).max(v - (lo + i64::from(len))).max(0)
-        };
-        gap(at.0, d.position.0, d.size.0) + gap(at.1, d.position.1, d.size.1)
-    };
-    let Some(d) = displays.iter().min_by_key(|d| (distance(d), !d.primary)) else { return at };
-    // The frame's size is in points; the display, like the position, in physical pixels.
-    let size = |points: f32| (f64::from(points) * d.scale) as i64;
-    let clamp = |v: i32, lo: i32, len: u32, size: i64| {
-        let hi = (i64::from(lo) + i64::from(len) - size).max(i64::from(lo));
-        i64::from(v).clamp(i64::from(lo), hi) as i32
-    };
-    (clamp(at.0, d.position.0, d.size.0, size(frame.width)), clamp(at.1, d.position.1, d.size.1, size(frame.height)))
+    windows::reopen(frame, displays).position
 }
 
 /// The pop-out window's spec: its own state, view, hooks and 3D compositor, at
@@ -2900,7 +2882,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     if !w.titled
         && let Some(d) = &w.device
     {
-        tx.set_title(format!("{} · {}", d.info.name, d.info.label()));
+        tx.set_title(windows::popout_title(&d.info.name, &d.info.label()));
         w.titled = true;
     }
     if let Some((button, due)) = w.held
