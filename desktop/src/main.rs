@@ -1867,8 +1867,16 @@ fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
+/// The status line when a phone-only input (home, lock, ⌘V) arrives while the Android Auto head
+/// unit shows in the phone's place: it is dropped, not sent to the hidden phone (#1969).
+const HEAD_UNIT_SHOWS: &str = "The Android Auto head unit is showing: turn it off to use the phone";
+
 /// Presses a button: on iOS now, releasing it on a later frame; on Android as one key tap.
 fn press_button(s: &mut State, button: Button, t: f64, tx: &mut Tx) {
+    if s.screen.is_some() && s.car_view().is_some() {
+        s.status = Some(HEAD_UNIT_SHOWS.into());
+        return;
+    }
     if let Some(sc) = &s.screen {
         match button.android_key() {
             Some(key) => sc.key(key),
@@ -1924,6 +1932,10 @@ fn android_action(s: &State, f: impl FnOnce(&sim_android::Device) -> Result<(), 
 /// on the status line instead of being cut short.
 fn android_paste(s: &mut State, text: &str) {
     if text.is_empty() {
+        return;
+    }
+    if s.car_view().is_some() {
+        s.status = Some(HEAD_UNIT_SHOWS.into());
         return;
     }
     if let Err(e) = sim_core::paste::check_length(text) {
@@ -2548,6 +2560,13 @@ fn toggle_car(s: &mut State) {
         return;
     }
     let Some(backend) = s.android_backend.clone() else { return };
+    // The button again while a start is in flight cancels it: the start's head unit is dropped
+    // when it lands (it keeps running, for the next press to attach to).
+    if on && s.car.starting(&udid) {
+        s.car.clear();
+        s.status = Some("Android Auto start cancelled".into());
+        return;
+    }
     let (slot, waker, call) = (s.car.clone(), s.waker.clone(), s.api);
     let generation = if on {
         slot.begin(&udid)
@@ -5045,6 +5064,76 @@ mod tests {
         slot.clear();
         assert!(!slot.show_started(g, make("pixel_9")), "turned off meanwhile");
         assert!(!slot.shows("pixel_9"));
+    }
+
+    /// #1969: while the head unit shows, home, lock and ⌘V never reach the hidden phone (no key
+    /// line on its display socket, no paste), and each says why; with it off they do.
+    #[test]
+    fn home_lock_and_paste_do_not_reach_the_phone_under_the_head_unit() {
+        let (dir, lines) = recording_display("car-drops");
+        let mut rt = polled_runtime(android_car_scene);
+        rt.update(|s, _| {
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+        });
+        rt.frame(1.0 / 60.0);
+        let keys = || lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).count();
+        rt.update(|s, tx| {
+            for b in [Button::Home, Button::Lock] {
+                s.status = None;
+                press_button(s, b, 0.0, tx);
+                assert_eq!(s.status.as_deref(), Some(HEAD_UNIT_SHOWS));
+            }
+            s.status = None;
+            // Over the cap, a paste that reached the phone would say so instead.
+            android_paste(s, &"x".repeat(sim_core::paste::MAX_TYPE_CHARS + 1));
+            assert_eq!(s.status.as_deref(), Some(HEAD_UNIT_SHOWS));
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(keys(), 0, "{:?}", lines.lock().expect("lines"));
+        rt.update(|s, tx| {
+            s.car.clear();
+            press_button(s, Button::Home, 0.0, tx);
+        });
+        let start = std::time::Instant::now();
+        while keys() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "home reaches the phone with the head unit off");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1969: the car button runs `car_start` through the device's job and shows the head unit; a
+    /// press while a start is in flight cancels it (no second start), and its landing shows nothing.
+    #[test]
+    fn the_car_button_starts_through_the_job_and_a_second_press_cancels() {
+        static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn api(_: &mut sim_api::Session, method: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            CALLS.lock().unwrap_or_else(|e| e.into_inner()).push(method.to_owned());
+            Ok(serde_json::Value::Null)
+        }
+        let calls = || CALLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut s = init();
+        s.api = api;
+        s.offline = false;
+        s.selected = Some("pixel_9".into());
+        s.android_backend = Some(sim_android::Android::default());
+        toggle_car(&mut s);
+        assert_eq!(s.jobs.label("pixel_9"), Some("Starting Android Auto…"));
+        finish_jobs(&mut s);
+        assert_eq!(calls(), ["car_start"]);
+        assert!(s.car.shows("pixel_9"), "the head unit shows in the phone's place");
+        // A start in flight (begun, not landed): the next press cancels it and starts nothing.
+        s.car.clear();
+        let g = s.car.begin("pixel_9");
+        toggle_car(&mut s);
+        assert!(!s.jobs.any() && !s.car.starting("pixel_9"));
+        assert_eq!(s.status.as_deref(), Some("Android Auto start cancelled"));
+        assert!(!s.car.show_started(g, car::Car::synthetic("pixel_9", (8, 8), vec![0; 256])), "its landing shows nothing");
+        assert_eq!(calls(), ["car_start"], "no second start");
     }
 
     /// A click on the head unit lands at its pixels, and the press and release is its `tap`.

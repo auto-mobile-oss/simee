@@ -102,6 +102,11 @@ impl Slot {
         self.lock().car.as_ref().is_some_and(|c| c.udid == udid)
     }
 
+    /// Whether a start for `udid` is in flight (begun, not yet shown or cleared).
+    pub fn starting(&self, udid: &str) -> bool {
+        self.lock().wanted.as_deref() == Some(udid)
+    }
+
     /// The device the head unit is shown for.
     pub fn udid(&self) -> Option<String> {
         self.lock().car.as_ref().map(|c| c.udid.clone())
