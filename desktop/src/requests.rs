@@ -1083,11 +1083,12 @@ impl Layout {
 const ROW_H: f32 = 22.0;
 const DASH: &str = "—";
 
-/// The request detail's height with room, and the least a short window squeezes it to (its tabs
-/// and two lines; its body scrolls): the table above keeps its header and three rows
-/// ([`TABLE_MIN_H`]) even at the 560-point minimum window.
+/// The request detail's height with room, and the least a short window squeezes it to (a line of
+/// its tabs and a line and a half of its body; it scrolls as one): the table above keeps its
+/// header and three rows ([`TABLE_MIN_H`]) even at the 560-point minimum window under Windows'
+/// 48-point title band.
 const DETAIL_H: f32 = 230.0;
-const DETAIL_MIN_H: f32 = 84.0;
+const DETAIL_MIN_H: f32 = 60.0;
 const TABLE_MIN_H: f32 = 4.0 * ROW_H;
 
 fn green() -> Color {
@@ -1835,9 +1836,19 @@ fn detail<S: Streams>(
         Some(state) => col().w_full().gap(6.0).child(replay_view(state, t)).child(body),
         None => body,
     };
-    col().key("request-detail").w_full().h(DETAIL_H).shrink().min_h(DETAIL_MIN_H).gap(6.0).child(tabs).child(
-        col().key("detail-body-scroll").w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0),
-    )
+    // One scroll, its tabs pinned at its top: at the narrowest sidebar the tabs wrap taller than
+    // a short window leaves the detail, and a body scrolled on its own under them would get no
+    // height at all.
+    col()
+        .key("request-detail")
+        .w_full()
+        .h(DETAIL_H)
+        .shrink()
+        .min_h(DETAIL_MIN_H)
+        .gap(6.0)
+        .child(tabs.sticky_top(0.0).fill(crate::panes::pane_fill(t)))
+        .child(body)
+        .scroll(ScrollSpec { stick_bottom: false })
 }
 
 /// The Replay Result above the original's detail: the replay's status, duration, error, response

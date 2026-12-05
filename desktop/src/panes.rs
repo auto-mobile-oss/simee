@@ -604,6 +604,13 @@ pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &s
         use rune::TitlebarAction;
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
+        // A Linux build's Rune holds the drag until the pointer moves 8 pt (GTK's drag
+        // threshold, `DEFER_MOUSE_DRAG`): the compositor's move grab would swallow a double
+        // click's second press. macOS and Windows drag on the press itself.
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(rt.take_titlebar_action(), None, "{bar}: a press alone waits for motion on Linux");
+            rt.pointer_move(x + 8.0, y);
+        }
         assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag), "{bar}: a press drags");
         rt.pointer_up(x, y);
         rt.pointer_down(x, y);
