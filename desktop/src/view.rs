@@ -10,6 +10,7 @@ use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
 use crate::layouts::Layout;
+use crate::registry::{ViewCx, ViewSlot, views};
 use crate::sidebar::PaneId;
 use crate::{Action, Input, State, icons};
 
@@ -60,11 +61,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
-    // The Link control's picker of phones or glasses (#1451).
-    let root = match crate::link_control::picker(s, t) {
-        Some(menu) => root.child(menu),
-        None => root,
-    };
+    let cx_views = ViewCx { t, live: s.player.shown().is_none(), stage_w };
+    let root = root.children(views(ViewSlot::WindowMenu, s, &cx_views));
     // The sidebar tab bar's … menu.
     let root = root.children(crate::sidebar::tab_menu::<State>(
         &crate::placement::offered(s),
@@ -73,25 +71,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.sidebar.menu && crate::panes::shown(s, crate::panes::Side::Inspector),
         t,
     ));
-    let root = match crate::list::sort_menu(s, t) {
-        Some(menu) => root.child(menu),
-        None => root,
-    };
-    // The device's actions menu (#608), and the confirmation an erase or delete asks first.
-    let root = root
-        .children(crate::device_menu::rename_error(s, t))
-        .children(crate::device_menu::menu(s, t))
-        .children(crate::device_menu::sheet(s, t));
-    // The New device sheet (#602) over the window, and the list a picker opened over it.
-    let root = root.children(crate::new_device::sheet(s, t));
-    // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
-    let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
-    // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
-    // question, over everything.
-    let root =
-        root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t)).children(crate::record::quit_sheet(s, t));
-    // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
-    root.children(crate::settings_window::overlay(s, t))
+    // Menus, sheets, the palette and Settings over everything ([`crate::registry::VIEWS`]).
+    root.children(views(ViewSlot::WindowOverlay, s, &cx_views))
 }
 
 /// A toolbar button: an icon (labeled for accessibility), with visible text only for the primary
@@ -489,21 +470,33 @@ pub const SETTINGS_HELP: &str =
 ///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
 ///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
 ///   server and has no way to stop it.
+///
+/// Its entries are [`crate::registry::VIEWS`]' [`ViewSlot::SidebarBottom`] rows.
 pub fn sidebar_bottom(s: &State, t: Theme) -> El {
-    let resources = nav_item(
+    let cx = ViewCx { t, live: s.player.shown().is_none(), stage_w: None };
+    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).children(views(ViewSlot::SidebarBottom, s, &cx))
+}
+
+/// The bottom group's Resources toggle ([`sidebar_bottom`]).
+pub fn resources_entry(s: &State, t: Theme) -> El {
+    nav_item(
         NavItem { key: "resources-toggle", glyph: &icons::GAUGE, label: "Resources", hint: Some("⌘⌥R"), help: RESOURCES_HELP },
         crate::panes::ViewItem::Resources.on(s),
         s,
         t,
     )
-    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)));
+    .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, |s| crate::resources::toggle(s, crate::panes::Cause::Button)))
+}
+
+/// The bottom group's API status ([`sidebar_bottom`]).
+pub fn api_status(s: &State, t: Theme) -> El {
     let (dot, word, help) = match (&s.socket, &s.socket_error) {
         (Some(sock), _) => (tok::accent(4, true), "on", format!("This window serves the simee API on {sock}")),
         // It tried and couldn't (#725): red, and the reason with what to do about it.
         (None, Some(why)) => (tok::accent(2, true), "off", format!("This window isn't serving the simee API: {why}")),
         (None, None) => (t.text_secondary.alpha(0.5), "off", "This window isn't serving the simee API".to_owned()),
     };
-    let api = row()
+    row()
         .key("api-status")
         .role("status")
         .label(format!("API {word}"))
@@ -516,26 +509,19 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(rune::icon(&icons::TERMINAL, 15.0).color(t.text))
         .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
-        .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
-    // Configuration set once, for the host and every device (#1370): the Settings window.
-    let settings = nav_item(
+        .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary))
+}
+
+/// The bottom group's Settings entry ([`sidebar_bottom`]): configuration set once, for the host
+/// and every device (#1370), in the Settings window.
+pub fn settings_entry(s: &State, t: Theme) -> El {
+    nav_item(
         NavItem { key: "settings-toggle", glyph: &icons::GEAR, label: "Settings", hint: Some("⌘,"), help: SETTINGS_HELP },
         s.settings_ui.is_open(),
         s,
         t,
     )
-    .on_press_tx(crate::settings_window::open);
-    col()
-        .key("sidebar-bottom")
-        .w_full()
-        .px(8.0)
-        .pt(4.0)
-        .pb(10.0)
-        .gap(2.0)
-        .child(resources)
-        .children(page_entries(s, t))
-        .child(settings)
-        .child(api)
+    .on_press_tx(crate::settings_window::open)
 }
 
 /// The entries of the pages of what isn't about one device (#1348, #1349, #1372): Tooling (the
@@ -726,12 +712,12 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
         (None, None) if s.showing_screen() => screen(s),
         (None, None) => placeholder(s, t, clock),
     };
-    let live = playback.is_none();
+    let cx = ViewCx { t, live: playback.is_none(), stage_w };
     // Split into panes (#1457), the stage as it was is the focused pane's.
     let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
     // device's box, and the anchor a framerate HUD pins over it.
-    let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+    let below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
         col()
             .key("stage-area")
             .w_full()
@@ -740,34 +726,27 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             // Where a device dragged from the list lands with one pane (#1458).
             .on_layout(|s: &mut State, r: [f32; 4]| s.split.stage_rect = Some(r))
             .child(body)
-            .children(crate::split_view::stage_highlight(s, t))
-            // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children((!s.media && live).then(|| crate::hud::main_overlay(s)).flatten())
-            // The record button and the ring dot (#1053), over the bottom center.
-            .children(live.then(|| crate::record::main_overlay(s, stage_w)).flatten())
-            // The Share control's plate (#266), above the record bar while a stream is out.
-            .children(live.then(|| crate::share::main_overlay(s, stage_w)).flatten())
-            // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
-            .children((!s.media && live).then(|| crate::scene::hinge_controls(s)).flatten())
-            // The environment's frame-time HUD (#1378), over the bottom-left corner.
-            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
-            // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
-            .children(crate::look::overlay(s))
-            // The dev overlays' readout (#190), over the opposite corner.
-            .children(crate::overlays::readout(s)),
+            // The drop highlight, HUDs, the record bar and pickers ([`crate::registry::VIEWS`]).
+            .children(views(ViewSlot::StageOverlay, s, &cx)),
     );
-    // A pane the window is too narrow for: why it's gone, and that it comes back.
-    if let Some(note) = crate::panes::narrow_note(s) {
-        // Wrapped, not cut short: at the minimum width it takes two lines (#725).
-        below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).wrap());
-    }
-    if s.scripted {
-        below = below.child(text(crate::SCRIPTED_NOTE).key("scripted-note").font(type_::LABEL).color(t.text).wrap());
-    }
-    if let Some(msg) = &s.status {
-        below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-    }
+    let below = below.children(views(ViewSlot::StageNote, s, &cx));
     col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, controls)).child(below)
+}
+
+/// A pane the window is too narrow for: why it's gone, and that it comes back. Wrapped, not cut
+/// short: at the minimum width it takes two lines (#725).
+pub fn narrow_note(s: &State, t: Theme) -> Option<El> {
+    crate::panes::narrow_note(s).map(|note| text(note).key("narrow-note").font(type_::LABEL).color(t.text).wrap())
+}
+
+/// The note a scripted window (`--scripted`) shows under the stage.
+pub fn scripted_note(s: &State, t: Theme) -> Option<El> {
+    s.scripted.then(|| text(crate::SCRIPTED_NOTE).key("scripted-note").font(type_::LABEL).color(t.text).wrap())
+}
+
+/// The window's last status message, under the stage.
+pub fn status_line(s: &State, t: Theme) -> Option<El> {
+    s.status.as_ref().map(|msg| text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate())
 }
 
 /// What the empty stage says.
