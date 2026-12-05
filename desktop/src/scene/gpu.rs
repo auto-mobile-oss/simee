@@ -7,10 +7,22 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
-/// The scene shader: scene.wgsl with environment.wgsl (#1378) and environment_city.wgsl (#1380)
-/// appended. One module, so the files share one namespace: a test checks no name is defined twice.
-pub(crate) const SCENE_WGSL: &str =
-    concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"), "\n", include_str!("environment_city.wgsl"));
+/// The scene shader: scene.wgsl with environment.wgsl (#1378, the glass) appended, then one file
+/// per environment preset (#1766), one sorted line each. One module, so the files share one
+/// namespace: a test checks no name is defined twice.
+pub(crate) const SCENE_WGSL: &str = concat!(
+    include_str!("scene.wgsl"),
+    "\n",
+    include_str!("environment.wgsl"),
+    "\n",
+    include_str!("environment_city.wgsl"),
+    "\n",
+    include_str!("environment_forest.wgsl"),
+    "\n",
+    include_str!("environment_highway.wgsl"),
+    "\n",
+    include_str!("environment_jog.wgsl"),
+);
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -1649,7 +1661,7 @@ mod tests {
         assert_ne!(item.bounds(&turned), first, "a turn is another box");
     }
 
-    /// #1443: scene.wgsl and environment.wgsl are one shader module, so a function both define
+    /// #1443: scene.wgsl and the environment's files are one shader module, so a function two define
     /// (two PRs each adding `hash21`) fails every 3D render at pipeline creation. No module-scope
     /// function, constant or struct is defined twice.
     #[test]
@@ -1663,7 +1675,10 @@ mod tests {
                     // Locals are indented; only module scope (column 0) counts.
                     let module_scope = !SCENE_WGSL.lines().any(|l| l.trim_start() == line && l.starts_with(' '));
                     if !name.is_empty() && module_scope {
-                        assert!(seen.insert((kw, name.clone())), "`{kw}{name}` is defined twice across scene.wgsl and environment.wgsl");
+                        assert!(
+                            seen.insert((kw, name.clone())),
+                            "`{kw}{name}` is defined twice across scene.wgsl and the environment_*.wgsl files"
+                        );
                     }
                 }
             }

@@ -8,7 +8,7 @@ use sim_core::environment::{Quality, Resolved, Settings};
 use crate::State;
 
 /// Where the city's vec4s start in the frame uniform's `env` (environment_city.wgsl `CITY_AT`).
-pub const BASE: usize = super::FOREST_AT + 1;
+pub const BASE: usize = super::forest::BASE + super::forest::VEC4;
 /// How many it takes.
 pub const VEC4: usize = 7;
 
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn the_city_block_is_where_the_shader_reads_it() {
-        assert_eq!(BASE + VEC4, super::super::JOGGING_AT, "the city's block ends where jogging's reserved one starts");
+        assert_eq!(BASE + VEC4, super::super::jog::BASE, "the city's block ends where jogging's reserved one starts");
         let wgsl = crate::scene::gpu::SCENE_WGSL;
         assert!(wgsl.contains(&format!("const CITY_AT: u32 = {BASE}u;")), "environment_city.wgsl's CITY_AT is BASE");
         assert!(wgsl.contains(&format!("env: array<vec4f, {}>,", super::super::VEC4)), "scene.wgsl's env array is VEC4 long");
