@@ -1065,6 +1065,9 @@ pub fn pinned_scene(s: &mut State) {
     p.set_order(&["audio", "state"]);
 }
 
+/// The Tools pane customized and pinned.
+pub static SCENES: &[crate::Scene] = &[("tools-customize", customize_scene), ("tools-pinned", pinned_scene)];
+
 #[cfg(test)]
 mod tests {
     use rune::Key;

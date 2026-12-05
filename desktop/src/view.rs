@@ -1270,6 +1270,9 @@ pub(crate) mod sheet_pixels {
     }
 }
 
+/// The toolbar crowded and empty.
+pub static SCENES: &[crate::Scene] = &[("toolbar-crowded", crowded_toolbar_scene), ("toolbar-empty", empty_toolbar_scene)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

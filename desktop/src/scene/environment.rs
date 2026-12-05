@@ -819,6 +819,39 @@ fn scene_on(s: &mut State, select: fn(&mut State), settings: Settings) {
     s.envfx.started = None;
 }
 
+/// The environment scenes over the 3D view's glass (#1378): direct sunlight (#1379), night city lights (#1380), a forest hike (#1381), a highway drive (#1382) and jogging on a trail (#1383).
+pub static SCENES: &[crate::Scene] = &[
+    ("environment", scene),
+    ("environment-bench", bench_scene),
+    ("environment-coated", coated_scene),
+    ("environment-glare", glare_scene),
+    ("environment-low", low_scene),
+    ("environment-medium", medium_scene),
+    ("environment-moving", moving_scene),
+    ("environment-rain", rain_scene),
+    ("forest", forest_scene),
+    ("forest-low", forest_low_scene),
+    ("forest-overcast", forest_overcast_scene),
+    ("forest-walking", forest_walking_scene),
+    ("highway-day", highway_day_scene),
+    ("highway-mount", highway_mount_scene),
+    ("highway-night", highway_night_scene),
+    ("highway-rain", highway_rain_scene),
+    ("jogging", jogging_scene),
+    ("jogging-low", jogging_low_scene),
+    ("jogging-moving", jogging_moving_scene),
+    ("jogging-shade", jogging_shade_scene),
+    ("jogging-watch", jogging_watch_scene),
+    ("jogging-watch-swing", jogging_watch_swing_scene),
+    ("night-city", city::night_city_scene),
+    ("night-city-dim", city::night_city_dim_scene),
+    ("night-city-low", city::night_city_low_scene),
+    ("night-city-street", city::night_city_street_scene),
+    ("sunlight-golden", sunlight_golden_scene),
+    ("sunlight-noon", sunlight_noon_scene),
+    ("sunlight-overcast", sunlight_overcast_scene),
+];
+
 #[cfg(test)]
 mod tests {
     #[test]

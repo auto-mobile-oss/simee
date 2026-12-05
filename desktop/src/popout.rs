@@ -3205,6 +3205,9 @@ fn screenshot(w: &mut Window) {
     }
 }
 
+/// The main window's scenes of a popped-out pane (the pop-out's own windows are [`SCENES`]).
+pub static MAIN_SCENES: &[crate::Scene] = &[("popped", scene)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

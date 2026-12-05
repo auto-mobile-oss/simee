@@ -510,6 +510,10 @@ pub fn confirm_scene(s: &mut State) {
     }
 }
 
+/// The command palette's headless scenes (#279).
+pub static SCENES: &[crate::Scene] =
+    &[("palette", scene), ("palette-android", android_scene), ("palette-light", light_scene), ("tool-confirm", confirm_scene)];
+
 #[cfg(test)]
 mod tests {
     use rune::Key;

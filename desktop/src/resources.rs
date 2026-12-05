@@ -1236,6 +1236,9 @@ pub fn memory_scene(s: &mut State) {
     crate::list::set_sort(s, "memory");
 }
 
+/// Resource mode's headless scenes (#701).
+pub static SCENES: &[crate::Scene] = &[("resources", scene), ("resources-memory", memory_scene)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

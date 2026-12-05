@@ -1488,6 +1488,14 @@ fn deny(m: &mut Model) {
     m.error = Some("camera_link: the host camera permission is denied".into());
 }
 
+/// The Camera pane blocked and the Camera sources page (#1372).
+pub static SCENES: &[crate::Scene] = &[
+    ("camera-blocked", blocked_scene),
+    ("camera-sources-blocked", page_blocked_scene),
+    ("placed-camera-sources", page_scene),
+    ("placed-camera-sources-light", page_light_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

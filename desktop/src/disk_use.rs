@@ -470,6 +470,9 @@ pub fn confirm_scene(s: &mut State) {
     ask(s);
 }
 
+/// The Tooling pane's disk items and their confirmation.
+pub static SCENES: &[crate::Scene] = &[("tooling-disk-confirm", confirm_scene), ("tooling-disk-items", items_scene)];
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

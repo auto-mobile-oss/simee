@@ -747,6 +747,9 @@ fn scene_report(rotation: Rotation) -> sim_core::safe_area::SafeArea {
     }
 }
 
+/// The dev overlays' headless scenes (#190).
+pub static SCENES: &[crate::Scene] = &[("overlays", scene), ("overlays-android", scene_android), ("overlays-android-os", scene_android_os)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

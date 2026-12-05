@@ -1243,6 +1243,15 @@ pub fn options_scene(s: &mut State) {
     next(s);
 }
 
+/// The new-device sheet's headless scenes.
+pub static SCENES: &[crate::Scene] = &[
+    ("new-device", scene),
+    ("new-device-android", android_scene),
+    ("new-device-options", options_scene),
+    ("new-device-runtime", runtime_scene),
+    ("new-device-type", type_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

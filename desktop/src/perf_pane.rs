@@ -1081,5 +1081,16 @@ pub fn records_scene(s: &mut State) {
     put(s, true, true);
 }
 
+/// The Performance pane's headless scenes (#670).
+pub static SCENES: &[crate::Scene] = &[
+    ("perf-breach", breach_scene),
+    ("perf-pass", pass_scene),
+    ("perf-records", records_scene),
+    ("perf-records-light", |s| {
+        records_scene(s);
+        s.dark = false;
+    }),
+];
+
 #[cfg(test)]
 mod tests;

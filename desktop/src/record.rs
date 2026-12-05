@@ -1100,6 +1100,10 @@ scenes! {
     "record-saving-tv-light", true, tv_scene, Saving;
 }
 
+/// Quitting with a recording to save: asked, in light, and failed.
+pub static QUIT_SCENES: &[crate::Scene] =
+    &[("quit-save", quit_scene), ("quit-save-failed", quit_failed_scene), ("quit-save-light", quit_light_scene)];
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
