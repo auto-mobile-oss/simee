@@ -12,7 +12,7 @@
 //! - **Boot** (B), **Shut Down** (S), **Restart** (T): whichever apply to the device's state.
 //! - **Erase Content and Settings…** (E) and **Delete…** (D, in red): behind a confirmation that
 //!   names the device, shut-down devices only.
-//! - **Show in Finder** (F) and **Copy UDID** or the serial (C).
+//! - **Show in Finder** (F; File Explorer on Windows, Files on Linux: [`crate::host_terms`]) and **Copy UDID** or the serial (C).
 //!
 //! While the menu is open its letters pick its items. Every API call names its device and
 //! platform explicitly; long ones run as the device's job ([`crate::jobs`]), so its row and the
@@ -150,7 +150,9 @@ impl Facts {
 }
 
 /// What the files item says on this host.
-pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Files" };
+pub fn reveal_label() -> String {
+    crate::host_terms::show_in_files()
+}
 
 /// The menu for device `d`, top to bottom, in groups: where it shows; its name and a copy; its
 /// state; its files and id; and Delete, alone at the end.
@@ -192,7 +194,7 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     out.push(Entry::Item(Item::new(Pick::Erase, "Erase Content and Settings…", 'e').why(stopped("erase"))));
     out.push(Entry::Separator);
 
-    out.push(Entry::Item(Item::new(Pick::Reveal, REVEAL_LABEL, 'f')));
+    out.push(Entry::Item(Item::new(Pick::Reveal, reveal_label(), 'f')));
     out.push(Entry::Item(Item::new(Pick::Copy, copy_label(d), 'c')));
     out.push(Entry::Separator);
 
@@ -681,19 +683,10 @@ fn folder_of(v: &Value) -> Result<String, String> {
     v["data_path"].as_str().or(v["avd_dir"].as_str()).map(str::to_owned).ok_or_else(|| "the API named no folder".to_owned())
 }
 
-/// Shows `path` selected in Finder (`open -R`), or its folder in the file manager elsewhere.
+/// Shows `path` selected in the host's file manager (Finder, File Explorer), or its folder where
+/// there is no select verb.
 fn reveal_in_files(path: &str) -> Result<(), String> {
-    let path = std::path::Path::new(path);
-    let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        c.arg("-R").arg(path);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(path.parent().unwrap_or(path));
-        c
-    };
-    cmd.spawn().map(drop).map_err(|e| e.to_string())
+    crate::host_terms::reveal(std::path::Path::new(path))
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -1227,7 +1220,7 @@ mod tests {
                 on("Restart"),
                 off("Erase Content and Settings…"),
                 sep(),
-                on(REVEAL_LABEL),
+                on(&reveal_label()),
                 on("Copy UDID"),
                 sep(),
                 off("Delete…")
@@ -1244,7 +1237,7 @@ mod tests {
                 on("Boot"),
                 on("Erase Content and Settings…"),
                 sep(),
-                on(REVEAL_LABEL),
+                on(&reveal_label()),
                 on("Copy UDID"),
                 sep(),
                 on("Delete…")
@@ -1333,7 +1326,7 @@ mod tests {
                 "Restart",
                 "Erase Content and Settings…",
                 "-",
-                REVEAL_LABEL,
+                &reveal_label(),
                 "Copy UDID",
                 "-",
                 "Delete…"

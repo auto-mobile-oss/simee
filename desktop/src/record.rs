@@ -649,9 +649,9 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
             crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
                 .autofocus()
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
-            crate::palette::sheet_button("quit-save-quit", "Quit without saving", t.control_off, t.text)
+            crate::palette::sheet_button("quit-save-quit", &crate::host_terms::quit_without_saving(), t.control_off, t.text)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Quit, tx)),
-            crate::palette::sheet_button("quit-save-yes", "Save and quit", accent, Color::WHITE)
+            crate::palette::sheet_button("quit-save-yes", &crate::host_terms::save_and_quit(), accent, Color::WHITE)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Save, tx)),
         ]
     };
@@ -1678,7 +1678,7 @@ mod tests {
         assert_eq!(r.quit_failed.len(), 1);
     }
 
-    /// The answer covers the quit it was given for: a cancelled "Quit without saving" doesn't
+    /// The answer covers the quit it was given for: a cancelled &crate::host_terms::quit_without_saving() doesn't
     /// let later quits through unasked (#1733).
     #[test]
     fn a_lapsed_quit_answer_asks_again() {

@@ -8,7 +8,7 @@
 //!   (Rune's `drag_out`, an AppKit drag session carrying the file URL and the PNG data). A drop
 //!   another app takes dismisses it, as macOS does.
 //! - **Click** opens the file in its default app (Preview).
-//! - **Right-click** offers Open, Copy (the PNG to the pasteboard), Show in Finder and Delete.
+//! - **Right-click** offers Open, Copy (the PNG to the pasteboard), Show in Finder (File Explorer on Windows) and Delete.
 //! - **Swipe** it right with two fingers to dismiss it early; the file stays saved.
 //!
 //! iOS and Android shots share the path: whichever thread wrote the PNG posts it to the
@@ -106,7 +106,7 @@ impl Opener for System {
     }
 
     fn reveal(&self, path: &Path, tx: &mut Tx) -> Result<(), String> {
-        tx.reveal_path(path).map_err(|e| format!("couldn't show {} in Finder: {e}", path.display()))
+        tx.reveal_path(path).map_err(|e| format!("couldn't show {} in {}: {e}", path.display(), crate::host_terms::terms().files))
     }
 
     fn delete(&self, path: &Path, outbox: &Outbox) {
@@ -123,7 +123,7 @@ impl Opener for System {
                     .status()
                     .is_ok_and(|s| s.success());
                 outbox.post(if trashed {
-                    format!("moved {} to the Trash", path.display())
+                    format!("moved {} to {}", path.display(), crate::host_terms::terms().trash)
                 } else {
                     match std::fs::remove_file(&path) {
                         Ok(()) => format!("deleted {}", path.display()),
@@ -515,12 +515,8 @@ pub enum Act {
 }
 
 impl Act {
-    const MENU: [(Act, &'static str, &'static str); 4] = [
-        (Act::Open, "open", "Open"),
-        (Act::Copy, "copy", "Copy"),
-        (Act::Reveal, "reveal", "Show in Finder"),
-        (Act::Delete, "delete", "Delete"),
-    ];
+    const MENU: [(Act, &'static str, &'static str); 4] =
+        [(Act::Open, "open", "Open"), (Act::Copy, "copy", "Copy"), (Act::Reveal, "reveal", ""), (Act::Delete, "delete", "Delete")];
 
     fn from_id(id: &str) -> Option<Act> {
         Act::MENU.iter().find(|(_, key, _)| *key == id).map(|(a, ..)| *a)
@@ -564,6 +560,8 @@ fn menu(s: &mut State, id: u64, press: PointerPress, tx: &mut Tx) {
         if a == Act::Delete {
             menu = menu.separator();
         }
+        // Reveal's title names the host's file manager.
+        let title = if a == Act::Reveal { crate::host_terms::show_in_files() } else { title.to_owned() };
         menu = menu.item(PopupItem::new(key, title));
     }
     tx.popup_menu(menu, press, move |s: &mut State, picked, tx| {
@@ -665,7 +663,7 @@ mod tests {
         }
         fn reveal(&self, path: &Path, _: &mut Tx) -> Result<(), String> {
             self.0.borrow_mut().push(format!("reveal {}", path.display()));
-            Err("no Finder here".into())
+            Err("no file manager here".into())
         }
         fn delete(&self, path: &Path, _: &Outbox) {
             self.0.borrow_mut().push(format!("delete {}", path.display()));
@@ -925,7 +923,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(titles, ["Open", "Copy", "Show in Finder", "Delete"]);
+            assert_eq!(titles, ["Open", "Copy", crate::host_terms::show_in_files().as_str(), "Delete"]);
             assert!(rt.state.previews.paused(), "it stays while the menu is open");
             rt.resolve_popup(Some("copy")).expect("picked");
             rt.frame(1.0 / 60.0);
@@ -936,7 +934,7 @@ mod tests {
             open_menu(&mut rt);
             rt.resolve_popup(Some("reveal")).expect("picked");
             rt.frame(1.0 / 60.0);
-            assert_eq!(rt.state.status.as_deref(), Some("no Finder here"), "a failure says so");
+            assert_eq!(rt.state.status.as_deref(), Some("no file manager here"), "a failure says so");
             open_menu(&mut rt);
             rt.resolve_popup(Some("delete")).expect("picked");
             rt.frame(1.0 / 60.0);

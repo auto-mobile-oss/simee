@@ -1025,12 +1025,9 @@ impl Debug {
             DebugAction::Reveal(rel) => {
                 let Some(root) = &self.data_path else { return Some("device path unknown".into()) };
                 let path = format!("{root}/{rel}");
-                // Finder can take a while to answer: don't wait for it (a thread reaps the child).
-                return Some(match std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn() {
-                    Ok(mut child) => {
-                        std::thread::spawn(move || child.wait());
-                        format!("revealing {path}")
-                    }
+                // The file manager can take a while to answer: `reveal` doesn't wait for it.
+                return Some(match crate::host_terms::reveal(std::path::Path::new(&path)) {
+                    Ok(()) => format!("revealing {path}"),
                     Err(_) => format!("could not reveal {path}"),
                 });
             }
@@ -1829,13 +1826,13 @@ pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
         let name = a.bundle_id.strip_prefix("com.apple.").map_or_else(|| a.bundle_id.clone(), |n| format!("·{n}"));
         let mut buttons = row().gap(4.0);
         if !d.android {
-            // An APNs payload, and the data container in Finder: iOS's.
+            // An APNs payload, and the data container in the file manager: iOS's.
             buttons = buttons
                 .child(icon_button(format!("push-{i}"), &icons::BELL, "Send test push", false, t, {
                     let id = a.bundle_id.clone();
                     act::<S>(api("push", "push", json!({"bundle_id": id, "payload": {"aps": {"alert": {"title": "simee", "body": "Test notification"}, "sound": "default"}}})))
                 }))
-                .child(icon_button(format!("reveal-{i}"), &icons::REVEAL, "Reveal in Finder", false, t, act::<S>(DebugAction::Reveal(data.clone()))));
+                .child(icon_button(format!("reveal-{i}"), &icons::REVEAL, &crate::host_terms::reveal_in_files(), false, t, act::<S>(DebugAction::Reveal(data.clone()))));
         }
         buttons = buttons.child(icon_button(
             format!("clear-{i}"),
