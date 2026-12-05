@@ -84,7 +84,8 @@ impl<P: Probe> SeedWatcher<P> {
             };
             self.seen_surface = true;
             let mut moved = self.last != Some(seed);
-            if announced.is_some() && !moved && self.pacer.trusts_announcements() {
+            let trusted = self.pacer.trusts_announcements();
+            if announced.is_some() && !moved && trusted {
                 for d in RECHECK {
                     self.probe.pause(d);
                     let Some(s) = self.probe.seed() else { return Err(Gone) };
@@ -97,7 +98,8 @@ impl<P: Probe> SeedWatcher<P> {
             }
             let now = self.probe.now();
             self.wait = self.pacer.polled(moved, announced.is_some(), now);
-            if moved || announced.is_some() {
+            // Untrusted, a callback that saw no change isn't a frame: the seed's move is.
+            if moved || (announced.is_some() && trusted) {
                 self.last = Some(seed);
                 return Ok(Some(announced.unwrap_or(now)));
             }
@@ -239,6 +241,16 @@ mod tests {
         assert_eq!(got.len(), 5, "{got:?}");
         // The change at 400 is seen within the polling pace, not the 100 ms safety poll.
         assert!(got[4] <= 400 + 32, "{got:?}");
+    }
+
+    #[test]
+    fn an_untrusted_callback_before_its_seed_gives_one_frame() {
+        // Three unannounced changes end trust; then a callback comes 3 ms before its seed.
+        let f = Fake::new(&[(0, 1), (100, 2), (200, 3), (300, 4), (503, 5)], &[500]);
+        let mut w = SeedWatcher::new(f, true, true);
+        let got = frames(&mut w, 700);
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(got[4] >= 503, "{got:?}");
     }
 
     #[test]
