@@ -8,9 +8,10 @@
 //!   silicon a failure is retried once with `-architectureVariant arm64`, which Apple's forums
 //!   report works where the universal download is "not available".
 //! - **Apply**: `simctl runtime add <dmg> --move` ("staged, verified and mounted", cloned when it
-//!   can be), then, when asked, `simctl runtime dyld_shared_cache update <runtime id>` to build the
-//!   first boot's shared cache ahead of time (it takes the runtime identifier, never the image's
-//!   UUID or a build).
+//!   can be), then, unless declined, `simctl runtime dyld_shared_cache update <runtime id>` to build
+//!   the first boot's shared cache ahead of time (it takes the runtime identifier, never the image's
+//!   UUID or a build). An SDK made with the new build that a `match set` still pairs elsewhere gets
+//!   the `simctl runtime match set <sdk> <build>` that fixes it, reported, never run.
 //!
 //! Xcode itself is never staged or applied here: it needs an Apple ID, which simee never handles
 //! (`xcodes` in the user's own terminal, as `tooling_setup` prints it).
@@ -138,6 +139,35 @@ pub fn add_argv(dmg: &str) -> Vec<String> {
 /// `simctl runtime dyld_shared_cache update <runtime id>` (a no-op when the cache exists).
 pub fn prewarm_argv(runtime_id: &str) -> Vec<String> {
     ["simctl", "runtime", "dyld_shared_cache", "update", runtime_id].map(str::to_owned).to_vec()
+}
+
+/// `simctl runtime match set <sdk> <build>`: pairs an SDK (`iphoneos27.2`) with an installed
+/// runtime build, kept by CoreSimulator until changed again.
+pub fn match_set_argv(sdk: &str, build: &str) -> Vec<String> {
+    ["simctl", "runtime", "match", "set", sdk, build].map(str::to_owned).to_vec()
+}
+
+/// After `item` was added: each SDK made with that build that the inventory still pairs with
+/// another runtime (a `match set` made earlier outlives the add), with the `match set` that pairs
+/// it with the new one. Nothing when the build isn't installed. simee reports these and doesn't
+/// run them: a pairing is CoreSimulator's setting for every tool, which the user chose to change.
+pub fn match_after_add(inventory: &Value, item: &Item) -> Vec<Value> {
+    if installed(inventory, item).is_none() {
+        return Vec::new();
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for m in inventory["mismatches"].as_array().into_iter().flatten() {
+        if m["platform"] != item.os.as_str() || m["sdk_build"].as_str() != Some(item.build.as_str()) || m["status"] == "match" {
+            continue;
+        }
+        let Some(sdk) = m["sdk"].as_str() else { continue };
+        let fix = command(&match_set_argv(sdk, &item.build));
+        if out.iter().any(|o| o["fix"] == fix.as_str()) {
+            continue;
+        }
+        out.push(serde_json::json!({"sdk": sdk, "xcode": m["xcode"], "uses": m["runtime"], "fix": fix}));
+    }
+    out
 }
 
 /// The command line a person would type, `xcrun` first.
@@ -299,6 +329,25 @@ mod tests {
             command(&prewarm_argv("com.apple.CoreSimulator.SimRuntime.tvOS-27-2")),
             "xcrun simctl runtime dyld_shared_cache update com.apple.CoreSimulator.SimRuntime.tvOS-27-2"
         );
+        assert_eq!(command(&match_set_argv("appletvos27.2", "24K122")), "xcrun simctl runtime match set appletvos27.2 24K122");
+    }
+
+    #[test]
+    fn an_sdk_still_paired_elsewhere_after_the_add_gets_a_match_set_not_run() {
+        // iOS 27.2's SDK (24B8118) uses 24B8117 here. Before 24B8118 is installed: nothing to pair.
+        let item = parse_item("ios:24B8118").expect("item");
+        let mut inv = fixture();
+        assert_eq!(match_after_add(&inv, &item), Vec::<Value>::new());
+        let items = inv["items"].as_array_mut().expect("items");
+        items.push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2"}));
+        let m = match_after_add(&inv, &item);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!(m[0]["sdk"], "iphoneos27.2");
+        assert_eq!(m[0]["uses"], "24B8117");
+        assert_eq!(m[0]["fix"], "xcrun simctl runtime match set iphoneos27.2 24B8118");
+        // Another OS's build, or one no SDK was made with, pairs nothing.
+        assert!(match_after_add(&inv, &parse_item("tvos:24B8118").expect("item")).is_empty());
+        assert!(match_after_add(&inv, &parse_item("ios:24B9999").expect("item")).is_empty());
     }
 
     #[test]

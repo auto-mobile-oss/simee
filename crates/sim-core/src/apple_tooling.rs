@@ -219,7 +219,7 @@ pub fn check_matches(matches: &[SdkMatch], runtimes: &[Runtime]) -> Vec<MatchChe
                     // A device-specific runtime (`iOS-27-2-iPhone19-4`) only serves that device: never the fix.
                     let same_version = same_os.iter().find(|r| r.version == m.sdk_version && !r.device_specific());
                     let fix = match (same_version, m.os) {
-                        (Some(r), _) => Some(format!("xcrun simctl runtime match set {} {}", m.sdk, r.build)),
+                        (Some(r), _) => Some(stage::command(&stage::match_set_argv(&m.sdk, &r.build))),
                         (None, Some(os)) => {
                             Some(format!("xcodebuild -downloadPlatform {} -buildVersion {}", download_name(os), m.sdk_build))
                         }

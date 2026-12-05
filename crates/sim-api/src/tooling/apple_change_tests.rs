@@ -95,9 +95,16 @@ impl World {
                     let dmg = PathBuf::from(&argv[3]);
                     let build = dmg.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('_').next()).unwrap_or_default().to_owned();
                     fs::remove_file(&dmg).expect("moved");
-                    inv.borrow_mut()["items"].as_array_mut().expect("items").push(json!({
+                    let mut inv = inv.borrow_mut();
+                    inv["items"].as_array_mut().expect("items").push(json!({
                         "kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2", "platform": "tvos",
                         "revision": build, "version": "27.2", "in_use": false, "in_use_by": []}));
+                    // A pairing waiting for this build now has it; one an earlier `match set` chose stays.
+                    for m in inv["mismatches"].as_array_mut().into_iter().flatten() {
+                        if m["sdk_build"] == build.as_str() && m["status"] == "missing" {
+                            m["status"] = json!("match");
+                        }
+                    }
                     Exec::Done
                 }
                 _ => Exec::Done,
@@ -174,8 +181,9 @@ fn options_name_builds_and_refuse_androids_channel() {
     assert_eq!(o.items.as_deref().map(|i| i[0].id()), Some("tvos:24K122".into()));
     assert!(stage_options(&json!({"platform": "ios", "channel": "beta"})).expect_err("channel").contains("Android"));
     assert!(stage_options(&json!({"platform": "ios", "items": ["system-images;android-36"]})).expect_err("bad").contains("<os>:<build>"));
-    let a = apply_opts(json!({"when": "idle", "wait_secs": 5, "prewarm": true}));
-    assert!(a.timing.idle && a.prewarm && a.items.is_none() && !a.confirm);
+    let a = apply_opts(json!({"when": "idle", "wait_secs": 5}));
+    assert!(a.timing.idle && a.prewarm && a.items.is_none() && !a.confirm, "prewarm is on unless declined");
+    assert!(!apply_opts(json!({"prewarm": false})).prewarm);
     let e = super::super::change::rollback_options(&json!({"platform": "ios", "item": "x"})).expect_err("no rollback");
     assert!(e.contains("no rollback copy") && e.contains("tooling_cleanup"), "{e}");
 }
@@ -287,11 +295,12 @@ fn apply_needs_a_stage_and_a_yes() {
 fn apply_adds_the_stage_moves_it_and_prewarms_the_new_runtime() {
     let w = World::new("apply");
     let dir = w.staged("tvos:24K122", Some("27.2"));
-    let r = apply(&w.view(), &apply_opts(json!({"confirm": true, "prewarm": true}))).expect("apply");
+    let r = apply(&w.view(), &apply_opts(json!({"confirm": true}))).expect("apply");
     let r = only(&r);
     assert_eq!(r["status"], "applied", "{r}");
     assert_eq!(r["runtime"], "com.apple.CoreSimulator.SimRuntime.tvOS-27-2");
-    assert_eq!(r["prewarm"]["status"], "done");
+    assert_eq!(r["prewarm"]["status"], "done", "on by default");
+    assert!(r.get("match").is_none(), "the SDK waiting for 24K122 pairs with it by itself: {r}");
     assert_eq!(
         w.commands(),
         [
@@ -303,6 +312,36 @@ fn apply_adds_the_stage_moves_it_and_prewarms_the_new_runtime() {
     // Applied again: the build is installed now, so nothing is staged to add.
     let again = apply(&w.view(), &apply_opts(json!({"items": ["tvos:24K122"], "confirm": true}))).expect("apply");
     assert_eq!(only(&again)["status"], "not_staged");
+}
+
+#[test]
+fn apply_without_prewarm_only_adds() {
+    let w = World::new("apply-no-prewarm");
+    let dir = w.staged("tvos:24K122", Some("27.2"));
+    let r = apply(&w.view(), &apply_opts(json!({"confirm": true, "prewarm": false}))).expect("apply");
+    let r = only(&r);
+    assert_eq!(r["status"], "applied", "{r}");
+    assert_eq!(r["prewarm"]["status"], "skipped");
+    assert_eq!(w.commands(), [format!("xcrun simctl runtime add {}/appletvsimulator_27.2_24K122.dmg --move", dir.display())]);
+}
+
+#[test]
+fn an_earlier_match_set_is_reported_with_its_fix_and_left_alone() {
+    let w = World::new("apply-match");
+    for m in w.inventory.borrow_mut()["mismatches"].as_array_mut().expect("mismatches") {
+        if m["sdk"] == "appletvos27.2" {
+            m["status"] = json!("substitute");
+            m["runtime"] = json!("24K150");
+        }
+    }
+    w.staged("tvos:24K122", Some("27.2"));
+    let r = apply(&w.view(), &apply_opts(json!({"confirm": true}))).expect("apply");
+    let r = only(&r);
+    assert_eq!(r["status"], "applied", "{r}");
+    assert_eq!(r["match"]["status"], "not_run");
+    assert_eq!(r["match"]["pairings"][0]["uses"], "24K150");
+    assert_eq!(r["match"]["pairings"][0]["fix"], "xcrun simctl runtime match set appletvos27.2 24K122");
+    assert!(w.commands().iter().all(|c| !c.contains("match set")), "simee never changes a pairing");
 }
 
 #[test]

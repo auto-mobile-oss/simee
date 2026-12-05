@@ -10,8 +10,11 @@
 //! - **Apply** adds a stage with `simctl runtime add <dmg> --move`, after the `apply` class says
 //!   yes and no booted device uses a runtime the add could replace (same OS and version; with the
 //!   version unknown, any of that OS). `when: "idle"` waits for them as Android's apply does.
-//!   `prewarm: true` then builds the new runtime's dyld shared cache
-//!   (`simctl runtime dyld_shared_cache update <runtime id>`), so its first boot doesn't.
+//!   Then it builds the new runtime's dyld shared cache
+//!   (`simctl runtime dyld_shared_cache update <runtime id>`), so its first boot doesn't; `prewarm:
+//!   false` skips that. An SDK made with the new build that an earlier `match set` still pairs with
+//!   another runtime is reported with the `simctl runtime match set` that fixes it, not run: the
+//!   pairing is CoreSimulator's setting for every tool (Xcode included), not simee's to change.
 //!
 //! Each build has a lock, `<state dir>/apple-staged/.locks/<os>-<build>.lock`, held while it is
 //! staged or applied (as `emu-sdk`'s `stage.rs` holds a package's): a second call for the same
@@ -89,7 +92,7 @@ pub struct ApplyOptions {
     pub items: Option<Vec<Item>>,
     pub timing: Timing,
     pub confirm: bool,
-    /// Build the new runtime's dyld shared cache after the add.
+    /// Build the new runtime's dyld shared cache after the add (default yes).
     pub prewarm: bool,
 }
 
@@ -98,7 +101,7 @@ pub fn apply_options(p: &Value) -> Result<ApplyOptions, String> {
         items: items(p)?,
         timing: timing(p)?,
         confirm: opt_bool(p, "confirm")?.unwrap_or(false),
-        prewarm: opt_bool(p, "prewarm")?.unwrap_or(false),
+        prewarm: opt_bool(p, "prewarm")?.unwrap_or(true),
     })
 }
 
@@ -497,8 +500,15 @@ fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage) ->
                          "`xcrun simctl runtime match list` shows which runtime each SDK pairs with; `match set` changes it"],
                "undo": "`tooling_cleanup {platform: ios}` deletes the new runtime once no device uses it"}),
     );
-    if o.prewarm {
-        out["prewarm"] = match &runtime_id {
+    let pairings = after.as_ref().map(|i| rt::match_after_add(i, item)).unwrap_or_default();
+    if !pairings.is_empty() {
+        out["match"] = json!({"status": "not_run", "pairings": pairings,
+            "reason": "these SDKs are still paired with another runtime by an earlier `match set`; simee leaves the pairing to you (it applies to Xcode and every tool)"});
+    }
+    out["prewarm"] = if !o.prewarm {
+        json!({"status": "skipped", "reason": "`prewarm: false`: the runtime's first boot builds its dyld shared cache"})
+    } else {
+        match &runtime_id {
             None => json!({"status": "skipped", "reason": "simctl doesn't list the new runtime yet, so its identifier isn't known"}),
             Some(rid) => {
                 let argv = rt::prewarm_argv(rid);
@@ -509,8 +519,8 @@ fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage) ->
                                 "command": rt::command(&argv), "note": "the runtime is added; its first boot builds the cache instead"}),
                 }
             }
-        };
-    }
+        }
+    };
     out
 }
 
