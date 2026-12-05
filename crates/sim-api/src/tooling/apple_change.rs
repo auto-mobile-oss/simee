@@ -321,6 +321,10 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     if let Some(s) = read_stage(v.state, item) {
         return reused(&s);
     }
+    // An apply that held the lock meanwhile may have added this build and removed its stage.
+    if let Some(r) = (v.inventory)(false).ok().as_ref().and_then(|now| rt::installed(now, item)) {
+        return result(&id, "skipped", json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build}));
+    }
     // With the lock held, a directory with no manifest is an earlier run's leftover: xcodebuild
     // can't resume it.
     let _ = std::fs::remove_dir_all(&dir);
