@@ -65,7 +65,7 @@ fluent! {
     "bell" => "alert";
     "key" => "key";
     "alert" => "warning";
-    "pin" => "location";
+    "pin" => "pin";
     "signal" => "cellular_data_3";
     "text-size" => "text_font_size";
     "minus" => "subtract";

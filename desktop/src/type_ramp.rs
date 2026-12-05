@@ -15,14 +15,17 @@
 //!   on is [`windows_look`] until the host look (#2019) replaces it.
 
 use rune::AppSpec;
+use std::sync::OnceLock;
+
 use rune::tok::{Family, TextStyle, type_};
 
 use crate::icons;
 
 /// Which look the app starts in: `SIMEE_LOOK=windows` or `macos` says so, and the host decides
-/// otherwise. A stand-in for `HostLook` (#2019), which owns the choice once it lands.
+/// otherwise. Read once, at `apply`, since every text element asks each frame. A stand-in for `HostLook` (#2019), which owns the choice once it lands.
 pub fn windows_look() -> bool {
-    look_named(std::env::var("SIMEE_LOOK").ok().as_deref())
+    static LOOK: OnceLock<bool> = OnceLock::new();
+    *LOOK.get_or_init(|| look_named(std::env::var("SIMEE_LOOK").ok().as_deref()))
 }
 
 fn look_named(name: Option<&str>) -> bool {
