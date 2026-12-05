@@ -495,7 +495,7 @@ fn field<S: Streams>(
         .color(t.text)
         .w_full()
         .on_edit(move |s: &mut S| get(s.requests().paused.editor.as_mut().expect("the form is open")));
-    let input = if lines { rune::auto_grow(input, LINES.0, LINES.1) } else { input.single_line() };
+    let input = if lines { rune::auto_grow(input, LINES.0, LINES.1).key(format!("paused-scroll-{key}")) } else { input.single_line() };
     let boxed = col().key(format!("paused-box-{key}")).w_full().px(6.0).py(3.0).radius(radius::SM).fill(t.control_off).child(input);
     col().w_full().gap(2.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary)).child(boxed)
 }

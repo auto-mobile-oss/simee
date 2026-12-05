@@ -51,6 +51,7 @@
 mod admission;
 mod android;
 mod bezel;
+mod breakpoint_rules;
 mod breakpoints;
 mod camera_tool;
 mod car;
@@ -3101,6 +3102,7 @@ macro_rules! scene_sets {
 scene_sets![
     SCENES,
     admission::SCENES,
+    breakpoint_rules::SCENES,
     camera_tool::SCENES,
     database::SCENES,
     device_menu::SCENES,
