@@ -608,6 +608,91 @@ fn insert_library(env: &mut Vec<(String, String)>, library: &std::path::Path) ->
     Ok(())
 }
 
+/// Refuses at once a launch of an app SpringBoard last refused as being updated. `launch` and
+/// `ui_updates`' relaunch ask before building the shaper or the tracer (and the relaunch before
+/// terminating the app); [`launch_app`] asks again.
+fn refuse_being_updated(d: &Device, bundle: &str) -> Result<(), String> {
+    let udid = d.udid();
+    let boot = || sim_coresim::procs::launchd_sim(&udid);
+    with_being_updated(|b| b.refusal(&udid, bundle, Instant::now(), boot)).map_or(Ok(()), Err)
+}
+
+/// Launches `bundle` with `args` and `env` (`restart` terminates a running instance first),
+/// refusing at once an app SpringBoard last refused as being updated: `launch`, and `ui_updates`'
+/// relaunch.
+fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)], restart: bool) -> Result<i32, String> {
+    refuse_being_updated(d, bundle)?;
+    let udid = d.udid();
+    let boot = || sim_coresim::procs::launchd_sim(&udid);
+    d.launch_with(bundle, args, env, restart)
+        .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
+        .map_err(err)
+}
+
+/// `ui_updates {relaunch: true}`'s device half: terminate the app, then launch it with the
+/// arguments it ran with and the libraries it had inserted (the shaper) plus the tracer.
+struct DeviceRelaunch<'a> {
+    device: &'a Device,
+    app: &'a str,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl crate::ui_trace::Relauncher for DeviceRelaunch<'_> {
+    fn terminate(&mut self) -> Result<(), String> {
+        self.device.terminate(self.app).map_err(err)
+    }
+
+    fn launch(&mut self) -> Result<i32, String> {
+        launch_app(self.device, self.app, &self.args, &self.env, true)
+    }
+
+    fn running(&mut self) -> Option<i32> {
+        app_pid(&device_tree(&self.device.udid()).ok()?, &json!({"bundle_id": self.app})).ok()
+    }
+}
+
+/// The device half when `relaunch` isn't asked for: never called.
+struct NoRelaunch;
+
+impl crate::ui_trace::Relauncher for NoRelaunch {
+    fn terminate(&mut self) -> Result<(), String> {
+        Err("not asked to relaunch".into())
+    }
+
+    fn launch(&mut self) -> Result<i32, String> {
+        Err("not asked to relaunch".into())
+    }
+
+    fn running(&mut self) -> Option<i32> {
+        None
+    }
+}
+
+/// A launch's environment, as `launch_with` takes it.
+type LaunchEnv = Vec<(String, String)>;
+
+/// The launch a relaunch makes from the running app's `KERN_PROCARGS2`: its arguments after
+/// argv\[0\], the libraries it had inserted followed by `tracer`, and the shaper's profile path
+/// (`SIMEE_NETSHAPE`, which `launch {shaped: true}` sets beside the shaper's library), so a shaped
+/// app stays shaped. The rest of its environment is the launch's own (launchd's and the device's),
+/// so it isn't carried.
+fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::Path) -> Result<(Vec<String>, LaunchEnv), String> {
+    let args = running.argv.iter().skip(1).cloned().collect();
+    let mut env = Vec::new();
+    if let Some(inserted) = running.var("DYLD_INSERT_LIBRARIES") {
+        let kept: Vec<&str> = inserted.split(':').filter(|l| !l.is_empty() && !l.contains(crate::ui_trace::HELPER_NAME)).collect();
+        if !kept.is_empty() {
+            env.push(("DYLD_INSERT_LIBRARIES".to_owned(), kept.join(":")));
+        }
+    }
+    if let Some(profile) = running.var(sim_netshape::PROFILE_ENV) {
+        env.push((sim_netshape::PROFILE_ENV.to_owned(), profile.to_owned()));
+    }
+    insert_library(&mut env, tracer)?;
+    Ok((args, env))
+}
+
 /// `ui_updates`: SwiftUI view body evaluations of one running app over a window. Source `trace`
 /// (the default) has the app's AttributeGraph trace itself (`ui_trace.rs`); `instruments` records
 /// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
@@ -620,20 +705,28 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
     let level = ui_trace::level(p)?;
+    let relaunch = ui_trace::relaunch(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
     let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
     match source {
         "trace" => {
-            let tmpdir = sim_coresim::procs::procargs(pid)
+            let running = sim_coresim::procs::procargs(pid)
                 .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-                .and_then(|a| a.var("TMPDIR").map(str::to_owned))
+                .filter(|a| a.var("TMPDIR").is_some())
                 .ok_or_else(|| format!("`{app}` (pid {pid}) has no TMPDIR to read: it exited, or it isn't a process of yours"))?;
-            let control = ui_trace::Control::new(ui_trace::dir(&tmpdir), pid);
-            if !control.ready()? {
-                return Err(ui_trace::not_traced(&app));
-            }
+            let control = ui_trace::Control::new(ui_trace::dir(running.var("TMPDIR").unwrap_or_default()), pid);
+            // The tracer is built before the app is terminated, so a build that fails leaves it running.
+            let (control, relaunched) = if relaunch && !matches!(control.ready(), Ok(true)) {
+                refuse_being_updated(&device, &app)?;
+                let (args, env) = relaunch_launch(&running, &ui_tracer(&device)?)?;
+                let mut steps = DeviceRelaunch { device: &device, app: &app, args, env };
+                ui_trace::ensure_traced(&app, control, true, &mut steps, ui_trace::RELAUNCH_READY_TIMEOUT, &mut std::thread::sleep)?
+            } else {
+                ui_trace::ensure_traced(&app, control, false, &mut NoRelaunch, Duration::ZERO, &mut |_| {})?
+            };
+            let pid = control.pid();
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
             let called = wall_ms();
             // The app's Core Animation commits (#736): one in-device `log stream --signpost` for
@@ -668,6 +761,9 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             )
             .map_err(|e| ui_trace::refused(&app, &e))?;
             let mut result = ui_trace::trace_result_signposts(&app, &summary, top, &commits);
+            if relaunched {
+                ui_trace::mark_relaunched(&mut result);
+            }
             ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), raw, &mut result);
             Ok(result)
         }
@@ -4092,11 +4188,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "launch" => {
             let d = s.device(p)?;
             let bundle = need_str(p, "bundle_id")?;
-            let udid = d.udid();
-            let boot = || sim_coresim::procs::launchd_sim(&udid);
-            if let Some(refused) = with_being_updated(|b| b.refusal(&udid, bundle, Instant::now(), boot)) {
-                return Err(refused);
-            }
+            refuse_being_updated(&d, bundle)?;
             let mut env = pairs(p, "env");
             if p.get("shaped").and_then(Value::as_bool).unwrap_or(false) {
                 env.extend(shaper_env(&d)?);
@@ -4107,10 +4199,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
-            let pid = d
-                .launch_with(bundle, &strings(p, "args"), &env, launch_restart(p)?)
-                .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
-                .map_err(err)?;
+            let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
             Ok(json!({"pid": pid}))
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
@@ -5448,6 +5537,34 @@ mod tests {
         assert!(insert_library(&mut env, Path::new("/a:b/x.dylib")).expect_err("colon").contains("dyld splits"));
     }
 
+    /// A relaunch keeps the app's arguments and its inserted libraries (the shaper), drops an older
+    /// tracer and the rest of its environment, and inserts the tracer last.
+    #[test]
+    fn a_relaunch_keeps_the_arguments_and_the_shaper() {
+        let running = sim_debug::process::ProcArgs {
+            exec_path: "/data/App.app/App".into(),
+            argv: vec!["/data/App.app/App".into(), "-autodrive".into(), "1".into()],
+            env: vec![
+                "TMPDIR=/data/tmp/".into(),
+                "DYLD_INSERT_LIBRARIES=/cache/netshape.dylib:/cache/uitrace-0f.dylib".into(),
+                "SIMEE_NETSHAPE=/state/netshape/UDID.json".into(),
+                "HOME=/data".into(),
+            ],
+        };
+        let (args, env) = relaunch_launch(&running, Path::new("/cache/uitrace-00.dylib")).expect("launch");
+        assert_eq!(args, ["-autodrive", "1"]);
+        assert_eq!(
+            env,
+            [
+                ("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/netshape.dylib:/cache/uitrace-00.dylib".to_owned()),
+                ("SIMEE_NETSHAPE".to_owned(), "/state/netshape/UDID.json".to_owned()),
+            ]
+        );
+        let (args, env) = relaunch_launch(&sim_debug::process::ProcArgs::default(), Path::new("/cache/uitrace-00.dylib")).expect("launch");
+        assert!(args.is_empty());
+        assert_eq!(env, [("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/uitrace-00.dylib".to_owned())]);
+    }
+
     /// `ui_updates` against a booted device: launches `SIMEE_UI_UPDATES_APP` (a SwiftUI app
     /// installed on `SIMEE_UI_UPDATES_UDID`, in the device set `SIMEE_UI_UPDATES_SET` when given)
     /// with the tracer, measures `SIMEE_UI_UPDATES_SECONDS` (2), and prints the result.
@@ -5470,7 +5587,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(2));
         if source == "trace" {
             let e = call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": 0.2})).expect_err("no tracer");
-            assert!(e.contains("ui_trace: true"), "{e}");
+            assert!(e.contains("ui_trace: true") && e.contains("relaunch: true"), "{e}");
         }
 
         let launched = call(&mut s, "launch", &json!({"device": udid, "bundle_id": app, "args": args, "ui_trace": true})).expect("launch");
