@@ -709,7 +709,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
          and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (no source starts yet: the live logcat and unified-log sources are #1043). audio (default false; iOS) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false; iOS) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus) through a process tap of its own, beside any \
          audio_capture_start; macOS 14.2 or later, as the audio tools, and an Android device's audio is #1058. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
          ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
@@ -738,7 +738,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_ring",
         "device, seconds?, bytes?, logs?; iOS: set?",
-        "The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, the default) log lines kept in memory, for record_save to keep. \
+        "The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, off unless asked: its log sources' cost per device isn't measured yet, #1059) log lines kept in memory, for record_save to keep. \
          seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads \
          {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission \
          counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, \
@@ -778,7 +778,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "id, t_ns, max_size?, scale?, format?(png|jpeg), quality?, path?",
         "The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last \
          one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments \
-         decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
+         decode with OpenH264 (a Linux or Windows build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
     ),
     (

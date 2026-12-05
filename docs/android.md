@@ -1126,6 +1126,15 @@ command for it): `clock status`, `clock freeze`, `clock resume`, `clock step <du
 `90s`, `250ms`, `1h30m`) and `clock rate <x>` (0.001 to 1000). Each answers with one line,
 `state=running|frozen rate=<x> guest_ns=<n> host_ns=<n> lead_ns=<n> applied=yes|no`
 (`sim_core::guest_time::Status`); a step first says `step substeps=<n> deadlines=<n>`.
+`clock vtimer` (#1043) answers `offset_ticks=<n> cntfrq_hz=<n> timebase=<numer>/<denom>`
+(`sim_core::clock::Vtimer`): the counter offset the vCPUs run with (`host_ticks = CNTVCT +
+offset_ticks`), which a `clock` change moves, so it is asked for rather than written to the
+running-instance file. Unbound (KVM, software mode) it is a `KO`: a recording there maps the
+guest's stamps by its adb pair alone.
+The adb pair itself needs root (the kernel's timer list, read through `su 0`): on `user` and
+Play Store images it can't be read, a recording says `error: guest clock` and
+`clock_unmapped:logcat`, and its logcat lines are placed on arrival (docs/api.md, "Guest
+clock"). A root-free guest reader is a follow-up.
 
 How it works (`crates/sim-core/src/guest_time.rs` is the model, `crates/emu-vmm/src/clock.rs`
 the runtime):
@@ -1201,8 +1210,31 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   Each `display.sock` stream stamps `woken` to `sent` on its own lane (a `lane` field in the
   file), so a second client (a recording, a WHIP publisher) doesn't overwrite the desktop's
   times; a stage that more than one stream stamped for a frame is left out of that frame's
-  report, since the desktop's stages can't be matched to one of them. The desktop's own stamps
-  are keyed by frame number alone, so trace one device at a time.
+  report, since the desktop's stages can't be matched to one of them. The desktop does the same
+  on its side: each device's display connection takes a lane when it connects
+  (`frame_trace::client_lane`, 1 up in connection order; a reconnect takes a new one) and stamps `recv` to `shown` on it, so
+  two devices' frames with one number keep separate times. Joined whole, a desktop file with two
+  devices leaves out the stages both stamped for a frame number; `Trace::only_lane` keeps one
+  device's lane to join with its `emu` file. Past seven lanes in one process the lane numbers
+  keep counting but the rings are shared (lane 8 with lane 1): clients sharing a ring evict each
+  other's frames, and rarely a stage can land on the other's lane, so keep a trace to seven
+  connections (reconnects count) per desktop process.
+
+  The desktop also names each lane: when a connection takes its lane it writes
+  `{"lane_name":N,"device":"<udid>"}` (`frame_trace::name_lane`, the device's AVD name or serial)
+  into its file, and the report prints a `lane N: <device>` line for each. Files from before this
+  have no such lines and parse as before. `--lane N` keeps one lane of the desktop's file (through
+  `Trace::only_lane`; `emu`'s own stream lanes are left whole) and the report then names only that
+  device:
+
+  ```bash
+  cargo run --release -p simee-core --example frame_trace -- --lane 2 /tmp/ft-emu-<pid>.jsonl $(ls -t /tmp/ft-desktop-*.jsonl | head -1)
+  ```
+
+  Name the one `emu` file of that lane's device: with two devices there are two, and the report
+  refuses both. The file is named by the emulator's pid: take the pid of the emulator running
+  the AVD the `lane N:` line names (for example from `ps`), since emu's own file doesn't carry
+  its AVD yet. A `--lane` the desktop's file has no records for is an error.
 
   The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
   share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the

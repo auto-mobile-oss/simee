@@ -37,6 +37,7 @@ pub const DOCS: &[Doc] = &[
     doc!("Use", "streaming"),
     doc!("Use", "farm"),
     doc!("Use", "farm-android"),
+    doc!("Use", "storage"),
     doc!("Platforms", "ios"),
     doc!("Platforms", "ios-versions"),
     doc!("Platforms", "android"),
@@ -60,7 +61,7 @@ pub const IMAGES: [&str; 2] = ["desktop.png", "desktop-android.png"];
 pub const FIGURES_DIR: &str = "website/assets/demos";
 
 /// The figures under [`FIGURES_DIR`] the site serves at `/img/{name}`.
-pub const FIGURES: [&str; 16] = [
+pub const FIGURES: [&str; 19] = [
     "window.webp",
     "window-3d.webp",
     "iphone.webp",
@@ -74,8 +75,11 @@ pub const FIGURES: [&str; 16] = [
     "apple-watch.webp",
     "wear-os.webp",
     "ipad.webp",
+    "android-tablet.webp",
     "apple-tv.webp",
+    "android-tv.webp",
     "carplay.webp",
+    "carplay-pair.webp",
     "automotive.webp",
 ];
 

@@ -39,6 +39,7 @@ mod export_tests;
 mod export_webm;
 mod feed;
 mod frame;
+mod live;
 pub(crate) mod logs;
 #[cfg(any(feature = "inspect", test))]
 pub(crate) mod network;
@@ -239,9 +240,9 @@ fn global() -> Result<&'static Arc<Recorders>, String> {
 }
 
 /// Gives this process's recorders what starts a device's log sources for a recording that wants
-/// its logs (`record_start {logs}`, the default): a host process that reads a device's logs itself
-/// hands them over this way. Until simee starts the live sources (#1043) a recording has no log
-/// lines without it.
+/// its logs (`record_start {logs}`, the default), in place of simee's own (Android's `adb logcat`,
+/// iOS's `log stream`; #1043): a host process that reads a device's logs itself hands them over
+/// this way.
 pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
     global()?.set_log_sources(sources);
     Ok(())
@@ -352,9 +353,12 @@ pub(crate) struct Recorders {
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
     /// The always-on rings, by device (#1049).
     rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
-    /// What starts a device's log sources for a take that wants its logs (#1042): none until the
-    /// live sources exist (#1043); a test's fakes.
+    /// What starts a device's log sources for a take that wants its logs (#1042): the host's
+    /// (#1043); none under test unless a test gives fakes.
     log_sources: std::sync::RwLock<Arc<logs::LogSources>>,
+    /// What reads an Android guest's clock pair for a take or ring that reads its logs (#1043):
+    /// the host's adb; none under test unless a test gives a fake.
+    guest_pairs: std::sync::RwLock<Arc<live::GuestPairs>>,
     /// What starts a device's audio source for a take that asks for audio (#1057): the host's; a
     /// test's fakes.
     audio_sources: std::sync::RwLock<Arc<audio::AudioSources>>,
@@ -383,6 +387,9 @@ struct Owned {
 
 /// How long a stop waits for the flows still queued for the recording.
 const DRAIN: Duration = Duration::from_secs(2);
+
+/// How long `record_stop` waits for the guest clock pair at stop (#1043): best-effort, so short.
+const STOP_PAIR_WAIT: Duration = Duration::from_secs(2);
 
 /// The tracks other processes (and this one's taps) feed to a recording: input and device events,
 /// the capture proxy's flows and the perf window's samples (#1045).
@@ -447,7 +454,8 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             rings: Mutex::default(),
-            log_sources: std::sync::RwLock::new(Arc::new(logs::no_sources)),
+            log_sources: std::sync::RwLock::new(Arc::new(if cfg!(test) { logs::no_sources } else { live::host_sources })),
+            guest_pairs: std::sync::RwLock::new(Arc::new(if cfg!(test) { live::no_guest_pair } else { live::host_guest_pair })),
             audio_sources: std::sync::RwLock::new(Arc::new(audio::host_sources)),
             rotations: Mutex::default(),
             long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
@@ -463,6 +471,44 @@ impl Recorders {
     fn log_sources_for(&self, device: &str, platform: Platform) -> Result<Vec<logs::LogSource>, String> {
         let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
         sources(device, platform)
+    }
+
+    /// Reads `device`'s guest clock pair (Android), or none.
+    fn guest_pair_for(&self, device: &str, platform: Platform) -> Result<Option<sim_core::clock::MonotonicPair>, String> {
+        let pairs = self.guest_pairs.read().unwrap_or_else(|p| p.into_inner()).clone();
+        pairs(device, platform)
+    }
+
+    /// Reads `device`'s guest clock pair on a thread of its own, waiting at most `wait`: a read
+    /// still running then is left to end at its own deadline, and the answer is an error.
+    fn guest_pair_within(
+        &self,
+        device: &str,
+        platform: Platform,
+        wait: Duration,
+    ) -> Result<Option<sim_core::clock::MonotonicPair>, String> {
+        let pairs = self.guest_pairs.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let (tx, rx) = sync_channel(1);
+        let device = device.to_owned();
+        std::thread::Builder::new()
+            .name("simee-record-guest-pair".into())
+            .spawn(move || {
+                let _ = tx.send(pairs(&device, platform));
+            })
+            .map_err(|e| format!("guest pair thread: {e}"))?;
+        match rx.recv_timeout(wait) {
+            Ok(pair) => pair,
+            Err(RecvTimeoutError::Timeout) => {
+                Err(format!("no answer within {} s (adb may be wedged); lines keep the start pair's mapping", wait.as_secs()))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err("the guest pair's reader ended without an answer".into()),
+        }
+    }
+
+    /// Reads a device's guest clock pair from now on (tests: fakes).
+    #[cfg(test)]
+    pub(crate) fn set_guest_pairs(&self, pairs: Arc<live::GuestPairs>) {
+        *self.guest_pairs.write().unwrap_or_else(|p| p.into_inner()) = pairs;
     }
 
     /// Starts a device's audio from now on (tests: fakes).
@@ -782,6 +828,8 @@ impl Recorders {
             take.start_audio(source);
         }
         if options.logs {
+            // The pair comes first, so the first lines drained map through it.
+            take.start_guest(self.guest_pair_for(&target.udid, target.platform));
             match self.log_sources_for(&target.udid, target.platform) {
                 Ok(sources) => take.start_logs(sources),
                 Err(e) => take.warn(format!("error: logs: {e}")),
@@ -820,8 +868,14 @@ impl Recorders {
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
         if let Some(take) = taken {
+            // The stop first: the guest pair again (#1043) is best-effort, read while the take
+            // winds down and for at most STOP_PAIR_WAIT, so a wedged adbd holds up neither.
             take.request_stop();
+            let pair = take.has_guest_pair().then(|| self.guest_pair_within(&take.device, Platform::Android, STOP_PAIR_WAIT));
             take.join();
+            if let Some(pair) = pair {
+                take.stop_guest(pair);
+            }
             // A finished take may put the host over its quota: what isn't pinned goes, oldest first.
             if let Ok(limits) = &self.limits {
                 let _ = self.store.prune(limits.quota);
@@ -1012,12 +1066,17 @@ impl Recorders {
     pub(crate) fn reap(&self) {
         let now = self.clock.now();
         let lapsed: Vec<Arc<Take>> = self.takes().values().filter(|t| t.lease_until().is_some_and(|at| at <= now)).cloned().collect();
-        for take in lapsed {
-            if let Some(lease) = take.lease {
-                take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
+        // Each on a thread of its own: one take's slow stop (its guest pair) holds up no other.
+        std::thread::scope(|scope| {
+            for take in &lapsed {
+                if let Some(lease) = take.lease {
+                    take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
+                }
+                scope.spawn(move || {
+                    let _ = self.stop(&take.id);
+                });
             }
-            let _ = self.stop(&take.id);
-        }
+        });
     }
 
     /// The flow queue of `take`'s device and where it stands now: what a stop must see written.

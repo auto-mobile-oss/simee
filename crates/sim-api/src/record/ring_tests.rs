@@ -79,6 +79,11 @@ impl Rig {
         self.call("record_ring", json!({"device": "pixel", "seconds": seconds})).expect("record_ring")
     }
 
+    /// Arms the ring with its logs, which are off unless asked.
+    fn arm_logs(&self, seconds: u64) -> Value {
+        self.call("record_ring", json!({"device": "pixel", "seconds": seconds, "logs": true})).expect("record_ring")
+    }
+
     /// Waits until the ring holds `n` sealed segments.
     fn wait_segments(&self, n: u64) {
         self.wait_for("segments", n);
@@ -618,11 +623,45 @@ fn a_ring_without_logs_starts_no_source_and_one_with_logs_saves_its_lines_rebase
     assert!(fake.lock().unwrap().as_ref().unwrap().stopped.load(Ordering::SeqCst));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_ring_armed_with_only_seconds_starts_no_log_source_and_reads_no_guest_pair() {
+    let rig = Rig::new();
+    let (started, _fake) = super::tests::fake_sources(&rig.rec);
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }));
+    let armed = rig.arm(10);
+    assert_eq!(armed["logs"], false, "{armed}");
+    assert_eq!(started.load(Ordering::SeqCst), 0, "logs are off unless asked");
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no guest pair without logs");
+    // A resize that doesn't name logs keeps them off.
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 20})).unwrap();
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_ring_with_logs_and_no_source_says_so() {
     let rig = Rig::new();
-    let armed = rig.arm(10);
+    let armed = rig.arm_logs(10);
     assert!(armed["note"].as_str().unwrap().contains("logs: no log source runs for this device"), "{armed}");
+}
+
+#[test]
+fn a_ring_whose_guest_pair_cannot_be_read_says_so_and_a_pair_is_read_when_logs_start() {
+    let rig = Rig::new();
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err("adb: no device".into())
+    }));
+    let armed = rig.arm_logs(10);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "read as the logs start");
+    assert!(armed["note"].as_str().unwrap().contains("error: guest clock: adb: no device"), "{armed}");
 }
 
 #[cfg(unix)]
@@ -635,4 +674,31 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// The arm's race (#1043 review): a source started after the worker ended and closed the logs is
+/// stopped at once, not left reading with no one to stop it.
+#[cfg(unix)]
+#[test]
+fn a_log_source_started_after_the_worker_ended_is_stopped_not_kept() {
+    let rig = Rig::new();
+    rig.rec.insert_idle_ring("pixel");
+    // `pump` ended: `run` closed the logs, then the arm's start_logs runs.
+    rig.rec.end_ring_logs("pixel");
+    let (reader, _writer) = std::io::pipe().unwrap();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = stopped.clone();
+    rig.rec.start_ring_logs(
+        "pixel",
+        vec![super::logs::LogSource {
+            name: "logcat".into(),
+            clock: "host-wall".into(),
+            format: super::logs::Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+            timebase: None,
+            lines: Box::new(std::io::BufReader::new(reader)),
+            stop: Box::new(move || seen.store(true, Ordering::SeqCst)),
+        }],
+    );
+    assert!(stopped.load(Ordering::SeqCst), "the late source was stopped");
+    assert_eq!(rig.rec.ring_taps("pixel"), 0, "and not kept");
 }

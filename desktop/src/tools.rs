@@ -274,6 +274,10 @@ pub enum Switch {
     Island,
     Mute,
     Recording,
+    /// The screen recording of the selected device (#2026: the Record tool says it's on).
+    ScreenRecord,
+    /// The selected device's screen is shared (#2026: the Share tool says it's on).
+    ScreenShare,
     /// A dev overlay tool ([`crate::overlays`]): on while it is drawn or taking the pointer.
     Dev(crate::overlays::Command),
 }
@@ -297,6 +301,8 @@ impl Switch {
             Switch::Island => d.island_hidden,
             Switch::Mute => d.muted,
             Switch::Recording => d.recording.is_some(),
+            Switch::ScreenRecord => s.record.rec.recording(),
+            Switch::ScreenShare => s.selected.as_deref().is_some_and(|u| matches!(s.share.phase(u), crate::share::Phase::Live { .. })),
         }
     }
 }
@@ -787,6 +793,24 @@ fn stepper(d: &Data, steps: &[&Tool], t: Theme) -> El {
     r
 }
 
+/// Tools that share a row family lay out together: a pressed tool is a button that reads pressed,
+/// so it sits in the buttons' rows, not on a line of its own.
+fn row_family(look: &Look) -> u8 {
+    match look {
+        Look::Chip => 0,
+        Look::Button | Look::Pressed(_) => 1,
+        Look::Wide => 2,
+        Look::Toggle(_) => 3,
+        Look::Stepper => 4,
+    }
+}
+
+/// How many tools from the start of `tools` share the first one's row family.
+fn run_len(tools: &[Tool]) -> usize {
+    let family = tools.first().map_or(0, |t| row_family(&t.look));
+    tools.iter().take_while(|t| row_family(&t.look) == family).count()
+}
+
 /// The Tools pane's tools in a section's body: switches as rows, buttons three to a row, the text
 /// size steps as one row, chips wrapped.
 pub(crate) fn body(tools: &[Tool], s: &State, t: Theme) -> El {
@@ -795,7 +819,7 @@ pub(crate) fn body(tools: &[Tool], s: &State, t: Theme) -> El {
     let mut i = 0;
     while i < tools.len() {
         let tool = &tools[i];
-        let run = tools[i..].iter().take_while(|n| std::mem::discriminant(&n.look) == std::mem::discriminant(&tool.look)).count();
+        let run = run_len(&tools[i..]);
         let run = &tools[i..i + run];
         c = c.child(match tool.look {
             Look::Chip => {
@@ -805,13 +829,19 @@ pub(crate) fn body(tools: &[Tool], s: &State, t: Theme) -> El {
                 }
                 chips
             }
-            Look::Button => crate::debug::wrap_row(run.iter().map(|tool| button(tool, t)).collect()),
+            Look::Button | Look::Pressed(_) => crate::debug::wrap_row(
+                run.iter()
+                    .map(|tool| match tool.look {
+                        Look::Pressed(_) => pressed(tool, running(s, tool), shown(s, tool), t),
+                        _ => button(tool, t),
+                    })
+                    .collect(),
+            ),
             Look::Wide => col().w_full().gap(6.0).children(run.iter().map(|tool| button(tool, t).self_start())),
             Look::Toggle(_) => col().w_full().gap(6.0).children(run.iter().map(|tool| match tool.look {
                 Look::Toggle(sw) => toggle(tool, sw.on(s), t),
                 _ => button(tool, t),
             })),
-            Look::Pressed(_) => crate::debug::wrap_row(run.iter().map(|tool| pressed(tool, running(s, tool), shown(s, tool), t)).collect()),
             Look::Stepper => stepper(d, &run.iter().collect::<Vec<_>>(), t),
         });
         i += run.len();
@@ -1084,6 +1114,29 @@ mod tests {
 
     fn ctx(platform: Platform) -> Context {
         Context { platform: Some(platform), ..Context::default() }
+    }
+
+    /// Record and Share read pressed but sit among the buttons: the capture section is one run
+    /// (one wrapped row of chips), not a line per pressed tool.
+    #[test]
+    fn pressed_tools_share_the_buttons_row() {
+        let with = |look| {
+            let mut t = Tool::new("x", "k", "X");
+            t.look = look;
+            t
+        };
+        let capture = [
+            with(Look::Button),
+            with(Look::Pressed(Switch::ScreenRecord)),
+            with(Look::Button),
+            with(Look::Button),
+            with(Look::Pressed(Switch::ScreenShare)),
+            with(Look::Button),
+        ];
+        assert_eq!(run_len(&capture), 6, "one row family, so one wrapped row");
+        let mixed = [with(Look::Button), with(Look::Wide), with(Look::Pressed(Switch::ScreenShare))];
+        assert_eq!(run_len(&mixed), 1);
+        assert_eq!(run_len(&mixed[1..]), 1);
     }
 
     fn ids(platform: Platform) -> Vec<&'static str> {

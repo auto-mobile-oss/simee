@@ -81,6 +81,7 @@ mod list;
 mod logs;
 mod look;
 mod mark;
+mod menubar;
 mod mocks;
 mod new_device;
 mod overlays;
@@ -3254,6 +3255,8 @@ fn main() {
             .compositor(scene::Scene::default());
         // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
         let app = host_look::configure(app, opened_at);
+        // Alt pressed and released on its own focuses the in-window menu bar on Windows (#2018).
+        let app = if host_terms::HOST == host_terms::Host::Windows { app.modifier_keys() } else { app };
         // The View menu: titled on the first poll, retitled as the panes change.
         #[cfg(target_os = "macos")]
         panes::remember_app(app.handle());

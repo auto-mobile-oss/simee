@@ -72,6 +72,9 @@ pub struct Screen {
     /// was built with (the frame trace's `Shown`).
     handed: Arc<AtomicU64>,
     shown_frame: AtomicU64,
+    /// The frame trace lane the connection stamps on (`Frames::trace_lane`): `Handed` and
+    /// `Shown` go on it too, so two devices' frames with one number keep separate times.
+    trace_lane: u16,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -109,6 +112,8 @@ impl Screen {
         display.request_rotation()?;
         display.send(&Input::Hello { max_width })?;
         let mut frames = sim_android::display::Frames::new(display.try_clone()?).with_fallback(display.try_clone()?);
+        let trace_lane = frames.trace_lane();
+        frame_trace::name_lane(trace_lane, udid);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
@@ -141,7 +146,7 @@ impl Screen {
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
                     spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
                     h.store(header.frame, Ordering::Relaxed);
-                    frame_trace::mark(header.frame, Stage::Handed);
+                    frame_trace::mark_lane(trace_lane, header.frame, Stage::Handed);
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -163,6 +168,7 @@ impl Screen {
             read,
             handed,
             shown_frame: AtomicU64::new(0),
+            trace_lane,
         })
     }
 
@@ -206,7 +212,7 @@ impl Screen {
         if frame_trace::enabled() {
             let frame = self.handed.load(Ordering::Relaxed);
             if self.shown_frame.swap(frame, Ordering::Relaxed) != frame {
-                frame_trace::mark(frame, Stage::Shown);
+                frame_trace::mark_lane(self.trace_lane, frame, Stage::Shown);
             }
         }
     }
@@ -761,6 +767,56 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// #1725: two devices in one desktop both reach their frame 5: each screen stamps `Handed`
+    /// and `Shown` on its own connection's lane, so neither overwrites the other's times.
+    #[test]
+    fn two_screens_stamp_one_frame_number_on_their_own_lanes() {
+        fn tick() -> u64 {
+            static NOW: AtomicU64 = AtomicU64::new(1000);
+            NOW.fetch_add(1, Ordering::Relaxed)
+        }
+        let trace = frame_trace::enable(tick);
+        let device = |name: &str| {
+            crate::state_dir::tests::isolate();
+            let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("simee")).expect("dir");
+            let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+            std::thread::spawn(move || {
+                let (conn, _) = listener.accept().expect("accept");
+                let mut out = conn.try_clone().expect("clone");
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    if line == "hello 1080" {
+                        let mut msg = Record::Frame(FrameHeader::new(2, 1, 2, 1, 5).expect("size")).encode().to_vec();
+                        msg.extend([5; 8]);
+                        out.write_all(&msg).expect("frame 5");
+                    }
+                }
+            });
+            dir
+        };
+        let (da, db) = (device("lane-a"), device("lane-b"));
+        let a = Screen::connect("pixel-a", da.clone(), 1080, console(Outbox::default())).expect("connect a");
+        let b = Screen::connect("pixel-b", db.clone(), 1080, console(Outbox::default())).expect("connect b");
+        assert!(a.trace_lane != 0 && b.trace_lane != 0 && a.trace_lane != b.trace_lane, "{} {}", a.trace_lane, b.trace_lane);
+        for screen in [&a, &b] {
+            wait_until("frame 5", || screen.handed.load(Ordering::Relaxed) == 5);
+            screen.mark_shown();
+        }
+        let s = trace.snapshot();
+        for screen in [&a, &b] {
+            let lane = screen.trace_lane;
+            let r = s.iter().find(|r| r.lane == lane && r.frame == 5).unwrap_or_else(|| panic!("lane {lane}: {s:?}"));
+            let at = |stage: Stage| r.at[stage as usize];
+            assert!(
+                at(Stage::Recv) != 0 && at(Stage::Handed) > at(Stage::Recv) && at(Stage::Shown) > at(Stage::Handed),
+                "lane {lane}: {r:?}"
+            );
+        }
+        drop((a, b));
+        let _ = (std::fs::remove_dir_all(da), std::fs::remove_dir_all(db));
     }
 
     /// The frame number the window's pixels show.

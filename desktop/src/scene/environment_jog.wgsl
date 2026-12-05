@@ -16,6 +16,10 @@ const JOG_HORIZON: f32 = 0.06;
 const JOG_EYE: f32 = 2.3;
 // Half the trail's width, meters.
 const JOG_TRAIL: f32 = 0.8;
+// The samples the trail's streak takes at each quality (scene/environment/jog.rs `TAPS`).
+const JOG_TAPS_LOW: u32 = 1u;
+const JOG_TAPS_MEDIUM: u32 = 4u;
+const JOG_TAPS_HIGH: u32 = 8u;
 
 // Luminance (cd/m²) seen through an exposure that keeps a bright day from blowing out (stage()'s).
 fn jog_expose(nits: vec3f) -> vec3f {
@@ -98,8 +102,8 @@ fn jog_backdrop(v: BackdropOut, aspect: f32) -> vec3f {
     let s = sin(fr.env_extra[0].z);
     let p = vec2f(c * p0.x - s * p0.y, s * p0.x + c * p0.y) + fr.env_extra[1].xy;
     let streak = fr.env_extra[1].zw;
-    var n = 1u;
-    if (q >= 2.0) { n = 8u; } else if (q >= 1.0) { n = 4u; }
+    var n = JOG_TAPS_LOW;
+    if (q >= 2.0) { n = JOG_TAPS_HIGH; } else if (q >= 1.0) { n = JOG_TAPS_MEDIUM; }
     // Each pixel starts its samples at its own offset along the streak, so a few samples smear
     // into fine noise rather than stepping into copies of an edge.
     var jitter = 0.5;

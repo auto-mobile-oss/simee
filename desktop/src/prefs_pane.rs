@@ -768,6 +768,7 @@ fn node_rows(out: &mut Vec<El>, n: Node<'_>, d: &Debug, t: Theme) {
             .key(format!("{}-toggle", n.stem))
             .role("button")
             .label(format!("{} {}", if open { "Close" } else { "Open" }, n.label))
+            .expanded(open)
             .font(type_::MONO_CAPTION)
             .color(t.text_secondary)
             .w(12.0)

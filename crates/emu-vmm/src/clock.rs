@@ -407,6 +407,15 @@ impl GuestClock {
         locked(&self.model).status(host, b.is_some())
     }
 
+    /// The counter offset the vCPUs run with (`host_ticks = CNTVCT + offset`, or will at their
+    /// next pass) and the counter's frequency, for the console's `clock vtimer` (#1043): what a
+    /// recorder maps a guest counter reading onto the host's clock with. `None` while unbound
+    /// (KVM and software mode program no offset).
+    pub fn vtimer(&self) -> Option<(u64, u64)> {
+        let b = self.bound()?;
+        Some((b.gate.offset(), b.backend.freq_hz()))
+    }
+
     /// How far the guest's time leads the host's since boot, in nanoseconds; 0 while nothing
     /// applies the model (the guest's clock is the host's then).
     pub fn lead_ns(&self) -> i64 {

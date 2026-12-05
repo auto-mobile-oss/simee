@@ -320,12 +320,13 @@ fn error_color(dark: bool) -> Color {
     tok::accent(2, dark)
 }
 
-fn row_el(item: &Item, index: usize, on: bool, dark: bool, t: Theme) -> El {
+fn row_el(item: &Item, index: usize, of: usize, on: bool, dark: bool, t: Theme) -> El {
     let accent = tok::accent(0, dark);
     let mut r = row()
         .key(item.key.clone())
         .role("option")
         .label(item.label.clone())
+        .position_in_set(index + 1, of)
         .checked(on)
         .w_full()
         .h(ROW_H)
@@ -377,7 +378,7 @@ fn palette(s: &State, t: Theme) -> El {
         .on_input_key(input_key);
     let mut list = col().key("palette-list").role("listbox").w_full().gap(1.0);
     for (i, item) in rows.iter().enumerate() {
-        list = list.child(row_el(item, i, i == at, s.dark, t));
+        list = list.child(row_el(item, i, rows.len(), i == at, s.dark, t));
     }
     if rows.is_empty() {
         list = list.child(text("Nothing matches").key("palette-empty").font(type_::BODY).color(t.text_secondary).px(10.0).py(8.0));

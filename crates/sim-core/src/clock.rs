@@ -162,7 +162,37 @@ pub struct Vtimer {
     pub timebase: Timebase,
 }
 
+/// The console sub-command that answers with emu's [`Vtimer`] line (`clock vtimer`).
+pub const VTIMER_COMMAND: &str = "clock vtimer";
+
 impl Vtimer {
+    /// The line emu's console answers `clock vtimer` with (before its `OK`):
+    /// `offset_ticks=<n> cntfrq_hz=<n> timebase=<numer>/<denom>`.
+    pub fn to_line(&self) -> String {
+        format!("offset_ticks={} cntfrq_hz={} timebase={}/{}", self.offset_ticks, self.cntfrq_hz, self.timebase.numer, self.timebase.denom)
+    }
+
+    /// [`Vtimer::to_line`] read back, from a console answer that may carry other lines (the
+    /// `OK`, a prompt). `None` when no line names all three fields, as on a KVM host or an
+    /// emulator that publishes no offset.
+    pub fn parse_line(text: &str) -> Option<Vtimer> {
+        text.lines().find_map(|line| {
+            let (mut offset, mut freq, mut base) = (None, None, None);
+            for word in line.split_whitespace() {
+                match word.split_once('=')? {
+                    ("offset_ticks", v) => offset = v.parse().ok(),
+                    ("cntfrq_hz", v) => freq = v.parse().ok(),
+                    ("timebase", v) => {
+                        let (n, d) = v.split_once('/')?;
+                        base = Some(Timebase { numer: n.parse().ok()?, denom: d.parse().ok()? });
+                    }
+                    _ => {}
+                }
+            }
+            Some(Vtimer { offset_ticks: offset?, cntfrq_hz: freq?, timebase: base? })
+        })
+    }
+
     /// A guest counter reading on the recording clock, exact. `None` for a zero timebase
     /// denominator (a corrupt record).
     pub fn cntvct_to_mono(&self, cntvct: u64) -> Option<u64> {
@@ -219,6 +249,50 @@ pub struct GuestClock {
     pub monotonic_pair: Option<MonotonicPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vtimer: Option<Vtimer>,
+    /// The pair read again when the take stopped, checked against `monotonic_pair` with
+    /// [`GuestClock::drift`]. Lines are mapped through `monotonic_pair` as they arrive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_pair: Option<MonotonicPair>,
+}
+
+/// The shortest span between a take's two pairs over which their disagreement is judged: over a
+/// shorter one adb's bracket noise is larger than the 1 ms per minute being looked for.
+pub const GUEST_DRIFT_MIN_SPAN_NS: u64 = 60_000_000_000;
+
+/// What [`GuestClock::drift`] found between a take's start and stop pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drift {
+    /// Guest time elapsed minus host time elapsed between the pairs (positive: the guest ran fast).
+    pub drift_ns: i64,
+    /// Host time between the pairs.
+    pub span_ns: u64,
+    /// Over [`GUEST_SKEW_NS`] per minute of span, beyond what the two brackets allow: the
+    /// manifest gets a [`CLOCK_SKEW_GUEST`] warning.
+    pub skewed: bool,
+}
+
+impl GuestClock {
+    /// Checks a take's start pair against its stop pair: the guest's clock should advance as the
+    /// host's does. `None` when the stop pair isn't later than the start pair by at least
+    /// [`GUEST_DRIFT_MIN_SPAN_NS`] (a short take can't tell drift from bracket noise). Skewed
+    /// when `|drift|` exceeds 1 ms per minute of span plus half of each pair's bracket (the
+    /// most the two reads can be off by between them).
+    pub fn drift(start: &MonotonicPair, stop: &MonotonicPair) -> Option<Drift> {
+        let span = stop.host_mono_ns.checked_sub(start.host_mono_ns)?;
+        if span < GUEST_DRIFT_MIN_SPAN_NS {
+            return None;
+        }
+        let guest = i128::from(stop.guest_ns) - i128::from(start.guest_ns);
+        let d = guest - i128::from(span);
+        let allowed = u128::from(GUEST_SKEW_NS) * u128::from(span) / u128::from(GUEST_DRIFT_MIN_SPAN_NS)
+            + u128::from(start.bracket_ns / 2)
+            + u128::from(stop.bracket_ns / 2);
+        Some(Drift {
+            drift_ns: i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX }),
+            span_ns: span,
+            skewed: d.unsigned_abs() > allowed,
+        })
+    }
 }
 
 impl GuestClock {
@@ -542,7 +616,61 @@ mod tests {
             kind: GuestKind::AdbPair,
             monotonic_pair: Some(MonotonicPair { guest_ns: 5 * S, host_mono_ns: pair_host, bracket_ns: 800_000, reads: 8 }),
             vtimer: vt,
+            stop_pair: None,
         }
+    }
+
+    #[test]
+    fn the_vtimer_line_round_trips_and_a_partial_line_is_none() {
+        let line = vtimer().to_line();
+        assert_eq!(line, "offset_ticks=123456789 cntfrq_hz=24000000 timebase=125/3");
+        assert_eq!(Vtimer::parse_line(&format!("{line}\r\nOK\r\n")), Some(vtimer()));
+        assert_eq!(Vtimer::parse_line("OK\r\n"), None);
+        assert_eq!(Vtimer::parse_line("offset_ticks=1 cntfrq_hz=2"), None);
+        assert_eq!(Vtimer::parse_line("KO: no hypervisor counter offset"), None);
+        assert_eq!(Vtimer::parse_line("offset_ticks=1 cntfrq_hz=2 timebase=3"), None);
+        assert_eq!(VTIMER_COMMAND, "clock vtimer");
+    }
+
+    fn mpair(guest: u64, host: u64, bracket: u64) -> MonotonicPair {
+        MonotonicPair { guest_ns: guest, host_mono_ns: host, bracket_ns: bracket, reads: 8 }
+    }
+
+    #[test]
+    fn drift_is_judged_only_over_a_minute_or_more() {
+        let start = mpair(10 * S, 100 * S, 0);
+        // 59 s apart: too short to judge, however far apart.
+        assert_eq!(GuestClock::drift(&start, &mpair(79 * S, 159 * S, 0)), None);
+        // A stop pair before the start pair: nothing to judge.
+        assert_eq!(GuestClock::drift(&start, &mpair(9 * S, 99 * S, 0)), None);
+        // Exactly one minute, guest 1 ms fast: at the limit, quiet.
+        let d = GuestClock::drift(&start, &mpair(70 * S + MS, 160 * S, 0)).unwrap();
+        assert_eq!(d, Drift { drift_ns: MS as i64, span_ns: 60 * S, skewed: false });
+        // 1 ms and 1 ns fast over a minute: skewed.
+        assert!(GuestClock::drift(&start, &mpair(70 * S + MS + 1, 160 * S, 0)).unwrap().skewed);
+    }
+
+    #[test]
+    fn drift_scales_with_the_span_and_allows_the_brackets() {
+        let start = mpair(10 * S, 100 * S, 4 * MS);
+        // Ten minutes, guest 9 ms slow: under 10 ms, quiet.
+        let d = GuestClock::drift(&start, &mpair(609 * S + 991 * MS, 700 * S, 0)).unwrap();
+        assert_eq!((d.drift_ns, d.skewed), (-(9 * MS as i64), false));
+        // One minute, 3 ms fast: over 1 ms but within 1 ms plus half of each bracket (2 + 1 ms).
+        let d = GuestClock::drift(&start, &mpair(70 * S + 3 * MS, 160 * S, 2 * MS)).unwrap();
+        assert!(!d.skewed);
+        let d = GuestClock::drift(&start, &mpair(70 * S + 5 * MS, 160 * S, 2 * MS)).unwrap();
+        assert!(d.skewed);
+    }
+
+    #[test]
+    fn the_stop_pair_is_serialized_only_when_taken() {
+        let mut c = clock_with(900 * S, None);
+        assert!(serde_json::to_value(c).unwrap().get("stop_pair").is_none());
+        c.stop_pair = Some(mpair(70 * S, 960 * S, MS));
+        let json = serde_json::to_value(c).unwrap();
+        assert_eq!(json["stop_pair"]["host_mono_ns"], 960 * S);
+        assert_eq!(serde_json::from_value::<GuestClock>(json).unwrap(), c);
     }
 
     #[test]

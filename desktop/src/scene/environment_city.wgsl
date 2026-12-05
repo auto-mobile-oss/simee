@@ -132,9 +132,25 @@ fn city_light(d: vec3f, q: f32, glass_blur: f32, t: f32) -> vec3f {
 // The window a dark-adapted eye is exposed for (cd/m²; scene/environment/city.rs `ADAPTED_NITS`).
 const CITY_ADAPTED: f32 = 2.0;
 
+// The fields of lights the backdrop draws at each quality (scene/environment/city.rs
+// `BACKDROP_FIELDS`): the street's own, and at high the farther blocks' behind them (#1480).
+const CITY_BACKDROP_FIELDS_LOW: u32 = 1u;
+const CITY_BACKDROP_FIELDS_MEDIUM: u32 = 1u;
+const CITY_BACKDROP_FIELDS_HIGH: u32 = 2u;
+// How far along the street a farther field's cells are moved (rad), and how many stops dimmer each
+// one is than the field in front of it.
+const CITY_FAR_SHIFT: f32 = 0.37;
+const CITY_FAR_DIM: f32 = 1.3;
+fn city_backdrop_fields(q: f32) -> u32 {
+    if (q >= 2.0) { return CITY_BACKDROP_FIELDS_HIGH; }
+    if (q >= 1.0) { return CITY_BACKDROP_FIELDS_MEDIUM; }
+    return CITY_BACKDROP_FIELDS_LOW;
+}
+
 // The backdrop on the street at night (#1530, environment.wgsl's `fs_backdrop`): the night sky's
 // glow over the far side's skyline, and the street's lights as the phone camera's bokeh, discs the blur's size
-// (`blur`, in stage heights) where that is wider than the eye's. Medium and high add the cars.
+// (`blur`, in stage heights) where that is wider than the eye's. Medium and high add the cars, high
+// the farther blocks' lights too.
 fn city_backdrop(p: vec2f, blur: f32, q: f32) -> vec3f {
     let d = backdrop_dir(p);
     // The glow over a city is its own lights scattered back: it fades slowly overhead.
@@ -149,8 +165,16 @@ fn city_backdrop(p: vec2f, blur: f32, q: f32) -> vec3f {
     let r = max(fr.env_extra[0].y, blur * BACKDROP_FOV);
     let a = vec2f(atan2(d.x, d.z) - fr.env_extra[6].w, asin(clamp(d.y, -1.0, 1.0)));
     let t = fr.env[0].w;
-    // Flat discs at every level: the eye's rim and colored fringe (high's) aren't the camera's.
-    var lights = city_field(a, r, min(q, 1.0), t);
+    // Flat discs at every level: the eye's rim and colored fringe (high's) aren't the camera's. Each
+    // field past the first is the next block back: its cells offset by half a cell in both
+    // directions, so its lights fall between the nearer ones', and dimmer with the distance.
+    var lights = vec3f(0.0);
+    let fields = city_backdrop_fields(q);
+    for (var i = 0u; i < fields; i++) {
+        let fi = f32(i);
+        let at = a + fi * vec2f(CITY_FAR_SHIFT, 0.5 * CITY_CELL * r);
+        lights += exp2(-CITY_FAR_DIM * fi) * city_field(at, r, min(q, 1.0), t);
+    }
     if (q >= 1.0) { lights += city_cars(a, r, t); }
     // A disc's light spread over the bigger disc the camera draws it as.
     let spread = fr.env_extra[0].y / r;

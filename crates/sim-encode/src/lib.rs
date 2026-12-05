@@ -17,7 +17,7 @@
 //!   check that the encoder's output decodes. `source` (macOS): `IosSource` wraps the
 //!   device's framebuffer `IOSurface` as the pixel buffer (no copy, no color conversion on the
 //!   CPU); [`AndroidSource`] copies emu's RGBA frames into an IOSurface-backed pool (one copy).
-//! - `linux` (Linux, `openh264` feature): `OpenH264Encoder`, Cisco's OpenH264 built from source,
+//! - `openh264` (Linux and Windows, `openh264` feature): `OpenH264Encoder`, Cisco's OpenH264 built from source,
 //!   real time, no frame reordering, and a `Decoder` that checks that output decodes.
 //!   [`i420`] turns the frames a software encoder is given (RGBA or BGRA) into BT.709 4:2:0 and
 //!   scales them to `max_size`, on reused buffers; `linux_source` (Linux): [`AndroidSource`] gives
@@ -26,7 +26,7 @@
 //!   [`seed_watch`]: when an iOS framebuffer has a new frame: its frame callback, with a re-check of the seed
 //!   after one, or polling the seed where callbacks don't fire.
 //!
-//! Elsewhere, and on Linux without the `openh264` feature, there is no encoder
+//! Elsewhere, and on Linux and Windows without the `openh264` feature, there is no encoder
 //! ([`Error::Unsupported`]); the pure parts build and test everywhere. Design and measurements:
 //! `docs/streaming.md`.
 
@@ -36,10 +36,10 @@ pub mod annexb;
 mod config;
 pub mod hub;
 pub mod i420;
-#[cfg(all(target_os = "linux", feature = "openh264"))]
-mod linux;
 #[cfg(target_os = "linux")]
 mod linux_source;
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+mod openh264;
 pub mod pacing;
 pub mod seed_watch;
 #[cfg(target_os = "macos")]
@@ -50,18 +50,20 @@ mod vt;
 
 pub use config::{EncoderConfig, Hardware, Profile, output_size};
 pub use i420::{Converter, I420, Picture, PixelOrder, Raster};
-#[cfg(all(target_os = "linux", feature = "openh264"))]
-pub use linux::{Decoded, Decoder, OpenH264Encoder};
 #[cfg(target_os = "linux")]
 pub use linux_source::AndroidSource;
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+pub use openh264::{Decoded, Decoder, OpenH264Encoder};
 #[cfg(target_os = "macos")]
 pub use source::{AndroidSource, IosSource};
 pub use stream::{AccessUnit, Controls, Encoder, Flow, Source, Stats};
 #[cfg(target_os = "macos")]
 pub use vt::{Decoder, VtEncoder, vp9_available, vp9_support};
 
-/// Whether this build has an encoder: VideoToolbox on macOS, OpenH264 on Linux when built with
-/// the `openh264` feature, nothing elsewhere yet.
+/// Whether this build can encode a device's frames: VideoToolbox on macOS, OpenH264 on Linux when
+/// built with the `openh264` feature. On Windows the `openh264` feature builds the encoder and
+/// the decoder, but no frame source yet (`android_frames` needs #250's transport), so this stays
+/// false there and streaming says so.
 pub fn available() -> bool {
     cfg!(target_os = "macos") || cfg!(all(target_os = "linux", feature = "openh264"))
 }

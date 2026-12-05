@@ -4,6 +4,7 @@
 
 Rune app, one window for both platforms:
 
+- `a11y_audit.rs` (test only, a module of `view.rs`; #2026: every headless scene's accessibility tree, main window and pop-outs, under the macOS and the Windows host, fails on an interactive element with no name, a toggle exposed as a plain button, and a list item or tab with no position; the findings in other lanes' files sit in its `ALLOWED` list with their TODOs)
 - `android.rs` (live Android device: frames and input over `display.sock`)
 - `breakpoint_rules.rs` (the Network pane's breakpoint rules, #1866: the toggle beside the search and Break in a request's detail, the rules `network_paused` lists, a form over `network_breakpoints` (rules kept as JSON, the list checked as the proxy checks it), Save and Remove asking first; no compare-and-set in the API; scenes `network-breakpoints`, `network-breakpoints-edit`)
 - `breakpoints.rs` (the Network pane's paused requests, #709: what `network_paused` lists, Continue, Drop and a form whose edits become `network_release`'s `edit`; scene `network-paused`)
@@ -25,6 +26,7 @@ Rune app, one window for both platforms:
 - `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's headless flags; off in the shipped build, +1.3 MB stripped): `cargo run --release --features tooling -- --snap /tmp/x.png --scene demo`. Scenes: demo, android, foldable, watch, tv, apple-watch, apple-tv, empty. On Linux it renders with Mesa's lavapipe.
 - `mark.rs` (the mark drawn live: the activity indicator and each device's state)
+- `menubar.rs` (the main window's menu bar on Windows, #2018: File, View, Device and Help at the leading end of the stage's top area, built every frame from the `panes::MenuEntry` items macOS installs (`panes::menu`, `panes::app_menu`) plus New Device, Exit, Full Screen, the device menu's actions and Help, so checked and enabled states follow the panes; Alt alone and F10 focus it with access keys underlined, Alt+letter opens a menu, arrows, Return, letters and Escape inside; one menu button in a narrow stage; none on macOS, Linux or in the grid layout; the pop-out's menu is a follow-up)
 - `mocks.rs` (the Network pane's mock editor, #708: the device's rules, a form over `network_mock`, rules kept as JSON so an edit changes only the form's fields)
 - `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and color picker; their tools and readout)
 - `palette.rs` (⌘⇧P, Ctrl+Shift+P on Windows: tools, panes, sections and devices by name; destructive tools ask first)

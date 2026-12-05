@@ -326,6 +326,8 @@ pub struct Panes {
     pub check_position: Option<(i32, i32)>,
     /// The stage toolbar's overflow menu is open (`crate::view`'s toolbar).
     pub toolbar_menu: bool,
+    /// The in-window menu bar on Windows (#2018, [`crate::menubar`]).
+    pub bar: crate::menubar::Bar,
 }
 
 /// Starts the window from `store`: the selected device (unless `SIMEE_DEVICE` chose one), the
@@ -578,6 +580,8 @@ pub fn stage_bar(s: &State, leading: f32, controls: El) -> El {
     if !left {
         bar = bar.child(toggle_slot(Side::Sidebar));
     }
+    // Windows' menu bar at the band's leading end (#2018; none on macOS and Linux).
+    bar = bar.children(crate::menubar::band(s));
     bar = bar.child(controls.grow(1.0).min_w(0.0));
     if !right {
         bar = bar.child(toggle_slot(Side::Inspector));
@@ -723,7 +727,7 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
 /// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the sidebar's resource mode, ⌘⌥F the
 /// framerate HUD, ⌘⌥T the tabs layout; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
-    if windows_key(s, k, tx) {
+    if crate::menubar::on_key(s, k, tx) || windows_key(s, k, tx) {
         return true;
     }
     let Some(item) = ViewItem::for_key(k) else { return false };
@@ -887,8 +891,9 @@ impl ViewItem {
 }
 
 /// One of the menu bar's own items, as data (#1557): what it says, where it goes and what it does.
-/// The menus are built from these on every host, so their tests run everywhere; only installing
-/// them ([`sync_menu`], the pop-out's `set_menu`) is macOS's, as Rune has a menu bar nowhere else.
+/// The menus are built from these on every host, so their tests run everywhere; installing them
+/// ([`sync_menu`], the pop-out's `set_menu`) is macOS's, and Windows draws the main window's in its
+/// title band from the same entries ([`crate::menubar`], #2018).
 #[derive(Clone, Debug)]
 pub struct MenuEntry<S> {
     pub id: &'static str,
@@ -917,8 +922,8 @@ impl<S> MenuEntry<S> {
     }
 }
 
-/// The View menu, titled for the window as it is (macOS's menu bar; Rune has none elsewhere).
-#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
+/// The View menu, titled for the window as it is: macOS's menu bar, and Windows' in-window bar
+/// ([`crate::menubar`], #2018).
 pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
     let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| MenuEntry {
         id: a.id(),
@@ -941,7 +946,6 @@ pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
 
 /// The app menu's own items: Settings…, after About, where macOS apps put it (#1370). Rune's
 /// `set_menu` replaces every custom item, so [`sync_menu`] installs these with the View menu.
-#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
 pub fn app_menu() -> Vec<MenuEntry<State>> {
     vec![MenuEntry {
         id: "app-settings",

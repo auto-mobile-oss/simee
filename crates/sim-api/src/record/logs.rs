@@ -6,8 +6,7 @@
 //! The reader never waits for the disk: a slow writer makes the staging queue drop its oldest
 //! lines, and the drain reports them as `gap:logs`. The parsing, the joining of multi-line
 //! messages, the 2 s skew rule and the queue are `sim_core::logline`'s; this module runs them.
-//! Which live sources a device has (and starting them) is #1043's: until then the recorder is
-//! given none, and tests give it fakes.
+//! Which live sources a device has, and starting them, is `live.rs`'s (#1043); tests give fakes.
 
 use std::io::BufRead;
 use std::sync::{Arc, Condvar, Mutex};
@@ -52,7 +51,7 @@ pub struct LogSource {
 /// What starts a device's log sources (by its id and platform) when a recording wants its logs.
 pub type LogSources = dyn Fn(&str, Platform) -> Result<Vec<LogSource>, String> + Send + Sync;
 
-/// No live source yet (#1043): a recording's logs track stays empty.
+/// No source (the default under test): a recording's logs track stays empty.
 pub(crate) fn no_sources(_: &str, _: Platform) -> Result<Vec<LogSource>, String> {
     Ok(Vec::new())
 }

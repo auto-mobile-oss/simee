@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::clock::{ClockMap, GuestClock, Snapshot};
+use sim_core::clock::{ClockMap, GuestClock, MonotonicPair, Snapshot};
 use sim_core::device::DeviceState;
 use sim_core::fmp4;
 use sim_core::platform::Platform;
@@ -105,6 +105,11 @@ pub(super) struct DeviceRing {
     log_sources: Mutex<Vec<(String, String)>>,
     /// What the ring says of its logs: a source that couldn't start, the warnings lines raised.
     log_notes: Mutex<Vec<String>>,
+    /// What maps an Android guest's monotonic stamps: the adb pair read when logs started (#1043).
+    guest: Mutex<GuestClock>,
+    /// Set under `logs`'s lock when the worker has ended and stopped the sources: a source started
+    /// after that (an arm or resize racing the worker's end) is stopped at once, never kept.
+    logs_closed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -134,8 +139,15 @@ impl DeviceRing {
         lock(&self.held).ring.resize(window(settings.seconds), settings.bytes);
     }
 
-    /// Starts reading `sources` into the ring (or says why there are none).
-    fn start_logs(&self, sources: Result<Vec<LogSource>, String>) {
+    /// Starts reading `sources` into the ring (or says why there are none), their guest-stamped
+    /// lines mapped through `pair` (read first; an error is a note, and such lines are then
+    /// placed on arrival).
+    fn start_logs(&self, pair: Result<Option<MonotonicPair>, String>, sources: Result<Vec<LogSource>, String>) {
+        match pair {
+            Ok(Some(pair)) => lock(&self.guest).monotonic_pair = Some(pair),
+            Ok(None) => {}
+            Err(e) => self.log_note(format!("error: guest clock: {e}")),
+        }
         let sources = match sources {
             Ok(sources) => sources,
             Err(e) => return self.log_note(format!("error: logs: {e}")),
@@ -144,7 +156,20 @@ impl DeviceRing {
             let (name, clock) = (source.name.clone(), source.clock.clone());
             match Tap::start(source, self.mono) {
                 Ok(tap) => {
-                    lock(&self.logs).push(tap);
+                    // Checked under the lock the worker's end closes them under: no tap outlives it.
+                    let late = {
+                        let mut logs = lock(&self.logs);
+                        if self.logs_closed.load(Ordering::SeqCst) {
+                            Some(tap)
+                        } else {
+                            logs.push(tap);
+                            None
+                        }
+                    };
+                    if let Some(mut tap) = late {
+                        tap.stop(logs::STOP_WAIT);
+                        continue;
+                    }
                     let mut known = lock(&self.log_sources);
                     if !known.iter().any(|(n, _)| *n == name) {
                         known.push((name, clock));
@@ -169,13 +194,25 @@ impl DeviceRing {
             return;
         }
         let wall = ClockMap::new(Snapshot { mono_ns: self.origin_mono_ns, unix_ns: self.origin_unix_ns });
-        let guest = GuestClock::default();
+        let guest = *lock(&self.guest);
         let mut held = lock(&self.held);
         for tap in taps.iter() {
             let mut sink = Tagged { ring: &mut held.ring, suffix: source_suffix(&tap.name) };
             for w in tap.drain(&mut sink, self.origin_mono_ns, &wall, &guest).warnings {
                 self.log_note(w);
             }
+        }
+    }
+
+    /// The worker's end: stops the log sources and closes the ring to new ones.
+    fn close_logs(&self) {
+        let taps: Vec<Tap> = {
+            let mut logs = lock(&self.logs);
+            self.logs_closed.store(true, Ordering::SeqCst);
+            logs.drain(..).collect()
+        };
+        for mut tap in taps {
+            tap.stop(logs::STOP_WAIT);
         }
     }
 
@@ -283,7 +320,7 @@ impl DeviceRing {
         });
         let mut notes = lock(&self.log_notes).clone();
         if settings.logs && lock(&self.logs).is_empty() {
-            notes.push("logs: no log source runs for this device (the live sources are #1043), so the ring holds no log lines".to_owned());
+            notes.push("logs: no log source runs for this device, so the ring holds no log lines".to_owned());
         }
         if cfg!(target_os = "linux") {
             notes.push(LINUX_NOTE.to_owned());
@@ -301,7 +338,7 @@ impl DeviceRing {
     fn run(self: Arc<DeviceRing>, sub: Subscription, ready: SyncSender<Result<(), String>>) {
         let mut ready = Some(ready);
         let outcome = self.pump(&sub, &mut ready);
-        self.stop_logs();
+        self.close_logs();
         if let Err(e) = &outcome {
             lock(&self.progress).error = Some(e.clone());
         }
@@ -406,7 +443,9 @@ fn ring_params(p: &Value, current: Option<Settings>) -> Result<Option<Option<Set
     if bytes < MIN_BUDGET {
         return Err(format!("`bytes` is at least {MIN_BUDGET} (1 MiB); the default is {DEFAULT_BUDGET} (48 MiB)"));
     }
-    let logs = opt_bool(p, "logs")?.or(current.map(|c| c.logs)).unwrap_or(true);
+    // Off unless asked: a ring's log sources (an `adb logcat` and a guest-pair `adb shell` per
+    // Android device) have a cost no benchmark has measured yet (#1059).
+    let logs = opt_bool(p, "logs")?.or(current.map(|c| c.logs)).unwrap_or(false);
     Ok(Some(Some(Settings { seconds, bytes, logs })))
 }
 
@@ -447,7 +486,10 @@ impl Recorders {
                     let was = r.settings().logs;
                     r.resize(settings);
                     match (was, settings.logs) {
-                        (false, true) => r.start_logs(self.log_sources_for(&target.udid, target.platform)),
+                        (false, true) => r.start_logs(
+                            self.guest_pair_for(&target.udid, target.platform),
+                            self.log_sources_for(&target.udid, target.platform),
+                        ),
                         (true, false) => r.stop_logs(),
                         _ => {}
                     }
@@ -505,6 +547,8 @@ impl Recorders {
             logs: Mutex::default(),
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
+            guest: Mutex::default(),
+            logs_closed: AtomicBool::new(false),
         });
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -535,7 +579,7 @@ impl Recorders {
         }
         self.watch_rotations(&target);
         if settings.logs {
-            ring.start_logs(self.log_sources_for(&target.udid, target.platform));
+            ring.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target.udid, target.platform));
         }
         Ok(ring.status())
     }
@@ -754,8 +798,32 @@ impl Recorders {
             logs: Mutex::default(),
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
+            guest: Mutex::default(),
+            logs_closed: AtomicBool::new(false),
         };
         self.rings().insert(device.into(), Arc::new(ring));
+    }
+
+    /// Tests: the worker's end, as `run` closes the logs when `pump` returns.
+    #[cfg(all(test, unix))]
+    pub(super) fn end_ring_logs(&self, device: &str) {
+        if let Some(r) = self.ring_of(device) {
+            r.close_logs();
+        }
+    }
+
+    /// Tests: starts `sources` on `device`'s ring, as an arm or resize does.
+    #[cfg(all(test, unix))]
+    pub(super) fn start_ring_logs(&self, device: &str, sources: Vec<LogSource>) {
+        if let Some(r) = self.ring_of(device) {
+            r.start_logs(Ok(None), Ok(sources));
+        }
+    }
+
+    /// Tests: how many log sources `device`'s ring reads.
+    #[cfg(all(test, unix))]
+    pub(super) fn ring_taps(&self, device: &str) -> usize {
+        self.ring_of(device).map_or(0, |r| lock(&r.logs).len())
     }
 
     /// Tests: hands `device`'s ring a unit at `t_ns` on its clock, as its worker would.

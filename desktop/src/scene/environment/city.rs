@@ -12,6 +12,11 @@ pub const KIND: u32 = 1;
 /// How many of the shared block's vec4s it takes.
 pub const VEC4: usize = 7;
 
+/// The fields of lights the backdrop draws at low, medium and high (environment_city.wgsl's
+/// `CITY_BACKDROP_FIELDS_*`): the street's, and at high the farther blocks' behind them (#1480).
+#[cfg(test)]
+pub(super) const BACKDROP_FIELDS: [u32; 3] = [1, 1, 2];
+
 /// The luminance the stage is exposed for: an eye adapted to a lit street sees its sky glow,
 /// where the daylight stage's exposure (4000 cd/m²) would show black.
 pub(crate) const ADAPTED_NITS: f32 = 2.0;
