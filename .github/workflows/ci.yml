@@ -695,7 +695,21 @@ jobs:
       - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # SIMEE_REQUIRE_GPU turns "no GPU adapter" from a skip into a failure in `environment_snaps` and
+      # `sheet_snaps` (the 3D view's wgpu pipeline, WGSL through naga to HLSL on DX12, on WARP: #2010).
       - run: cargo test --locked --profile ci
+        env:
+          SIMEE_REQUIRE_GPU: "1"
+      # The headless scenes, drawn by WARP, D3D12's software rasterizer, which is all a runner has.
+      - run: cargo build --locked --profile ci
+      - run: ../scripts/ci/windows-scenes.ps1 -Bin target/ci/simee-desktop.exe -Out scenes
+        shell: pwsh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-scenes
+          path: desktop/scenes/*.png
+          if-no-files-found: warn
 
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).

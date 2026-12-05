@@ -84,7 +84,7 @@ struct Layout<'a> {
 /// NV12 or I420 to opaque BGRA, each chroma sample shared by its 2x2 pixels. The planes follow one
 /// another in `src`, the Y plane's rows `stride` bytes apart (chroma rows as [`Chroma::size`]
 /// says). `None` when `src` is shorter than that, or the size is empty.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn planar_to_bgra(
     src: &[u8],
     width: u32,

@@ -18,43 +18,37 @@
 //! and a wakeup the device rings when the guest sends; its timeout is smoltcp's next timer or
 //! the next idle flow's expiry. An idle device costs no CPU.
 //!
-//! The engine is POSIX throughout (`poll(2)` over raw descriptors, a socket pair for the wakeup),
-//! so it exists on unix only. Elsewhere (Windows) [`Nat::new`] fails with
-//! [`io::ErrorKind::Unsupported`] and the device runs link only, as it does when the NAT can't
-//! start.
-#[cfg(unix)]
+//! The engine runs on Windows too: `poll` is `WSAPoll` (rustix), the wakeup is `notify`'s loopback
+//! pair, and sockets are WinSock's. What differs there:
+//!
+//! - ICMP echo is dropped: an unprivileged ICMP socket doesn't exist on Windows, and
+//!   `IcmpSendEcho` needs `unsafe` this crate forbids, so a guest `ping` to an outside address
+//!   gets no reply (the NAT's own addresses still answer).
+//! - The host's resolver isn't read: there is no `/etc/resolv.conf`, and its Windows source
+//!   (`GetAdaptersAddresses`) isn't wired. [`Dns::System`] then answers nothing and logs it;
+//!   [`Dns::Fixed`] works, but no caller picks it yet, so a Windows guest has no DNS until the
+//!   adapters' resolvers are read.
 mod engine;
-#[cfg(unix)]
 mod host;
-// Pure frame and shaping logic: built everywhere (and tested), used by the unix-only engine.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) mod packet;
 /// `net-segment`: the second NIC's frames between linked emu processes (#539).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod segment;
-#[cfg_attr(not(unix), allow(dead_code))]
 mod shape;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests;
 /// Wi-Fi: the access point and DHCP server in front of a second NAT (#836).
 pub mod wifi;
 
-#[cfg(unix)]
 use std::collections::VecDeque;
 use std::io;
-#[cfg(unix)]
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-#[cfg(unix)]
 use std::sync::MutexGuard;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
 use std::thread::JoinHandle;
 
+use crate::notify::{Waker, Wakeup};
 use crate::virtio::net::{Backend, RxReady};
 
 /// slirp's MAC for its virtual hosts (`52:55:0a:00:02:02`), which the guest learns for 10.0.2.2.
@@ -70,10 +64,8 @@ pub enum Dns {
 }
 
 /// Frames held for the guest. Past this smoltcp holds its segments (and retries) instead.
-#[cfg(unix)]
 const TO_GUEST: usize = 256;
 /// Frames from the guest waiting for the net thread; past this they drop, as on a full link.
-#[cfg(unix)]
 const TO_HOST: usize = 1024;
 
 /// The guest's network, as stock lays it out.
@@ -168,7 +160,6 @@ impl Default for Config {
 }
 
 /// What the device's worker and the net thread share.
-#[cfg(unix)]
 struct Shared {
     to_host: Mutex<VecDeque<Vec<u8>>>,
     to_guest: Mutex<VecDeque<Vec<u8>>>,
@@ -188,22 +179,19 @@ struct Shared {
     guest_full: AtomicBool,
     stop: AtomicBool,
     reset: AtomicBool,
-    wake: UnixStream,
+    wake: Waker,
     /// Loop iterations and open flows, for tests and diagnostics.
     iterations: AtomicU64,
     flows: AtomicUsize,
 }
 
-#[cfg(unix)]
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-#[cfg(unix)]
 impl Shared {
     fn wake(&self) {
-        // A full socket buffer means a wakeup is already pending.
-        let _ = (&self.wake).write(&[1]);
+        self.wake.ring();
     }
 
     /// Sets the upload's cap (`held`: the bytes the thread holds already). Under the queue's
@@ -229,20 +217,16 @@ impl Shared {
 
 /// The NAT, as the virtio-net device's [`Backend`]. Its thread starts on the device's first
 /// activation; a later activation (the guest rebooted or reset the device) drops every flow.
-#[cfg(unix)]
 pub struct Nat {
     shared: Arc<Shared>,
     /// The engine's wakeup end and config, until the thread takes them.
-    start: Option<(UnixStream, Config)>,
+    start: Option<(Wakeup, Config)>,
     thread: Option<JoinHandle<()>>,
 }
 
-#[cfg(unix)]
 impl Nat {
     pub fn new(cfg: Config) -> io::Result<Nat> {
-        let (wake, wait) = UnixStream::pair()?;
-        wake.set_nonblocking(true)?;
-        wait.set_nonblocking(true)?;
+        let (wake, wait) = crate::notify::pair()?;
         let shared = Arc::new(Shared {
             to_host: Mutex::new(VecDeque::new()),
             to_guest: Mutex::new(VecDeque::new()),
@@ -284,7 +268,6 @@ impl Nat {
     }
 }
 
-#[cfg(unix)]
 impl Backend for Nat {
     fn attach(&mut self, ready: RxReady) {
         *lock(&self.shared.ready) = Some(ready);
@@ -343,7 +326,6 @@ impl Backend for Nat {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Nat {
     fn drop(&mut self) {
         if let Some(h) = self.thread.take() {
@@ -351,42 +333,5 @@ impl Drop for Nat {
             self.shared.wake();
             let _ = h.join();
         }
-    }
-}
-
-/// No NAT where the engine doesn't exist: no value can be built, so the device gets
-/// [`io::ErrorKind::Unsupported`] and falls back to link only.
-#[cfg(not(unix))]
-pub struct Nat(std::convert::Infallible);
-
-#[cfg(not(unix))]
-impl Nat {
-    pub fn new(_cfg: Config) -> io::Result<Nat> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "the user-mode NAT is not available on this host yet; the network is link only"))
-    }
-}
-
-#[cfg(not(unix))]
-impl Backend for Nat {
-    fn attach(&mut self, _ready: RxReady) {
-        match self.0 {}
-    }
-
-    fn transmit(&mut self, _frame: &[u8]) {
-        match self.0 {}
-    }
-
-    fn receive(&mut self) -> Option<Vec<u8>> {
-        match self.0 {}
-    }
-}
-
-#[cfg(all(test, not(unix)))]
-mod unsupported_tests {
-    use super::*;
-
-    #[test]
-    fn the_nat_says_it_is_unsupported() {
-        assert_eq!(Nat::new(Config::default()).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
     }
 }
