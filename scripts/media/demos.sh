@@ -47,7 +47,8 @@ echo '[{"t":0.5,"type":"tap","x":296,"y":829},{"t":4,"type":"mark","name":"end"}
 
 for entry in demo:iphone android:pixel duo:duo-open duo-half:duo-half duo-17:duo-folded \
   foldable:fold-open foldable-half:fold-half folded:fold-folded apple-watch:apple-watch \
-  watch:wear-os ipad:ipad apple-tv:apple-tv carplay:carplay auto:automotive; do
+  watch:wear-os ipad:ipad tablet:android-tablet apple-tv:apple-tv tv:android-tv \
+  carplay:carplay carplay-pair:carplay-pair auto:automotive; do
   scene=${entry%%:*}
   name=${entry#*:}
   extra=()
