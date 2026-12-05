@@ -14,9 +14,9 @@
 //!   (`SECTION`, with Subtitle 20 and Title 28 for dialogs, join when a caller does). Which look is
 //!   on is [`windows_look`] until the host look (#2019) replaces it.
 
-use rune::AppSpec;
 use std::sync::OnceLock;
 
+use rune::AppSpec;
 use rune::tok::{Family, TextStyle, type_};
 
 use crate::icons;
