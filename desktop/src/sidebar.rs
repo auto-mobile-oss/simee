@@ -934,5 +934,9 @@ pub fn wide_scene(s: &mut State) {
     s.prefs.current.inspector.width = Side::Inspector.range().max;
 }
 
+/// The sidebar narrow (with its menu) and wide.
+pub static WIDTH_SCENES: &[crate::Scene] =
+    &[("sidebar-narrow", narrow_scene), ("sidebar-narrow-menu", narrow_menu_scene), ("sidebar-wide", wide_scene)];
+
 #[cfg(test)]
 mod tests;

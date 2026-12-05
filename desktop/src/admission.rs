@@ -530,6 +530,9 @@ pub fn many_scene(s: &mut State) {
     show(s, &pixels(3), demo_answer("backoff", 3, 1, (62.0, 97.0), &reasons));
 }
 
+/// The admission screen's headless scenes.
+pub static SCENES: &[crate::Scene] = &[("admission", scene), ("admission-many", many_scene)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

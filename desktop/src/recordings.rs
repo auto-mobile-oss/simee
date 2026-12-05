@@ -735,6 +735,15 @@ pub fn rename_scene(s: &mut State) {
     s.debug.recordings.begin_rename("20261201-110000");
 }
 
+/// The Recordings pane's headless scenes (#1065).
+pub static SCENES: &[crate::Scene] = &[
+    ("pane-recordings-empty", empty_scene),
+    ("recordings-attach", attach_scene),
+    ("recordings-delete", delete_scene),
+    ("recordings-export", export_scene),
+    ("recordings-rename", rename_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

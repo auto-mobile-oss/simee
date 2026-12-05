@@ -1040,6 +1040,15 @@ pub fn many_light_scene(s: &mut State) {
     s.dark = false;
 }
 
+/// The device list's headless scenes.
+pub static SCENES: &[crate::Scene] = &[
+    ("list-booted", booted_scene),
+    ("list-many", many_scene),
+    ("list-many-light", many_light_scene),
+    ("list-search", search_scene),
+    ("list-sort", sort_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

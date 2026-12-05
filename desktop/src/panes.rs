@@ -1107,6 +1107,17 @@ pub fn panes_wide_scene(s: &mut State) {
     s.prefs.current.inspector.width = 460.0;
 }
 
+/// The window's panes hidden, toggled, widened and empty.
+pub static SCENES: &[crate::Scene] = &[
+    ("inspector-hidden", inspector_hidden_scene),
+    ("panel-empty", panel_empty_scene),
+    ("panes-hidden", panes_hidden_scene),
+    ("panes-wide", panes_wide_scene),
+    ("sidebar-hidden", sidebar_hidden_scene),
+    ("toggled-list", toggled_list_scene),
+    ("toggled-panel", toggled_panel_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

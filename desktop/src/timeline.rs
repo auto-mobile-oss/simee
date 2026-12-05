@@ -728,5 +728,14 @@ pub fn fixture() -> (u64, Data) {
     (60 * S as u64, d)
 }
 
+/// The timeline's headless scenes (#1066).
+pub static SCENES: &[crate::Scene] = &[
+    ("timeline", scene),
+    ("timeline-light", |s| {
+        scene(s);
+        s.dark = false;
+    }),
+];
+
 #[cfg(test)]
 mod tests;

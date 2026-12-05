@@ -323,6 +323,9 @@ pub fn overlay(r: &Readout) -> El {
         .child(row().child(text(r.detail()).key("fps-hud-detail").font(type_::MONO_CAPTION).color(jank_color(r.jank()))))
 }
 
+/// The framerate HUD's headless scenes (#667).
+pub static SCENES: &[crate::Scene] = &[("hud", scene), ("hud-3d", scene_3d), ("hud-android", scene_android)];
+
 #[cfg(test)]
 mod tests {
     use super::*;

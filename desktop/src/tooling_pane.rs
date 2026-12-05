@@ -1229,6 +1229,14 @@ pub fn apple_confirm_scene(s: &mut State) {
     ask_clean_apple(s);
 }
 
+/// The Tooling pane's headless scenes (#868, #1371).
+pub static SCENES: &[crate::Scene] = &[
+    ("tooling-apple", apple_scene),
+    ("tooling-apple-confirm", apple_confirm_scene),
+    ("tooling-confirm", confirm_scene),
+    ("tooling-running", running_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};

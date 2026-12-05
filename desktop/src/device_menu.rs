@@ -1053,6 +1053,20 @@ pub fn confirm_light_scene(s: &mut State) {
     s.dark = false;
 }
 
+/// The device's actions menu, rename and delete (#608).
+pub static SCENES: &[crate::Scene] = &[
+    ("confirm-delete", confirm_scene),
+    ("confirm-delete-light", confirm_light_scene),
+    ("row-menu", row_menu_scene),
+    ("row-menu-light", row_menu_light_scene),
+    ("title-menu", menu_scene),
+    ("title-menu-light", menu_light_scene),
+    ("title-menu-open-in", open_in_scene),
+    ("title-rename", rename_scene),
+    ("title-rename-error", rename_error_scene),
+    ("title-rename-light", rename_light_scene),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

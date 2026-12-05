@@ -47,6 +47,7 @@
 //! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R turns the device list into resource
 //! mode.
 
+// Sorted by name (a test checks): a new module goes in its place, never at the tail.
 mod admission;
 mod android;
 mod bezel;
@@ -2961,7 +2962,9 @@ fn screenshot(s: &State) -> Option<String> {
 /// A headless scene: its name and what it does to a fresh window.
 type Scene = (&'static str, fn(&mut State));
 
-/// The headless scenes (`--scene`), before the sidebar's pane scenes ([`sidebar::SCENES`]).
+/// main.rs's own headless scenes (`--scene`): each device body (front, back and side), the
+/// Network pane's scenes, whose builders live here, and the window empty, turned and in light.
+/// Every other module lists its own in [`scene_sets`].
 static SCENES: &[Scene] = &[
     ("demo", demo),
     ("android", android_scene),
@@ -3102,96 +3105,8 @@ static SCENES: &[Scene] = &[
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
     ("api-unserved", api_unserved_scene),
-    // The framerate HUD (#667).
-    ("hud", hud::scene),
-    ("hud-android", hud::scene_android),
-    ("hud-3d", hud::scene_3d),
-    // Environment effects over the 3D view's glass (#1378).
-    ("environment", scene::environment::scene),
-    ("environment-glare", scene::environment::glare_scene),
-    ("environment-coated", scene::environment::coated_scene),
-    ("environment-rain", scene::environment::rain_scene),
-    ("environment-low", scene::environment::low_scene),
-    ("environment-medium", scene::environment::medium_scene),
-    ("environment-moving", scene::environment::moving_scene),
-    ("environment-bench", scene::environment::bench_scene),
-    // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
-    ("sunlight-noon", scene::environment::sunlight_noon_scene),
-    ("sunlight-golden", scene::environment::sunlight_golden_scene),
-    ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
-    // Night city lights (#1380): the reading angle, held upright over the street, quality low and
-    // the screen at its floor.
-    ("night-city", scene::environment::city::night_city_scene),
-    ("night-city-street", scene::environment::city::night_city_street_scene),
-    ("night-city-low", scene::environment::city::night_city_low_scene),
-    ("night-city-dim", scene::environment::city::night_city_dim_scene),
-    // A forest hike (#1381): a sunfleck across the screen, quality low, full cloud and the walk running.
-    ("forest", scene::environment::forest_scene),
-    ("forest-low", scene::environment::forest_low_scene),
-    ("forest-overcast", scene::environment::forest_overcast_scene),
-    ("forest-walking", scene::environment::forest_walking_scene),
-    // Highway drive (#1382): a CarPlay head unit by day, at night and in the rain, and a phone in a mount.
-    ("highway-day", scene::environment::highway_day_scene),
-    ("highway-night", scene::environment::highway_night_scene),
-    ("highway-rain", scene::environment::highway_rain_scene),
-    ("highway-mount", scene::environment::highway_mount_scene),
-    // Jogging on a trail (#1383): paused at fixed moments of the run, a phone and a watch.
-    ("jogging", scene::environment::jogging_scene),
-    ("jogging-shade", scene::environment::jogging_shade_scene),
-    ("jogging-low", scene::environment::jogging_low_scene),
-    ("jogging-watch", scene::environment::jogging_watch_scene),
-    ("jogging-watch-swing", scene::environment::jogging_watch_swing_scene),
-    ("jogging-moving", scene::environment::jogging_moving_scene),
-    // The dev overlays (#190).
-    ("overlays", overlays::scene),
-    ("overlays-android", overlays::scene_android),
-    ("overlays-android-os", overlays::scene_android_os),
-    ("screenshot", |s| {
-        demo(s);
-        shot_preview::demo_shots(s, 2);
-    }),
-    ("android-screenshot", |s| {
-        android_scene(s);
-        shot_preview::demo_shots(s, 1);
-    }),
-    ("sidebar-hidden", panes::sidebar_hidden_scene),
-    ("inspector-hidden", panes::inspector_hidden_scene),
-    ("panes-hidden", panes::panes_hidden_scene),
-    ("panes-wide", panes::panes_wide_scene),
-    ("toggled-list", panes::toggled_list_scene),
-    ("toggled-panel", panes::toggled_panel_scene),
-    ("panel-empty", panes::panel_empty_scene),
-    ("resources", resources::scene),
-    ("perf-breach", perf_pane::breach_scene),
-    ("timeline", timeline::scene),
-    ("timeline-light", |s| {
-        timeline::scene(s);
-        s.dark = false;
-    }),
-    ("perf-pass", perf_pane::pass_scene),
-    ("perf-records", perf_pane::records_scene),
-    ("perf-records-light", |s| {
-        perf_pane::records_scene(s);
-        s.dark = false;
-    }),
-    ("resources-memory", resources::memory_scene),
-    ("popped", popout::scene),
-    ("admission", admission::scene),
-    ("admission-many", admission::many_scene),
-    ("list-booted", list::booted_scene),
-    ("list-search", list::search_scene),
-    ("list-many", list::many_scene),
-    ("list-many-light", list::many_light_scene),
-    ("list-sort", list::sort_scene),
-    ("toolbar-crowded", view::crowded_toolbar_scene),
-    ("toolbar-empty", view::empty_toolbar_scene),
     ("light", light_scene),
     ("light-panes-hidden", light_panes_hidden_scene),
-    ("new-device", new_device::scene),
-    ("new-device-android", new_device::android_scene),
-    ("new-device-type", new_device::type_scene),
-    ("new-device-runtime", new_device::runtime_scene),
-    ("new-device-options", new_device::options_scene),
     ("network", network_scene),
     ("network-light", network_light_scene),
     ("network-android", network_android_scene),
@@ -3202,44 +3117,57 @@ static SCENES: &[Scene] = &[
     ("network-paused", network_paused_scene),
     ("network-paused-light", network_paused_light_scene),
     ("android-light", android_light_scene),
-    ("tools-customize", tools::customize_scene),
-    ("tools-pinned", tools::pinned_scene),
-    ("palette", palette::scene),
-    ("palette-light", palette::light_scene),
-    ("palette-android", palette::android_scene),
-    ("tool-confirm", palette::confirm_scene),
-    ("quit-save", record::quit_scene),
-    ("quit-save-light", record::quit_light_scene),
-    ("quit-save-failed", record::quit_failed_scene),
-    // The sidebar's panes, each on both platforms and in both themes (#662).
-    ("camera-blocked", camera_tool::blocked_scene),
-    ("placed-camera-sources", camera_tool::page_scene),
-    ("placed-camera-sources-light", camera_tool::page_light_scene),
-    ("camera-sources-blocked", camera_tool::page_blocked_scene),
-    ("tooling-running", tooling_pane::running_scene),
-    ("tooling-confirm", tooling_pane::confirm_scene),
-    ("tooling-disk-items", disk_use::items_scene),
-    ("tooling-disk-confirm", disk_use::confirm_scene),
-    ("recordings-delete", recordings::delete_scene),
-    ("recordings-rename", recordings::rename_scene),
-    ("pane-recordings-empty", recordings::empty_scene),
-    ("recordings-export", recordings::export_scene),
-    ("recordings-attach", recordings::attach_scene),
-    ("tooling-apple", tooling_pane::apple_scene),
-    ("tooling-apple-confirm", tooling_pane::apple_confirm_scene),
-    ("sidebar-narrow", sidebar::narrow_scene),
-    ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
-    ("sidebar-wide", sidebar::wide_scene),
-    ("title-menu", device_menu::menu_scene),
-    ("title-menu-light", device_menu::menu_light_scene),
-    ("title-menu-open-in", device_menu::open_in_scene),
-    ("title-rename", device_menu::rename_scene),
-    ("title-rename-light", device_menu::rename_light_scene),
-    ("title-rename-error", device_menu::rename_error_scene),
-    ("row-menu", device_menu::row_menu_scene),
-    ("row-menu-light", device_menu::row_menu_light_scene),
-    ("confirm-delete", device_menu::confirm_scene),
-    ("confirm-delete-light", device_menu::confirm_light_scene),
+];
+
+/// Lists every module's scene set in `scene_sets()`, labeled with its path for the tests.
+macro_rules! scene_sets {
+    ($($set:path),* $(,)?) => {
+        /// Every headless scene set (`--scene`), one module's set a line.
+        fn scene_sets() -> Vec<(&'static str, &'static [Scene])> {
+            vec![$((stringify!($set), &$set[..])),*]
+        }
+    };
+}
+
+// One line per set, sorted (a test checks): a module's new scene changes only its own file.
+scene_sets![
+    SCENES,
+    admission::SCENES,
+    camera_tool::SCENES,
+    database::SCENES,
+    device_menu::SCENES,
+    disk_use::SCENES,
+    events::SCENES,
+    hud::SCENES,
+    layouts::SCENES,
+    list::SCENES,
+    logs::SCENES,
+    look::SCENES,
+    new_device::SCENES,
+    overlays::SCENES,
+    palette::SCENES,
+    panes::SCENES,
+    perf_pane::SCENES,
+    placement::SCENES,
+    player::SCENES,
+    popout::MAIN_SCENES,
+    prefs_pane::SCENES,
+    record::QUIT_SCENES,
+    record::SCENES,
+    recordings::SCENES,
+    resources::SCENES,
+    scene::environment::SCENES,
+    settings_window::SCENES,
+    share::SCENES,
+    shot_preview::SCENES,
+    sidebar::SCENES,
+    sidebar::WIDTH_SCENES,
+    split_view::SCENES,
+    tabs::SCENES,
+    timeline::SCENES,
+    tooling_pane::SCENES,
+    tools::SCENES,
+    view::SCENES,
 ];
 
 /// simee.app started by another process (an agent, an IDE, a script) relaunches itself as its own
@@ -3300,27 +3228,7 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak(
-            [
-                SCENES,
-                record::SCENES,
-                player::SCENES,
-                share::SCENES,
-                &events::SCENES[..],
-                &sidebar::SCENES[..],
-                &layouts::SCENES[..],
-                &tabs::SCENES[..],
-                &placement::SCENES[..],
-                &split_view::SCENES[..],
-                &look::SCENES[..],
-                &logs::SCENES[..],
-                &settings_window::SCENES[..],
-                &prefs_pane::SCENES[..],
-                &database::SCENES[..],
-            ]
-            .concat()
-            .into_boxed_slice(),
-        ),
+        scenes: Box::leak(scene_sets().into_iter().flat_map(|(_, set)| set.iter().copied()).collect::<Vec<_>>().into_boxed_slice()),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -3415,6 +3323,60 @@ mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Runtime};
     use std::sync::Mutex;
+
+    /// The sets whose scenes keep the order they were written in (a base scene, then its
+    /// variants): main.rs's device bodies and the sets that predate [`scene_sets`], several built
+    /// by a macro. Any other set, a new one included, is sorted by name.
+    const GROUPED_SETS: &[&str] = &[
+        "SCENES",
+        "database::SCENES",
+        "events::SCENES",
+        "layouts::SCENES",
+        "logs::SCENES",
+        "look::SCENES",
+        "placement::SCENES",
+        "player::SCENES",
+        "prefs_pane::SCENES",
+        "record::SCENES",
+        "settings_window::SCENES",
+        "share::SCENES",
+        "sidebar::SCENES",
+        "split_view::SCENES",
+        "tabs::SCENES",
+    ];
+
+    /// #1765: one line per set in `scene_sets!`, sorted; a scene's name is unique across every set,
+    /// and each set is sorted by name unless it is one of [`GROUPED_SETS`].
+    #[test]
+    fn scene_sets_are_sorted_and_their_names_unique() {
+        let sets = scene_sets();
+        let labels: Vec<String> = sets.iter().map(|(l, _)| l.replace(' ', "")).collect();
+        assert!(labels.is_sorted(), "scene_sets! lists its sets in sorted order: {labels:?}");
+        for grouped in GROUPED_SETS {
+            assert!(labels.iter().any(|l| l == grouped), "{grouped} is in GROUPED_SETS but not in scene_sets!");
+        }
+        let mut seen = std::collections::HashMap::new();
+        for (label, (_, set)) in labels.iter().zip(&sets) {
+            assert!(!set.is_empty(), "{label} has no scenes");
+            if !GROUPED_SETS.contains(&label.as_str()) {
+                let names: Vec<&str> = set.iter().map(|(n, _)| *n).collect();
+                assert!(names.is_sorted(), "{label}'s scenes are sorted by name: {names:?}");
+            }
+            for (name, _) in set.iter() {
+                if let Some(other) = seen.insert(*name, label.clone()) {
+                    panic!("scene {name} is in both {other} and {label}");
+                }
+            }
+        }
+    }
+
+    /// #1765: main.rs's `mod` lines are sorted, so a new module goes in its place, not at the tail.
+    #[test]
+    fn the_mod_list_is_sorted() {
+        let mods: Vec<&str> = include_str!("main.rs").lines().filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';')).collect();
+        assert!(mods.len() > 10, "the mod list is read: {mods:?}");
+        assert!(mods.is_sorted(), "main.rs's mod list is sorted: {mods:?}");
+    }
 
     #[test]
     fn captures_settle_by_default() {
