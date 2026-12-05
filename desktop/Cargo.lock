@@ -4033,7 +4033,6 @@ name = "simee-api"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
- "interprocess",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4054,7 +4053,6 @@ dependencies = [
  "simee-netshape",
  "simee-rtc",
  "simee-winpipe",
- "widestring",
 ]
 
 [[package]]
@@ -4262,6 +4260,9 @@ dependencies = [
 name = "simee-winpipe"
 version = "0.4.0"
 dependencies = [
+ "interprocess",
+ "simee-core",
+ "widestring",
  "windows-sys 0.61.2",
 ]
 

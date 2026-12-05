@@ -11,6 +11,8 @@
 //! - [`connect`]: opens a pipe's client end at `SECURITY_IDENTIFICATION`, so a server can learn
 //!   who the client is but can't act as it (`ImpersonateNamedPipeClient` yields a token that
 //!   can't open objects). Without the flags `CreateFile` allows full impersonation.
+//! - [`cancel_io`]: wakes a blocked read, behind [`pipe::Stream::shutdown`].
+//! - [`pipe`]: the safe blocking `Stream` and `Listener` over interprocess's named pipes.
 //! - [`dacl`]: a pipe's discretionary access list, from its handle with `GetSecurityInfo`: what
 //!   the kernel checks the next caller against. [`path_dacl`] reads a file's or a directory's.
 //! - [`create_dir_with_sddl`]: a directory made with its own access list from the start, what a
@@ -23,6 +25,8 @@
 //!   deadline.
 //!
 //! Every function returns an `io::Error` built from the failing call's last error.
+
+pub mod pipe;
 
 use std::ffi::c_void;
 use std::io;
@@ -50,6 +54,7 @@ use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlE
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
@@ -191,6 +196,13 @@ pub fn owner_sid(handle: BorrowedHandle<'_>) -> io::Result<String> {
     // SAFETY: `descriptor` came from `GetSecurityInfo`, to be freed with `LocalFree`; nothing uses it after.
     unsafe { LocalFree(descriptor) };
     result
+}
+
+/// Cancels the reads and writes other threads have waiting on `handle` (`CancelIoEx`, all of
+/// them): each returns `ERROR_OPERATION_ABORTED`. `ERROR_NOT_FOUND` when nothing was waiting.
+pub fn cancel_io(handle: BorrowedHandle<'_>) -> io::Result<()> {
+    // SAFETY: the handle is open for the borrow; a null `OVERLAPPED` cancels every request.
+    if unsafe { CancelIoEx(handle.as_raw_handle(), null()) } == 0 { Err(last_error()) } else { Ok(()) }
 }
 
 /// Opens the client end of the pipe `path` (`\\.\pipe\<name>`) for reading and writing,

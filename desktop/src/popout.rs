@@ -61,6 +61,12 @@ use crate::{Action, Input, State, android, icons, windows, work};
 /// its … menu ([`Bar`]).
 pub const MIN_W: f32 = 420.0;
 
+/// [`MIN_W`] on this host: wider by the caption buttons' room on Windows ([`crate::window_frame::trailing_on`]),
+/// so a phone's fitted pop-out still shows its toolbar whole beside them.
+pub fn min_w() -> f32 {
+    MIN_W + crate::window_frame::trailing_on(crate::window_frame::host())
+}
+
 /// The widest a fitted pop-out gets, in points: a 13-inch laptop's display holds it whole.
 const MAX_W: f32 = 1440.0;
 
@@ -74,12 +80,12 @@ const PENDING_FOR: f64 = 10.0;
 
 /// The window that fits a device screen of `size` pixels: the screen at
 /// [`android::SCREEN_POINTS`] tall, as the main window shows it, shorter when that would be wider
-/// than [`MAX_W`] (a landscape tablet, a TV), and never narrower than [`MIN_W`].
+/// than [`MAX_W`] (a landscape tablet, a TV), and never narrower than [`min_w`].
 pub fn fit(size: (u32, u32)) -> (f32, f32) {
     let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
     let screen_w = (android::SCREEN_POINTS * aspect).min(MAX_W - CHROME_W);
     let screen_h = screen_w / aspect;
-    ((screen_w + CHROME_W).max(MIN_W), screen_h + CHROME_H)
+    ((screen_w + CHROME_W).max(min_w()), screen_h + CHROME_H)
 }
 
 /// A pop-out's sidebar's width (#662): the main window's default.
@@ -105,12 +111,24 @@ const MIN_H: f32 = 320.0;
 /// A pop-out's minimum content size while it holds to `shape` ([`aspect_for`]): [`MIN_H`] tall
 /// at that shape, so the minimum and the lock agree (#850). A floor of [`MIN_W`] under a portrait
 /// phone's lock would make its minimum height 848 points. With no shape (the sidebar shows),
-/// [`MIN_W`] by [`MIN_H`].
+/// [`min_w`] by [`MIN_H`]. Never narrower than the title band needs on this host
+/// ([`band_min_w`]): on Windows a portrait phone's lock is then taller than [`MIN_H`] at its
+/// minimum, so the caption buttons, pop back in and the … menu all fit.
 pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
+    let floor = band_min_w(crate::window_frame::host());
     match shape.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
-        Some((w, h)) => (MIN_H * w / h, MIN_H),
-        None => (MIN_W, MIN_H),
+        Some((w, h)) if MIN_H * w / h >= floor => (MIN_H * w / h, MIN_H),
+        Some((w, h)) => (floor, floor * h / w),
+        None => (min_w().max(floor), MIN_H),
     }
+}
+
+/// The narrowest title band on `h` that keeps its window controls and two toolbar buttons (pop
+/// back in and the … menu, [`Bar`]): the traffic lights' room (macOS), the bar's leading gap,
+/// the buttons, and the caption buttons' room (Windows). The last button takes the bar's
+/// trailing gap, as at a phone's fitted width.
+pub fn band_min_w(h: crate::host_terms::Host) -> f32 {
+    crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET + TITLE_MIN + 2.0 * TOOL_W + crate::window_frame::trailing_on(h)
 }
 
 /// The largest a watch's pop-out gets (#849): its fit, the screen [`android::SCREEN_POINTS`]
@@ -1270,7 +1288,7 @@ fn open_window(
             fit_panel(d.screen_size(), w.fitted_panel)
         }
         _ => {
-            w.min_size = (MIN_W, MIN_H);
+            w.min_size = (min_w(), MIN_H);
             w.fitted_split = split;
             SPLIT_SIZE
         }
@@ -2297,11 +2315,12 @@ impl Bar {
         let title = if w.panel.open { "Hide Sidebar" } else { "Show Sidebar" };
         tools.push(Tool { key: "popout-sidebar-toggle".into(), glyph: &icons::SIDEBAR_RIGHT, label: title.into(), press: Press::Sidebar });
         let n = tools.len();
-        // The sidebar toggle is a point narrower than [`TOOL_W`].
-        let fit = room.map_or(n, |r| ((r - TITLE_MIN + 1.0) / TOOL_W).floor().max(0.0) as usize);
-        if fit >= n {
+        // Whole, the sidebar toggle ends it, a point narrower than [`TOOL_W`]; overflowing, the …
+        // ends it at a whole [`TOOL_W`], so that point isn't there to borrow.
+        let Some(room) = room.map(|r| r - TITLE_MIN).filter(|&r| r + 1.0 < n as f32 * TOOL_W) else {
             return Bar { shown: tools, more: Vec::new() };
-        }
+        };
+        let fit = (room / TOOL_W).floor().max(0.0) as usize;
         // The … takes one place. What stays, most needed first.
         let rank = |i: usize| match tools[i].press {
             Press::Action(Action::PopIn(_)) => 0,
@@ -3021,7 +3040,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         if split {
             w.aspect = None;
-            w.min_size = (MIN_W, MIN_H);
+            w.min_size = (min_w(), MIN_H);
             w.max_size = None;
             tx.set_window_aspect_ratio(None);
             tx.set_window_size_limits(Some(w.min_size), None);
@@ -3580,10 +3599,21 @@ mod tests {
     /// from the menu does what its button does. At the fitted width the toolbar shows whole.
     #[test]
     fn a_narrow_pop_out_overflows_its_toolbar_into_a_menu() {
+        use crate::host_terms::Host;
+        for h in [Host::Macos, Host::Windows] {
+            let _h = crate::shortcut_label::as_host(h);
+            narrow_pop_out_on(h);
+        }
+    }
+
+    /// [`a_narrow_pop_out_overflows_its_toolbar_into_a_menu`] with `h`'s window controls: the
+    /// toolbar keeps clear of Windows' caption buttons at the narrowest too.
+    fn narrow_pop_out_on(h: crate::host_terms::Host) {
         let mut main = main_window(two_running);
         act(&mut main, Action::PopOut("A1".into()));
         let mut win = take_window(&mut main, "A1");
-        win.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        win.set_titlebar_inset(crate::window_frame::leading_on(h));
+        win.set_chrome_insets(crate::window_frame::insets_on(h));
         let keys = |win: &Runtime<Window>| -> Vec<(String, [f32; 4])> {
             win.elements()
                 .into_iter()
@@ -3599,7 +3629,7 @@ mod tests {
         assert!(whole.iter().any(|(k, _)| k == "view3d-button") && whole.iter().any(|(k, _)| k == "home-button"));
         // The narrowest the shape lock lets it go.
         let min = min_size_for(win.state.aspect);
-        assert!(min.0 < MIN_W, "a portrait phone drags narrower than the old floor: {min:?}");
+        assert!(min.0 < MIN_W, "{h:?}: a portrait phone drags narrower than the old floor: {min:?}");
         win.set_viewport(min, 2.0);
         settle_window(&mut win);
         let narrow = keys(&win);
@@ -3607,8 +3637,9 @@ mod tests {
         assert_eq!(names.last(), Some(&"popout-more"), "the overflow menu ends it: {names:?}");
         assert!(names.contains(&"popin-button"), "pop back in stays longest: {names:?}");
         assert!(!names.contains(&"view3d-button"), "the dimmed 3D toggle leaves first: {names:?}");
+        let end = min.0 - crate::window_frame::trailing_on(h);
         for (k, r) in &narrow {
-            assert!(r[0] >= 0.0 && r[0] + r[2] <= min.0, "{k} inside the window ({}): {r:?}", min.0);
+            assert!(r[0] >= 0.0 && r[0] + r[2] <= end + 0.01, "{h:?}: {k} inside the window, clear of its controls ({end}): {r:?}");
         }
         // The menu holds the rest, the 3D toggle dimmed with its reason.
         let (x, y) = win.find("popout-more").unwrap();
@@ -3663,7 +3694,8 @@ mod tests {
     fn a_locked_pop_out_drags_below_the_old_minimum() {
         let phone = (1080, 2400);
         let shape = aspect_for(phone, false).expect("a shape");
-        assert_eq!(shape, (MIN_W, 848.0), "a portrait phone's fit is floored at the toolbar's width");
+        // The screen 760 points tall under this build's band: 848 points, 856 under Windows' taller one.
+        assert_eq!(shape, (MIN_W, android::SCREEN_POINTS + CHROME_H), "a portrait phone's fit is floored at the toolbar's width");
         let min = min_size_for(Some(shape));
         assert_eq!(min.1, MIN_H);
         assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
@@ -3673,6 +3705,13 @@ mod tests {
         assert!(dragged.0 >= min.0 && dragged.1 >= min.1, "{dragged:?} is allowed by {min:?}");
         // No lock (the sidebar shows): the toolbar's width and the shortest height.
         assert_eq!(min_size_for(None), (MIN_W, MIN_H));
+        // Windows: the caption buttons' 138 points, pop back in and the … menu keep the minimum
+        // wider than the shape's at MIN_H, so it is taller there, still on the shape.
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let min = min_size_for(Some(shape));
+        assert_eq!(min.0, band_min_w(crate::host_terms::Host::Windows));
+        assert!(min.0 > MIN_H * shape.0 / shape.1 && min.1 > MIN_H, "{min:?}");
+        assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
     }
 
     /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
