@@ -805,7 +805,7 @@ impl Recorders {
     }
 
     /// Tests: the worker's end, as `run` closes the logs when `pump` returns.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn end_ring_logs(&self, device: &str) {
         if let Some(r) = self.ring_of(device) {
             r.close_logs();
@@ -813,7 +813,7 @@ impl Recorders {
     }
 
     /// Tests: starts `sources` on `device`'s ring, as an arm or resize does.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn start_ring_logs(&self, device: &str, sources: Vec<LogSource>) {
         if let Some(r) = self.ring_of(device) {
             r.start_logs(Ok(None), Ok(sources));
@@ -821,7 +821,7 @@ impl Recorders {
     }
 
     /// Tests: how many log sources `device`'s ring reads.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn ring_taps(&self, device: &str) -> usize {
         self.ring_of(device).map_or(0, |r| lock(&r.logs).len())
     }
