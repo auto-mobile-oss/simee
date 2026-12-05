@@ -28,44 +28,89 @@ const MISSES: u32 = 5;
 /// The head unit's size before its first frame: the DHU's default resolution.
 pub const DEFAULT_SIZE: (u32, u32) = (1280, 720);
 
+/// What the slot holds: the head unit shown, the device a start in flight is for, and a count that
+/// ends a start no longer wanted.
+#[derive(Default)]
+struct Inner {
+    car: Option<Car>,
+    wanted: Option<String>,
+    generation: u64,
+}
+
 /// The head unit shown in a phone's place, shared between the window and the job that starts it.
 #[derive(Clone, Default)]
-pub struct Slot(Arc<Mutex<Option<Car>>>);
+pub struct Slot(Arc<Mutex<Inner>>);
 
 impl Slot {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Car>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Shows `car`, ending the one shown before.
+    /// Shows `car` now (a headless scene's), ending the one shown before.
     pub fn show(&self, car: Car) {
-        *self.lock() = Some(car);
+        let mut inner = self.lock();
+        inner.generation += 1;
+        inner.car = Some(car);
     }
 
-    /// Back to the phone.
+    /// A start for `udid` begins: the generation its job shows its head unit under.
+    pub fn begin(&self, udid: &str) -> u64 {
+        let mut inner = self.lock();
+        inner.generation += 1;
+        inner.wanted = Some(udid.to_owned());
+        inner.generation
+    }
+
+    /// Shows `car` for the start of `generation`; `false` (and `car` dropped, its poller ended)
+    /// when the window left that device or turned the head unit off meanwhile.
+    pub fn show_started(&self, generation: u64, car: Car) -> bool {
+        let mut inner = self.lock();
+        if inner.generation != generation {
+            return false;
+        }
+        inner.wanted = None;
+        inner.car = Some(car);
+        true
+    }
+
+    /// Back to the phone; a start still in flight is no longer wanted.
     pub fn clear(&self) {
-        *self.lock() = None;
+        let mut inner = self.lock();
+        inner.generation += 1;
+        inner.wanted = None;
+        inner.car = None;
+    }
+
+    /// The window is on device `udid`: a head unit shown or being started for another goes.
+    pub fn keep_for(&self, udid: &str) {
+        let other = {
+            let inner = self.lock();
+            inner.car.as_ref().is_some_and(|c| c.udid != udid) || inner.wanted.as_deref().is_some_and(|w| w != udid)
+        };
+        if other {
+            self.clear();
+        }
     }
 
     /// The head unit shown for device `udid`: its pixels (a handle on them) and size.
     pub fn view(&self, udid: &str) -> Option<(Pixels, (u32, u32))> {
-        self.lock().as_ref().filter(|c| c.udid == udid).map(|c| (c.pixels.clone(), c.size()))
+        self.lock().car.as_ref().filter(|c| c.udid == udid).map(|c| (c.pixels.clone(), c.size()))
     }
 
     /// Whether the head unit of `udid` is shown.
     pub fn shows(&self, udid: &str) -> bool {
-        self.lock().as_ref().is_some_and(|c| c.udid == udid)
+        self.lock().car.as_ref().is_some_and(|c| c.udid == udid)
     }
 
     /// The device the head unit is shown for.
     pub fn udid(&self) -> Option<String> {
-        self.lock().as_ref().map(|c| c.udid.clone())
+        self.lock().car.as_ref().map(|c| c.udid.clone())
     }
 
     /// The command a press then release makes, when `phase` completes one.
     pub fn touch(&self, x: f32, y: f32, phase: Phase) -> Option<Command> {
-        let car = self.lock();
-        let car = car.as_ref()?;
+        let inner = self.lock();
+        let car = inner.car.as_ref()?;
         let mut down = car.down.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match phase {
             Phase::Down => {
@@ -80,16 +125,17 @@ impl Slot {
     /// Marks the head unit shown as exited, as its poller does.
     #[cfg(test)]
     pub fn end_for_test(&self) {
-        if let Some(c) = self.lock().as_ref() {
+        if let Some(c) = self.lock().car.as_ref() {
             c.ended.store(true, Ordering::Relaxed);
         }
     }
 
     /// Ends the view when the head unit exited; the status line's words, once.
     pub fn take_ended(&self) -> Option<&'static str> {
-        let mut car = self.lock();
-        car.as_ref().is_some_and(|c| c.ended.load(Ordering::Relaxed)).then(|| {
-            *car = None;
+        let mut inner = self.lock();
+        inner.car.as_ref().is_some_and(|c| c.ended.load(Ordering::Relaxed)).then(|| {
+            inner.generation += 1;
+            inner.car = None;
             "The Android Auto head unit exited"
         })
     }

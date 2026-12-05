@@ -673,9 +673,7 @@ impl State {
             self.pause_screen();
         }
         // The head unit is shown for the device it was started on only.
-        if self.car.udid().is_some_and(|u| u != info.udid) {
-            self.car.clear();
-        }
+        self.car.keep_for(&info.udid);
         self.shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
         match info.platform {
             Platform::Ios => {
@@ -2201,7 +2199,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.actions.push(Action::Screenshot);
                 tx.request_poll();
             }
-            Input::Key(KeyAction::Strokes(strokes)) if s.screen.is_some() => {
+            // Typing while the head unit shows goes nowhere: not to the hidden phone.
+            Input::Key(KeyAction::Strokes(strokes)) if s.screen.is_some() && s.car_view().is_none() => {
                 if let Some(sc) = &s.screen {
                     sc.strokes(strokes);
                 }
@@ -2516,19 +2515,34 @@ fn toggle_car(s: &mut State) {
     }
     let Some(backend) = s.android_backend.clone() else { return };
     let (slot, waker, call) = (s.car.clone(), s.waker.clone(), s.api);
-    if !on {
+    let generation = if on {
+        slot.begin(&udid)
+    } else {
         slot.clear();
-    }
+        0
+    };
     s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
-        let params = serde_json::json!({"device": udid});
+        let find = android::lookup(backend.clone(), udid.clone());
+        car_job(call, &udid, on, || find().and_then(|d| d.head_unit()).is_ok_and(|h| h.is_some()))?;
         if on {
-            call(&mut sim_api::Session::default(), "car_start", &params)?;
-            slot.show(car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
-        } else {
-            call(&mut sim_api::Session::default(), "car_stop", &params)?;
+            // Dropped, ending its poller, when the window moved on while the head unit started:
+            // the head unit keeps running, for the next press to attach to.
+            slot.show_started(generation, car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
         }
         Ok(())
     });
+}
+
+/// The API calls the Android Auto button makes: `car_stop` off; on, `car_start` unless a head unit
+/// already runs for the device (started here before, or from the CLI), which is attached to as is.
+fn car_job(call: admission::Call, udid: &str, on: bool, running: impl FnOnce() -> bool) -> Result<(), String> {
+    let params = serde_json::json!({"device": udid});
+    if !on {
+        call(&mut sim_api::Session::default(), "car_stop", &params)?;
+    } else if !running() {
+        call(&mut sim_api::Session::default(), "car_start", &params)?;
+    }
+    Ok(())
 }
 
 /// Window shortcuts the focused control left alone: ⌘3 toggles the 3D view; while it shows, ⌘0,
@@ -4959,6 +4973,62 @@ mod tests {
         let device = params["device"].as_str().unwrap_or_default().to_owned();
         API_CALLS.lock().unwrap_or_else(|e| e.into_inner()).push((method.to_owned(), device));
         Ok(serde_json::Value::Null)
+    }
+
+    /// The Android Auto button's API calls: `car_start` to turn on, `car_stop` to turn off, and no
+    /// `car_start` (it would refuse) for a head unit already running.
+    #[test]
+    fn the_car_job_starts_attaches_and_stops() {
+        static CAR_CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        fn car_api(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+            CAR_CALLS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((method.to_owned(), params["device"].as_str().unwrap_or_default().to_owned()));
+            Ok(serde_json::Value::Null)
+        }
+        let calls = || CAR_CALLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        car_job(car_api, "pixel_9", true, || false).expect("start");
+        car_job(car_api, "pixel_9", true, || true).expect("attach");
+        car_job(car_api, "pixel_9", false, || panic!("off never asks")).expect("stop");
+        assert_eq!(calls(), [("car_start".to_string(), "pixel_9".to_string()), ("car_stop".to_string(), "pixel_9".to_string())]);
+    }
+
+    /// A start that lands after the window left its device, or after the button turned it off,
+    /// shows nothing and ends its poller.
+    #[test]
+    fn a_start_that_lost_its_device_shows_nothing() {
+        let slot = car::Slot::default();
+        let make = |u: &str| car::Car::synthetic(u, (800, 480), vec![0; 800 * 480 * 4]);
+        let g = slot.begin("pixel_9");
+        slot.keep_for("pixel_fold");
+        assert!(!slot.show_started(g, make("pixel_9")), "the window moved to another device");
+        assert!(!slot.shows("pixel_9"));
+        let g = slot.begin("pixel_9");
+        slot.keep_for("pixel_9");
+        assert!(slot.show_started(g, make("pixel_9")), "the same device keeps its start");
+        let g = slot.begin("pixel_9");
+        slot.clear();
+        assert!(!slot.show_started(g, make("pixel_9")), "turned off meanwhile");
+        assert!(!slot.shows("pixel_9"));
+    }
+
+    /// A click on the head unit lands at its pixels, and the press and release is its `tap`.
+    #[test]
+    fn a_click_on_the_head_unit_is_a_tap_at_its_pixels() {
+        let mut rt = runtime(android_car_scene);
+        let ([x, y, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        rt.pointer_down(x + w * 0.25, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 2.0;
+        let inputs = rt.state.inputs.clone();
+        assert!(matches!(inputs.first(), Some(Input::Down(px, py)) if near(*px, 320.0) && near(*py, 360.0)), "{inputs:?}");
+        let (Some(Input::Down(dx, dy)), Some(Input::Up(ux, uy))) = (inputs.first(), inputs.last()) else { panic!("{inputs:?}") };
+        let slot = &rt.state.car;
+        assert!(slot.touch(*dx, *dy, Phase::Down).is_none());
+        assert!(matches!(slot.touch(*ux, *uy, Phase::Up), Some(sim_android::dhu::Command::Tap { x: 320, y: 360 })));
     }
 
     /// A Duo fold while that device's CarPlay attaches waits: the attach holds the device's job
