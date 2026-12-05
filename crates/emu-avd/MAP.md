@@ -5,6 +5,7 @@
 `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd` (`for_profile`), running-instance advertisements (`Running`)
 
 - `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition metadata, the debug ramdisk's cpio in a legacy LZ4 frame).
+- `display_link.rs` (the display link's `Stream`, `Listener` and `endpoint`: a Unix socket in `<avd>/simee/`, an owner-only named pipe on Windows)
 - `stock_scan.rs` (when a stock-emulator lookup reuses its last host-wide process scan: a TTL and the AVDs' lock files; #256), `BootConfig`, ini parsing
 - `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4, vbmeta's `HASHTREE_DISABLED`; #713)
 - `testing.rs` (fixture system images, `testing` feature)

@@ -1703,7 +1703,7 @@ impl Device {
             let mut display = display::Display::connect(&avd.dir)?;
             let mut socket = display.try_clone()?;
             // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
-            socket.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+            emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
             display.send(&Input::Hello { max_width: sim_core::pixels::hello_width_for(size, long_edge) })?;
             let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
             let frame = sim_core::frame::Frame { width: header.width, height: header.height, rgba };

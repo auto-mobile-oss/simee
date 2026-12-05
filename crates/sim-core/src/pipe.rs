@@ -56,6 +56,27 @@ pub fn default_endpoint(sid: Option<&str>, user: Option<&str>) -> String {
     format!("{PREFIX}simee-{user}")
 }
 
+/// The pipe an AVD's display server listens on: `\\.\pipe\simee-display-<hash>`, where the hash is
+/// of the AVD directory's path as spelled by the file system (`canonicalize`, else as given), so
+/// the emulator and every client that names the same AVD agree without a file to read. The
+/// path is lower-cased and its separators and `\\?\` prefix normalized first, as Windows
+/// compares paths.
+pub fn display_endpoint(avd_dir: &std::path::Path) -> String {
+    let path = std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf());
+    format!("{PREFIX}simee-display-{:016x}", fnv1a(display_key(&path.to_string_lossy()).as_bytes()))
+}
+
+/// `path` as the display pipe's hash sees it.
+fn display_key(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// 64-bit FNV-1a: stable across processes and releases, which `DefaultHasher` is not.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// A security descriptor, as SDDL, that makes `sid` the object's owner and gives it full access
 /// while everyone else gets none. The owner is named, not left to the creating token's default
 /// (an elevated token's is the Administrators group), so a client can check the pipe's owner
@@ -85,6 +106,18 @@ mod tests {
 
     fn resolved(text: &str) -> Result<String, String> {
         resolve(OsStr::new(text))
+    }
+
+    #[test]
+    fn the_display_pipe_is_one_name_per_avd_however_its_path_is_spelled() {
+        assert_eq!(display_key(r"\\?\C:\Users\Ann\.android\avd\Pixel.avd\"), r"c:\users\ann\.android\avd\pixel.avd");
+        assert_eq!(display_key("C:/Users/Ann/.android/avd/Pixel.avd"), display_key(r"c:\users\ann\.android\avd\pixel.avd"));
+        let a = display_endpoint(std::path::Path::new("/nonexistent/a.avd"));
+        assert_eq!(a, display_endpoint(std::path::Path::new("/nonexistent/a.avd")));
+        assert_ne!(a, display_endpoint(std::path::Path::new("/nonexistent/b.avd")));
+        assert!(resolve(OsStr::new(&a)).is_ok(), "a name the API's rules accept: {a}");
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c, "FNV-1a's published test vector");
     }
 
     #[test]
