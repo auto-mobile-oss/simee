@@ -147,6 +147,7 @@ installed_target() { rustup target list --installed 2>/dev/null | command grep -
 # The macOS cross-lint from Linux, which has no Apple SDK (#1523; docs/development.md "Linting
 # macOS code from Linux").
 no_apple_sdk='target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+no_apple_sdk_x86='target.x86_64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
@@ -168,30 +169,34 @@ step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --qu
 step "macOS test list" python3 scripts/ci-scope.py check
 if [[ $mode != quick ]]; then
   case "$(uname -s)" in
-    Linux) other=aarch64-apple-darwin ;;
-    Darwin) other=x86_64-unknown-linux-gnu ;;
-    *) other= ;;
+    Linux) others=(aarch64-apple-darwin x86_64-apple-darwin) ;;
+    Darwin) others=(x86_64-unknown-linux-gnu) ;;
+    *) others=() ;;
   esac
   # macOS from Linux has no Apple SDK: `--cfg simee_no_apple_sdk` swaps out the two dependencies
   # whose build scripts need one (blake3's NEON C for its Rust code, str0m's CryptoKit shim for no
-  # DTLS backend; #1523). The desktop's step below takes it too.
-  no_sdk=()
-  if [[ $other == aarch64-apple-darwin ]]; then
-    no_sdk=(--config "$no_apple_sdk")
-  fi
-  if [[ -n $other ]] && installed_target "$other"; then
-    # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
-    # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
-    # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
-    printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
-    if [[ ${#no_sdk[@]} -gt 0 ]]; then
-      printf 'check: %-40snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
+  # DTLS backend; #1523). The desktop's step below takes it too. Both Mac architectures are linted
+  # (the Intel one is CI's `lint-intel`, #240).
+  for other in ${others[@]+"${others[@]}"}; do
+    no_sdk=()
+    case $other in
+      aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk") ;;
+      x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86") ;;
+    esac
+    if installed_target "$other"; then
+      # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
+      # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
+      # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
+      printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
+      if [[ ${#no_sdk[@]} -gt 0 ]]; then
+        printf 'check: %-40snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
+      fi
+      # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
+      step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
+    else
+      printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($other)" "$other"
     fi
-    # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
-    step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
-  elif [[ -n $other ]]; then
-    printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($other)" "$other"
-  fi
+  done
   # The Windows target (CI's `windows` job): dead code behind `#[cfg(unix)]` tests only shows there (#770).
   if [[ $(uname -s) != MINGW* && $(uname -s) != MSYS* ]]; then
     win=x86_64-pc-windows-msvc
