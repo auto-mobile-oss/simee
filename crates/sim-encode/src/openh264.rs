@@ -1,4 +1,4 @@
-//! OpenH264 on Linux: [`OpenH264Encoder`] (Cisco's encoder, built from source with the crate's
+//! OpenH264 on Linux and Windows: [`OpenH264Encoder`] (Cisco's encoder, built from source with the crate's
 //! `openh264` feature) and [`Decoder`] (its decoder, to check that output decodes).
 
 use std::time::{Duration, Instant};

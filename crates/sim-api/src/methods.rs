@@ -778,7 +778,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "id, t_ns, max_size?, scale?, format?(png|jpeg), quality?, path?",
         "The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last \
          one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments \
-         decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
+         decode with OpenH264 (a Linux or Windows build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
     ),
     (

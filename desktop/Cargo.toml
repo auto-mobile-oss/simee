@@ -52,6 +52,13 @@ sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["insp
 [target.'cfg(target_os = "macos")'.dependencies]
 sim-encode = { package = "simee-encode", path = "../crates/sim-encode" }
 
+# Windows (#2024): OpenH264 for the recordings player's decoder (`sim_api::host_codec()`) and, once
+# #250 brings frames, the encoder behind Share and Record. Built from source by the MSVC runner's
+# C++ compiler; no ffmpeg needed to play a recording.
+[target.'cfg(target_os = "windows")'.dependencies]
+sim-encode = { package = "simee-encode", path = "../crates/sim-encode", features = ["openh264"] }
+sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["openh264"] }
+
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
 png = { version = "0.17", default-features = false }

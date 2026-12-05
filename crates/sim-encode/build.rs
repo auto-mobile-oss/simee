@@ -1,7 +1,7 @@
 //! Warns when the `openh264` feature builds OpenH264 on x86 without `nasm`: `openh264-sys2` then
 //! skips the assembly without saying so, and the encoder is about 2.4 times slower
 //! (`docs/streaming.md`, "Encode cost on Linux"). Does nothing without the feature or off x86
-//! Linux.
+//! Linux and Windows.
 
 use std::process::{Command, Stdio};
 
@@ -12,7 +12,9 @@ fn main() {
         return;
     }
     let target = |key: &str| std::env::var(key).unwrap_or_default();
-    if target("CARGO_CFG_TARGET_OS") != "linux" || !matches!(target("CARGO_CFG_TARGET_ARCH").as_str(), "x86" | "x86_64") {
+    if !matches!(target("CARGO_CFG_TARGET_OS").as_str(), "linux" | "windows")
+        || !matches!(target("CARGO_CFG_TARGET_ARCH").as_str(), "x86" | "x86_64")
+    {
         return;
     }
     if std::env::var_os("OPENH264_NO_ASM").is_some() {
@@ -23,7 +25,7 @@ fn main() {
     if !found {
         println!(
             "cargo:warning=nasm not found: OpenH264 is built without its x86 assembly, about 2.4x slower \
-             (install nasm, then `cargo clean -p openh264-sys2`; docs/streaming.md, \"Linux: OpenH264\")"
+             (install nasm, then `cargo clean -p openh264-sys2`; docs/streaming.md, \"Linux: OpenH264\"; on Windows `choco install nasm`)"
         );
     }
 }

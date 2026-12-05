@@ -79,13 +79,13 @@ pub(super) type DecodeGop = fn(&Init, &[Vec<u8>], usize) -> Result<Vec<Frame>, S
 
 /// The decoder this build has: OpenH264 where it is compiled in, else the host's ffmpeg.
 pub(super) fn decoder() -> DecodeGop {
-    #[cfg(all(target_os = "linux", feature = "openh264"))]
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     return decode_openh264;
-    #[cfg(not(all(target_os = "linux", feature = "openh264")))]
+    #[cfg(not(all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
     return |init, aus, keep| decode_with_ffmpeg(&ffmpeg::status(), init, aus, keep);
 }
 
-#[cfg(all(target_os = "linux", feature = "openh264"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 fn decode_openh264(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
     let mut decoder = sim_encode::Decoder::new().map_err(|e| format!("unsupported: the H.264 decoder: {e}"))?;
     let first_kept = aus.len().saturating_sub(keep);
@@ -187,7 +187,7 @@ fn run_ffmpeg(
 
 /// H.264 access units through ffmpeg: the last `keep` frames. (With OpenH264 compiled in nothing
 /// but the tests asks for it.)
-#[cfg_attr(all(target_os = "linux", feature = "openh264", not(test)), allow(dead_code))]
+#[cfg_attr(all(any(target_os = "linux", target_os = "windows"), feature = "openh264", not(test)), allow(dead_code))]
 pub(super) fn decode_with_ffmpeg(status: &ffmpeg::Status, init: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
     let (path, version) = ffmpeg_path(status)?;
     if init.width == 0 || init.height == 0 {

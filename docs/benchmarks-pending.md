@@ -327,3 +327,5 @@ conflict. Don't put tables, headings or text that depends on order here.
   `python3 -I scripts/bench/summarize.py check <result.json>`. Earlier numbers (#258: sim-core
   2.2 s to 1.3 s with `codegen-units = 16`) were taken at host load 110 to 120, before the
   protocol, and are not publishable; the emu-vmm `cargo c` / `cargo lint` rebuilds (1 to 2 s) the same.
+
+- H.264 on Windows (#2024): OpenH264 built for MSVC against Media Foundation's H.264 MFT (hardware where the GPU offers it, Microsoft's software encoder otherwise), on a quiet Windows 11 machine: encode time per 1080p frame, CPU, and bitrate at equal quality (the same synthetic app drawer as the Linux table in [streaming.md](streaming.md#encode-cost-on-linux), 4 Mbit/s, 30 fps, median of 3 rounds), and OpenH264's decode time per frame for a recording's seek and step. `examples/linux_bench.rs` reads `/proc` for CPU, so it needs a Windows CPU-time source before it runs there. Nothing has been run on Windows; no number is published and the choice of OpenH264 rests on build and code-path cost, not speed.
