@@ -1686,9 +1686,12 @@ was found and measured is in docs/research/swiftui-updates.md.
   - `file` and `line` are an app view's `var body` line, from the build's dSYM: `dsym` (a `.dSYM`
     bundle or its DWARF file on this host), else `<App>.app.dSYM` beside the app, else the one
     Spotlight indexed for the executable's UUID (Xcode's DerivedData), each checked for that UUID.
-    A framework's view, a stripped release build without a dSYM, a type local to a function or in a
-    constrained extension, and a name two of the app's types share stay null; `limits` says how
-    many were filled and why the rest weren't. The symbols are read once per build.
+    Only types with a SwiftUI `View` conformance count, so a model's `var body: String` is never a
+    view's line; `private` and `fileprivate` views and nested types of generic types are found by
+    name. A framework's view, a stripped release build without a dSYM, a type local to a function,
+    a body in a constrained extension or another module's extension, and a name two of the app's
+    types share (two files' private types of one name included) stay null; `limits` says how many
+    were filled and why the rest weren't. The symbols are read once per build.
   - Without `skips` or `causes`, `skips` and `causes` are null or empty: `limits` says why.
 - **`source: "instruments"`** records Instruments' SwiftUI template with
   `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported

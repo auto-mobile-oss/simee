@@ -5,10 +5,13 @@
 //! and line by `atos`, which reads the dSYM's line table: the `var body` line.
 //!
 //! Everything here is parsing and matching over the tools' text; `sim-api`'s `ui_symbols.rs` runs
-//! them. A debug build's dSYM has every body getter, generic types included (their getter is
-//! mangled without the arguments). A stripped build without a dSYM has none, a type declared in a
-//! function or a constrained extension is skipped, and a name two of the app's types share is no
-//! match: each of those leaves `file` and `line` null.
+//! them. Only the getters of types with a `View` conformance descriptor in the same symbols count,
+//! so a model's stored `var body: String` is never taken for a view's. A debug build's dSYM has
+//! every body getter, generic and private types included (a generic's getter is mangled without
+//! the arguments, a private type's as `(Row in _3F2B…)`). A stripped build without a dSYM has none,
+//! a type declared in a function or a body in a constrained extension or another module's
+//! extension is skipped, and a name two of the app's types share (two files' private `Row`s
+//! included) is no match: each of those leaves `file` and `line` null.
 
 /// A `body` getter of one of an image's types.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,20 +32,27 @@ pub struct SourceLine {
     pub line: u32,
 }
 
-/// The text symbols of `nm` output that may be a Swift `body` getter, with their addresses and
-/// their mangled names without the leading underscore (`$s13UpdatesSample12CounterLabelV4bodyQrvg`).
-/// A getter's mangled name ends in `vg` and has the identifier `4body` in it; the rest is for
-/// `swift-demangle` to confirm, since identifiers share words (`0B5Label`) a plain parse misreads.
+/// The symbols of `nm` output that may be a Swift `body` getter or a SwiftUI `View` conformance
+/// descriptor, with their addresses and their mangled names without the leading underscore
+/// (`$s13UpdatesSample12CounterLabelV4bodyQrvg`, `$s13UpdatesSample12CounterLabelV7SwiftUI4ViewAAMc`).
+/// A getter is a text symbol whose mangled name ends in `vg` and has the identifier `4body` in it;
+/// a conformance descriptor's ends in `Mc` after `7SwiftUI4View`. The rest is for `swift-demangle`
+/// to confirm, since identifiers share words (`0B5Label`) a plain parse misreads.
 pub fn nm_body_candidates(nm: &str) -> Vec<(u64, String)> {
     nm.lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let (address, kind, name) = (parts.next()?, parts.next()?, parts.next()?);
-            if parts.next().is_some() || !matches!(kind, "t" | "T") {
+            if parts.next().is_some() {
                 return None;
             }
             let name = name.strip_prefix('_').unwrap_or(name);
-            if !(name.starts_with("$s") && name.ends_with("vg") && name.contains("4body")) {
+            if !name.starts_with("$s") {
+                return None;
+            }
+            let getter = matches!(kind, "t" | "T") && name.ends_with("vg") && name.contains("4body");
+            let conformance = matches!(kind, "s" | "S" | "d" | "D") && name.ends_with("Mc") && name.contains("7SwiftUI4View");
+            if !(getter || conformance) {
                 return None;
             }
             Some((u64::from_str_radix(address, 16).ok()?, name.to_owned()))
@@ -50,54 +60,106 @@ pub fn nm_body_candidates(nm: &str) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// The module and type path of a demangled `body` getter (`UpdatesSample.Outer.Inner.body.getter :
-/// Swift.Int`); `None` for anything else, a getter in a constrained extension (`(extension in
-/// M):M.Row<A where …>.body.getter`) or of a type local to a function (`body.getter : … in Local #1
-/// in M.f()`).
-pub fn demangled_body_getter(line: &str) -> Option<(String, String)> {
-    let (head, _) = line.trim().split_once(".body.getter : ")?;
-    let mut parts = head.split('.');
-    let module = parts.next()?;
-    let path: Vec<&str> = parts.collect();
-    let identifier = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
-    if !identifier(module) || path.is_empty() || !path.iter().all(|p| identifier(p)) {
-        return None;
+/// `name` without its generic arguments, at any depth (`Outer.Inner` for `Outer<Int>.Inner`,
+/// `Row` for `Row<(Int) -> Text>`).
+fn strip_generics(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for c in name.chars() {
+        match c {
+            '<' => depth += 1,
+            // `->` inside the arguments is a function type's arrow, not a closing bracket.
+            '>' if previous != '-' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+        previous = c;
     }
-    Some((module.to_owned(), path.join(".")))
+    out
 }
 
-/// The getters among `candidates` (from [`nm_body_candidates`]), given `swift-demangle --compact`'s
-/// output for their names, one line each in the same order. Output of another length is not
-/// trusted: no getters.
+fn identifier(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// A type name of a demangled path: an identifier, or a private type's `(Row in _3F2B…)` as `Row`.
+fn segment_name(segment: &str) -> Option<&str> {
+    if identifier(segment) {
+        return Some(segment);
+    }
+    let (name, discriminator) = segment.strip_prefix('(')?.strip_suffix(')')?.split_once(" in _")?;
+    (identifier(name) && discriminator.chars().all(|c| c.is_ascii_alphanumeric()) && !discriminator.is_empty()).then_some(name)
+}
+
+/// The module and type path of a demangled type (`M.Outer.(Row in _3F2B…)`): `("M", "Outer.Row")`.
+fn module_and_path(ty: &str) -> Option<(String, String)> {
+    let mut parts = ty.split('.');
+    let module = parts.next()?;
+    let path = parts.map(segment_name).collect::<Option<Vec<&str>>>()?;
+    (identifier(module) && !path.is_empty()).then(|| (module.to_owned(), path.join(".")))
+}
+
+/// The type of a demangled `body` getter, as `swift-demangle` writes it (`M.(Row in _3F2B…)`).
+fn getter_type(line: &str) -> Option<&str> {
+    Some(line.trim().split_once(".body.getter : ")?.0)
+}
+
+/// The type a demangled SwiftUI `View` conformance descriptor is for, without generic arguments
+/// (`M.Outer.Inner` for `protocol conformance descriptor for M.Outer<A>.Inner : SwiftUI.View in M`).
+fn view_conformance(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("protocol conformance descriptor for ")?;
+    Some(strip_generics(rest).split_once(" : SwiftUI.View in ")?.0.to_owned())
+}
+
+/// The module and type path of a demangled `body` getter (`UpdatesSample.Outer.Inner.body.getter :
+/// Swift.Int`, a private type's `M.(Row in _3F2B…).body.getter : some` as `Row`); `None` for
+/// anything else, a getter in a constrained extension (`(extension in M):M.Row<A where …>.body.getter`)
+/// or of a type local to a function (`body.getter : … in Local #1 in M.f()`).
+pub fn demangled_body_getter(line: &str) -> Option<(String, String)> {
+    module_and_path(getter_type(line)?)
+}
+
+/// The getters among `candidates` (from [`nm_body_candidates`]) of types that conform to SwiftUI's
+/// `View` in the same symbols, given `swift-demangle --compact`'s output for their names, one line
+/// each in the same order. Output of another length is not trusted: no getters.
 pub fn body_getters(candidates: &[(u64, String)], demangled: &str) -> Vec<BodyGetter> {
     let lines: Vec<&str> = demangled.lines().collect();
     if lines.len() != candidates.len() {
         return Vec::new();
     }
+    // Keyed by the type as demangled, a private type's discriminator included, so two files'
+    // private `Row`s stay two types.
+    let views: std::collections::HashSet<String> = lines.iter().filter_map(|l| view_conformance(l)).collect();
     candidates
         .iter()
         .zip(lines)
         .filter_map(|((address, _), line)| {
-            let (module, path) = demangled_body_getter(line)?;
+            let ty = getter_type(line)?;
+            if !views.contains(ty) {
+                return None;
+            }
+            let (module, path) = module_and_path(ty)?;
             Some(BodyGetter { module, path, address: *address })
         })
         .collect()
 }
 
-/// A type's name without its generic arguments (`Row` for `Row<Text>`).
-fn head(name: &str) -> &str {
-    name.split('<').next().unwrap_or(name).trim()
+/// A trace's type name as a path to match (`Outer.Inner` for `Outer<Int>.Inner`, `Row` for
+/// `(Row in _3F2B…)`); `None` when a part of it is no type name.
+fn trace_path(name: &str) -> Option<String> {
+    let name = strip_generics(name);
+    let path = name.trim().split('.').map(segment_name).collect::<Option<Vec<&str>>>()?;
+    Some(path.join("."))
 }
 
-/// The getter of the view the trace calls `name` (`CounterLabel`, `Row<Text>`, `Inner` or
-/// `Outer.Inner`): of a type of that path, or whose innermost name it is, in `module` when it is
-/// known. Among several, the one of exactly that path, then the one in `preferred` (the app's main
-/// module); still several is no match, since a wrong line is worse than none.
+/// The getter of the view the trace calls `name` (`CounterLabel`, `Row<Text>`, `Inner`,
+/// `Outer.Inner` or `Outer<Int>.Inner`): of a type of that path, or whose innermost names it is, in
+/// `module` when it is known. Among several, the one of exactly that path, then the one in
+/// `preferred` (the app's main module); still several is no match, since a wrong line is worse
+/// than none.
 pub fn find<'a>(getters: &'a [BodyGetter], name: &str, module: Option<&str>, preferred: Option<&str>) -> Option<&'a BodyGetter> {
-    let name = head(name);
-    if name.is_empty() {
-        return None;
-    }
+    let name = trace_path(name)?;
     let suffix = format!(".{name}");
     let found: Vec<&BodyGetter> =
         getters.iter().filter(|g| module.is_none_or(|m| g.module == m)).filter(|g| g.path == name || g.path.ends_with(&suffix)).collect();
@@ -188,25 +250,34 @@ pub fn image_module(exec_path: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// `nm -U` of a dSYM built with `swiftc -Onone -g -module-name UpdatesSample` (Xcode 27.2).
+    /// `nm -U` of a dSYM built with `swiftc -Onone -g -module-name UpdatesSample` (Xcode 27.2):
+    /// four views, a class whose `body` is a plain property and a constrained extension's getter.
     const NM: &str = "\
 0000000100000b58 t _$s13UpdatesSample0B5LabelV4bodyQrvg
 0000000100001b08 s _$s13UpdatesSample0B5LabelV4bodyQrvpMXX
+0000000100001ee0 s _$s13UpdatesSample0B5LabelV7SwiftUI4ViewAAMc
 0000000100000c6c t _$s13UpdatesSample1EO4bodyQrvg
+0000000100001f98 s _$s13UpdatesSample1EO7SwiftUI4ViewAAMc
 0000000100000cd8 t _$s13UpdatesSample1KC4bodySSvg
 0000000100000bc4 t _$s13UpdatesSample3RowV4bodyQrvg
-0000000100000b74 t _$s13UpdatesSample5OuterV5InnerV4bodySivg
+0000000100001fe8 s _$s13UpdatesSample3RowVyxG7SwiftUI4ViewAAMc
+0000000100000b74 t _$s13UpdatesSample5OuterV5InnerV4body7SwiftUI4TextVvg
+0000000100002038 s _$s13UpdatesSample5OuterV5InnerV7SwiftUI4ViewAAMc
 0000000100000d00 t _$s13UpdatesSample3RowVAASSRszlE4bodySivg
 0000000100000e00 T _main
 ";
 
-    /// `swift-demangle --compact` of the six candidates above, in order.
+    /// `swift-demangle --compact` of the ten candidates above, in order.
     const DEMANGLED: &str = "\
 UpdatesSample.SampleLabel.body.getter : some
+protocol conformance descriptor for UpdatesSample.SampleLabel : SwiftUI.View in UpdatesSample
 UpdatesSample.E.body.getter : some
+protocol conformance descriptor for UpdatesSample.E : SwiftUI.View in UpdatesSample
 UpdatesSample.K.body.getter : Swift.String
 UpdatesSample.Row.body.getter : some
-UpdatesSample.Outer.Inner.body.getter : Swift.Int
+protocol conformance descriptor for UpdatesSample.Row<A> : SwiftUI.View in UpdatesSample
+UpdatesSample.Outer.Inner.body.getter : SwiftUI.Text
+protocol conformance descriptor for UpdatesSample.Outer.Inner : SwiftUI.View in UpdatesSample
 (extension in UpdatesSample):UpdatesSample.Row<A where A == Swift.String>.body.getter : Swift.Int
 ";
 
@@ -215,19 +286,21 @@ UpdatesSample.Outer.Inner.body.getter : Swift.Int
     }
 
     #[test]
-    fn nm_keeps_text_symbols_that_may_be_body_getters() {
+    fn nm_keeps_symbols_that_may_be_body_getters_or_view_conformances() {
         let c = nm_body_candidates(NM);
-        assert_eq!(c.len(), 6);
+        assert_eq!(c.len(), 10);
         assert_eq!(c[0], (0x1_0000_0b58, "$s13UpdatesSample0B5LabelV4bodyQrvg".to_owned()));
+        assert_eq!(c[1].1, "$s13UpdatesSample0B5LabelV7SwiftUI4ViewAAMc");
         assert!(c.iter().all(|(_, n)| !n.ends_with("MXX") && n != "main"));
     }
 
     #[test]
-    fn demangled_getters_give_module_and_path() {
+    fn demangled_getters_of_views_give_module_and_path() {
         let g = getters();
-        assert_eq!(g.len(), 5, "the constrained extension's getter is skipped");
+        assert_eq!(g.len(), 4, "the class's plain property and the constrained extension's getter are skipped: {g:?}");
         assert_eq!(g[0], BodyGetter { module: "UpdatesSample".into(), path: "SampleLabel".into(), address: 0x1_0000_0b58 });
-        assert_eq!(g[4].path, "Outer.Inner");
+        assert!(!g.iter().any(|g| g.path == "K"));
+        assert_eq!(g[3].path, "Outer.Inner");
         assert_eq!(demangled_body_getter("body.getter : Swift.Int in Local #1 in UpdatesSample.f() -> ()"), None);
         assert_eq!(demangled_body_getter("UpdatesSample.Row.body.modify : some"), None);
     }
@@ -237,12 +310,74 @@ UpdatesSample.Outer.Inner.body.getter : Swift.Int
         assert!(body_getters(&nm_body_candidates(NM), "UpdatesSample.SampleLabel.body.getter : some\n").is_empty());
     }
 
+    /// A model's stored `var body: String` beside a view of the same name in another scope: only the
+    /// view's getter is a view's (`swiftc` 27.2 symbols).
+    #[test]
+    fn a_models_body_property_is_not_a_view() {
+        let candidates = vec![
+            (1, "$s1M7MessageV4bodySSvg".to_owned()),
+            (2, "$s1M4ChatO7MessageV4bodyQrvg".to_owned()),
+            (3, "$s1M4ChatO7MessageV7SwiftUI4ViewAAMc".to_owned()),
+        ];
+        let demangled = "M.Message.body.getter : Swift.String\n\
+                         M.Chat.Message.body.getter : some\n\
+                         protocol conformance descriptor for M.Chat.Message : SwiftUI.View in M\n";
+        let g = body_getters(&candidates, demangled);
+        assert_eq!(g, vec![BodyGetter { module: "M".into(), path: "Chat.Message".into(), address: 2 }]);
+        assert_eq!(find(&g, "Message", Some("M"), Some("M")).map(|g| g.address), Some(2));
+        // With no view of that name at all, the model's getter is no match.
+        let model_only = body_getters(&candidates[..1], "M.Message.body.getter : Swift.String\n");
+        assert_eq!(find(&model_only, "Message", None, None), None);
+    }
+
+    /// `private` and `fileprivate` views, at file scope and nested (`swiftc` 27.2 symbols).
+    #[test]
+    fn private_views_are_found_by_their_name() {
+        let candidates = vec![
+            (1, "$s1M3Row33_715B42A8924CA84CE85A1A143AA17FFCLLV4bodyQrvg".to_owned()),
+            (2, "$s1M3Row33_715B42A8924CA84CE85A1A143AA17FFCLLV7SwiftUI4ViewAAMc".to_owned()),
+            (3, "$s1M2NSO4Cell33_715B42A8924CA84CE85A1A143AA17FFCLLV4body7SwiftUI4TextVvg".to_owned()),
+            (4, "$s1M2NSO4Cell33_715B42A8924CA84CE85A1A143AA17FFCLLV7SwiftUI4ViewAAMc".to_owned()),
+        ];
+        let demangled = "M.(Row in _715B42A8924CA84CE85A1A143AA17FFC).body.getter : some\n\
+                         protocol conformance descriptor for M.(Row in _715B42A8924CA84CE85A1A143AA17FFC) : SwiftUI.View in M\n\
+                         M.NS.(Cell in _715B42A8924CA84CE85A1A143AA17FFC).body.getter : SwiftUI.Text\n\
+                         protocol conformance descriptor for M.NS.(Cell in _715B42A8924CA84CE85A1A143AA17FFC) : SwiftUI.View in M\n";
+        let g = body_getters(&candidates, demangled);
+        assert_eq!(g.iter().map(|g| (g.path.as_str(), g.address)).collect::<Vec<_>>(), vec![("Row", 1), ("NS.Cell", 3)]);
+        assert_eq!(find(&g, "Row", Some("M"), None).map(|g| g.address), Some(1));
+        assert_eq!(find(&g, "Cell", None, None).map(|g| g.address), Some(3));
+        assert_eq!(find(&g, "NS.Cell", None, None).map(|g| g.address), Some(3));
+        assert_eq!(find(&g, "(Row in _715B42A8924CA84CE85A1A143AA17FFC)", None, None).map(|g| g.address), Some(1));
+        assert_eq!(segment_name("(Row in _)"), None);
+        assert_eq!(segment_name("(extension in M):M"), None);
+    }
+
+    /// Two files' private `Row`s are two types of one name: no match, never the first one's line.
+    #[test]
+    fn two_private_views_of_one_name_are_no_match() {
+        let candidates = vec![
+            (1, "$s1M3Row33_AAAALLV4bodyQrvg".to_owned()),
+            (2, "$s1M3Row33_AAAALLV7SwiftUI4ViewAAMc".to_owned()),
+            (3, "$s1M3Row33_BBBBLLV4bodyQrvg".to_owned()),
+            (4, "$s1M3Row33_BBBBLLV7SwiftUI4ViewAAMc".to_owned()),
+        ];
+        let demangled = "M.(Row in _AAAA).body.getter : some\n\
+                         protocol conformance descriptor for M.(Row in _AAAA) : SwiftUI.View in M\n\
+                         M.(Row in _BBBB).body.getter : some\n\
+                         protocol conformance descriptor for M.(Row in _BBBB) : SwiftUI.View in M\n";
+        let g = body_getters(&candidates, demangled);
+        assert_eq!(g.len(), 2);
+        assert_eq!(find(&g, "Row", Some("M"), Some("M")), None);
+    }
+
     #[test]
     fn a_trace_name_finds_its_getter() {
         let g = getters();
         assert_eq!(find(&g, "SampleLabel", Some("UpdatesSample"), None).map(|g| g.address), Some(0x1_0000_0b58));
         // Generic arguments are left out of the getter's name.
         assert_eq!(find(&g, "Row<Text>", None, None).map(|g| g.address), Some(0x1_0000_0bc4));
+        assert_eq!(find(&g, "Row<(Int) -> Text>", None, None).map(|g| g.address), Some(0x1_0000_0bc4));
         // A nested type by its innermost name or its whole path.
         assert_eq!(find(&g, "Inner", None, None).map(|g| g.address), Some(0x1_0000_0b74));
         assert_eq!(find(&g, "Outer.Inner", None, None).map(|g| g.address), Some(0x1_0000_0b74));
@@ -250,6 +385,28 @@ UpdatesSample.Outer.Inner.body.getter : Swift.Int
         assert_eq!(find(&g, "SampleLabel", Some("Other"), None), None);
         assert_eq!(find(&g, "Text", None, None), None);
         assert_eq!(find(&g, "", None, None), None);
+    }
+
+    /// A generic outer type's arguments are dropped and the nested name kept: `Outer<Int>.Inner` is
+    /// `Outer.Inner`, never `Outer` (`swiftc` 27.2 symbols, the descriptor naming `Outer<A>.Inner`).
+    #[test]
+    fn a_generic_outer_types_inner_view_keeps_its_nested_name() {
+        let candidates = vec![
+            (1, "$s1M5OuterV5InnerV4bodyQrvg".to_owned()),
+            (2, "$s1M5OuterV5InnerVyx_G7SwiftUI4ViewAAMc".to_owned()),
+            (3, "$s1M5OuterV4bodyQrvg".to_owned()),
+            (4, "$s1M5OuterVyxG7SwiftUI4ViewAAMc".to_owned()),
+        ];
+        let demangled = "M.Outer.Inner.body.getter : some\n\
+                         protocol conformance descriptor for M.Outer<A>.Inner : SwiftUI.View in M\n\
+                         M.Outer.body.getter : some\n\
+                         protocol conformance descriptor for M.Outer<A> : SwiftUI.View in M\n";
+        let g = body_getters(&candidates, demangled);
+        assert_eq!(g.len(), 2);
+        assert_eq!(find(&g, "Outer<Int>.Inner", Some("M"), None).map(|g| g.address), Some(1));
+        assert_eq!(find(&g, "Outer<Array<Int>>.Inner<Text>", None, None).map(|g| g.address), Some(1));
+        assert_eq!(find(&g, "Outer<Int>", None, None).map(|g| g.address), Some(3));
+        assert_eq!(strip_generics("Outer<Int>.Inner"), "Outer.Inner");
     }
 
     #[test]

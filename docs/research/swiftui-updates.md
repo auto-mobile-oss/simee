@@ -255,7 +255,7 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 | Field | iOS | Why |
 | --- | --- | --- |
 | `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/kaeawc/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
-| `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function or in a constrained extension, and a name two of the app's types share | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/kaeawc/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
+| `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function, a body in a constrained extension or another module's extension, and a name two of the app's types share (two files' private types of one name included); only types with a SwiftUI `View` conformance count | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/kaeawc/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`, `initial evaluation`) | Names (`__tick`, `_model`, `\Observed.value`) aren't in the trace: an external input is an `_External` node of value type `()`, and an observation invalidates the body itself, with no key path; `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)). A host check (iPhone 17, iOS 27.2, 12 s of the sample app at `AG_TRACE=3`) classed every view's updates the way `_printChanges` did, with a separate reader; simee's decoder is tested on a synthetic trace of the same event sequences, and has not yet read a device's level 3 trace |
 | `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
 | `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
@@ -289,17 +289,21 @@ dSYM's line table places it on the `var body` line. After a window, `crates/sim-
    Spotlight indexed (`mdfind "com_apple_xcode_dsym_uuids == <UUID>"`, which covers Xcode's
    DerivedData products), each checked for the same UUID; with none, the executable itself, whose
    debug map `atos` can follow to the build's object files while they exist;
-3. lists every text symbol that may be a `body` getter (`nm -U`), demangles them
-   (`swift-demangle --compact`: identifiers share words, `0B5Label`, so a plain parse misreads
-   them), and places each with `atos -arch arm64 -o <DWARF> <addresses>`, once per UUID for the
+3. lists every text symbol that may be a `body` getter and every SwiftUI `View` conformance
+   descriptor (`nm -U`), demangles them (`swift-demangle --compact`: identifiers share words,
+   `0B5Label`, so a plain parse misreads them), keeps the getters of types that conform to `View`
+   (a model's stored `var body: String` is no view's), and places each with `atos -arch arm64 -o <DWARF> <addresses>`, once per UUID for the
    server's life;
-4. matches each app node's name (generic arguments dropped; a nested type by its whole path or its
-   innermost name) in its `module`, or in the executable's own module when names collide.
+4. matches each app node's name (generic arguments dropped at any depth, so `Outer<Int>.Inner` is
+   `Outer.Inner`; a nested type by its whole path or its innermost names; a `private` or
+   `fileprivate` type, demangled `M.(Row in _3F2B…)`, by its name) in its `module`, or in the
+   executable's own module when names collide.
 
 `sim_core::swift_symbols` has the parsing and matching, tested on `nm`, `swift-demangle` and `atos`
 output from a `swiftc -Onone -g` build. A generic type's getter is mangled without its arguments, so
-`Row<Text>` finds `Row.body.getter`. A getter in a constrained extension, a type local to a function,
-a name two of the app's types share, and a stripped release build (`strip -x` leaves no body
+`Row<Text>` finds `Row.body.getter`. A getter in a constrained extension or another module's
+extension, a type local to a function, a name two of the app's types share (two files' private types
+of one name included), and a stripped release build (`strip -x` leaves no body
 symbols) all leave the node's `file` and `line` null, and `limits` says how many were filled and why
 the rest weren't, or why none could be. The window never fails for it.
 

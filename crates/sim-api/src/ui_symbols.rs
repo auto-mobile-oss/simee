@@ -8,7 +8,8 @@
 //!    Spotlight indexed for that UUID (`mdfind com_apple_xcode_dsym_uuids == <UUID>`; Xcode's
 //!    DerivedData products are indexed), each checked to have the same UUID; with none, the
 //!    executable itself, whose debug map `atos` can follow to the build's object files;
-//! 3. every `body` getter in its symbol table (`nm`, then `swift-demangle`), and each getter's file
+//! 3. every `body` getter of a type with a SwiftUI `View` conformance in its symbol table (`nm`,
+//!    then `swift-demangle`), and each getter's file
 //!    and line (`atos`), once per UUID: the answers are kept for the server's life.
 //!
 //! Without a usable dSYM, or for a stripped (release) build, `file` and `line` stay null and the
@@ -146,18 +147,30 @@ pub fn load(tools: &Tools, cache: &Cache, exec: &Path, dsym: Option<&Path>) -> R
              .dSYM; Xcode writes one for a debug build with DWARF with dSYM File)"
         )
     };
-    if candidates.is_empty() {
-        return Err(if from_dsym {
-            format!("{} has no SwiftUI body getters in its symbols", source.display())
+    // One run for every name: a getter and its type's View conformance must be demangled together.
+    let mut getters = Vec::new();
+    if !candidates.is_empty() {
+        let mut demangled = String::new();
+        for chunk in candidates.chunks(CHUNK) {
+            let mut args = vec!["--compact".to_owned()];
+            args.extend(chunk.iter().map(|(_, name)| name.clone()));
+            let out = tools.xcrun("swift-demangle", &args)?;
+            // A chunk of another length is left out, so the whole is too short and trusted for nothing.
+            if out.lines().count() == chunk.len() {
+                demangled.push_str(&out);
+                if !demangled.ends_with('\n') {
+                    demangled.push('\n');
+                }
+            }
+        }
+        getters = swift_symbols::body_getters(&candidates, &demangled);
+    }
+    if getters.is_empty() {
+        return Err(if from_dsym || !candidates.is_empty() {
+            format!("{} has no SwiftUI view body getters in its symbols", source.display())
         } else {
             format!("{}; the executable is stripped (a release build): it has no body symbols", no_dsym())
         });
-    }
-    let mut getters = Vec::new();
-    for chunk in candidates.chunks(CHUNK) {
-        let mut args = vec!["--compact".to_owned()];
-        args.extend(chunk.iter().map(|(_, name)| name.clone()));
-        getters.extend(swift_symbols::body_getters(chunk, &tools.xcrun("swift-demangle", &args)?));
     }
     let mut located = Vec::new();
     for chunk in getters.chunks(CHUNK) {
@@ -206,7 +219,8 @@ pub fn fill(result: &mut Value, symbols: Result<Arc<Resolved>, String>) {
             let what = if resolved.from_dsym { "dSYM" } else { "executable's debug map" };
             format!(
                 "file, line: the line of each app view's `var body`, from the {what} {} (UUID {}) through atos; {filled} filled, {missed} not: \
-                 null for a framework's view, a type local to a function or declared in a constrained extension, and a name two of the app's types share",
+                 null for a framework's view, a type local to a function, a body in a constrained extension or another module's extension, \
+                 and a name two of the app's types share (two files' private types of one name included)",
                 resolved.source.display(),
                 resolved.uuid
             )
@@ -274,7 +288,10 @@ case "$tool" in
       case "$a" in
         --compact) ;;
         *12CounterLabelV4body*) echo "UpdatesSample.CounterLabel.body.getter : some" ;;
+        *12CounterLabelV7SwiftUI4ViewAAMc) echo "protocol conformance descriptor for UpdatesSample.CounterLabel : SwiftUI.View in UpdatesSample" ;;
         *3RowV4body*) echo "UpdatesSample.Row.body.getter : some" ;;
+        *3RowVyxG7SwiftUI4ViewAAMc) echo "protocol conformance descriptor for UpdatesSample.Row<A> : SwiftUI.View in UpdatesSample" ;;
+        *7MessageV4body*) echo "UpdatesSample.Message.body.getter : Swift.String" ;;
         *) echo "$a" ;;
       esac
     done ;;
@@ -328,11 +345,15 @@ esac
         }
     }
 
-    /// The sample's two body getters (the generic `Row`'s has no line, as for a getter atos can't place).
+    /// The sample's two views' body getters and conformances (the generic `Row`'s getter has no
+    /// line, as for a getter atos can't place), and a model's `var body: String`, which is no view's.
     const NM: &str = "\
 0000000100001000 t _$s13UpdatesSample12CounterLabelV4bodyQrvg
 0000000100002000 t _$s13UpdatesSample3RowV4bodyQrvg
+0000000100004000 t _$s13UpdatesSample7MessageV4bodySSvg
 0000000100003000 s _$s13UpdatesSample12CounterLabelV4bodyQrvpMXX
+0000000100005000 s _$s13UpdatesSample12CounterLabelV7SwiftUI4ViewAAMc
+0000000100006000 s _$s13UpdatesSample3RowVyxG7SwiftUI4ViewAAMc
 ";
 
     fn window() -> Value {
@@ -367,6 +388,7 @@ esac
             atos.contains("/DerivedData/UpdatesSample.app.dSYM/Contents/Resources/DWARF/UpdatesSample 0x100001000 0x100002000"),
             "{atos}"
         );
+        assert!(!atos.contains("0x100004000"), "a model's body property is no view's: {atos}");
         // A second window of the same build asks only the executable's UUID.
         let before = fake.calls().len();
         load(&fake.tools(), &cache, &fake.exec(), None).expect("cached");
@@ -407,8 +429,9 @@ esac
     }
 
     /// The real tools on a real build: `swiftc -Onone -g` writes a dSYM beside the executable, and
-    /// each body's line comes back, a generic and a nested type's included. Needs Xcode's command
-    /// line tools: `cargo test -p simee-api --lib ui_symbols -- --ignored`.
+    /// each view's body line comes back: a generic's, a nested type's in a generic outer type, a
+    /// private and a fileprivate view's; a model's `var body: String` of a view's name is passed
+    /// over. Needs Xcode's command line tools: `cargo test -p simee-api --lib ui_symbols -- --ignored`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "builds Swift with the host's Xcode"]
@@ -420,10 +443,16 @@ esac
         let source = dir.join("Sample.swift");
         std::fs::write(
             &source,
-            "struct CounterLabel { var n: Int\n  var body: some Equatable { n } }\n\
-             struct Row<T> { var t: T\n  var body: some Equatable { 1 } }\n\
-             struct Outer { struct Inner {\n  var body: Int { 2 } } }\n\
-             print(CounterLabel(n: 1).body, Row(t: 1).body, Outer.Inner().body)\n",
+            "import SwiftUI\n\
+             struct CounterLabel: View { var n: Int\n  var body: some View { Text(\"\\(n)\") } }\n\
+             struct Row<T>: View { var t: T\n  var body: some View { Text(\"r\") } }\n\
+             struct Outer<T> { struct Inner: View {\n  var body: Text { Text(\"i\") } } }\n\
+             private struct Secret: View {\n  var body: some View { Text(\"s\") } }\n\
+             fileprivate struct Cell: View {\n  var body: some View { Text(\"c\") } }\n\
+             struct Message { var body: String }\n\
+             enum Chat { struct Message: View {\n  var body: some View { Text(\"m\") } } }\n\
+             print(CounterLabel(n: 1).body, Row(t: 1).body, Outer<Int>.Inner().body, Secret().body, Cell().body,\n\
+               Message(body: \"x\").body, Chat.Message().body)\n",
         )
         .expect("source");
         let exec = app.join("Sample");
@@ -439,19 +468,23 @@ esac
         std::fs::rename(app.join("Sample.dSYM"), dir.join("Sample.app.dSYM")).expect("move dSYM");
         let resolved = load(&Tools::default(), &Cache::default(), &exec, None).expect("resolved");
         assert!(resolved.from_dsym);
+        assert!(!resolved.getters.iter().any(|(g, _)| g.path == "Message"), "the model's getter: {:?}", resolved.getters);
         let mut result = json!({
             "nodes": [
                 {"name": "CounterLabel", "module": "Sample", "app": true},
                 {"name": "Row<Int>", "module": "Sample", "app": true},
-                {"name": "Inner", "module": null, "app": null},
+                {"name": "Outer<Int>.Inner", "module": null, "app": null},
+                {"name": "Secret", "module": "Sample", "app": true},
+                {"name": "Cell", "module": "Sample", "app": true},
+                {"name": "Message", "module": "Sample", "app": true},
             ],
             "limits": [NO_LOCATIONS],
         });
         fill(&mut result, Ok(resolved));
         let at = |i: usize| (result["nodes"][i]["file"].as_str().map(str::to_owned), result["nodes"][i]["line"].as_u64());
-        assert_eq!(at(0), (Some("Sample.swift".into()), Some(2)), "{result}");
-        assert_eq!(at(1), (Some("Sample.swift".into()), Some(4)), "{result}");
-        assert_eq!(at(2), (Some("Sample.swift".into()), Some(6)), "{result}");
+        for (node, line) in [(0, 3), (1, 5), (2, 7), (3, 9), (4, 11), (5, 14)] {
+            assert_eq!(at(node), (Some("Sample.swift".into()), Some(line)), "node {node}: {result}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
