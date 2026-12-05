@@ -834,6 +834,7 @@ fn check_row(key: String, on: bool, label: String, detail: String, t: Theme, pre
     row()
         .key(key)
         .role("checkbox")
+        .checked(on)
         .label(label.clone())
         .w_full()
         .gap(8.0)

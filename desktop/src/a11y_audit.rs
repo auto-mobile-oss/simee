@@ -89,9 +89,6 @@ const ALLOWED: &[Allowed] = &[
     // split pane's `pane-screen-*` and `pane-companion-*` (a foldable's second screen).
     ("*", "pane-screen-*", Check::UnnamedImage),
     ("*", "pane-companion-*", Check::UnnamedImage),
-    // The Tooling pane's check rows draw a switch but don't say whether they're checked.
-    // TODO(tooling_pane.rs `check_row` and its option rows, another lane's): `.checked(on)`.
-    ("*", "tooling-*", Check::NoState),
     // "Booting…" is plain text: Narrator says nothing when it changes.
     // TODO(view.rs `stage`, another lane's): `.live_region(LiveRegion::Polite)` on `busy`, and on
     // the sidebar's `window-busy` ("1 device booting"), which no scene shows yet: the first scene
