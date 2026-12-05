@@ -486,6 +486,16 @@ impl Recorders {
         (self.mono)()
     }
 
+    /// Asks for `device`'s owner again next time, after one that didn't answer. A test that holds
+    /// the caches' clock keeps its route: a slow send's failure must not drop later lines.
+    fn forget_owner(&self, device: &str) {
+        #[cfg(test)]
+        if self.cache_clock.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return;
+        }
+        self.owners.forget(device);
+    }
+
     /// Whether this process outlives the call, so may hold a ring.
     fn is_long_lived(&self) -> bool {
         #[cfg(test)]
@@ -1104,7 +1114,7 @@ impl Recorders {
                         }
                         let info = rec.owners.route(&rec.store, &device, rec.cache_now()).ok_or("the device has no recorder owner")?;
                         let params = json!({"device": device, "track": track, "mono_ns": fed.line.mono_ns, "line": fed.line.body, "dropped": fed.dropped});
-                        owner::call(&info, FEED, &params).map(drop).inspect_err(|_| rec.owners.forget(&device))
+                        owner::call(&info, FEED, &params).map(drop).inspect_err(|_| rec.forget_owner(&device))
                     }),
                 )
             })
