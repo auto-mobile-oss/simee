@@ -33,14 +33,14 @@ const PANEL: f32 = 628.0 / 810.0;
 type Panel = (&'static str, &'static str, &'static str);
 
 /// The 3D figures: a key, the panels and the caption.
-pub(crate) const BODIES: [(&str, &[Panel], &str); 4] = [
+pub(crate) const BODIES: [(&str, &[Panel], &str); 5] = [
     (
         "phones",
         &[
             ("iphone.webp", "An iPhone in the 3D view, from three-quarters", "iPhone"),
             ("pixel.webp", "A Pixel phone in the 3D view, from three-quarters", "Pixel"),
         ],
-        "Phones in the 3D view: the device's body in perspective, with its screen on the screen face.",
+        "Phones in the 3D view: the body as the hardware is built, with the device's screen under its cover glass.",
     ),
     (
         "foldables",
@@ -52,7 +52,7 @@ pub(crate) const BODIES: [(&str, &[Panel], &str); 4] = [
             ("fold-half.webp", "A Pixel Fold half folded in the 3D view", "Pixel Fold, half open"),
             ("fold-folded.webp", "A Pixel Fold folded, its outer screen lit", "Pixel Fold, folded"),
         ],
-        "Foldables: the slider under the body sets the hinge's angle, and the body folds with it.",
+        "Foldables: the hinge control under the body sets the angle, and the body folds with it; folded, the cover screen takes over.",
     ),
     (
         "watches",
@@ -60,17 +60,26 @@ pub(crate) const BODIES: [(&str, &[Panel], &str); 4] = [
             ("apple-watch.webp", "An Apple Watch in the 3D view", "Apple Watch"),
             ("wear-os.webp", "A round Wear OS watch in the 3D view", "Wear OS"),
         ],
-        "Watches, with the crown and the band on the body.",
+        "Watches, with the crown, the side button and the band on the body.",
     ),
     (
-        "others",
+        "screens",
         &[
             ("ipad.webp", "An iPad in the 3D view", "iPad"),
-            ("apple-tv.webp", "An Apple TV's display in the 3D view", "Apple TV"),
-            ("carplay.webp", "A CarPlay head unit in the 3D view", "CarPlay"),
-            ("automotive.webp", "An Android Automotive head unit in the 3D view", "Android Automotive"),
+            ("android-tablet.webp", "An Android tablet in the 3D view", "Android tablet"),
+            ("apple-tv.webp", "A TV with an Apple TV and its Siri Remote in the 3D view", "Apple TV"),
+            ("android-tv.webp", "A TV with a Google TV Streamer and its remote in the 3D view", "Android TV"),
         ],
-        "A tablet, a TV, and the car head units of CarPlay and Android Automotive.",
+        "Tablets, and TVs with the box and the remote that drive them.",
+    ),
+    (
+        "cars",
+        &[
+            ("carplay.webp", "A CarPlay head unit in its cabin in the 3D view", "CarPlay"),
+            ("carplay-pair.webp", "An iPhone beside its CarPlay head unit in the 3D view", "iPhone and CarPlay"),
+            ("automotive.webp", "An Android Automotive head unit in its cabin in the 3D view", "Android Automotive"),
+        ],
+        "Car head units in their cabin, and an iPhone standing beside the CarPlay display it drives.",
     ),
 ];
 
@@ -112,7 +121,7 @@ pub fn page(s: &State, cx: &Cx<State>, bp: Bp) -> El {
     };
     let mut view3d = section("view3d", if LIVE { "3" } else { "2" }, "The 3D device view", bp).child(prose(
         "view3d-p",
-        "⌘3, or the stage toolbar's cube, turns the screen into the device's body in perspective. Drag beside the body to orbit it, scroll to zoom, and ⌘0 faces the screen again. Each figure is the desktop's own render of a body from three-quarters.",
+        "⌘3, or the stage toolbar's cube, turns the screen into the device's body in perspective, with the live screen on its screen face. Drag beside the body to orbit it, scroll or pinch to zoom, ⌘F turns it over to its back, and ⌘0 faces the screen again. Look picks the case color and the environment around it. Each figure is the desktop's own headless render of a body from three-quarters, on a synthetic screen.",
         BODY,
         fg(),
     ));
@@ -131,14 +140,14 @@ pub fn page(s: &State, cx: &Cx<State>, bp: Bp) -> El {
                 .child(figure(
                     first,
                     "window.webp",
-                    "The desktop window with iOS and Android devices and the Tools pane",
-                    "iOS and Android devices in one window: the device list, the stage and the Tools pane.",
+                    "The desktop window with iOS and Android devices, the stage and the Tools pane",
+                    "iOS and Android devices in one window: the device list with Resources, Tooling, Recordings and Camera sources below it, the stage with its toolbar and record button, and the Tools pane with the inspector's tabs.",
                 ))
                 .child(figure(
                     first + 1,
                     "window-3d.webp",
                     "The desktop window with an iPhone Duo half folded in the 3D view",
-                    "The same window in the 3D view: an iPhone Duo half folded, with the hinge slider under the body.",
+                    "The same window in the 3D view: an iPhone Duo half folded, with the hinge control under the body and Look in the stage's corner.",
                 ))
                 .child(link_text("demos-more", "The desktop window's controls and shortcuts", "/docs/desktop/", BODY).mt(24.0)),
         )
