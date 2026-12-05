@@ -6022,40 +6022,14 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// docs/api.md has the bundle methods' rows as `help` writes them (#421: both platforms).
+    /// The bundle methods (#421) and `fold`/`rotate` are on both platforms; the generated docs would follow a change
+    /// silently, so this pins it.
     #[test]
-    fn the_docs_agree_with_the_bundle_rows() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        for (method, params, doc) in METHODS.iter().filter(|(m, ..)| matches!(*m, "export" | "import")) {
+    fn the_bundle_methods_are_on_both_platforms() {
+        for method in ["export", "import", "fold", "rotate"] {
+            assert!(METHODS.iter().any(|(m, ..)| *m == method), "{method} is in the table");
             assert_eq!(platforms(method), Platform::ALL, "{method}");
-            let row = format!("| `{method}` | Android, iOS | {} | {} |", params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
         }
-    }
-
-    /// docs/api.md's table row for a method says what METHODS says: params and description. The
-    /// long detail goes in a section under the table (as `type`'s does), not in the row, so the
-    /// two can't drift apart (#1180: `carplay` did twice).
-    #[test]
-    fn the_docs_rows_say_what_methods_says() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        let mut differ = Vec::new();
-        for (method, params, doc) in METHODS.iter() {
-            let labels: Vec<&str> = platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", labels.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            if !api.lines().any(|l| l == row) {
-                differ.push(row);
-            }
-        }
-        assert!(differ.is_empty(), "docs/api.md's rows differ from METHODS; each should be\n{}", differ.join("\n"));
     }
 
     #[test]

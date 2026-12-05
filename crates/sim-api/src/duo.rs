@@ -817,18 +817,4 @@ mod tests {
         assert!((Duration::from_millis(200)..Duration::from_secs(2)).contains(&took), "the quiet gap, not the deadline: {took:?}");
         assert_eq!(logged_angle(got.iter().map(String::as_str)), None, "no end line: `angle_source` is `requested`");
     }
-
-    #[test]
-    fn docs_api_md_carries_the_fold_and_rotate_rows() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        for method in ["fold", "rotate"] {
-            let (_, params, doc) = crate::METHODS.iter().find(|(name, ..)| *name == method).expect("in the table");
-            let row = format!("| `{method}` | Android, iOS | {} | {} |", params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
-        }
-    }
 }

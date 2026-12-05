@@ -2320,15 +2320,7 @@ mod tests {
 
     #[test]
     fn the_docs_and_schemas_agree_with_the_method_table() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| is_method(m)) {
-            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.contains(&row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
+        for (method, params, _) in crate::METHODS.iter().filter(|(m, ..)| is_method(m)) {
             assert!(params.contains("set?"), "{method} takes the device set (#409)");
             assert!(crate::output_schema(method).is_some(), "{method} has no output schema");
             let schema = crate::input_schema(method).expect("input schema");

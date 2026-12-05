@@ -179,20 +179,6 @@ mod tests {
     }
 
     #[test]
-    fn the_api_md_rows_agree_with_the_method_table() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| super::METHODS.contains(m)) {
-            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.contains(&row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
-        }
-    }
-
-    #[test]
     fn adb_root_and_pm_clear_run_only_when_asked_for() {
         let mut f = fixture("consent", Root::AdbRoot);
         let release = "data/data/com.example.release/files/r.txt";

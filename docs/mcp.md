@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `startup_time`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `app_export`, `app_import`, `mem_leaks`, `mem_heap`, `mem_alloc_sites`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `method_trace`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
+| Tasks | The tools listed under [Tasks](#tasks), as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -213,27 +213,281 @@ crate:
 ### Toolsets
 
 A hundred tools are more than most agents should choose from, so the server serves toolsets, named
-in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it serves `core`:
+in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it serves `core`. The lists
+below are generated from the method table and `sim_api::catalog` (`cargo xtask docs`), one tool per line:
 
-| Toolset | Tools |
-| --- | --- |
-| `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
-| `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
-| `apps` | `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input`, `clipboard_get`, `clipboard_set` |
-| `observe` | `screen`, `safe_area`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `a11y_tree`, `a11y_element`, `logs`, `ui_updates`, `method_trace`, `device_view` |
-| `settings` | `appearance`, `location`, `location_route`, `status_bar`, `clear_status_bar`, `content_size`, `display_density`, `locale`, `add_media`, `increase_contrast`, `accessibility`, `accessibility_reset`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `keyboard_layout`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
-| `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `hang_watch`, `mem_meminfo`, `mem_alloc_sites`, `memory`, `crash_reports`, `console` |
-| `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain`, `app_export`, `app_import`, `db_list`, `db_tables`, `db_query`, `db_exec` |
-| `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`, `port_reverse`, `network_env`, `cellular`, `inspect_ca`, `certs`, `cert_install`, `cert_remove` |
-| `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
-| `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
-| `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup_plan`, `tooling_xcode`, `tooling_setup`, `storage`, `reclaim`, `storage_mark` |
-| `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` |
-| `record` | `record_start`, `record_stop`, `record_status`, `record_mark`, `record_ring`, `record_save`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete` |
-| `all` | Every tool |
+<!-- generated:toolsets -->
+- `core` (the default)
+  - `devices`
+  - `boot`
+  - `shutdown`
+  - `info`
+  - `screen`
+  - `screenshot`
+  - `tap`
+  - `swipe`
+  - `type`
+  - `key`
+  - `button`
+  - `rotate`
+  - `open_url`
+  - `install`
+  - `uninstall`
+  - `launch`
+  - `terminate`
+  - `apps`
+  - `logs`
+  - `appearance`
+  - `location`
+  - `device_view`
+- `lifecycle`
+  - `form_factors`
+  - `devices`
+  - `runtimes`
+  - `device_types`
+  - `create`
+  - `delete`
+  - `boot`
+  - `boot_many`
+  - `park`
+  - `unpark`
+  - `admission_check`
+  - `settle`
+  - `profile`
+  - `clone`
+  - `rename`
+  - `export`
+  - `import`
+  - `shutdown`
+  - `erase`
+  - `link`
+  - `unlink`
+  - `links`
+  - `link_status`
+  - `info`
+- `apps`
+  - `open_url`
+  - `install`
+  - `uninstall`
+  - `launch`
+  - `terminate`
+  - `startup_time`
+  - `apps`
+  - `privacy`
+  - `push`
+- `input`
+  - `tap`
+  - `swipe`
+  - `scroll`
+  - `pinch`
+  - `multi_touch`
+  - `drag_path`
+  - `drag_and_drop`
+  - `touch`
+  - `button`
+  - `type`
+  - `key`
+  - `repair_input`
+  - `clipboard_get`
+  - `clipboard_set`
+  - `biometric`
+  - `sensor`
+  - `shake`
+  - `motion_trace`
+  - `rotate`
+  - `fold`
+  - `xr`
+  - `select`
+  - `touchpad`
+  - `stylus`
+  - `rotary`
+  - `watch_gesture`
+  - `remote_swipe`
+  - `pointer`
+  - `vision`
+- `observe`
+  - `screen`
+  - `safe_area`
+  - `screenshot`
+  - `thumbnail`
+  - `wait_idle`
+  - `frames`
+  - `frame_stats`
+  - `contrast_check`
+  - `a11y_tree`
+  - `a11y_element`
+  - `logs`
+  - `ui_updates`
+  - `method_trace`
+  - `device_view`
+- `settings`
+  - `appearance`
+  - `location`
+  - `location_route`
+  - `status_bar`
+  - `clear_status_bar`
+  - `content_size`
+  - `display_density`
+  - `locale`
+  - `add_media`
+  - `increase_contrast`
+  - `accessibility`
+  - `accessibility_reset`
+  - `dynamic_island`
+  - `backlight`
+  - `keyboard_language`
+  - `hardware_keyboard`
+  - `keyboard_layout`
+  - `memory_warning`
+  - `notify`
+  - `fault`
+  - `fault_state`
+  - `environment`
+  - `device_finish`
+  - `battery`
+  - `phone_call`
+  - `sms`
+  - `car_start`
+  - `car_stop`
+  - `vehicle`
+  - `carplay`
+- `debug`
+  - `ca_debug`
+  - `ca_debug_state`
+  - `exec`
+  - `processes`
+  - `kill`
+  - `connections`
+  - `traffic`
+  - `mem_leaks`
+  - `mem_heap`
+  - `mem_vmmap`
+  - `mem_history`
+  - `hang_watch`
+  - `mem_meminfo`
+  - `mem_alloc_sites`
+  - `crash_reports`
+  - `console`
+  - `memory`
+- `files`
+  - `app_export`
+  - `app_import`
+  - `reset_keychain`
+  - `containers`
+  - `ls`
+  - `read`
+  - `write`
+  - `rm`
+  - `du`
+  - `clear_container`
+  - `defaults_read` (deprecated)
+  - `defaults_write` (deprecated)
+  - `db_list`
+  - `db_tables`
+  - `db_query`
+  - `db_exec`
+- `prefs`
+  - `prefs_stores`
+  - `prefs_read`
+  - `prefs_write`
+  - `prefs_delete`
+  - `prefs_batch`
+  - `prefs_watch`
+- `network`
+  - `network_shape`
+  - `network_state`
+  - `network_flows`
+  - `network_mock`
+  - `network_mocks`
+  - `network_breakpoints`
+  - `network_paused`
+  - `network_release`
+  - `network_har`
+  - `network_replay`
+  - `network_inspect`
+  - `network_clear`
+  - `port_reverse`
+  - `inspect_ca`
+  - `certs`
+  - `cert_install`
+  - `cert_remove`
+  - `network_env`
+  - `cellular`
+- `audio`
+  - `audio_state`
+  - `audio_volume`
+  - `audio_route`
+  - `audio_capture_start`
+  - `audio_capture_stop`
+  - `audio_mute`
+- `stream`
+  - `stream_start`
+  - `stream_status`
+  - `stream_stop`
+  - `streams`
+- `camera`
+  - `camera_sources`
+  - `camera_link`
+  - `camera_unlink`
+  - `camera_links`
+- `host`
+  - `help`
+  - `identity`
+  - `host`
+  - `devices_usage`
+  - `tooling_inventory`
+  - `tooling_check`
+  - `tooling_stage`
+  - `tooling_apply`
+  - `tooling_rollback`
+  - `tooling_cleanup`
+  - `storage`
+  - `reclaim`
+  - `storage_mark`
+  - `tooling_setup_plan`
+  - `tooling_xcode`
+  - `tooling_setup`
+  - `tooling_policy`
+  - `tooling_pin`
+  - `scene_get`
+  - `scene_set`
+  - `scene_play`
+  - `scene_describe`
+  - `scene_render`
+  - `scene_locate`
+  - `scene_tap`
+  - `farm_status`
+  - `farm_ceiling`
+- `perf`
+  - `perf_series`
+  - `perf_metrics`
+  - `perf_records`
+  - `perf_record`
+  - `perf_record_open`
+  - `perf_record_delete`
+  - `mem_artifacts`
+  - `mem_artifact`
+  - `mem_artifact_delete`
+  - `perf_retention`
+  - `perf_check`
+  - `perf_baseline`
+  - `perf_baselines`
+- `record`
+  - `record_start`
+  - `record_stop`
+  - `record_status`
+  - `record_mark`
+  - `record_ring`
+  - `record_save`
+  - `recordings`
+  - `recording`
+  - `recording_events`
+  - `recording_frame`
+  - `recording_attach`
+  - `recording_export`
+  - `recording_delete`
+- `all`: every tool
+<!-- /generated -->
 
 ```json
 {"mcpServers": {"simee": {"command": "simee", "args": ["mcp"], "env": {"SIMEE_MCP_TOOLSETS": "core,debug,prefs"}}}}
@@ -511,8 +765,60 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `startup_time`, `erase`, `type`, `shutdown`, `export`, `import`, `app_export`, `app_import`,
-`mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec` (one `sqlite3` run may take up to 60 s), `ui_updates` and `method_trace` (seconds each; see their notes in docs/api.md): the result
+these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `cargo xtask docs`):
+
+<!-- generated:tasks -->
+- `type`
+- `mem_alloc_sites`
+- `boot`
+- `boot_many`
+- `park`
+- `unpark`
+- `repair_input`
+- `keyboard_layout`
+- `create`
+- `clone`
+- `install`
+- `add_media`
+- `settle`
+- `wait_idle`
+- `startup_time`
+- `erase`
+- `link`
+- `shutdown`
+- `carplay`
+- `export`
+- `import`
+- `app_export`
+- `app_import`
+- `mem_leaks`
+- `mem_heap`
+- `db_tables`
+- `db_query`
+- `db_exec`
+- `ui_updates`
+- `method_trace`
+- `stream_start`
+- `scene_play`
+- `record_start`
+- `record_ring`
+- `rotate`
+- `tooling_check`
+- `tooling_stage`
+- `tooling_apply`
+- `tooling_rollback`
+- `tooling_cleanup`
+- `tooling_setup`
+- `storage`
+- `reclaim`
+- `recording_export`
+- `network_replay`
+- `motion_trace`
+- `location_route`
+<!-- /generated -->
+
+A call can run for seconds (`db_exec`'s one `sqlite3` run for up to 60 s; see `ui_updates` and
+`method_trace` in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
 
