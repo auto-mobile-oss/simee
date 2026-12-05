@@ -91,6 +91,8 @@ pub enum Tag {
     Paused,
     /// `network_release`: a held request or response let go.
     Release,
+    /// `network_breakpoints`: the rules the breakpoint editor set (#1866).
+    BreakpointSet,
     /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
     Recordings,
     /// A `db_*` call of the Database pane ([`crate::database`]): the pane keeps which one is newest.
@@ -155,6 +157,9 @@ pub enum DebugAction {
     /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
     /// the device's apps are answered.
     MockSet(Vec<Value>, Vec<Value>),
+    /// Sets the device's breakpoints (`network_breakpoints`, #1866) once the person said yes: it
+    /// lets go of what is held and closes the device's open connections.
+    BreakpointSet(Vec<Value>),
     /// A change from the Recordings pane ([`crate::recordings::Op`]); host-wide, so it needs no device.
     Recordings(crate::recordings::Op),
     /// A press in the Database pane ([`crate::database::Op`]).
@@ -316,6 +321,7 @@ impl Tag {
             Tag::Replay(_) => "Replay",
             Tag::Mocks | Tag::MockSet => "Network mocks",
             Tag::Paused | Tag::Release => "Paused requests",
+            Tag::BreakpointSet => "Breakpoints",
             Tag::Recordings => "Recordings",
             Tag::Db(_) => "Database",
         }
@@ -333,6 +339,7 @@ impl Tag {
             | Tag::MockSet
             | Tag::Paused
             | Tag::Release
+            | Tag::BreakpointSet
             | Tag::Recordings
             | Tag::Done(_)
             | Tag::PrefsWatch
@@ -860,6 +867,12 @@ impl Debug {
                 if self.requests.mocks.take_list_request() {
                     self.submit(udid, Tag::Mocks, "network_mocks", json!({}));
                 }
+                // The breakpoint editor's changes and listing (#1866): `network_paused` answers with
+                // the rules as well as what they hold, whether or not the proxy inspects.
+                if let Some(rules) = self.requests.breakpoint_rules.take_set_request() {
+                    self.submit(udid, Tag::BreakpointSet, "network_breakpoints", crate::breakpoint_rules::params(&rules));
+                }
+                let list_rules = self.requests.breakpoint_rules.take_list_request();
                 // What breakpoints hold (#709): only an inspecting proxy holds anything.
                 let inspecting = self.net_state["inspecting"] == true;
                 if let Some((id, edit)) = self.requests.paused.take_release_request() {
@@ -871,7 +884,10 @@ impl Debug {
                 }
                 if !inspecting {
                     self.requests.paused.off();
-                } else if self.requests.paused.take_list_request() && now < self.next_stream {
+                    if list_rules {
+                        self.submit(udid, Tag::Paused, "network_paused", json!({}));
+                    }
+                } else if (self.requests.paused.take_list_request() || list_rules) && now < self.next_stream {
                     self.submit(udid, Tag::Paused, "network_paused", json!({}));
                 }
                 if now >= self.next_stream {
@@ -996,6 +1012,7 @@ impl Debug {
             },
             DebugAction::Replay(id) => self.requests.run(id),
             DebugAction::MockSet(rules, expect) => self.requests.mocks.apply(rules, expect),
+            DebugAction::BreakpointSet(rules) => self.requests.breakpoint_rules.apply(rules),
             DebugAction::ExportHar => {
                 let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
                 self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
@@ -1233,7 +1250,12 @@ impl Debug {
                     continue;
                 }
                 Err(e) if tag == Tag::Paused => {
+                    self.requests.breakpoint_rules.failed(e.clone());
                     self.requests.paused.failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::BreakpointSet => {
+                    self.requests.breakpoint_rules.set_failed(e);
                     continue;
                 }
                 Err(e) if tag == Tag::Release => {
@@ -1359,7 +1381,11 @@ impl Debug {
                 Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
-                Tag::Paused => self.requests.paused.listed(&value),
+                Tag::Paused => {
+                    self.requests.breakpoint_rules.listed(&value);
+                    self.requests.paused.listed(&value);
+                }
+                Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::CertChange => {
@@ -2650,6 +2676,53 @@ mod tests {
         d.net_state = json!({"inspecting": false});
         d.due("A", 2001.5);
         assert!(d.requests.paused.holds.is_empty(), "inspection off: nothing can be held");
+    }
+
+    static BP_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    fn bp_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "network_paused" => {
+                BP_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"paused": [], "breakpoints": [{"id": "old"}], "inspecting": false}))
+            }
+            "network_breakpoints" => {
+                BP_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"rules": params["rules"].as_array().map_or(0, Vec::len), "inspecting": false}))
+            }
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// #1866: opening the breakpoint section lists the rules through `network_paused`, even with
+    /// inspection off; a confirmed save sends `network_breakpoints {rules}`, and its answer closes
+    /// the form and lists again.
+    #[test]
+    fn the_breakpoint_editor_lists_and_sets_rules_through_the_worker() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), bp_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        d.net_state = json!({"inspecting": false});
+        d.requests.breakpoint_rules.toggle();
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        let b = &d.requests.breakpoint_rules;
+        assert!(b.loaded && b.rules.len() == 1 && b.inspecting == Some(false), "listed with inspection off");
+        d.requests.breakpoint_rules.create(None);
+        let rules = vec![json!({"id": "old"}), json!({"id": "bp-1", "on": "response"})];
+        d.perform("A", DebugAction::BreakpointSet(rules.clone()));
+        d.due("A", 100.0);
+        wait_idle(&mut d);
+        let calls = BP_CALLS.lock().expect("calls").clone();
+        assert!(calls.iter().any(|(m, p)| m == "network_breakpoints" && p["rules"] == json!(rules)), "{calls:?}");
+        assert!(d.requests.breakpoint_rules.editor.is_none(), "the answer closes the form");
+        assert_eq!(d.requests.breakpoint_rules.notice.as_deref(), Some("2 breakpoints set"));
+        d.due("A", 200.0);
+        wait_idle(&mut d);
+        assert!(BP_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "network_paused").count() >= 2, "listed again after the save");
+        assert!(d.requests.breakpoint_rules.loaded);
     }
 
     /// #708: opening the mock section lists the rules (`network_mocks`); a confirmed save sets

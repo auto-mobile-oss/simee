@@ -400,6 +400,8 @@ pub struct Stream {
     pub mocks: crate::mocks::Mocks,
     /// What the device's breakpoints hold now, and the form on one (#709).
     pub paused: crate::breakpoints::Paused,
+    /// The device's breakpoints and their editor (#1866).
+    pub breakpoint_rules: crate::breakpoint_rules::BreakpointRules,
 }
 
 /// A Run of a captured request, shown under the original in its detail.
@@ -545,6 +547,7 @@ impl Stream {
         self.want_replay = None;
         self.mocks = crate::mocks::Mocks::default();
         self.paused = crate::breakpoints::Paused::default();
+        self.breakpoint_rules = crate::breakpoint_rules::BreakpointRules::default();
     }
 
     fn next(&mut self) -> u64 {
@@ -1499,7 +1502,8 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
                 .gap(4.0)
                 .center_y()
                 .child(search.grow(1.0).min_w(0.0))
-                .child(mocks_button::<S>(st, t)),
+                .child(mocks_button::<S>(st, t))
+                .child(crate::breakpoint_rules::toggle_button::<S>(&st.breakpoint_rules, t)),
         )
         .child(
             row()
@@ -1511,6 +1515,9 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
         );
     if st.mocks.open {
         c = c.child(crate::mocks::view::<S>(&st.mocks, t));
+    }
+    if st.breakpoint_rules.open {
+        c = c.child(crate::breakpoint_rules::view::<S>(&st.breakpoint_rules, t));
     }
     if st.paused.shown() {
         c = c.child(crate::breakpoints::view::<S>(&st.paused, t));
@@ -1731,7 +1738,23 @@ fn detail<S: Streams>(
         }
         Err(why) => crate::view::toggle_button("detail-mock", &icons::PEN, "Mock", false, Some(why), t),
     };
-    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(mock).child(
+    // A breakpoint matching this request (#1866), for what the proxy can hold: what it decrypts or watches.
+    let brk = match replayable(r) {
+        Ok(_) => {
+            let id = r.id;
+            crate::view::toggle_button("detail-break", &icons::PAUSE, "Break", false, None, t)
+                .help(
+                    "Make a breakpoint that holds requests like this one (its method, host and path) for you to edit or let go".to_owned(),
+                )
+                .on_press(move |s: &mut S| {
+                    let st = s.requests();
+                    let row = st.rows.iter().find(|r| r.id == id).cloned();
+                    st.breakpoint_rules.create(row.as_ref());
+                })
+        }
+        Err(why) => crate::view::toggle_button("detail-break", &icons::PAUSE, "Break", false, Some(why), t),
+    };
+    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(mock).child(brk).child(
         row()
             .key("detail-close")
             .role("button")
@@ -3029,6 +3052,134 @@ mod tests {
             assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![], vec![existing.clone()]))]);
         }
 
+        /// #1866: every multi-line field of the mock editor, the paused view's form and the
+        /// breakpoint editor is an editable text area in the accessibility tree (role, label,
+        /// value, SetValue), in a scroll area keyed for it, and a screen reader's or automation's
+        /// SetValue lands in the form.
+        #[test]
+        fn multi_line_fields_are_editable_text_areas_for_accessibility() {
+            use rune::accesskit::{Action, ActionData, Role};
+            type Read = fn(&State) -> String;
+            /// A scene, the field's key, its scroll area's key, its label, and how to read its text.
+            type Case = (fn(&mut State), &'static str, &'static str, &'static str, Read);
+            let cases: [Case; 6] = [
+                (crate::network_mocks_scene, "mock-field-headers", "mock-scroll-headers", "Response headers, Name: value a line", |s| {
+                    s.debug.requests.mocks.editor.as_ref().map(|e| e.headers.text.clone()).unwrap_or_default()
+                }),
+                (crate::network_mocks_scene, "mock-field-body", "mock-scroll-body", "Response body", |s| {
+                    s.debug.requests.mocks.editor.as_ref().map(|e| e.body.text.clone()).unwrap_or_default()
+                }),
+                (
+                    crate::network_paused_scene,
+                    "paused-field-response-headers",
+                    "paused-scroll-response-headers",
+                    "Response headers, Name: value a line",
+                    |s| s.debug.requests.paused.editor.as_ref().map(|e| e.response_headers.text.clone()).unwrap_or_default(),
+                ),
+                (crate::network_paused_scene, "paused-field-body", "paused-scroll-body", "Response body", |s| {
+                    s.debug.requests.paused.editor.as_ref().map(|e| e.body.text.clone()).unwrap_or_default()
+                }),
+                (
+                    crate::breakpoint_rules::network_breakpoints_edit_scene,
+                    "bp-rule-field-headers",
+                    "bp-rule-scroll-headers",
+                    "Request headers, Name: pattern a line",
+                    |s| s.debug.requests.breakpoint_rules.editor.as_ref().map(|e| e.headers.text.clone()).unwrap_or_default(),
+                ),
+                (
+                    crate::breakpoint_rules::network_breakpoints_edit_scene,
+                    "bp-rule-field-query",
+                    "bp-rule-scroll-query",
+                    "Query parameters, name=pattern a line",
+                    |s| s.debug.requests.breakpoint_rules.editor.as_ref().map(|e| e.query.text.clone()).unwrap_or_default(),
+                ),
+            ];
+            for (scene, key, scroll, label, read) in cases {
+                let mut rt = runtime(scene);
+                rt.poll = None;
+                let tree = rt.accessibility_tree();
+                let node = |id: &str| tree.nodes.iter().find(|(_, n)| n.author_id() == Some(id)).map(|(_, n)| n.clone());
+                let field = node(key).unwrap_or_else(|| panic!("{key} is in the accessibility tree"));
+                assert_eq!(field.role(), Role::MultilineTextInput, "{key}");
+                assert_eq!(field.label(), Some(label), "{key}");
+                assert!(field.supports_action(Action::SetValue) && field.supports_action(Action::Focus), "{key} is editable");
+                assert_eq!(field.value().unwrap_or_default(), read(&rt.state), "{key} reads its text");
+                let area = node(scroll).unwrap_or_else(|| panic!("{scroll} is in the accessibility tree"));
+                assert_eq!(area.role(), Role::ScrollView, "{scroll}");
+                let typed = "x-typed: by a screen reader\nx-two: lines";
+                assert!(rt.accessibility_action(key, Action::SetValue, Some(ActionData::Value(typed.into()))), "{key} takes SetValue");
+                settle(&mut rt);
+                assert_eq!(read(&rt.state), typed, "{key}'s SetValue reaches the form");
+            }
+        }
+
+        /// #1866: the breakpoint editor. Its toggle opens the section and lists; Break in a
+        /// request's detail fills the form; Save asks first and Yes queues `network_breakpoints`
+        /// with the list built from what was listed; Remove does the same without the rule.
+        #[test]
+        fn the_breakpoint_editor_builds_network_breakpoints_and_asks_first() {
+            use crate::debug::DebugAction::BreakpointSet;
+            let mut rt = runtime(crate::network_inspected_scene);
+            rt.poll = None;
+            assert!(rt.find("bp-rules").is_none(), "closed until asked for");
+            press(&mut rt, "requests-breakpoints");
+            assert!(rt.find("bp-rules").is_some() && rt.find("bp-rules-empty").is_some());
+            assert!(rt.state.debug.requests.breakpoint_rules.take_list_request(), "opening lists the rules");
+            press(&mut rt, "detail-break");
+            assert!(rt.find("bp-rule-form").is_some() && rt.find("bp-rule-field-path").is_some());
+            assert!(help(&rt, "bp-rule-save").is_some_and(|h| h.contains("haven't been listed")), "Save waits for a listing");
+            let pay = serde_json::json!({"id": "pay", "match": {"method": "POST", "path": "/v1/pay"}});
+            rt.update(|s, _| {
+                s.debug
+                    .requests
+                    .breakpoint_rules
+                    .listed(&serde_json::json!({"paused": [], "breakpoints": [pay.clone()], "inspecting": true}))
+            });
+            settle(&mut rt);
+            press(&mut rt, "bp-rule-on-response");
+            press(&mut rt, "bp-rule-save");
+            assert!(rt.find("tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, nothing sent");
+            press(&mut rt, "tool-confirm-cancel");
+            assert!(rt.state.actions.is_empty());
+            press(&mut rt, "bp-rule-save");
+            press(&mut rt, "tool-confirm-yes");
+            let [crate::Action::Debug(BreakpointSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            assert_eq!(rules.len(), 2, "{rules:?}");
+            assert_eq!(rules[0], pay, "what was listed stays as it was");
+            assert_eq!((rules[1]["id"].as_str(), rules[1]["on"].as_str()), (Some("bp-1"), Some("response")));
+            assert_eq!(rules[1]["match"]["path"], "/v1/feed", "the query is left out");
+            assert_eq!(rules[1]["match"]["method"], "GET");
+            assert_eq!(crate::breakpoint_rules::params(rules)["rules"], serde_json::json!(rules));
+            // Remove asks the same way and sends the list without the rule.
+            rt.state.actions.clear();
+            rt.update(|s, _| s.debug.requests.breakpoint_rules.editor = None);
+            settle(&mut rt);
+            press(&mut rt, "bp-rule-remove-0");
+            assert!(rt.find("tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
+            press(&mut rt, "tool-confirm-yes");
+            assert_eq!(rt.state.actions, [crate::Action::Debug(BreakpointSet(vec![]))]);
+        }
+
+        /// The breakpoint form says why Save can't go, and Edit opens an existing rule's form.
+        #[test]
+        fn the_breakpoint_form_refuses_and_edits_in_place() {
+            let mut rt = runtime(crate::breakpoint_rules::network_breakpoints_scene);
+            rt.poll = None;
+            assert!(rt.find("bp-rule-0").is_some() && rt.find("bp-rule-1").is_some());
+            rt.update(|s, _| {
+                if let Some(e) = s.debug.requests.breakpoint_rules.editor.as_mut() {
+                    e.timeout = rune::TextEdit::new("999999");
+                }
+            });
+            settle(&mut rt);
+            press(&mut rt, "bp-rule-save");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.find("bp-rule-form-error").is_some(), "it says why");
+            press(&mut rt, "bp-rule-edit-1");
+            let e = rt.state.debug.requests.breakpoint_rules.editor.as_ref().expect("the form");
+            assert_eq!(e.replaces.as_deref(), Some("me"));
+            assert!(rt.find("bp-rule-field-headers").is_some());
+        }
+
         /// The editor's rows sit apart (#1204): the response body's box holds its text, the Save and
         /// Cancel row is under it and inside the section, and the request table starts below the
         /// section, however tall the body is.
@@ -3063,9 +3214,9 @@ mod tests {
                 assert!(table[3] >= super::TABLE_MIN_H - 0.5, "the table keeps its rows: {table:?}");
                 // The text is held by a viewport inside the box, which scrolls it rather than
                 // letting it run past, and the box stops growing at a few lines.
-                let held = els
-                    .iter()
-                    .any(|e| e.key.as_deref() == Some("scroll") && e.rect[1] >= body[1] - 0.5 && bottom(e.rect) <= bottom(body) + 0.5);
+                let held = els.iter().any(|e| {
+                    e.key.as_deref() == Some("mock-scroll-body") && e.rect[1] >= body[1] - 0.5 && bottom(e.rect) <= bottom(body) + 0.5
+                });
                 assert!(held, "the body's text is clipped to its box {body:?}");
                 assert!(body[3] <= 6.0 * 20.0 + 16.0, "the box is bounded: {body:?}");
                 let (x, y) = rt.find("mock-save").expect("Save is on screen");

@@ -5,6 +5,7 @@
 Rune app, one window for both platforms:
 
 - `android.rs` (live Android device: frames and input over `display.sock`)
+- `breakpoint_rules.rs` (the Network pane's breakpoint rules, #1866: the toggle beside the search and Break in a request's detail, the rules `network_paused` lists, a form over `network_breakpoints` (rules kept as JSON, the list checked as the proxy checks it), Save and Remove asking first; no compare-and-set in the API; scenes `network-breakpoints`, `network-breakpoints-edit`)
 - `breakpoints.rs` (the Network pane's paused requests, #709: what `network_paused` lists, Continue, Drop and a form whose edits become `network_release`'s `edit`; scene `network-paused`)
 - `car.rs` (the Android Auto head unit in an Android phone's place, #1960: the car button's `Slot`, a poller reading the head unit's screenshots, press and release as `tap`/`swipe`, the exit that returns to the phone; scene `android-car`)
 - `camera_tool.rs` (the sidebar's Camera pane: the device's links, a list to link from, drags and file drops; and the Camera sources host page, #1372: the camera permission, the catalog's previews over `simee-camera`'s hub, which devices use each source; scenes `placed-camera-sources`, `camera-sources-blocked`)
