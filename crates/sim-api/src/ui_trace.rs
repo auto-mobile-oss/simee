@@ -624,12 +624,33 @@ pub trait Relauncher {
     fn terminate(&mut self) -> Result<(), String>;
     /// Launches it again with the tracer inserted, answering the new pid.
     fn launch(&mut self) -> Result<i32, String>;
+    /// The app's pid now, if it runs: read again once the relaunch lock is held, since another
+    /// relaunch may have replaced the process meanwhile.
+    fn running(&mut self) -> Option<i32>;
+}
+
+/// The lock file a relaunch holds, one per app (`dir` is in the app's own `TMPDIR`).
+const RELAUNCH_LOCK: &str = "relaunch.lock";
+
+/// Holds the app's relaunch lock (waiting for another relaunch of the same app, in this process
+/// or another, to finish) until dropped, so two relaunches never kill each other's new process.
+/// The directory is made, private, if the app never loaded the tracer.
+fn relaunch_lock(dir: &Path) -> Result<fs::File, String> {
+    use sim_core::hostfs::DirBuilderExt as _;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(RELAUNCH_LOCK);
+    let file =
+        fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file)
 }
 
 /// The traced app to measure, and whether it was relaunched to get it: `control` as it is when the
 /// app loaded the tracer; otherwise, with `relaunch`, the app relaunched through `device` and the
 /// new process once it is ready (it shares `control`'s directory: the same app, the same
-/// `TMPDIR`); otherwise the refusal, naming `relaunch: true`. `wait` sleeps between looks.
+/// `TMPDIR`); otherwise the refusal, naming `relaunch: true`. `wait` sleeps between looks. The
+/// app's relaunch lock is held from before the terminate until the new process is ready; a caller
+/// that waited on it finds the app traced by the relaunch it waited for, and measures that.
 pub fn ensure_traced(
     app: &str,
     control: Control,
@@ -643,6 +664,13 @@ pub fn ensure_traced(
         Ok(false) if !relaunch => return Err(not_traced(app)),
         Err(e) if !relaunch => return Err(format!("{e}, or pass relaunch: true")),
         _ => {}
+    }
+    let _lock = relaunch_lock(&control.dir)?;
+    if let Some(pid) = device.running().filter(|&pid| pid != control.pid) {
+        let now = Control::new(control.dir.clone(), pid);
+        if matches!(now.ready(), Ok(true)) {
+            return Ok((now, false));
+        }
     }
     device.terminate().map_err(|e| format!("`{app}` couldn't be terminated for a relaunch with the tracer: {e}"))?;
     let pid = device.launch().map_err(|e| format!("`{app}` was terminated but didn't launch again with the tracer: {e}"))?;
@@ -1034,6 +1062,8 @@ mod tests {
         loads: bool,
         calls: Vec<String>,
         app: Option<FakeApp>,
+        /// What `running` answers: the pid another relaunch left, or none.
+        running: Option<i32>,
     }
 
     impl Relauncher for FakeDevice {
@@ -1049,10 +1079,14 @@ mod tests {
             }
             Ok(self.pid)
         }
+
+        fn running(&mut self) -> Option<i32> {
+            self.running
+        }
     }
 
     fn fake_device(dir: &Path, pid: i32, loads: bool) -> FakeDevice {
-        FakeDevice { dir: dir.to_owned(), pid, loads, calls: Vec::new(), app: None }
+        FakeDevice { dir: dir.to_owned(), pid, loads, calls: Vec::new(), app: None, running: None }
     }
 
     /// Without `relaunch`, an untraced app is refused with `relaunch: true` named as the fix, and
@@ -1132,12 +1166,52 @@ mod tests {
                 self.0.push("launch");
                 Err("being updated".into())
             }
+            fn running(&mut self) -> Option<i32> {
+                None
+            }
         }
         let mut failing = Failing(Vec::new());
         let e = ensure_traced("com.example.app", Control::new(&dir, 80), true, &mut failing, Duration::ZERO, &mut |_| {})
             .expect_err("launch failed");
         assert!(e.contains("was terminated but didn't launch again") && e.ends_with("being updated"), "{e}");
         assert_eq!(failing.0, ["terminate", "launch"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A relaunch waits on the app's relaunch lock while another holds it, and then, finding the
+    /// app traced by that relaunch (a new, ready pid), measures it without terminating it again.
+    #[test]
+    fn a_relaunch_waits_for_another_and_measures_what_it_launched() {
+        let dir = temp("relaunch-lock");
+        fs::create_dir_all(&dir).expect("dir");
+        let held = relaunch_lock(&dir).expect("lock");
+        let (tx, rx) = mpsc::channel();
+        let waiter = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let mut device = fake_device(&dir, 92, true);
+                device.running = Some(91);
+                let got = ensure_traced("com.example.app", Control::new(&dir, 90), true, &mut device, Duration::ZERO, &mut |_| {});
+                tx.send(()).expect("send");
+                (got.map(|(c, r)| (c.pid(), r)), device.calls)
+            }
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "ran while another relaunch held the lock");
+        // The other relaunch's process loads the tracer, then it lets go.
+        let app = FakeApp::start(&dir, 91, true, false);
+        drop(held);
+        let (got, calls) = waiter.join().expect("join");
+        assert_eq!(got, Ok((91, false)));
+        assert!(calls.is_empty(), "{calls:?}");
+        app.finish();
+        // A pid that isn't ready (the other relaunch failed): this one relaunches.
+        let mut device = fake_device(&dir, 94, true);
+        device.running = Some(93);
+        let (control, relaunched) =
+            ensure_traced("com.example.app", Control::new(&dir, 90), true, &mut device, Duration::ZERO, &mut |_| {}).expect("relaunched");
+        assert_eq!((control.pid(), relaunched), (94, true));
+        assert_eq!(device.calls, ["terminate", "launch 94"]);
+        device.app.take().expect("launched").finish();
         let _ = fs::remove_dir_all(&dir);
     }
 

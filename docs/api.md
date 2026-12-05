@@ -1659,7 +1659,13 @@ was found and measured is in docs/research/swiftui-updates.md.
   app launched with an older tracer is told to launch again with `ui_trace`. It works on debug and release builds and on system apps, in any device
   set, and needs no Xcode tool beyond the SDK's compiler.
   - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
-    in it. A running app keeps its environment, so `ui_trace` restarts it.
+    in it. A running app keeps its environment, so `ui_trace` restarts it. `relaunch: true` does
+    that restart for you: `ui_updates` terminates an untraced app and launches it again with the
+    tracer, the arguments it ran with and its inserted libraries and shaper profile (a shaped app
+    stays shaped), then measures the new process. Its state is reset and the window starts right
+    after launch; the result says `relaunched: true` and `limits` says so. A relaunch makes the call
+    `launch`'s class (Danger), so a read-only MCP client can't make it; two relaunches of one app
+    take turns, and the second measures what the first launched.
   - Counts are exact: on the research note's sample app they equal the app's own, view by view.
     `total_ms` is the time inside a view's evaluations, what they pulled included; `update_ms` is
     the time in outermost evaluations; `passes` are the view graphs' update passes that evaluated a

@@ -73,7 +73,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The inspector's agent is a debugger attached to the app for the window (its breakpoints
         // cleared at the end, its file left in the app's code cache for the next one); the trace
         // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
-        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
+        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does,
+        // except `ui_updates {relaunch: true}`, which terminates an untraced app and launches it again
+        // (`call_effect`).
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
@@ -282,6 +284,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
+    }
+    // `ui_updates {relaunch: true}` terminates an app that wasn't launched with the tracer and
+    // launches it again (#738): `launch`'s class, Danger (it restarts what's running and resets the
+    // app's state). Not `terminate`'s Destroy: the app is running again afterwards, nothing is
+    // left deleted or stopped, and a second call differs from the first (it finds the app traced).
+    if method == "ui_updates" && params.get("relaunch").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Some(Effect::Danger);
     }
     effect(method)
 }
@@ -499,6 +508,18 @@ mod tests {
         assert_eq!(call_effect("tooling_policy", &json!({"snapshot_lock": true})), Some(Effect::Set));
         assert_eq!(call_effect("tooling_pin", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_pin", &json!({"item": "platform-tools", "unpin": true})), Some(Effect::Set));
+    }
+
+    /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then
+    /// it is `launch`'s class, which a read-only client can't call.
+    #[test]
+    fn ui_updates_with_relaunch_is_launchs_class() {
+        use serde_json::json;
+        assert_eq!(call_effect("ui_updates", &json!({"app": "a"})), Some(Effect::Read));
+        assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": false})), Some(Effect::Read));
+        assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": null})), Some(Effect::Read));
+        assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": true})), Some(Effect::Danger));
+        assert_eq!(call_effect("ui_updates", &json!({"relaunch": true})), effect("launch"));
     }
 
     #[test]
