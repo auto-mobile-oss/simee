@@ -184,6 +184,8 @@ static void write_modules(void) {
         const struct mach_header *mh = _dyld_get_image_header(i);
         if (mh && name && strncmp(name, bundle, prefix) == 0) each_type(mh, list_app_type, &l);
     }
+    // A shared name's `framework` line carries the module of the image that declares it:
+    // "SwiftUI", or "SwiftUICore" for a type declared in SwiftUICore, not "SwiftUI" for both.
     for (uint32_t i = 0; l.count && i < images; i++) {
         const char *name = _dyld_get_image_name(i);
         const struct mach_header *mh = _dyld_get_image_header(i);
