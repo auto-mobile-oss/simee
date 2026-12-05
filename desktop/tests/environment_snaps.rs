@@ -7,6 +7,11 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Each snap's own folder: tests run in parallel and two of them snap the same scene ("forest"),
+/// so a folder named by scene alone was removed under the other's PNG (#2059).
+static SNAPS: AtomicUsize = AtomicUsize::new(0);
 
 /// A snapshot's pixels.
 struct Shot {
@@ -55,7 +60,8 @@ impl Shot {
 }
 
 fn snap(scene: &str) -> Option<Shot> {
-    let dir = std::env::temp_dir().join(format!("simee-envsnap-{}-{scene}", std::process::id()));
+    let n = SNAPS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("simee-envsnap-{}-{n}-{scene}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let out = dir.join("shot.png");
     let run = Command::new(env!("CARGO_BIN_EXE_simee-desktop"))
