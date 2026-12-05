@@ -78,6 +78,7 @@
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
 - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`)
+- `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)
 - `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step; `timeline/lanes.rs`, #1066: the timeline's render model, time to x, zoom, per-column lanes, hit testing, the ruler)
 - `tooling_apply.rs` (what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target; #862)

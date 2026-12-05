@@ -106,6 +106,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "skips" | "causes" if method == "ui_updates" => Bool,
         // ... and terminating an app that wasn't launched with the tracer, to launch it with it (#738)
         "relaunch" if method == "ui_updates" => Bool,
+        // ... and the app build's dSYM on the host, for nodes' file and line (#734)
+        "dsym" if method == "ui_updates" => Str,
         // link, unlink, links and link_status (docs/design/device-links.md)
         "link" | "companion" => Str,
         "active" => Bool,

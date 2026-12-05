@@ -105,6 +105,8 @@ mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_symbols;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
 mod usage;
 pub mod video;
