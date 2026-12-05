@@ -3008,6 +3008,7 @@ pub(crate) mod tests {
         }
         let streaming = std::fs::read_to_string(root.join("docs/streaming.md")).expect("docs/streaming.md");
         for m in METHODS {
+            assert_eq!(crate::platforms(m), sim_core::platform::Platform::ALL, "{m} is on both platforms");
             assert!(streaming.contains(&format!("`{m}`")), "docs/streaming.md doesn't describe `{m}`");
         }
         assert!(streaming.contains(&format!("{} s", LEASE_TTL.as_secs())) && streaming.contains("`stream` toolset"));
