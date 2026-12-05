@@ -14,7 +14,7 @@
 
 use std::io::BufReader;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sim_android::apps::Adb;
 use sim_core::clock::{DEFAULT_GUEST_READS, MonotonicPair};
@@ -73,7 +73,7 @@ pub(crate) fn guest_pair(adb: &Adb) -> Result<MonotonicPair, String> {
 
 /// A running `adb logcat` as a log source: its output, and a stop that ends the process.
 pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
-    let mut child = Command::new(&adb.adb)
+    let child = Command::new(&adb.adb)
         .args(["-s", &adb.serial])
         .args(LOGCAT_ARGS)
         .stdin(Stdio::null())
@@ -81,13 +81,11 @@ pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("couldn't run {}: {e}", adb.adb.display()))?;
-    let out = child.stdout.take().ok_or("adb logcat has no output to read")?;
-    let child: Arc<Mutex<Child>> = Arc::new(Mutex::new(child));
-    let stop = move || {
-        let mut child = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = child.kill();
-        let _ = child.wait();
-    };
+    let mut child = Reaped(Some(child));
+    let out = child.0.as_mut().and_then(|c| c.stdout.take()).ok_or("adb logcat has no output to read")?;
+    // Owned by the stop: called, it ends adb; dropped uncalled (a sink that couldn't open, a reader
+    // thread that couldn't start), `Reaped`'s drop does.
+    let stop = move || child.reap();
     Ok(LogSource {
         name: "logcat".into(),
         clock: "guest-monotonic".into(),
@@ -96,6 +94,39 @@ pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
         lines: Box::new(BufReader::new(out)),
         stop: Box::new(stop),
     })
+}
+
+/// How long ending a source's process waits for it to exit before a thread of its own waits on.
+const REAP_WAIT: Duration = Duration::from_secs(1);
+
+/// A source's process, ended and waited for by [`Reaped::reap`] or, if that never runs, on drop:
+/// no source leaves adb running, or a zombie.
+pub(crate) struct Reaped(pub(crate) Option<Child>);
+
+impl Reaped {
+    /// Kills the process and waits up to [`REAP_WAIT`] for it; one that hasn't exited by then is
+    /// waited for on a detached thread, so the caller never blocks longer.
+    pub(crate) fn reap(&mut self) {
+        let Some(mut child) = self.0.take() else { return };
+        let _ = child.kill();
+        let deadline = Instant::now() + REAP_WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                Ok(None) => break,
+            }
+        }
+        let _ = std::thread::Builder::new().name("simee-record-reap".into()).spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        self.reap();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -213,6 +244,75 @@ mod tests {
         // (`su 0` becomes plain `sed`: this host's `su` isn't the guest's.)
         let unreadable = GUEST_CLOCK_COMMAND.replace("/proc/timer_list", "/nonexistent/timer_list").replace("su 0 ", "");
         assert!(adb.guest_pair(&unreadable, 2, &[], &sim_hostclock::mono_ns).unwrap_err().contains("printed no number"));
+    }
+
+    #[test]
+    fn the_guest_pair_falls_back_to_su_when_the_shell_cannot_read_the_timer_list() {
+        // The timer list is unreadable to the shell user (mode 000); the fake `su 0` is what a
+        // google_apis guest's su does: it reads it as root (here: makes it readable, then runs).
+        let dir = tmp("su");
+        let timer_list = dir.join("timer_list");
+        std::fs::write(&timer_list, "Timer List Version: v0.9\nnow at 515151 nsecs\n").unwrap();
+        std::fs::set_permissions(&timer_list, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&timer_list).is_ok() {
+            eprintln!("SKIP: running as root, the direct read can't fail");
+            return;
+        }
+        let marker = dir.join("su-ran");
+        let su = dir.join("su");
+        std::fs::write(
+            &su,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = 0 ] || exit 1\nshift\ntouch \"{}\"\nfor a; do last=$a; done\nchmod 600 \"$last\"\nexec \"$@\"\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&su, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adb = fake_adb(&dir, &format!(r#"[ "$3" = shell ] && PATH="{}:$PATH" exec sh"#, dir.display()));
+        let command = GUEST_CLOCK_COMMAND.replace("/proc/timer_list", &timer_list.display().to_string());
+        assert!(command.contains("|| su 0 sed"), "the fallback is the command's own: {command}");
+        let pair = adb.guest_pair(&command, 2, &[], &sim_hostclock::mono_ns).unwrap();
+        assert_eq!(pair.guest_ns, 515_151);
+        assert!(marker.exists(), "read through su");
+    }
+
+    /// Whether `pid` is still a process (running or a zombie not yet waited for).
+    fn alive(pid: &str) -> bool {
+        Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+    }
+
+    #[test]
+    fn a_logcat_dropped_without_its_stop_is_killed_and_reaped() {
+        let dir = tmp("drop");
+        let pidfile = dir.join("pid");
+        let adb = fake_adb(&dir, &format!(r#"echo $$ > "{}"; exec sleep 30"#, pidfile.display()));
+        let source = logcat(&adb).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Ok(pid) = std::fs::read_to_string(&pidfile)
+                && !pid.trim().is_empty()
+            {
+                break pid.trim().to_owned();
+            }
+            assert!(Instant::now() < deadline, "the fake adb never started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(alive(&pid));
+        // As a take does when the log file can't open: the source goes, its stop never called.
+        drop(source);
+        assert!(!alive(&pid), "killed and waited for, no zombie left");
+    }
+
+    #[test]
+    fn reaping_a_child_twice_or_after_its_stop_is_harmless() {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id().to_string();
+        let mut reaped = Reaped(Some(child));
+        reaped.reap();
+        assert!(!alive(&pid));
+        reaped.reap();
+        drop(reaped);
     }
 
     #[test]

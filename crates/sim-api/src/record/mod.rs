@@ -388,6 +388,9 @@ struct Owned {
 /// How long a stop waits for the flows still queued for the recording.
 const DRAIN: Duration = Duration::from_secs(2);
 
+/// How long `record_stop` waits for the guest clock pair at stop (#1043): best-effort, so short.
+const STOP_PAIR_WAIT: Duration = Duration::from_secs(2);
+
 /// The tracks other processes (and this one's taps) feed to a recording: input and device events,
 /// the capture proxy's flows and the perf window's samples (#1045).
 const FED_TRACKS: [&str; 3] = ["events", "network", "perf"];
@@ -474,6 +477,32 @@ impl Recorders {
     fn guest_pair_for(&self, device: &str, platform: Platform) -> Result<Option<sim_core::clock::MonotonicPair>, String> {
         let pairs = self.guest_pairs.read().unwrap_or_else(|p| p.into_inner()).clone();
         pairs(device, platform)
+    }
+
+    /// Reads `device`'s guest clock pair on a thread of its own, waiting at most `wait`: a read
+    /// still running then is left to end at its own deadline, and the answer is an error.
+    fn guest_pair_within(
+        &self,
+        device: &str,
+        platform: Platform,
+        wait: Duration,
+    ) -> Result<Option<sim_core::clock::MonotonicPair>, String> {
+        let pairs = self.guest_pairs.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let (tx, rx) = sync_channel(1);
+        let device = device.to_owned();
+        std::thread::Builder::new()
+            .name("simee-record-guest-pair".into())
+            .spawn(move || {
+                let _ = tx.send(pairs(&device, platform));
+            })
+            .map_err(|e| format!("guest pair thread: {e}"))?;
+        match rx.recv_timeout(wait) {
+            Ok(pair) => pair,
+            Err(RecvTimeoutError::Timeout) => {
+                Err(format!("no answer within {} s (adb may be wedged); lines keep the start pair's mapping", wait.as_secs()))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err("the guest pair's reader ended without an answer".into()),
+        }
     }
 
     /// Reads a device's guest clock pair from now on (tests: fakes).
@@ -839,12 +868,14 @@ impl Recorders {
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
         if let Some(take) = taken {
-            // The guest pair again, checked against the start's (#1043).
-            if take.has_guest_pair() {
-                take.stop_guest(self.guest_pair_for(&take.device, Platform::Android));
-            }
+            // The stop first: the guest pair again (#1043) is best-effort, read while the take
+            // winds down and for at most STOP_PAIR_WAIT, so a wedged adbd holds up neither.
             take.request_stop();
+            let pair = take.has_guest_pair().then(|| self.guest_pair_within(&take.device, Platform::Android, STOP_PAIR_WAIT));
             take.join();
+            if let Some(pair) = pair {
+                take.stop_guest(pair);
+            }
             // A finished take may put the host over its quota: what isn't pinned goes, oldest first.
             if let Ok(limits) = &self.limits {
                 let _ = self.store.prune(limits.quota);
@@ -1035,12 +1066,17 @@ impl Recorders {
     pub(crate) fn reap(&self) {
         let now = self.clock.now();
         let lapsed: Vec<Arc<Take>> = self.takes().values().filter(|t| t.lease_until().is_some_and(|at| at <= now)).cloned().collect();
-        for take in lapsed {
-            if let Some(lease) = take.lease {
-                take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
+        // Each on a thread of its own: one take's slow stop (its guest pair) holds up no other.
+        std::thread::scope(|scope| {
+            for take in &lapsed {
+                if let Some(lease) = take.lease {
+                    take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
+                }
+                scope.spawn(move || {
+                    let _ = self.stop(&take.id);
+                });
             }
-            let _ = self.stop(&take.id);
-        }
+        });
     }
 
     /// The flow queue of `take`'s device and where it stands now: what a stop must see written.

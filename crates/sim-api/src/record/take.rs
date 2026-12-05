@@ -462,23 +462,34 @@ impl Take {
     /// Takes the pair read again at `record_stop`: the manifest keeps it as `clock.guest.stop_pair`,
     /// and when the two disagree by more than 1 ms per minute (over at least a minute, beyond
     /// their brackets; `GuestClock::drift`) the take warns `clock_skew:guest`. Lines already
-    /// written keep the start pair's mapping.
+    /// written keep the start pair's mapping. It runs after the take finished (the stop doesn't
+    /// wait on adb), so what it says goes into the finished manifest as well as the take's status.
     pub fn stop_guest(&self, pair: Result<Option<MonotonicPair>, String>) {
+        let note = |warning: String| {
+            self.warn(warning.clone());
+            if let Err(e) = self.update(|m| {
+                if !m.warnings.contains(&warning) {
+                    m.warnings.push(warning);
+                }
+            }) {
+                self.warn(format!("error: {e}"));
+            }
+        };
         let stop = match pair {
             Ok(Some(pair)) => pair,
             Ok(None) => return,
-            Err(e) => return self.warn(format!("error: guest clock at stop: {e}")),
+            Err(e) => return note(format!("error: guest clock at stop: {e}")),
         };
         let guest = {
             let mut g = self.guest.lock().unwrap_or_else(|p| p.into_inner());
             g.stop_pair = Some(stop);
             *g
         };
-        if guest.monotonic_pair.and_then(|start| GuestClock::drift(&start, &stop)).is_some_and(|d| d.skewed) {
-            self.warn(CLOCK_SKEW_GUEST.to_owned());
-        }
         if let Err(e) = self.update(|m| m.clock.guest = Some(guest)) {
             self.warn(format!("error: {e}"));
+        }
+        if guest.monotonic_pair.and_then(|start| GuestClock::drift(&start, &stop)).is_some_and(|d| d.skewed) {
+            note(CLOCK_SKEW_GUEST.to_owned());
         }
     }
 

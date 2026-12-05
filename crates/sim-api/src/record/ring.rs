@@ -107,6 +107,9 @@ pub(super) struct DeviceRing {
     log_notes: Mutex<Vec<String>>,
     /// What maps an Android guest's monotonic stamps: the adb pair read when logs started (#1043).
     guest: Mutex<GuestClock>,
+    /// Set under `logs`'s lock when the worker has ended and stopped the sources: a source started
+    /// after that (an arm or resize racing the worker's end) is stopped at once, never kept.
+    logs_closed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -153,7 +156,20 @@ impl DeviceRing {
             let (name, clock) = (source.name.clone(), source.clock.clone());
             match Tap::start(source, self.mono) {
                 Ok(tap) => {
-                    lock(&self.logs).push(tap);
+                    // Checked under the lock the worker's end closes them under: no tap outlives it.
+                    let late = {
+                        let mut logs = lock(&self.logs);
+                        if self.logs_closed.load(Ordering::SeqCst) {
+                            Some(tap)
+                        } else {
+                            logs.push(tap);
+                            None
+                        }
+                    };
+                    if let Some(mut tap) = late {
+                        tap.stop(logs::STOP_WAIT);
+                        continue;
+                    }
                     let mut known = lock(&self.log_sources);
                     if !known.iter().any(|(n, _)| *n == name) {
                         known.push((name, clock));
@@ -185,6 +201,18 @@ impl DeviceRing {
             for w in tap.drain(&mut sink, self.origin_mono_ns, &wall, &guest).warnings {
                 self.log_note(w);
             }
+        }
+    }
+
+    /// The worker's end: stops the log sources and closes the ring to new ones.
+    fn close_logs(&self) {
+        let taps: Vec<Tap> = {
+            let mut logs = lock(&self.logs);
+            self.logs_closed.store(true, Ordering::SeqCst);
+            logs.drain(..).collect()
+        };
+        for mut tap in taps {
+            tap.stop(logs::STOP_WAIT);
         }
     }
 
@@ -310,7 +338,7 @@ impl DeviceRing {
     fn run(self: Arc<DeviceRing>, sub: Subscription, ready: SyncSender<Result<(), String>>) {
         let mut ready = Some(ready);
         let outcome = self.pump(&sub, &mut ready);
-        self.stop_logs();
+        self.close_logs();
         if let Err(e) = &outcome {
             lock(&self.progress).error = Some(e.clone());
         }
@@ -415,7 +443,9 @@ fn ring_params(p: &Value, current: Option<Settings>) -> Result<Option<Option<Set
     if bytes < MIN_BUDGET {
         return Err(format!("`bytes` is at least {MIN_BUDGET} (1 MiB); the default is {DEFAULT_BUDGET} (48 MiB)"));
     }
-    let logs = opt_bool(p, "logs")?.or(current.map(|c| c.logs)).unwrap_or(true);
+    // Off unless asked: a ring's log sources (an `adb logcat` and a guest-pair `adb shell` per
+    // Android device) have a cost no benchmark has measured yet (#1059).
+    let logs = opt_bool(p, "logs")?.or(current.map(|c| c.logs)).unwrap_or(false);
     Ok(Some(Some(Settings { seconds, bytes, logs })))
 }
 
@@ -518,6 +548,7 @@ impl Recorders {
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
             guest: Mutex::default(),
+            logs_closed: AtomicBool::new(false),
         });
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -768,8 +799,31 @@ impl Recorders {
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
             guest: Mutex::default(),
+            logs_closed: AtomicBool::new(false),
         };
         self.rings().insert(device.into(), Arc::new(ring));
+    }
+
+    /// Tests: the worker's end, as `run` closes the logs when `pump` returns.
+    #[cfg(test)]
+    pub(super) fn end_ring_logs(&self, device: &str) {
+        if let Some(r) = self.ring_of(device) {
+            r.close_logs();
+        }
+    }
+
+    /// Tests: starts `sources` on `device`'s ring, as an arm or resize does.
+    #[cfg(test)]
+    pub(super) fn start_ring_logs(&self, device: &str, sources: Vec<LogSource>) {
+        if let Some(r) = self.ring_of(device) {
+            r.start_logs(Ok(None), Ok(sources));
+        }
+    }
+
+    /// Tests: how many log sources `device`'s ring reads.
+    #[cfg(test)]
+    pub(super) fn ring_taps(&self, device: &str) -> usize {
+        self.ring_of(device).map_or(0, |r| lock(&r.logs).len())
     }
 
     /// Tests: hands `device`'s ring a unit at `t_ns` on its clock, as its worker would.

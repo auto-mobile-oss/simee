@@ -2343,6 +2343,38 @@ mod guest_clock {
     }
 
     #[test]
+    fn a_stop_pair_that_never_answers_delays_the_stop_by_at_most_its_wait_and_keeps_the_take() {
+        let rig = Rig::new();
+        let host0 = sim_hostclock::mono_ns();
+        let start = pair(100 * S, host0);
+        // The second read (at stop) blocks until the test ends: a wedged adbd.
+        let (release, wedged) = std::sync::mpsc::channel::<()>();
+        let wedged = Mutex::new(wedged);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(Some(start));
+            }
+            let _ = wedged.lock().unwrap().recv();
+            Err("released".into())
+        }));
+        let id = id_of(&rig.start(json!({})));
+        let began = Instant::now();
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        let took = began.elapsed();
+        assert!(took < STOP_PAIR_WAIT + Duration::from_secs(3), "the stop waited {took:?} on adb");
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "read at start and at stop");
+        let w = warnings(&stopped);
+        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 2 s")), "{w:?}");
+        let m = rig.manifest(&id);
+        assert!(!m.state.is_live(), "the take finished: {:?}", m.state);
+        let guest = m.clock.guest.unwrap();
+        assert_eq!((guest.monotonic_pair, guest.stop_pair), (Some(start), None), "the start pair is kept");
+        drop(release);
+    }
+
+    #[test]
     fn a_pair_that_cannot_be_read_is_a_warning_and_no_pair_is_asked_at_stop() {
         let rig = Rig::new();
         let asked = fake_pairs(&rig.rec, vec![Err("adb: no device".into())]);

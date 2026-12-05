@@ -296,7 +296,7 @@ An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phon
 | `record_stop` | Android, iOS | id \| device; iOS: set? | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to disarm its ring |
 | `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns |
-| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, the default) log lines kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
+| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, off unless asked: its log sources' cost per device isn't measured yet, #1059) log lines kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
 | `record_save` | Android, iOS | device, seconds?, label?, keep?; iOS: set? | Write what the device's ring holds (its last `seconds`, or all of it) as a new recording (origin ring_save, keep false unless asked; label is the origin's reason) whose clock starts at the oldest segment kept; capture goes on. Refused over the recordings quota or the transcode backlog, as record_start is |
 | `recordings` | Android, iOS | device?, limit?, cursor? | The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, label, span, video and markers each. device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page |
 | `recording` | Android, iOS | id, keep?, label? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) |
@@ -2115,7 +2115,12 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`clock.guest.stop_pair`); when the two are at least a minute apart and disagree by more than
   1 ms per minute plus half of each bracket, `warnings` gets `clock_skew:guest`. A pair that can't
   be read is `error: guest clock: <why>`, and the take's logcat lines are then placed on arrival
-  (`clock_unmapped:logcat`). A KVM host has only this pair; on Hypervisor.framework emu's console
+  (`clock_unmapped:logcat`). The read needs root: the timer list is closed to the shell user, so
+  it goes through `su 0`, which `google_apis` images have and `user` and Play Store
+  (`google_apis_playstore`) images don't. On those every take and ring gets `error: guest clock`
+  and `clock_unmapped:logcat`, and its logcat lines sit where they arrived (adb's latency late,
+  typically milliseconds) rather than where the guest stamped them. A guest-side reader that
+  needs no root is a follow-up. A KVM host has only this pair; on Hypervisor.framework emu's console
   also answers `clock vtimer` with the guest counter's offset (docs/android.md "Guest clock").
 - **Quota and the transcode queue.** `recordings/` is capped per host at `SIMEE_RECORDINGS_QUOTA`
   (bytes, or a number with K, M, G or T; default 10 GiB). When a take starts, and when one ends,
@@ -2298,8 +2303,9 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   one-shot CLI call with no owner running is refused ("a ring needs a long-lived process: run
   `simee serve`"), and the ring is gone when its owner exits (nothing is saved on the way out).
   `record_status {device}` answers its state as `ring` (`"off"` when none). On Linux the answer's
-  `note` quotes docs/streaming.md's per-device OpenH264 cost. With `logs` (default true) the ring
-  reads the device's log sources through the take's log tap (the Logs track above) into its logs
+  `note` quotes docs/streaming.md's per-device OpenH264 cost. With `logs` (default false: an
+  Android ring's `adb logcat` and guest-pair `adb shell` per device have a cost no benchmark has
+  measured yet, #1059) the ring reads the device's log sources through the take's log tap (the Logs track above) into its logs
   track, trimmed to its window like the other tracks; `logs: false` starts no source, and turning
   it off in a resize stops them. An Android ring reads a guest clock pair as its logs start (the
   Guest clock above; one that can't be read is in the `note`). With no source to start the `note`

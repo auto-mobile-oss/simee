@@ -1131,6 +1131,10 @@ command for it): `clock status`, `clock freeze`, `clock resume`, `clock step <du
 offset_ticks`), which a `clock` change moves, so it is asked for rather than written to the
 running-instance file. Unbound (KVM, software mode) it is a `KO`: a recording there maps the
 guest's stamps by its adb pair alone.
+The adb pair itself needs root (the kernel's timer list, read through `su 0`): on `user` and
+Play Store images it can't be read, a recording says `error: guest clock` and
+`clock_unmapped:logcat`, and its logcat lines are placed on arrival (docs/api.md, "Guest
+clock"). A root-free guest reader is a follow-up.
 
 How it works (`crates/sim-core/src/guest_time.rs` is the model, `crates/emu-vmm/src/clock.rs`
 the runtime):
