@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sim_core::clock::{ClockMap, GuestClock, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
@@ -120,7 +120,7 @@ pub(super) struct Take {
     logs: Mutex<Vec<(Tap, DiskSink)>>,
     /// The device's audio (#1057), read into `audio/`.
     audio: Mutex<Option<AudioTap>>,
-    /// What maps an Android guest's monotonic stamps (the adb pair, #1043; none yet).
+    /// What maps an Android guest's monotonic stamps: the adb pair read at start (#1043).
     guest: Mutex<GuestClock>,
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
     finished: AtomicBool,
@@ -431,6 +431,65 @@ impl Take {
                 }
                 Err(e) => self.warn(format!("error: logs: {e}")),
             }
+        }
+    }
+
+    /// Takes the guest clock pair read at start (#1043): log lines stamped on the guest's
+    /// monotonic clock map through it from the first drain, and the manifest's `clock.guest`
+    /// carries it. `None` is a device with no guest clock; a pair that couldn't be read is a
+    /// warning, and guest-stamped lines are then written on arrival (`clock_unmapped:*`).
+    pub fn start_guest(&self, pair: Result<Option<MonotonicPair>, String>) {
+        let pair = match pair {
+            Ok(Some(pair)) => pair,
+            Ok(None) => return,
+            Err(e) => return self.warn(format!("error: guest clock: {e}")),
+        };
+        let guest = {
+            let mut g = self.guest.lock().unwrap_or_else(|p| p.into_inner());
+            g.monotonic_pair = Some(pair);
+            *g
+        };
+        if let Err(e) = self.update(|m| m.clock.guest = Some(guest)) {
+            self.warn(format!("error: {e}"));
+        }
+    }
+
+    /// Whether the take has a guest pair from its start (and so wants one at its stop).
+    pub fn has_guest_pair(&self) -> bool {
+        self.guest.lock().unwrap_or_else(|p| p.into_inner()).monotonic_pair.is_some()
+    }
+
+    /// Takes the pair read again at `record_stop`: the manifest keeps it as `clock.guest.stop_pair`,
+    /// and when the two disagree by more than 1 ms per minute (over at least a minute, beyond
+    /// their brackets; `GuestClock::drift`) the take warns `clock_skew:guest`. Lines already
+    /// written keep the start pair's mapping. It runs after the take finished (the stop doesn't
+    /// wait on adb), so what it says goes into the finished manifest as well as the take's status.
+    pub fn stop_guest(&self, pair: Result<Option<MonotonicPair>, String>) {
+        let note = |warning: String| {
+            self.warn(warning.clone());
+            if let Err(e) = self.update(|m| {
+                if !m.warnings.contains(&warning) {
+                    m.warnings.push(warning);
+                }
+            }) {
+                self.warn(format!("error: {e}"));
+            }
+        };
+        let stop = match pair {
+            Ok(Some(pair)) => pair,
+            Ok(None) => return,
+            Err(e) => return note(format!("error: guest clock at stop: {e}")),
+        };
+        let guest = {
+            let mut g = self.guest.lock().unwrap_or_else(|p| p.into_inner());
+            g.stop_pair = Some(stop);
+            *g
+        };
+        if let Err(e) = self.update(|m| m.clock.guest = Some(guest)) {
+            self.warn(format!("error: {e}"));
+        }
+        if guest.monotonic_pair.and_then(|start| GuestClock::drift(&start, &stop)).is_some_and(|d| d.skewed) {
+            note(CLOCK_SKEW_GUEST.to_owned());
         }
     }
 

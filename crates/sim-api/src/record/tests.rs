@@ -2244,6 +2244,148 @@ mod log_tap {
     }
 }
 
+/// The guest clock pair in a take (#1043): read before the logs start, so guest-stamped lines map
+/// through it; read again at `record_stop` and checked; kept in the manifest's `clock.guest`.
+#[cfg(unix)]
+mod guest_clock {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::VecDeque;
+
+    use sim_core::clock::{CLOCK_SKEW_GUEST, MonotonicPair};
+
+    use super::*;
+
+    const S: u64 = 1_000_000_000;
+
+    /// Answers each read with the next of `pairs` (an error once they run out); how many reads,
+    /// and for which platforms.
+    fn fake_pairs(rec: &Recorders, pairs: Vec<Result<MonotonicPair, String>>) -> Arc<Mutex<Vec<Platform>>> {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let queue = Mutex::new(VecDeque::from(pairs));
+        let seen = asked.clone();
+        rec.set_guest_pairs(Arc::new(move |_, platform| {
+            seen.lock().unwrap().push(platform);
+            queue.lock().unwrap().pop_front().unwrap_or_else(|| Err("no more pairs".into())).map(Some)
+        }));
+        asked
+    }
+
+    /// A logcat on the guest's monotonic clock, as Android's live source prints it.
+    fn monotonic_source(rec: &Recorders) -> Arc<Mutex<Option<Fake>>> {
+        let last = Arc::new(Mutex::new(None));
+        let slot = last.clone();
+        rec.set_log_sources(Arc::new(move |_, _| {
+            let (reader, writer) = std::io::pipe().unwrap();
+            let writer = Arc::new(Mutex::new(Some(writer)));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (w, s) = (writer.clone(), stopped.clone());
+            *slot.lock().unwrap() = Some(Fake { writer, stopped });
+            Ok(vec![super::logs::LogSource {
+                name: "logcat".into(),
+                clock: "guest-monotonic".into(),
+                format: super::logs::Format::Logcat(sim_core::logline::LogcatFormat::Monotonic),
+                timebase: None,
+                lines: Box::new(std::io::BufReader::new(reader)),
+                stop: Box::new(move || {
+                    s.store(true, Ordering::SeqCst);
+                    w.lock().unwrap().take();
+                }),
+            }])
+        }));
+        last
+    }
+
+    fn pair(guest_ns: u64, host_mono_ns: u64) -> MonotonicPair {
+        MonotonicPair { guest_ns, host_mono_ns, bracket_ns: 2_000_000, reads: 8 }
+    }
+
+    fn warnings(v: &Value) -> Vec<String> {
+        v["warnings"].as_array().map(|w| w.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn guest_stamped_lines_map_through_the_start_pair_and_both_pairs_are_kept() {
+        let rig = Rig::new();
+        // The guest's 100 s is the host's now: a line stamped 100 s + d was logged d after now.
+        let host0 = sim_hostclock::mono_ns();
+        let (start, stop) = (pair(100 * S, host0), pair(100 * S + 120 * S, host0 + 120 * S));
+        let asked = fake_pairs(&rig.rec, vec![Ok(start), Ok(stop)]);
+        let fake = monotonic_source(&rig.rec);
+        let id = id_of(&rig.start(json!({})));
+        assert_eq!(rig.manifest(&id).clock.guest.and_then(|g| g.monotonic_pair), Some(start), "kept while the take runs");
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        // Stamped 1 s after the pair; the take began after it, so the row's `t` is 1 s less the gap.
+        fake.lock().unwrap().as_ref().unwrap().write("   101.000000  10  11 I T: after the pair");
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(*asked.lock().unwrap(), [Platform::Android, Platform::Android], "read at start and at stop");
+        let raw = std::fs::read_to_string(rig.dir("pixel", &id).join("logs/logcat.jsonl")).unwrap();
+        let row: Value = serde_json::from_str(raw.lines().next().expect("a row")).unwrap();
+        assert_eq!(row["t"].as_u64().unwrap(), host0 + S - origin, "{raw}");
+        assert_eq!(row["src_t"].as_u64().unwrap(), 101 * S);
+        let guest = rig.manifest(&id).clock.guest.unwrap();
+        assert_eq!((guest.monotonic_pair, guest.stop_pair), (Some(start), Some(stop)));
+        let w = warnings(&stopped);
+        assert!(!w.iter().any(|w| w.starts_with("clock_")), "the pairs agree: {w:?}");
+    }
+
+    #[test]
+    fn pairs_that_disagree_over_a_minute_warn_clock_skew_guest() {
+        let rig = Rig::new();
+        let host0 = sim_hostclock::mono_ns();
+        // Two minutes apart on the host, the guest 10 ms short: over 2 ms plus the brackets.
+        let drifted = pair(100 * S + 120 * S - 10_000_000, host0 + 120 * S);
+        fake_pairs(&rig.rec, vec![Ok(pair(100 * S, host0)), Ok(drifted)]);
+        let id = id_of(&rig.start(json!({})));
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        assert!(warnings(&stopped).contains(&CLOCK_SKEW_GUEST.to_owned()), "{stopped}");
+        assert_eq!(rig.manifest(&id).clock.guest.unwrap().stop_pair, Some(drifted));
+    }
+
+    #[test]
+    fn a_stop_pair_that_never_answers_delays_the_stop_by_at_most_its_wait_and_keeps_the_take() {
+        let rig = Rig::new();
+        let host0 = sim_hostclock::mono_ns();
+        let start = pair(100 * S, host0);
+        // The second read (at stop) blocks until the test ends: a wedged adbd.
+        let (release, wedged) = std::sync::mpsc::channel::<()>();
+        let wedged = Mutex::new(wedged);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(Some(start));
+            }
+            let _ = wedged.lock().unwrap().recv();
+            Err("released".into())
+        }));
+        let id = id_of(&rig.start(json!({})));
+        let began = Instant::now();
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        let took = began.elapsed();
+        assert!(took < STOP_PAIR_WAIT + Duration::from_secs(3), "the stop waited {took:?} on adb");
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "read at start and at stop");
+        let w = warnings(&stopped);
+        assert!(w.iter().any(|w| w.starts_with("error: guest clock at stop: no answer within 2 s")), "{w:?}");
+        let m = rig.manifest(&id);
+        assert!(!m.state.is_live(), "the take finished: {:?}", m.state);
+        let guest = m.clock.guest.unwrap();
+        assert_eq!((guest.monotonic_pair, guest.stop_pair), (Some(start), None), "the start pair is kept");
+        drop(release);
+    }
+
+    #[test]
+    fn a_pair_that_cannot_be_read_is_a_warning_and_no_pair_is_asked_at_stop() {
+        let rig = Rig::new();
+        let asked = fake_pairs(&rig.rec, vec![Err("adb: no device".into())]);
+        let id = id_of(&rig.start(json!({})));
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        assert!(warnings(&stopped).contains(&"error: guest clock: adb: no device".to_owned()), "{stopped}");
+        assert_eq!(asked.lock().unwrap().len(), 1, "no start pair, so none at stop");
+        assert_eq!(rig.manifest(&id).clock.guest, None);
+    }
+}
+
 /// The audio tap in a take (#1057): a fake source's timestamped buffers into `audio/` and the
 /// manifest, with a missing buffer left a gap; no source without `audio`; a source that can't
 /// start refuses the take whole.

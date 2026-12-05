@@ -222,6 +222,18 @@ fn an_unbound_clock_answers_through_the_model_and_applies_nothing() {
 }
 
 #[test]
+fn the_vtimer_is_the_gates_offset_once_bound_and_follows_a_change() {
+    assert_eq!(GuestClock::new().vtimer(), None, "unbound: no offset is programmed");
+    let rig = Rig::new();
+    let (offset, freq) = rig.clock.vtimer().expect("bound");
+    assert_eq!((offset, freq), (rig.gate.offset(), 1_000_000_000));
+    rig.clock.step(3600 * SEC).expect("applied");
+    let (stepped, _) = rig.clock.vtimer().expect("bound");
+    assert_eq!(stepped, rig.gate.offset());
+    assert_ne!(stepped, offset, "a step moves the guest's counter against the host's");
+}
+
+#[test]
 fn a_frozen_guest_reads_no_time_passing_and_resumes_where_it_stopped() {
     let rig = Rig::new();
     let status = rig.clock.freeze().expect("applied");
