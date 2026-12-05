@@ -1667,8 +1667,9 @@ was found and measured is in docs/research/swiftui-updates.md.
   - Names are SwiftUI's own type names, generics included and the module left out (`Row`,
     `Button<Text>`), so framework views are rows too, and two types of one name are one row
     unless the tracer lists the app's modules. Then the app's views carry `module` and `app: true`;
-    other views have `app: false` and `module` null, except the SwiftUI row of a name the app also
-    declares (`module: "SwiftUI"`). Such a name is two rows only where the app's body returns a type
+    other views have `app: false` and `module` null, except the framework row of a name the app also
+    declares, whose `module` is the framework module that declares it (`"SwiftUI"`, or
+    `"SwiftUICore"` for a type declared there). Such a name is two rows only where the app's body returns a type
     only the app declares, else one row, the app's. A type declared in an `extension` is listed as
     `Inner`, not `Outer.Inner`.
   - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.

@@ -129,7 +129,9 @@ pub const MODULES_VERSION: &str = "1";
 /// The nominal types an app's own images declare, by name, with their modules: what the tracer
 /// writes at `stop` (`<pid>.modules`). One line a type after the version line, fields split by a
 /// tab: `app`, the module and the name (`Outer.Inner` for a nested type, generics left out), or
-/// `framework`, the module and a name SwiftUI also declares that one of the app's types has.
+/// `framework`, the module that declares it and a name SwiftUI also declares that one of the app's
+/// types has. That module is the one the type's own metadata records: often `SwiftUICore` (where many
+/// of SwiftUI's own types live), or `SwiftUI` for a type recorded as SwiftUI's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modules {
     app: HashMap<String, String>,
@@ -212,6 +214,7 @@ fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules
         .map(|(id, name)| {
             let origin = match modules.app_module(name) {
                 Some(module) if !framework.contains(id) => (Some(module.to_owned()), Some(true)),
+                // The framework's own module: `SwiftUI` or `SwiftUICore`, whichever declares it.
                 Some(_) => (modules.framework.get(head(name)).cloned(), Some(false)),
                 None => (None, Some(false)),
             };

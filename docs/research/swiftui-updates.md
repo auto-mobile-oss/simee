@@ -154,8 +154,8 @@ framework	SwiftUI	RootView
 ```
 
 A view whose name (generics left out) is the app's carries its module and `app: true`; every other
-view is a framework's (`app: false`); its module is null, except the SwiftUI row of a shared name,
-which says `SwiftUI`. A name both declare has one body node type for
+view is a framework's (`app: false`); its module is null, except the framework row of a shared name,
+which says the module that declares it: `SwiftUI`, or `SwiftUICore` for a type declared there. A name both declare has one body node type for
 each (on the sample, type 61 `DynamicBody<ViewBodyAccessor<RootView>>` is the app's and type 35
 `StaticBody<ViewBodyAccessor<RootView>>` SwiftUI's). Of those, the app's are the ones whose value
 type (what the body returns) names a type only the app declares (a name SwiftUI declares too, such
