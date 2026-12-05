@@ -170,7 +170,8 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
 // What each level costs: low takes one sample and draws the whole blur into each preset's edges
 // (smoothsteps as wide as the blur, no texture finer than it); medium averages 6 samples over the
 // disc and adds each preset's finer texture; high 12. A night city's lights are discs of the blur's
-// size already (the camera's bokeh), so it takes one sample at every level.
+// size already (the camera's bokeh), so it takes one sample at every level and its levels differ in
+// what it draws instead: medium adds the cars, high the farther blocks' lights (`city_backdrop`).
 
 // The stage's angle (radians a stage height): the field `backdrop_blur` frames from its focus
 // distance (environment.rs `BACKDROP_FIELD_M` over the focus distance).
@@ -248,11 +249,15 @@ fn daylight_backdrop(p: vec2f, soft: f32, q: f32) -> vec3f {
     return mix(ground, sky, smoothstep(DAY_HORIZON - s, DAY_HORIZON + s, p.y));
 }
 
-// The number of samples the backdrop's blur takes at quality q.
+// The number of samples the backdrop's blur takes at each quality (environment.rs `BACKDROP_TAPS`,
+// which a test checks every level's work against: each level does more than the one below, #1480).
+const BACKDROP_TAPS_LOW: u32 = 1u;
+const BACKDROP_TAPS_MEDIUM: u32 = 6u;
+const BACKDROP_TAPS_HIGH: u32 = 12u;
 fn backdrop_taps(q: f32) -> u32 {
-    if (q >= 2.0) { return 12u; }
-    if (q >= 1.0) { return 6u; }
-    return 1u;
+    if (q >= 2.0) { return BACKDROP_TAPS_HIGH; }
+    if (q >= 1.0) { return BACKDROP_TAPS_MEDIUM; }
+    return BACKDROP_TAPS_LOW;
 }
 
 // The backdrop: a runner's trail (environment_jog.wgsl), a night city's lights as bokeh, or the

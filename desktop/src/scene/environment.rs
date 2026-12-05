@@ -603,7 +603,27 @@ impl Draw {
     pub fn kind(&self) -> u32 {
         self.uniform[KIND_AT * 4].to_bits()
     }
+
+    /// What `fs_backdrop` evaluates for each pixel of the stage at this draw's quality (#1480): a
+    /// runner's trail sampled along its streak, a lit night city's fields of lights and its cars,
+    /// else the preset's world sampled over the blur's disc. The shader's branches, in its order.
+    #[cfg(test)]
+    fn backdrop_work(&self) -> u32 {
+        let q = self.uniform[2] as usize;
+        if self.carried() {
+            jog::TAPS[q]
+        } else if self.kind() == city::KIND && self.uniform[EXTRA_AT * 4] > 0.0 {
+            city::BACKDROP_FIELDS[q] + u32::from(q >= 1)
+        } else {
+            BACKDROP_TAPS[q]
+        }
+    }
 }
+
+/// The samples the backdrop's blur takes at low, medium and high (environment.wgsl's
+/// `BACKDROP_TAPS_*`).
+#[cfg(test)]
+const BACKDROP_TAPS: [u32; 3] = [1, 6, 12];
 
 /// Seconds the pose motion has run, as the state's clock says: a headless scene's pinned moment, or
 /// under reduced motion the moment it stands still at.
@@ -918,6 +938,43 @@ mod tests {
         ("jogging", jog::KIND, jog::VEC4),
         ("night_city", city::KIND, city::VEC4),
     ];
+
+    /// #1480: every level does more work than the one below in every environment, not only in rain:
+    /// the backdrop behind the device (the whole stage, every frame) evaluates more for each pixel at
+    /// medium than at low and at high than at medium, for each preset's synthetic scene, a lit night
+    /// city's and a runner's (in the hand and on the wrist) included; and the shader's counts are
+    /// the ones counted here.
+    #[test]
+    fn each_quality_level_does_more_backdrop_work_in_every_environment() {
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        for (prefix, counts) in [("BACKDROP_TAPS", BACKDROP_TAPS), ("JOG_TAPS", jog::TAPS), ("CITY_BACKDROP_FIELDS", city::BACKDROP_FIELDS)]
+        {
+            for (level, n) in ["LOW", "MEDIUM", "HIGH"].iter().zip(counts) {
+                let line = format!("const {prefix}_{level}: u32 = {n}u;");
+                assert!(wgsl.contains(&line), "the shader should say {line}");
+            }
+        }
+        let mut scenes: Vec<(String, Settings)> = sim_core::environment::PRESETS
+            .iter()
+            .map(|p| (p.name.to_string(), Settings { name: p.name.into(), ..Settings::default() }))
+            .collect();
+        let night = Settings { name: "night_city".into(), time_of_day: Some(22.0), ..Settings::default() };
+        scenes.push(("night_city at 22:00".into(), night));
+        for hold in [Hold::Hand, Hold::Wrist] {
+            scenes.push((format!("jogging, {hold:?}"), jogging(hold, 5.0, Quality::High)));
+        }
+        let mut kinds = std::collections::BTreeSet::new();
+        for (name, settings) in scenes {
+            let r = resolved(settings);
+            let [low, medium, high] = [Quality::Low, Quality::Medium, Quality::High].map(|q| pack(&r, q, 1.0));
+            kinds.insert((low.kind(), low.carried(), low.backdrop_work()));
+            let work = [&low, &medium, &high].map(Draw::backdrop_work);
+            assert!(work[0] < work[1] && work[1] < work[2], "{name}: backdrop work at low, medium, high {work:?}");
+        }
+        let lit_city = kinds.iter().any(|(k, _, _)| *k == city::KIND);
+        let carried = kinds.iter().any(|(_, c, _)| *c);
+        assert!(lit_city && carried, "the scenes take the city's and the trail's branches: {kinds:?}");
+    }
 
     /// #1530: the backdrop is blurred as portrait mode blurs a background 15 m behind a phone it
     /// frames: a disc about a tenth of the frame across, focused about half a meter off, and the
