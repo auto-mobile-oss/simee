@@ -7,20 +7,20 @@ use sim_core::environment::{Quality, Resolved, Settings};
 
 use crate::State;
 
-/// Where the city's vec4s start in the frame uniform's `env` (environment_city.wgsl `CITY_AT`).
-pub const BASE: usize = super::forest::BASE + super::forest::VEC4;
-/// How many it takes.
+/// The shared block's tag in the city (environment_city.wgsl's `CITY_KIND`).
+pub const KIND: u32 = 1;
+/// How many of the shared block's vec4s it takes.
 pub const VEC4: usize = 7;
 
 /// The luminance the stage is exposed for: an eye adapted to a lit street sees its sky glow,
 /// where the daylight stage's exposure (4000 cd/m²) would show black.
 const ADAPTED_NITS: f32 = 2.0;
 
-/// Writes the city's lights into the environment's uniform `u` (all zero with no city, which the
+/// Tags the shared block and writes the city's lights into it (nothing with no city, which the
 /// shader reads as none).
 pub fn pack(r: &Resolved, u: &mut [f32]) {
     let Some(c) = r.city.as_ref() else { return };
-    let mut put = |i: usize, v: [f32; 4]| u[(BASE + i) * 4..(BASE + i) * 4 + 4].copy_from_slice(&v);
+    let mut put = super::block(u, KIND, VEC4);
     let on = if c.lit > 0.0 { 1.0 } else { 0.0 };
     put(0, [on, c.blur, c.field_nits, c.density]);
     let mut cumulative = 0.0;
@@ -81,7 +81,7 @@ pub fn night_city_dim_scene(s: &mut State) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Draw, pack as pack_all};
+    use super::super::{Draw, EXTRA_AT as BASE, EXTRA_VEC4, pack as pack_all};
     use super::*;
 
     fn resolved(f: impl FnOnce(&mut Settings)) -> Resolved {
@@ -95,15 +95,15 @@ mod tests {
 
     #[test]
     fn the_city_block_is_where_the_shader_reads_it() {
-        assert_eq!(BASE + VEC4, super::super::jog::BASE, "the city's block ends where jogging's reserved one starts");
         let wgsl = crate::scene::gpu::SCENE_WGSL;
-        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {BASE}u;")), "environment_city.wgsl's CITY_AT is BASE");
-        assert!(wgsl.contains(&format!("env: array<vec4f, {}>,", super::super::VEC4)), "scene.wgsl's env array is VEC4 long");
+        assert!(wgsl.contains(&format!("const CITY_KIND: u32 = {KIND}u;")), "environment_city.wgsl's CITY_KIND is KIND");
+        assert!(wgsl.contains(&format!("env_extra: array<vec4f, {EXTRA_VEC4}>,")), "scene.wgsl's shared block is EXTRA_VEC4 long");
     }
 
     #[test]
     fn the_citys_lights_reach_the_uniform() {
         let d = draw(|_| {});
+        assert_eq!(d.kind(), KIND, "the shared block is the city's");
         let at = |i: usize| &d.uniform[(BASE + i) * 4..(BASE + i) * 4 + 4];
         assert_eq!(at(0)[0], 1.0, "on");
         assert!(at(0)[1] > 0.007 && at(0)[1] < 0.01, "the eye's blur: {}", at(0)[1]);
@@ -123,6 +123,7 @@ mod tests {
     fn other_environments_and_the_citys_daytime_leave_the_block_empty() {
         let day = Settings { name: "daylight".into(), ..Settings::default() }.resolve().expect("ok").expect("on");
         let d = pack_all(&day, Quality::High, 0.0);
+        assert_eq!(d.kind(), 0);
         assert!(d.uniform[BASE * 4..].iter().all(|v| *v == 0.0));
         let noon = draw(|v| v.time_of_day = Some(13.0));
         assert_eq!(noon.uniform[BASE * 4], 0.0, "the lights are off by day");

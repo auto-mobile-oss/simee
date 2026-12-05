@@ -1,6 +1,7 @@
 // ---- Highway drive (#1382) ----------------------------------------------------------------------
-// fr.env[24]: x on, y night (0..1), z rain on the windshield (0..1), w the road's curvature (1/m)
-// fr.env[25]: x the car's heading (radians from where it started), y speed (m/s), z distance (m)
+// fr.env_extra under HIGHWAY_KIND (scene/environment/highway.rs `pack`):
+// 0: x on, y night (0..1), z rain on the windshield (0..1), w the road's curvature (1/m)
+// 1: x the car's heading (radians from where it started), y speed (m/s), z distance (m)
 //
 // The windshield shows a pseudo-3D road, not a 3D world: every row below the horizon is a distance
 // (z = eye height x focal / rows below the horizon, the classic racing-game road), so the lanes,
@@ -13,6 +14,14 @@
 // and the rain's haze; medium adds the tree line, the median's poles and their lamps, the car ahead,
 // a second oncoming car, drops on the windshield and the light flickering through the side windows;
 // high a second octave of hills, a third oncoming car, headlight flares and drops blown up the glass.
+
+// The shared block's tag on the road (scene/environment/highway.rs `KIND`).
+const HIGHWAY_KIND: u32 = 3u;
+
+// Whether the drive is on: the shared block is the highway's and it says so.
+fn highway_on() -> bool {
+    return fr.env_kind.x == HIGHWAY_KIND && fr.env_extra[0].x > 0.5;
+}
 
 // The windshield's width over its height in its UVs (about the cabin's pane), the horizon's row
 // (v grows down), the eye's height over the road (m) and the focal length in pane heights.
@@ -88,11 +97,11 @@ fn hw_wiper(p: vec2f, pivot: vec2f, t: f32) -> vec2f {
 fn highway_window(uv: vec2f) -> vec3f {
     let q = fr.env[0].z;
     let t = fr.env[0].w;
-    let night = fr.env[24].y;
-    let rain = fr.env[24].z;
-    let k = fr.env[24].w;
-    let heading = fr.env[25].x;
-    let dist = fr.env[25].z;
+    let night = fr.env_extra[0].y;
+    let rain = fr.env_extra[0].z;
+    let k = fr.env_extra[0].w;
+    let heading = fr.env_extra[1].x;
+    let dist = fr.env_extra[1].z;
     let p = vec2f((uv.x - 0.5) * HW_ASPECT, uv.y);
     let below = uv.y - HW_HORIZON;
     let ground = hw_expose(fr.env[5].xyz);
@@ -248,7 +257,7 @@ fn highway_window(uv: vec2f) -> vec3f {
 
 // What the windshield shows: the highway while the drive is on, else the scene's soft environment.
 fn windshield_view(uv: vec2f) -> vec3f {
-    if (fr.env[0].x > 0.5 && fr.env[24].x > 0.5) { return highway_window(uv); }
+    if (fr.env[0].x > 0.5 && highway_on()) { return highway_window(uv); }
     return environment(uv);
 }
 
@@ -256,8 +265,8 @@ fn windshield_view(uv: vec2f) -> vec3f {
 // windows, flickering as roadside trees pass between them and the sun, and the dark cabin elsewhere,
 // swept by oncoming headlights at night.
 fn highway_cabin(light: vec3f, d: vec3f, q: f32) -> vec3f {
-    let night = fr.env[24].y;
-    let dist = fr.env[25].z;
+    let night = fr.env_extra[0].y;
+    let dist = fr.env_extra[1].z;
     let interior = HW_CABIN_FILL * 0.5 * (fr.env[3].xyz + fr.env[4].xyz);
     var open = hw_cabin_open(d);
     if (q >= 1.0) {

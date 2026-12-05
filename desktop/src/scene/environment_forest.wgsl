@@ -4,6 +4,16 @@
 // What each level sheds: low draws one layer of leaves with hard edges; medium a second, smaller
 // layer and the penumbra a gap's edge has; high a third layer of fluttering leaves.
 
+// The shared block's tag under a canopy (scene/environment/forest.rs `KIND`). Its block's one
+// vec4: x the share of the sky the leaves hide (0: none), y 1 / a sunfleck's diameter (1/m), z the
+// wind's drift (m/s), w the walk's pace (m/s).
+const FOREST_KIND: u32 = 2u;
+
+// Whether a canopy is overhead: the shared block is the forest's and its leaves hide some sky.
+fn forest_on() -> bool {
+    return fr.env_kind.x == FOREST_KIND && fr.env_extra[0].x > 0.0;
+}
+
 // Where on the canopy's pattern the walk starts, in fleck sizes: a fleck lies across the screen's
 // middle at time 0, so a snapshot (which draws time 0) shows one.
 const FOREST_ORIGIN: vec2f = vec2f(19.5, 14.0);
@@ -39,7 +49,7 @@ const FOREST_SCREEN_M: vec2f = vec2f(0.07, 0.15);
 // How much of the sun reaches the glass at `uv` (0 under the leaves, 1 in a sunfleck), `t` seconds
 // into the walk at quality `q`. The threshold leaves the canopy's open share lit at each level.
 fn forest_gap(uv: vec2f, t: f32, q: f32) -> f32 {
-    let c = fr.env[14];
+    let c = fr.env_extra[0];
     // Meters on the screen, carried down it by the walk and drifting with the wind, in fleck sizes.
     let walked = vec2f(c.z * (0.6 * t + 0.4 * sin(t * 0.7)), c.w * t);
     let p = (uv * FOREST_SCREEN_M + walked) * c.y + FOREST_ORIGIN;

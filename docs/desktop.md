@@ -624,7 +624,8 @@ a second, smaller layer that sways on its own and the penumbra at a gap's edge, 
 fluttering single leaves. `cloud_cover`, `time_of_day`, `heading`, `brightness`, `coating` and
 `polarized` apply as elsewhere; the canopy itself isn't a parameter yet. Not built: a textured
 background (the stage is the forest's light as one color, the extreme of a camera's defocus) and the
-pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). Scenes: `forest`
+pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). The shading is
+`scene/environment_forest.wgsl`. Scenes: `forest`
 (a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
 `forest-walking`.
 
@@ -642,7 +643,8 @@ twentieth of the sky's light, so a noon sun over the roof casts no glint. After 
 (`Resolved::night`, from the sun's elevation through civil twilight) the screen drops to a head
 unit's night brightness (0.12 of the slider, about 24 nits) unless `brightness` is set, and the
 cabin's ambient strip comes on. `weather: rain` darkens and cools the light as it does elsewhere,
-but the rain falls on the windshield: the device's glass stays dry.
+but the rain falls on the windshield: the device's glass stays dry. The shading is
+`scene/environment_highway.wgsl`.
 
 The windshield shows the road as a pseudo-3D background, not a 3D world: each row below the
 horizon is a distance (z = eye height × focal length / rows below the horizon, the classic
@@ -656,8 +658,8 @@ dash, and at night the head unit's glow. Low draws the sky, hills, road, one onc
 wipers and the rain's haze. Medium adds the tree line, the poles, the car ahead, a second oncoming
 car, drops and the light flickering through the side windows. High adds a second octave of hills,
 a third car, headlight flares and drops blown up the glass. The windshield is the cabin's own pane
-(`windshield_view` in `environment.wgsl`; with any other environment it shows the cabin's soft sky as
-before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
+(`windshield_view` in `scene/environment_highway.wgsl`; with any other environment it shows the
+cabin's soft sky as before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
 color, as with every environment.
 
 **Jogging** (#1383) is the `jogging` environment: a run on a wooded trail on a clear morning, reading
@@ -694,9 +696,10 @@ a phone held at the chest or glancing at a watch. The motion is `sim_core::envir
   (the run, the forest's walk, the daylight hand's sway) stands still where it is, as a pause holds
   it, in the window's scene and in every split pane and pop-out lit by its own device's, and carries
   on from there when it is turned off.
-- **Uniform slots**: jogging's two vec4s follow the night city's block in `fr.env` (`JOGGING_AT`, 22-23;
-  environment.wgsl's `JOG_AT`), before the highway's, and the test that holds every environment's block disjoint and
-  checks that no preset writes another's has its row.
+- **Uniform slots**: jogging's two vec4s are the first two of the shared block `fr.env_extra`,
+  tagged `fr.env_kind.x == JOG_KIND` (`scene/environment/jog.rs`'s `KIND`; the shading is
+  `scene/environment_jog.wgsl`). The test that checks every preset tags the block with its own
+  `KIND` and writes only its own share of it has its row.
 
 Scenes, each paused at a fixed moment: `jogging` (phone, mid-run in the sun), `jogging-shade` (under
 the trees), `jogging-low` (quality low), `jogging-watch` (an Apple Watch raised for a glance) and
@@ -774,9 +777,15 @@ split panes in a square-ish grid) in the 3D view, the hand's sway running.
 `scripts/bench/environment.sh` runs it over every environment and quality
 ([benchmarks.md](benchmarks.md#desktop-environment-effects)).
 
-**Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
-lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
-quality levels, and measure it against the budget before it merges: `scripts/bench/environment.sh`
+**Adding an environment** is a module of its own (#1766): `sim_core::environment::<preset>` with
+its `PRESET` (its time, weather, coating, lamps and motion) and a test, one sorted line in
+`PRESETS`; `desktop/src/scene/environment/<preset>.rs` with its scenes, readout and, if it needs
+uniforms of its own, a `KIND` and a `pack` that tags and fills the shared block (`fr.env_extra`,
+`EXTRA_VEC4` vec4s; one preset applies at a time, so no other preset's slots move), one sorted line
+in `pack`; and its shading in `scene/environment_<preset>.wgsl`, one sorted line in gpu.rs's
+`SCENE_WGSL`, read only under its `<PRESET>_KIND`. The glass every environment shares is
+`environment.wgsl`. Keep what it draws behind the quality levels, and measure it against the budget
+before it merges: `scripts/bench/environment.sh`
 picks a new preset up with no change (`--environments <name>` for it alone).
 
 ## Window layout

@@ -62,7 +62,7 @@ struct Headset {
     span: f32,
 }
 
-const HEADSETS: [Headset; 2] = [
+const HEADSETS: &[Headset] = &[
     Headset {
         id: "Apple-Vision-Pro",
         aliases: &["Apple-Vision-Pro-4K"],

@@ -6,8 +6,8 @@
 // adds the foliage's and the ground's texture and the shade's dapples; high takes 8 samples and
 // lets the shade's edge sweep across the glass (`jog_sun_on_glass`).
 
-// Jogging's block of `fr.env` (scene/environment/jog.rs `BASE`).
-const JOG_AT: u32 = 22u;
+// The shared block's tag on a run (scene/environment/jog.rs `KIND`); its block is `fr.env_extra`.
+const JOG_KIND: u32 = 4u;
 // The horizon's height in the backdrop, in heights from its middle.
 const JOG_HORIZON: f32 = 0.06;
 // The eye's height over the trail times the backdrop's focal length (heights a radian): a point on
@@ -35,14 +35,14 @@ fn jog_expose(nits: vec3f) -> vec3f {
     return vec3f(1.0) - exp(-nits / 4000.0);
 }
 
-// The share of the sun's disk on the glass at `uv`: the device's (fr.env[JOG_AT].y); at high, where
+// The share of the sun's disk on the glass at `uv`: the device's (fr.env_extra[0].y); at high, where
 // the device is passing a shade's edge, the edge sweeps across the glass as leaves would.
 fn jog_sun_on_glass(uv: vec2f, q: f32) -> f32 {
-    if (fr.env[JOG_AT].x < 0.5) { return 1.0; }
-    let share = fr.env[JOG_AT].y;
+    if (fr.env_kind.x != JOG_KIND || fr.env_extra[0].x < 0.5) { return 1.0; }
+    let share = fr.env_extra[0].y;
     if (q < 2.0) { return share; }
     let edge = 4.0 * share * (1.0 - share);
-    let leaves = value_noise(uv * vec2f(3.0, 6.0) + vec2f(0.0, fr.env[JOG_AT].w * 0.8));
+    let leaves = value_noise(uv * vec2f(3.0, 6.0) + vec2f(0.0, fr.env_extra[0].w * 0.8));
     return clamp(share + edge * (leaves - 0.5) * 1.6, 0.0, 1.0);
 }
 
@@ -52,15 +52,15 @@ fn jog_dapple(x: f32, z: f32) -> f32 {
 }
 
 // The trail at p (heights from the backdrop's middle, y up): sky, the tree line, the trail and
-// the grass beside it, streaming toward the viewer as `fr.env[JOG_AT].w` meters go by.
+// the grass beside it, streaming toward the viewer as `fr.env_extra[0].w` meters go by.
 fn jog_trail(p: vec2f, q: f32) -> vec3f {
     let zen = jog_expose(fr.env[3].xyz);
     let hor = jog_expose(fr.env[4].xyz);
-    let sunk = fr.env[JOG_AT].y;
+    let sunk = fr.env_extra[0].y;
     // What lights the leaves and the ground: the sky's share, and the sun's where it reaches.
     let day = clamp(dot(hor, vec3f(0.33)) * 1.4, 0.0, 1.0);
     let sunlit = fr.env[2].xyz * smoothstep(0.0, 8.0, fr.env[1].w / 4000.0);
-    let run = fr.env[JOG_AT].w;
+    let run = fr.env_extra[0].w;
     // The tree line: low ahead where the trail opens, tall at the sides, ragged at the top.
     let ax = abs(p.x);
     var top = JOG_HORIZON + 0.04 + 0.42 * smoothstep(0.08, 0.7, ax);
@@ -102,10 +102,10 @@ fn jog_trail(p: vec2f, q: f32) -> vec3f {
     let aspect = abs(dpdy(v.uv.y)) / max(abs(dpdx(v.uv.x)), 1e-6);
     let q = fr.env[0].z;
     let p0 = vec2f((v.uv.x - 0.5) * aspect, v.uv.y - 0.5);
-    let c = cos(fr.env[JOG_AT].z);
-    let s = sin(fr.env[JOG_AT].z);
-    let p = vec2f(c * p0.x - s * p0.y, s * p0.x + c * p0.y) + fr.env[JOG_AT + 1u].xy;
-    let streak = fr.env[JOG_AT + 1u].zw;
+    let c = cos(fr.env_extra[0].z);
+    let s = sin(fr.env_extra[0].z);
+    let p = vec2f(c * p0.x - s * p0.y, s * p0.x + c * p0.y) + fr.env_extra[1].xy;
+    let streak = fr.env_extra[1].zw;
     var n = 1u;
     if (q >= 2.0) { n = 8u; } else if (q >= 1.0) { n = 4u; }
     // Each pixel starts its samples at its own offset along the streak, so a few samples smear

@@ -40,15 +40,35 @@ pub use jog::{
 };
 pub use sunlight::{sunlight_golden_scene, sunlight_noon_scene, sunlight_overcast_scene};
 
-/// The glass's own vec4s at the start of the frame uniform's `env`. After them each environment
-/// that needs one has its own block, its module's `BASE` and `VEC4`, one after another and never
-/// overlapping (`every_environments_uniform_slots_are_its_own` checks it): the forest's canopy,
-/// the night city's lights, jogging's pair, then the highway's.
+/// The glass's own vec4s at the start of the environment's part of the frame uniform (`fr.env` in
+/// scene.wgsl), which every environment shares.
 pub const GLASS_VEC4: usize = 14;
+/// The vec4 after the glass's that tags the block after it (`fr.env_kind`): its x is the `KIND` of
+/// the one environment that packed a block of its own, as a `u32`, and 0 when none did. Only one
+/// preset applies at a time, so they share one block (#1766): a new preset adds a `KIND` and
+/// shifts no other preset's slots.
+pub const KIND_AT: usize = GLASS_VEC4;
+/// Where that environment's own block starts (`fr.env_extra`), each module's slot 0.
+pub const EXTRA_AT: usize = KIND_AT + 1;
+/// The block's vec4s: the largest any environment packs (the night city's). A preset that needs
+/// more raises it here and in scene.wgsl's `env_extra`.
+pub const EXTRA_VEC4: usize = 7;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's and every
-/// environment's block.
-pub const VEC4: usize = highway::BASE + highway::VEC4;
+/// vec4s the environment adds to the frame uniform: the glass's, the tag and the block.
+pub const VEC4: usize = EXTRA_AT + EXTRA_VEC4;
+
+/// Tags the shared block as `kind`'s (`fr.env_kind.x`, a `u32` in the shader) and gives back
+/// what writes its vec4 `i` (`fr.env_extra[i]`), `i` under the module's own `vec4`. One
+/// environment packs it at most.
+fn block(u: &mut [f32], kind: u32, vec4: usize) -> impl FnMut(usize, [f32; 4]) + '_ {
+    debug_assert_eq!(u[KIND_AT * 4].to_bits(), 0, "one environment packs the shared block");
+    u[KIND_AT * 4] = f32::from_bits(kind);
+    move |i, v| {
+        debug_assert!(i < vec4.min(EXTRA_VEC4), "slot {i} is past the block");
+        u[(EXTRA_AT + i) * 4..(EXTRA_AT + i) * 4 + 4].copy_from_slice(&v);
+    }
+}
+
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -575,7 +595,12 @@ impl Draw {
     /// Whether the environment draws its surroundings behind the device (a runner's trail), in
     /// place of the stage's color and the floor: a device carried in the hand stands on nothing.
     pub fn backdrop(&self) -> bool {
-        self.uniform[jog::BASE * 4] > 0.5
+        self.kind() == jog::KIND && self.uniform[EXTRA_AT * 4] > 0.5
+    }
+
+    /// The `KIND` of the environment whose block the shared one is, 0 for none.
+    pub fn kind(&self) -> u32 {
+        self.uniform[KIND_AT * 4].to_bits()
     }
 }
 
@@ -649,7 +674,8 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    // Each environment's own block, all zero for the others (one line a preset, sorted).
+    // The one environment whose block it is tags and fills the shared block; the others leave it
+    // (one line a preset, sorted).
     city::pack(r, &mut u);
     forest::pack(r, &mut u);
     highway::pack(r, t, &mut u);
@@ -817,52 +843,60 @@ mod tests {
         s.resolve().expect("ok").expect("on")
     }
 
-    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
-    /// [`GLASS_VEC4`]. A new environment that packs its own slots adds its row here.
-    const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
-        ("forest", forest::BASE..forest::BASE + forest::VEC4),
-        ("night_city", city::BASE..city::BASE + city::VEC4),
-        ("jogging", jog::BASE..jog::BASE + jog::VEC4),
-        ("highway", highway::BASE..highway::BASE + highway::VEC4),
+    /// Each environment that packs a block of its own: its `KIND` and how many of the shared
+    /// block's vec4s it takes. A new environment that packs one adds its row here (sorted).
+    const BLOCKS: &[(&str, u32, usize)] = &[
+        ("forest", forest::KIND, forest::VEC4),
+        ("highway", highway::KIND, highway::VEC4),
+        ("jogging", jog::KIND, jog::VEC4),
+        ("night_city", city::KIND, city::VEC4),
     ];
 
-    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
-    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
-    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
-    /// reads each where it is packed.
+    /// Two environments reading each other's slots switch each other's effect on in the shader,
+    /// and nothing else notices (#1380 and #1381 both took slot 14). They share one block, so each
+    /// tags it with its own `KIND` (distinct, never 0), fits in it, writes only its own share of it
+    /// and none of it when it doesn't apply; the shader reads each only under its tag.
     #[test]
     fn every_environments_uniform_slots_are_its_own() {
-        let mut end = GLASS_VEC4;
-        for (name, block) in BLOCKS {
-            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
-            end = block.end;
+        let mut kinds: Vec<u32> = BLOCKS.iter().map(|(_, k, _)| *k).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds.len(), BLOCKS.len(), "each environment's KIND is its own");
+        assert!(!kinds.contains(&0), "0 is no environment's block");
+        for (name, _, vec4) in BLOCKS {
+            assert!(*vec4 <= EXTRA_VEC4, "{name}'s block fits the shared one");
         }
-        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        assert_eq!(VEC4, GLASS_VEC4 + 1 + EXTRA_VEC4, "the glass, the tag, the block");
         for p in sim_core::environment::PRESETS {
-            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            let own = BLOCKS.iter().find(|(n, ..)| *n == p.name);
             // Before dawn, by day and at night: the city's lights are on only at night, the highway's
             // block and the forest's canopy at any hour.
             for hours in [3.0, 16.5, 22.0] {
                 let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
                 let d = pack(&r, Quality::High, 3.0);
                 assert_eq!(d.backdrop(), p.name == "jogging", "{}: only a runner draws the trail", p.name);
-                if let (Some(b), 22.0) = (&own, hours) {
-                    assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+                assert_eq!(d.kind(), own.map_or(0, |(_, k, _)| *k), "{} at {hours} tags the block as its own", p.name);
+                let len = own.map_or(0, |(.., n)| *n);
+                if let (Some(_), 22.0) = (own, hours) {
+                    assert!(d.uniform[EXTRA_AT * 4..(EXTRA_AT + len) * 4].iter().any(|v| *v != 0.0), "{} packs its block", p.name);
                 }
-                for slot in GLASS_VEC4..VEC4 {
-                    let v = &d.uniform[slot * 4..slot * 4 + 4];
-                    if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
-                        assert_eq!(v, [0.0; 4], "{} at {hours} writes slot {slot}, which isn't its own", p.name);
-                    }
+                for slot in EXTRA_AT + len..VEC4 {
+                    assert_eq!(d.uniform[slot * 4..slot * 4 + 4], [0.0; 4], "{} at {hours} writes slot {slot}, past its own", p.name);
                 }
+                assert_eq!(d.uniform[KIND_AT * 4 + 1..KIND_AT * 4 + 4], [0.0; 3], "the tag's yzw stay zero");
             }
         }
         let wgsl = crate::scene::gpu::SCENE_WGSL;
-        assert!(wgsl.contains(&format!("fr.env[{}].x > 0.0", forest::BASE)), "environment.wgsl reads the canopy at forest::BASE");
-        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
-        assert!(wgsl.contains(&format!("fr.env[{}].x > 0.5", highway::BASE)), "environment.wgsl reads the highway at highway::BASE");
-        assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
-        assert!(wgsl.contains(&format!("const JOG_AT: u32 = {}u;", jog::BASE)), "environment_jog.wgsl reads the run at jog::BASE");
+        for (name, kind, wgsl_const) in [
+            ("city", city::KIND, "CITY_KIND"),
+            ("forest", forest::KIND, "FOREST_KIND"),
+            ("highway", highway::KIND, "HIGHWAY_KIND"),
+            ("jog", jog::KIND, "JOG_KIND"),
+        ] {
+            assert!(wgsl.contains(&format!("const {wgsl_const}: u32 = {kind}u;")), "environment_{name}.wgsl's {wgsl_const} is its KIND");
+        }
+        assert!(wgsl.contains(&format!("env: array<vec4f, {GLASS_VEC4}>,")), "scene.wgsl's env array is the glass's");
+        assert!(wgsl.contains(&format!("env_extra: array<vec4f, {EXTRA_VEC4}>,")), "scene.wgsl's shared block is EXTRA_VEC4 long");
     }
 
     /// #1384: the bench takes the saved settings' JSON or `off`, and refuses what it can't measure

@@ -148,7 +148,7 @@ const fn phone(id: &'static str, name: &'static str, size: [f32; 3], px: (u32, u
     }
 }
 
-const IPHONES: [Phone; 11] = [
+const IPHONES: &[Phone] = &[
     // Cosmic orange: an aluminum unibody, the plateau cut from it.
     Phone {
         housing: Housing::Plateau(38.0, 3),
@@ -374,7 +374,7 @@ struct Pixel {
 }
 
 /// The ids are the SDK's hardware profile names (`hw.device.name` in an AVD made for the device).
-const PIXELS: [Pixel; 5] = [
+const PIXELS: &[Pixel] = &[
     Pixel {
         id: "pixel_9",
         name: "Pixel 9",
@@ -384,7 +384,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.3,
         island: true,
         lenses: 2,
-        colors: &colors::PIXEL_9,
+        colors: colors::PIXEL_9,
     },
     Pixel {
         id: "pixel_9_pro",
@@ -395,7 +395,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.3,
         island: true,
         lenses: 3,
-        colors: &colors::PIXEL_9_PRO,
+        colors: colors::PIXEL_9_PRO,
     },
     Pixel {
         id: "pixel_9_pro_xl",
@@ -406,7 +406,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.8,
         island: true,
         lenses: 3,
-        colors: &colors::PIXEL_9_PRO_XL,
+        colors: colors::PIXEL_9_PRO_XL,
     },
     Pixel {
         id: "pixel_8",
@@ -417,7 +417,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.2,
         island: false,
         lenses: 2,
-        colors: &colors::PIXEL_8,
+        colors: colors::PIXEL_8,
     },
     Pixel {
         id: "pixel_8_pro",
@@ -428,7 +428,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.7,
         island: false,
         lenses: 3,
-        colors: &colors::PIXEL_8_PRO,
+        colors: colors::PIXEL_8_PRO,
     },
 ];
 
@@ -564,7 +564,7 @@ struct Tablet {
     colors: &'static [Colorway],
 }
 
-const IPADS: [Tablet; 6] = [
+const IPADS: &[Tablet] = &[
     Tablet {
         id: "iPad-Pro-11-inch-M4",
         aliases: &["iPad-Pro-11-inch-M4-8GB", "iPad-Pro-11-inch-M4-16GB"],
@@ -576,7 +576,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([18.5, 30.0], 1.1),
         volume_on_top: false,
         flash: false,
-        colors: &colors::IPAD_PRO,
+        colors: colors::IPAD_PRO,
     },
     Tablet {
         id: "iPad-Pro-13-inch-M4",
@@ -589,7 +589,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([18.5, 30.0], 1.1),
         volume_on_top: false,
         flash: false,
-        colors: &colors::IPAD_PRO_13,
+        colors: colors::IPAD_PRO_13,
     },
     Tablet {
         id: "iPad-Air-11-inch-M3",
@@ -602,7 +602,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
         flash: false,
-        colors: &colors::IPAD_AIR_11,
+        colors: colors::IPAD_AIR_11,
     },
     Tablet {
         id: "iPad-Air-13-inch-M3",
@@ -615,7 +615,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
         flash: false,
-        colors: &colors::IPAD_AIR_13,
+        colors: colors::IPAD_AIR_13,
     },
     Tablet {
         id: "iPad-mini-A17-Pro",
@@ -628,7 +628,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([9.5, 9.5], 0.8),
         volume_on_top: true,
         flash: true,
-        colors: &colors::IPAD_MINI,
+        colors: colors::IPAD_MINI,
     },
     Tablet {
         id: "iPad-A16",
@@ -641,7 +641,7 @@ const IPADS: [Tablet; 6] = [
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
         flash: false,
-        colors: &colors::IPAD_A16,
+        colors: colors::IPAD_A16,
     },
 ];
 

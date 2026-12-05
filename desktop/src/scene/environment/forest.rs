@@ -8,15 +8,15 @@ use sim_core::environment::{Quality, Resolved, Settings};
 use super::scene_with;
 use crate::State;
 
-/// Where the canopy's vec4 is in the frame uniform's `env`: right after the glass's.
-pub const BASE: usize = super::GLASS_VEC4;
-/// How many it takes.
+/// The shared block's tag under a canopy (environment_forest.wgsl's `FOREST_KIND`).
+pub const KIND: u32 = 2;
+/// How many of the shared block's vec4s it takes.
 pub const VEC4: usize = 1;
 
-/// Writes the canopy's slot of the uniform `u` (environment.wgsl's `fr.env[14]`): zeros without one.
+/// Tags the shared block and writes the canopy into it (`fr.env_extra[0]`); nothing without one.
 pub fn pack(r: &Resolved, u: &mut [f32]) {
-    let v = r.canopy.map_or([0.0; 4], |c| [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk]);
-    u[BASE * 4..BASE * 4 + 4].copy_from_slice(&v);
+    let Some(c) = r.canopy else { return };
+    super::block(u, KIND, VEC4)(0, [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk]);
 }
 
 /// Under a canopy the screen reads two ways at once: in the leaves' shade and in a sunfleck.
@@ -71,11 +71,13 @@ mod tests {
         let r = resolved(forest(|_| {}));
         let d = pack_all(&r, Quality::High, 0.0);
         let c = sim_core::environment::FOREST_CANOPY;
-        assert_eq!(d.uniform[56..60], [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk], "the canopy's slot");
-        assert!(d.uniform[57] > 5.0 && d.uniform[57] < 12.0, "flecks about a phone across: {}", d.uniform[57]);
-        // Other environments leave the slot zero, which the shader reads as no canopy.
+        assert_eq!(d.kind(), KIND, "the shared block is the canopy's");
+        assert_eq!(d.uniform[60..64], [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk], "the canopy's slot");
+        assert!(d.uniform[61] > 5.0 && d.uniform[61] < 12.0, "flecks about a phone across: {}", d.uniform[61]);
+        // Other environments leave the block untagged, which the shader reads as no canopy.
         let open = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert_eq!(pack_all(&open, Quality::High, 0.0).uniform[56..60], [0.0; 4]);
+        assert_eq!(pack_all(&open, Quality::High, 0.0).kind(), 0);
+        assert_eq!(pack_all(&open, Quality::High, 0.0).uniform[56..64], [0.0; 8]);
         // The walk moves the pose, so the view keeps drawing.
         assert!(r.motion.moves());
         assert_ne!(pack_all(&r, Quality::High, 0.4).uniform[24..36], d.uniform[24..36]);
