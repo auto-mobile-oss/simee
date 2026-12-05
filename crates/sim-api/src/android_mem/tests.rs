@@ -801,3 +801,58 @@ fn mem_alloc_sites_without_malloc_debug_says_how_to_get_stacks() {
     assert!(e.contains("isn't debuggable"), "{e}");
     std::fs::remove_dir_all(root).ok();
 }
+
+/// `mem_leaks`' answer for the leak fixture app (`sim-android`'s `testdata/leakapp`) on an API 35
+/// device. The raw report wasn't saved, so it is rebuilt here from the answer in the report's own
+/// format; the answer must come back unchanged: stack frames, grouping and `stacks`.
+#[test]
+fn the_leak_fixture_answer_round_trips_through_the_report_format() {
+    let golden: Value =
+        serde_json::from_str(include_str!("../../../sim-android/testdata/leakapp/mem_leaks-stacks-api35.json")).expect("golden");
+    let mut text = format!(
+        " Unreachable memory\n  {} bytes in {} unreachable allocations\n  ABI: '{}'\n\n",
+        golden["leaked_bytes"],
+        golden["leak_count"],
+        golden["abi"].as_str().expect("abi")
+    );
+    let groups = golden["leaks"].as_array().expect("leaks");
+    for g in groups {
+        for inst in g["instances"].as_array().expect("instances") {
+            text += &format!(
+                "  {} bytes unreachable at {}\n",
+                inst["size"],
+                inst["address"].as_str().expect("address").trim_start_matches("0x")
+            );
+            if let Some(n) = g["similar_count"].as_u64() {
+                text += &format!("   and {} similar unreachable bytes in {n} allocations\n", g["similar_bytes"]);
+            }
+            for (i, f) in g["stack"].as_array().expect("stack").iter().enumerate() {
+                let (addr, image, symbol) =
+                    (f["address"].as_str().expect("address"), f["image"].as_str().expect("image"), f["symbol"].as_str().expect("symbol"));
+                text += &format!("   #{i:02} pc {}  {image}", addr.trim_start_matches("0x"));
+                if !symbol.is_empty() {
+                    text += &format!(" ({symbol}+16)");
+                }
+                text += "\n";
+            }
+            text += "\n";
+        }
+    }
+    let t = Target { pid: 1, process: "com.rl01.leak".into(), package: Some("com.rl01.leak".into()) };
+    let m = leaks(&t, &unreachable::parse(&text).expect("report"));
+    assert_eq!(m["stacks"], true);
+    assert_eq!(m["leak_count"], golden["leak_count"]);
+    let got = m["leaks"].as_array().expect("leaks");
+    assert_eq!(got.len(), groups.len());
+    for (g, w) in got.iter().zip(groups) {
+        assert_eq!(g["stack"], w["stack"]);
+        assert_eq!((&g["bytes"], &g["count"], &g["similar_count"]), (&w["bytes"], &w["count"], &w["similar_count"]));
+    }
+    let has = |size: u64, name: &str| {
+        got.iter().any(|g| {
+            g["instances"][0]["size"] == size
+                && g["stack"].as_array().is_some_and(|s| s.iter().any(|f| f["symbol"].as_str().is_some_and(|x| x.ends_with(name))))
+        })
+    };
+    assert!(has(4096, "MainActivity_leakA") && has(8192, "MainActivity_leakB"));
+}
