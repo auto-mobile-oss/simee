@@ -96,6 +96,11 @@ pub fn mach_continuous_ns() -> u64 {
 /// the continuous one, so the error is half a read (well under a microsecond); the offset only
 /// changes when the host sleeps.
 pub fn continuous_offset_ns() -> u64 {
+    // Off macOS both clocks are the same, so the offset is exactly 0 (reading them back to back
+    // would leave a tick of noise).
+    if cfg!(not(target_os = "macos")) {
+        return 0;
+    }
     let before = mono_ns();
     let continuous = mach_continuous_ns();
     let after = mono_ns();
