@@ -18,6 +18,16 @@ pub type Sink = Box<dyn FnMut(&PenSample) -> Result<(), String> + Send>;
 /// Opens a session (looks the device up and connects to its console).
 pub type Open = Box<dyn FnMut() -> Result<Sink, String> + Send>;
 
+/// The window's stylus ([`crate::State::stylus`]): whether it is on, and its line while it is.
+#[derive(Default)]
+pub struct Stylus {
+    /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
+    pub on: bool,
+    /// The stylus's own line to the device while it's on (one console session, samples
+    /// coalesced; see [`Pen`]).
+    pub pen: Option<Pen>,
+}
+
 pub struct Pen {
     tx: Option<mpsc::Sender<PenSample>>,
     /// Joined only by tests (`Pen::finish`): the window never waits for the thread.

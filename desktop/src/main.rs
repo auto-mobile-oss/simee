@@ -261,12 +261,8 @@ pub struct State {
     pub api: admission::Call,
     /// Work for the whole window ("Refreshing…"), shown in the sidebar, not on a device.
     pub window_busy: Option<&'static str>,
-    /// The device list's search field and the match its arrow keys are on ([`list`]), by UDID or
-    /// AVD name: the highlight stays on that device when the list reorders. `None` is the first.
-    pub search: rune::TextEdit,
-    pub search_highlight: Option<String>,
-    /// Whether the list's sort menu is open ([`list::sort_menu`]).
-    pub sort_menu: bool,
+    /// The device list's search field, highlighted match and sort menu ([`list`]).
+    pub list: list::Ui,
     /// Whether the last scan came back with an error (a list that may be missing devices).
     pub scan_error: bool,
     pub status: Option<String>,
@@ -298,10 +294,8 @@ pub struct State {
     android_backend: Option<sim_android::Android>,
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
-    /// The record button and the ring indicator ([`record`], #1053).
-    pub rec: record::Rec,
-    /// A quit waiting on whether to save the rings first ([`record::may_quit`]).
-    pub quit: record::Quit,
+    /// The record button, the ring indicator and a quit's question ([`record`], #1053).
+    pub record: record::Main,
     /// The open recordings, and the one playing on the stage ([`player`], #1054).
     pub player: player::Player,
     /// The Share control's streams ([`share`], #266).
@@ -344,22 +338,19 @@ pub struct State {
     /// Whether the window has the keyboard focus: a foldable's hinge is asked for its angle only
     /// while it does (and the 3D view shows it), or after an angle went out (#154).
     focused: bool,
-    /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
-    pub stylus: bool,
+    /// Android tablets: the pointer as a stylus and its line to the device ([`stylus`]).
+    pub stylus: stylus::Stylus,
     /// Vision Pro and Android XR: Look around, the head's steps and gaze waiting for the line,
     /// a ⌘ look ([`vision_nav`]).
     pub nav: vision_nav::Nav,
-    /// The stylus's own line to the device while it's on (one console session, samples
-    /// coalesced; see [`stylus::Pen`]).
-    pen: Option<stylus::Pen>,
     /// The screen element's size in points (pointer moves come in its own points).
     pub screen_points: (f32, f32),
     /// Where the screen and its bezel are, and the edge touch in progress.
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
     pub view3d: scene::Toggle,
-    /// The API's scene this window follows (#156).
-    pub scene_follow: scene::follow::Follow,
+    /// The 3D slot's followed scene, pointer and companion device ([`scene::Live`]).
+    pub scene: scene::Live,
     /// The environment the 3D view lights the device with (#1378).
     pub envfx: scene::environment::Live,
     /// The 3D view's case color and environment pickers (#1471).
@@ -371,17 +362,10 @@ pub struct State {
     /// framerate HUD) are left out. They are pinned over the stage, so the layout doesn't change
     /// (#944).
     pub media: bool,
-    /// The second device standing beside the selected one in the 3D view (a head unit showing
-    /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
-    pub companion: Option<scene::Companion>,
-    /// The 3D slot's pointer: the device's drag in progress and the stylus over it (#1220).
-    pub pointer3d: scene::Pointer,
     /// The screenshot previews in the window's bottom-right corner ([`shot_preview`]).
     pub previews: shot_preview::Previews,
-    /// Seconds the mark has been moving (a job running, a device starting or stopping), and the
-    /// poll time it started at; `None` while it rests.
-    pub mark_t: f32,
-    mark_from: Option<f64>,
+    /// How long the mark has been moving ([`mark::Clock`]).
+    pub mark: mark::Clock,
     /// The saved settings ([`settings`]) and the panes' own state ([`panes`]).
     pub prefs: settings::Store,
     pub panes: panes::Panes,
@@ -846,8 +830,6 @@ fn init() -> State {
     state_dir::tests::isolate();
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
-        companion: None,
-        pointer3d: scene::Pointer::default(),
         devices: Vec::new(),
         selected: std::env::var("SIMEE_DEVICE").ok(),
         pixels: Pixels::new(),
@@ -862,12 +844,9 @@ fn init() -> State {
         booter: None,
         api: sim_api::call_method,
         window_busy: None,
-        search: rune::TextEdit::default(),
-        search_highlight: None,
-        sort_menu: false,
+        list: list::Ui::default(),
         scan_error: false,
-        mark_t: 0.0,
-        mark_from: None,
+        mark: mark::Clock::default(),
         status: view3d_status,
         scripted: is_scripted(std::env::args()),
         debug: debug::Debug::default(),
@@ -884,8 +863,7 @@ fn init() -> State {
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
-        rec: record::Rec::default(),
-        quit: record::Quit::default(),
+        record: record::Main::default(),
         player: player::Player::default(),
         share: share::Share::default(),
         recorded_finds: events::Finds::default(),
@@ -907,13 +885,12 @@ fn init() -> State {
         fitted_to: None,
         visible: true,
         focused: true,
-        stylus: false,
+        stylus: stylus::Stylus::default(),
         nav: vision_nav::Nav::default(),
-        pen: None,
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
         view3d,
-        scene_follow: scene::follow::Follow::default(),
+        scene: scene::Live::default(),
         hinge: scene::Hinge::default(),
         envfx: scene::environment::Live::default(),
         look: look::Look::default(),
@@ -1808,7 +1785,7 @@ fn setup(s: &mut State, waker: Waker) {
     }
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
-        s.rec.start(w.clone());
+        s.record.rec.start(w.clone());
         s.player.connect(w.clone());
         s.share.start(w.clone());
         s.resources.connect(w.clone());
@@ -2264,7 +2241,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     sc.strokes(strokes);
                 }
             }
-            input if s.stylus && s.screen.is_some() => stylus_input(s, input),
+            input if s.stylus.on && s.screen.is_some() => stylus_input(s, input),
             input if vision_nav::input(s, &input) => {}
             input => apply(s, input),
         }
@@ -2403,11 +2380,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The mark turns while a job runs or a device starts or stops: a frame every
     // `mark::FRAME`, and none once everything rests.
     if s.jobs.any() || s.window_busy.is_some() || s.devices.iter().any(|d| mark::moves(d.state)) {
-        let from = *s.mark_from.get_or_insert(t);
-        s.mark_t = (t - from) as f32;
+        let from = *s.mark.from.get_or_insert(t);
+        s.mark.t = (t - from) as f32;
         changed = true;
         tx.wake_after(mark::FRAME);
-    } else if s.mark_from.take().is_some() {
+    } else if s.mark.from.take().is_some() {
         changed = true;
     }
     // The 3D view's camera and turn: a frame for every step of a running change and one to land
@@ -2416,10 +2393,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // own gestures back.
     if s.socket.is_some() {
         let device = s.selected.clone();
-        if s.scene_follow.poll(&mut s.view3d.view, device.as_deref(), t) {
+        if s.scene.follow.poll(&mut s.view3d.view, device.as_deref(), t) {
             changed = true;
         }
-        if let Some(e) = s.scene_follow.take_error() {
+        if let Some(e) = s.scene.follow.take_error() {
             s.status = Some(format!("scene: {e}"));
             changed = true;
         }
@@ -2673,7 +2650,7 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
 /// pen events send, through simee's `pen` console command); turning it off takes the pen out
 /// of range.
 fn toggle_stylus(s: &mut State) {
-    if s.stylus {
+    if s.stylus.on {
         stylus_off(s);
         s.status = Some("Stylus off".into());
         return;
@@ -2683,18 +2660,18 @@ fn toggle_stylus(s: &mut State) {
         return;
     };
     let find = android::lookup(s.android_backend.clone().unwrap_or_default(), udid);
-    s.pen = Some(stylus::Pen::for_device(find, s.outbox.clone()));
-    s.stylus = true;
+    s.stylus.pen = Some(stylus::Pen::for_device(find, s.outbox.clone()));
+    s.stylus.on = true;
     s.status = Some("Stylus on: drag to draw, move over the screen to hover".into());
 }
 
 /// Turns the stylus off, taking the pen out of range first: its thread sends the leave after
 /// whatever is still queued, then ends.
 fn stylus_off(s: &mut State) {
-    if let Some(pen) = s.pen.take() {
+    if let Some(pen) = s.stylus.pen.take() {
         pen.send(sim_core::stylus::PenSample::new(0, 0, sim_core::stylus::PenPhase::Leave));
     }
-    s.stylus = false;
+    s.stylus.on = false;
 }
 
 /// Pointer input while the stylus is on: one pen sample per input, on the pen's own line to the
@@ -2712,7 +2689,7 @@ fn stylus_input(s: &State, input: Input) {
     let (w, h) = s.screen_size();
     let at = |v: f32, max: u32| (v.round().max(0.0) as i32).min(max.max(1) as i32 - 1);
     let sample = PenSample::new(at(x, w), at(y, h), phase);
-    if let Some(pen) = &s.pen {
+    if let Some(pen) = &s.stylus.pen {
         pen.send(sample);
     }
 }
@@ -5633,12 +5610,12 @@ mod tests {
         rt.on_key = Some(on_key);
         rt.key(cmd('k'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.search.focused, "⌘K focuses the search");
+        assert!(rt.state.list.search.focused, "⌘K focuses the search");
         for c in "17 26.5".chars() {
             rt.key(KeyEvent::from(Key::Text(c.to_string())));
         }
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.search.text, "17 26.5");
+        assert_eq!(rt.state.list.search.text, "17 26.5");
         assert_eq!(list::order(&rt.state), [0, 1], "the iPhone 17s on iOS 26.5, the booted one first");
         assert!(rt.find("device-row:D4").is_none(), "the rest are hidden");
         assert_eq!(list::highlighted(&rt.state), Some(0));
@@ -5646,7 +5623,7 @@ mod tests {
         rt.key(KeyEvent::from(Key::Down));
         rt.frame(1.0 / 60.0);
         assert_eq!(list::highlighted(&rt.state), Some(1), "↓ stops at the last match");
-        assert_eq!(rt.state.search.text, "17 26.5", "the arrows don't edit the query");
+        assert_eq!(rt.state.list.search.text, "17 26.5", "the arrows don't edit the query");
         rt.key(KeyEvent::from(Key::Up));
         rt.frame(1.0 / 60.0);
         assert_eq!(list::highlighted(&rt.state), Some(0));
@@ -5661,15 +5638,15 @@ mod tests {
         // Typing more starts again at the top.
         rt.key(KeyEvent::from(Key::Text(" ".into())));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.search_highlight.as_deref(), Some("A1"), "on the first match, pinned");
+        assert_eq!(rt.state.list.highlight.as_deref(), Some("A1"), "on the first match, pinned");
         rt.key(KeyEvent::from(Key::Escape));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.search.text, "", "Escape clears");
-        assert!(rt.state.search.focused, "and keeps the field");
+        assert_eq!(rt.state.list.search.text, "", "Escape clears");
+        assert!(rt.state.list.search.focused, "and keeps the field");
         assert!(rt.find("device-row:D4").is_some(), "every group is back");
         rt.key(KeyEvent::from(Key::Escape));
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.search.focused, "Escape on an empty field leaves it");
+        assert!(!rt.state.list.search.focused, "Escape on an empty field leaves it");
         boots.release("B2", Ok(()));
         until(&mut rt, "B2 booted", |rt| !rt.state.jobs.any());
     }
@@ -5681,11 +5658,11 @@ mod tests {
         rt.on_key = Some(on_key);
         rt.key(cmd('f'));
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.search.focused, "nothing focused: not the list's");
+        assert!(!rt.state.list.search.focused, "nothing focused: not the list's");
         press(&mut rt, "device-row:A1"); // booted: selected, and the row has focus
         rt.key(cmd('f'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.search.focused);
+        assert!(rt.state.list.search.focused);
     }
 
     #[test]
@@ -6492,14 +6469,14 @@ mod tests {
         for c in "iphone".chars() {
             rt.key(KeyEvent::from(Key::Text(c.to_string())));
         }
-        assert!(rt.state.search.focused);
+        assert!(rt.state.list.search.focused);
         press(&mut rt, "device-screen");
         rt.state.inputs.clear();
         for c in "9235552418".chars() {
             rt.key(KeyEvent::from(Key::Text(c.to_string())));
         }
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.search.text, "iphone", "the query is left alone");
+        assert_eq!(rt.state.list.search.text, "iphone", "the query is left alone");
         assert_eq!(rt.state.inputs.len(), 10, "{:?}", rt.state.inputs);
     }
 
@@ -6620,7 +6597,7 @@ mod tests {
             }
             let keys: Vec<String> = lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).cloned().collect();
             assert_eq!(keys, ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"], "{case}");
-            assert_eq!(rt.state.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
+            assert_eq!(rt.state.list.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -6633,7 +6610,7 @@ mod tests {
         rt.pointer_move(x, y);
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.inputs.iter().any(|i| matches!(i, Input::Hover(..))), "no hover with the stylus off");
-        rt.update(|s, _| s.stylus = true);
+        rt.update(|s, _| s.stylus.on = true);
         rt.pointer_move(x + 1.0, y);
         rt.frame(1.0 / 60.0);
         let (w, h) = rt.state.screen_size();
@@ -6645,10 +6622,10 @@ mod tests {
         assert!(matches!(rt.state.inputs.last(), Some(Input::Leave)), "{:?}", rt.state.inputs);
         // Offline (no Android screen) the toggle says why it does nothing.
         rt.update(|s, _| {
-            s.stylus = false;
+            s.stylus.on = false;
             toggle_stylus(s);
         });
-        assert!(!rt.state.stylus && rt.state.status.as_deref() == Some("The stylus needs a running Android device"));
+        assert!(!rt.state.stylus.on && rt.state.status.as_deref() == Some("The stylus needs a running Android device"));
     }
 
     /// Switching to another device with the stylus on takes the pen out of range on the device
@@ -6672,11 +6649,11 @@ mod tests {
         let mut rt = runtime(android_scene);
         rt.update(|s, tx| {
             s.offline = false;
-            (s.stylus, s.pen) = (true, Some(pen));
+            (s.stylus.on, s.stylus.pen) = (true, Some(pen));
             s.actions.push(Action::Select("pixel_fold".into()));
             poll(s, 0.0, tx);
         });
-        assert!(!rt.state.stylus && rt.state.pen.is_none(), "the stylus is off for the next device");
+        assert!(!rt.state.stylus.on && rt.state.stylus.pen.is_none(), "the stylus is off for the next device");
         let start = std::time::Instant::now();
         while sent.lock().expect("sent").len() < 2 && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(2));

@@ -14,6 +14,15 @@ use sim_core::platform::Platform;
 
 static STONE: LazyLock<Solid> = LazyLock::new(|| Solid::new(&Cut::SIMEE));
 
+/// How long the window's mark has been moving ([`crate::State::mark`]).
+#[derive(Default)]
+pub struct Clock {
+    /// Seconds the mark has been moving (a job running, a device starting or stopping).
+    pub t: f32,
+    /// The poll time it started at; `None` while it rests.
+    pub from: Option<f64>,
+}
+
 /// How often a moving mark is redrawn: 30 frames a second is smooth at these sizes, and the
 /// window asks for none while nothing moves.
 pub const FRAME: Duration = Duration::from_millis(33);

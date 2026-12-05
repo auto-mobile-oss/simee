@@ -300,7 +300,7 @@ fn view_key(s: &State, g: Geometry) -> u64 {
     for d in &s.devices {
         (&d.udid, d.state).hash(&mut h);
     }
-    s.search.text.hash(&mut h);
+    s.list.search.text.hash(&mut h);
     h.finish()
 }
 

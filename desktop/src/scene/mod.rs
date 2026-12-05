@@ -234,6 +234,19 @@ pub fn parse_detail(v: Option<&str>) -> Option<Detail> {
     }
 }
 
+/// The 3D slot's own window state ([`crate::State::scene`]): the API scene it follows, its
+/// pointer, and a second device beside the first.
+#[derive(Default)]
+pub struct Live {
+    /// The API's scene this window follows (#156).
+    pub follow: follow::Follow,
+    /// The 3D slot's pointer: the device's drag in progress and the stylus over it (#1220).
+    pub pointer: Pointer,
+    /// The second device standing beside the selected one in the 3D view (a head unit showing
+    /// the iPhone's CarPlay screen), when there is one ([`Companion`]).
+    pub companion: Option<Companion>,
+}
+
 /// The 3D view's switch, and the view itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Toggle {
@@ -596,7 +609,7 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
-            if !inside && (s.view3d.view.over_screen || s.pointer3d.hovering) {
+            if !inside && (s.view3d.view.over_screen || s.scene.pointer.hovering) {
                 leave(s);
             } else {
                 tx.live_only();
@@ -650,16 +663,16 @@ pub struct Pointer {
 pub(crate) fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
     let (at, size) = ([d.x, d.y], [d.w, d.h]);
     if d.phase == Phase::Down {
-        s.pointer3d.touch = None;
+        s.scene.pointer.touch = None;
         if !mods.alt
             && !mods.shift
             && let Some(hit) = pick(s, size).and_then(|k| k.at(at).map(|hit| (k, hit)))
         {
             let (pick, hit) = hit;
-            s.pointer3d.touch = Some(Touch { pick, target: hit.target, face: hit.face, last: hit.uv });
+            s.scene.pointer.touch = Some(Touch { pick, target: hit.target, face: hit.face, last: hit.uv });
         }
     }
-    let device = s.view3d.view.drag(d.phase, [d.dx, d.dy], size, mods, now, s.pointer3d.touch.is_some());
+    let device = s.view3d.view.drag(d.phase, [d.dx, d.dy], size, mods, now, s.scene.pointer.touch.is_some());
     if device {
         send(s, d.phase, at);
     }
@@ -668,7 +681,7 @@ pub(crate) fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
 /// One sample of the device's drag at slot point `at`: the screen under the pointer, else the
 /// press's face (clamped to its edges), else where the last one was.
 fn send(s: &mut State, phase: Phase, at: [f32; 2]) {
-    let Some(mut touch) = s.pointer3d.touch.take() else { return };
+    let Some(mut touch) = s.scene.pointer.touch.take() else { return };
     let uv = touch
         .pick
         .at(at)
@@ -700,7 +713,7 @@ fn send(s: &mut State, phase: Phase, at: [f32; 2]) {
         });
     }
     if phase != Phase::Up {
-        s.pointer3d.touch = Some(touch);
+        s.scene.pointer.touch = Some(touch);
     }
 }
 
@@ -720,12 +733,12 @@ fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
         None => crate::overlays::on_leave(s),
     }
     // With the stylus on, the pointer over the screen is the pen hovering, not over the ruler.
-    if s.stylus && !pressing && !crate::overlays::takes_pointer(s) {
+    if s.stylus.on && !pressing && !crate::overlays::takes_pointer(s) {
         match hit.filter(|h| h.target == Target::Device) {
             Some(h) => {
                 let (x, y) = pick::pixel(h.uv, s.screen_size());
                 s.inputs.push(Input::Hover(x, y));
-                s.pointer3d.hovering = true;
+                s.scene.pointer.hovering = true;
             }
             None => leave_pen(s),
         }
@@ -742,7 +755,7 @@ fn leave(s: &mut State) {
 }
 
 fn leave_pen(s: &mut State) {
-    if std::mem::take(&mut s.pointer3d.hovering) && s.stylus {
+    if std::mem::take(&mut s.scene.pointer.hovering) && s.stylus.on {
         s.inputs.push(Input::Leave);
     }
 }
@@ -769,7 +782,7 @@ pub fn carplay_pair_scene(s: &mut State) {
     let rgba = (0..w * h).flat_map(|i| [(255 - (i % w) * 255 / w) as u8, 200, ((i / w) * 255 / h) as u8, 255]).collect();
     let pixels = rune::Pixels::new();
     pixels.set(w, h, rgba);
-    s.companion = Some(Companion { device: "A1".into(), body: PAIR_BODY, size: (w, h), pixels });
+    s.scene.companion = Some(Companion { device: "A1".into(), body: PAIR_BODY, size: (w, h), pixels });
 }
 
 /// The pair's second body with its placement, when the 3D view is on and shows a device beside
@@ -786,7 +799,7 @@ fn mate(s: &State) -> Option<Mate> {
 
 /// The second device standing beside `device`, when one does ([`Companion`]).
 pub fn companion_for<'a>(s: &'a State, device: &str) -> Option<&'a Companion> {
-    s.companion.as_ref().filter(|c| c.device == device)
+    s.scene.companion.as_ref().filter(|c| c.device == device)
 }
 
 /// The pair's second body beside `device` with its placement, in whichever 3D view shows it: the

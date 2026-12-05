@@ -550,7 +550,7 @@ mod tests {
         assert!(!rt.state.palette.open, "the chord toggles");
         // ⌘K is still the device list's search (#565), and plain ⌘P isn't ours.
         chord(&mut rt, Key::Command('k'), false, false);
-        assert!(rt.state.search.focused && !rt.state.palette.open);
+        assert!(rt.state.list.search.focused && !rt.state.palette.open);
         chord(&mut rt, Key::Command('p'), false, false);
         assert!(!rt.state.palette.open);
     }
