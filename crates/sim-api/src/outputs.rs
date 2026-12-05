@@ -207,7 +207,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{form_factor: string, platform: string, supported: boolean, sub_platform?: string|null, label?: string,
             inputs?: [{input: string, label: string}], profile?: @profile, reason?: string}]",
     ),
-    ("devices", "[{...@device_fields, links?: [object], parked?: boolean, parked_since?: string|null}]"),
+    (
+        "devices",
+        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null}]",
+    ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
         "tooling_inventory",

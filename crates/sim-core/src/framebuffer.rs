@@ -41,9 +41,61 @@ pub fn needs_sizes(classes: &[Option<u16>]) -> bool {
     classes.iter().filter(|c| **c == Some(0)).count() > 1
 }
 
+/// One screen of an iPhone as `devices` lists it under `displays`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct DisplayRow {
+    /// The `display` parameter's name for it: `main` or `carplay` (`car` is an alias).
+    pub name: &'static str,
+    /// What the screen is: the phone's own (`builtin`) or the car's (`car`, TVOut).
+    pub kind: &'static str,
+    /// The surface's width in pixels; `None` when the screen isn't up and its size isn't known.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Surface pixels per point; `None` when not known. CarPlay's surface is 1x pixels.
+    pub scale: Option<f64>,
+    /// Whether the screen exists now: the main one on a booted phone, CarPlay once attached.
+    pub on: bool,
+}
+
+/// An iPhone's screens: its main one and the CarPlay car display, which is the phone's own
+/// external (TVOut) screen and exists only after `carplay on`. `main` is the main surface's size
+/// and scale on a booted phone. `carplay` is the external surface's size when attached, else
+/// `None`, with `carplay_plan` the size `carplay on` would attach (`carplay::plan`), shown while
+/// it is off.
+pub fn phone_displays(
+    main: Option<((u32, u32), Option<f64>)>,
+    carplay: Option<(u32, u32)>,
+    carplay_plan: Option<(u32, u32)>,
+) -> Vec<DisplayRow> {
+    let size = |s: Option<(u32, u32)>| (s.map(|s| s.0), s.map(|s| s.1));
+    let (mw, mh) = size(main.map(|m| m.0));
+    let (cw, ch) = size(carplay.or(carplay_plan));
+    vec![
+        DisplayRow { name: "main", kind: "builtin", width: mw, height: mh, scale: main.and_then(|m| m.1), on: main.is_some() },
+        DisplayRow { name: "carplay", kind: "car", width: cw, height: ch, scale: Some(1.0), on: carplay.is_some() },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_lists_its_car_display_beside_its_own_screen() {
+        let up = phone_displays(Some(((1206, 2622), Some(3.0))), Some((800, 480)), Some((720, 480)));
+        assert_eq!((up[0].name, up[0].on, up[0].width, up[0].scale), ("main", true, Some(1206), Some(3.0)));
+        assert_eq!(
+            (up[1].name, up[1].kind, up[1].on, up[1].width, up[1].height, up[1].scale),
+            ("carplay", "car", true, Some(800), Some(480), Some(1.0))
+        );
+        // Off: the size is the one `carplay on` would attach, and it isn't on.
+        let off = phone_displays(Some(((1206, 2622), None)), None, Some((800, 480)));
+        assert_eq!((off[1].on, off[1].width), (false, Some(800)));
+        // A shut-down phone has neither screen up.
+        let down = phone_displays(None, None, Some((800, 480)));
+        assert_eq!((down[0].on, down[0].width, down[1].on), (false, None, false));
+        assert_eq!(serde_json::to_value(&down[1]).expect("json")["name"], "carplay");
+    }
 
     fn port(class: u16, size: Option<(u32, u32)>) -> Port {
         Port { class: Some(class), size }

@@ -89,3 +89,8 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 
 /// No iOS log streams run on this host.
 pub(crate) fn stop_log_streams() {}
+
+/// No phone has screens here.
+pub(crate) fn displays_of(_: &mut Session, _: &sim_core::device::DeviceInfo) -> Option<Value> {
+    None
+}
