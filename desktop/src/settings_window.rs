@@ -177,6 +177,8 @@ pub struct Facts {
     /// Whether the settings reach a file, and which.
     pub settings_file: Option<PathBuf>,
     pub dark: bool,
+    pub look: crate::host_look::Look,
+    pub contrast: Option<rune::SystemContrast>,
 }
 
 /// The main window's facts for the pages.
@@ -191,6 +193,8 @@ pub fn facts(s: &State) -> Facts {
         socket_error: s.socket_error.clone(),
         settings_file: s.prefs.path().map(std::path::Path::to_path_buf),
         dark: s.dark,
+        look: crate::host_look::look_of(s),
+        contrast: s.settings_ui.contrast,
     }
 }
 
@@ -702,6 +706,10 @@ pub struct Main {
     pub hub: Rc<RefCell<Hub>>,
     /// The pages drawn over this window ([`overlay`]): where there are no native windows.
     pub inline: Option<Model>,
+    /// The look a scene draws the window in ([`crate::host_look::look_of`]); `Host` otherwise.
+    pub look: crate::host_look::Look,
+    /// A contrast theme a scene forces on the window.
+    pub contrast: Option<rune::SystemContrast>,
     /// `SIMEE_LAYOUT`, read once at start.
     pub layout_env: Option<String>,
     /// `SIMEE_EMU_PORTS`, and the range in use, read once at start ([`Main::read_env`]).
@@ -917,12 +925,10 @@ fn spec(w: Window) -> rune::WindowSpec<Window> {
         min_size: Some(SIZE),
         ..AppSpec::new(TITLE, SIZE, Window::default, window_view)
     };
-    let app = rune::App::new(spec).on_close(on_window_close);
-    rune::WindowSpec::from_app("settings", app).state(w).options(rune::WindowOptions {
-        min_size: Some(SIZE),
-        max_size: Some(SIZE),
-        ..rune::WindowOptions::default()
-    })
+    // Mica behind the pages on Windows 11 (#2019), as the main window has it.
+    let app = rune::App::new(spec).on_close(on_window_close).window_backdrop(crate::host_look::backdrop());
+    let options = rune::WindowOptions { min_size: Some(SIZE), max_size: Some(SIZE), ..rune::WindowOptions::default() };
+    rune::WindowSpec::from_app("settings", app).state(w).options(crate::host_look::options(Some(options)).unwrap_or_default())
 }
 
 fn setup_window(w: &mut Window, waker: Waker) {
@@ -981,13 +987,16 @@ fn on_window_close(w: &mut Window, _: &mut Tx) {
     hub.changes.append(&mut w.model.outbox);
 }
 
-fn window_view(w: &Window, _: &mut Cx<Window>) -> El {
-    let t = tok::theme(w.model.facts.dark);
+fn window_view(w: &Window, cx: &mut Cx<Window>) -> El {
+    let f = &w.model.facts;
+    let host = crate::host_look::HostLook::resolve(f.look, f.dark, f.contrast, crate::host_look::Sys::read(cx));
+    crate::host_look::begin_frame(host);
+    let t = host.theme();
     col()
         .key("settings-window")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(if host.windows() { host.window_fill() } else { t.bg })
         .child(content::<Window>(&w.model, t))
         .children(w.model.confirm.as_ref().map(|(tool, _)| crate::palette::sheet::<Window>(tool, w.model.facts.dark, t)))
 }

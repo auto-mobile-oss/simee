@@ -1,0 +1,495 @@
+//! What the host's own look gives the window (#2019, `docs/design/desktop-windows.md` "Backdrop
+//! and color"): the macOS theme as it always was, and on Windows 11 Fluent's neutrals over Mica,
+//! the accent, the system's light or dark, and the contrast themes' system colors.
+//!
+//! - [`Look`] is which host's look is drawn: the host's own, or Windows' by `SIMEE_LOOK=windows`
+//!   (so scenes on any host render it) or a scene's choice (`Main::look`).
+//! - [`HostLook`] is one frame's facts (look, dark, contrast theme, whether Mica shows) and what
+//!   follows from them: [`HostLook::theme`], [`HostLook::accent`], the layer fills.
+//! - [`begin_frame`] makes the view's facts ambient for the frame, so a button deep in the tree
+//!   reads [`accent`] without a parameter; [`configure`] asks Rune for Mica.
+//!
+//! Mica needs a transparent window on Rune's DX12 DirectComposition swap chain; anywhere else
+//! Rune keeps no backdrop, `Cx::window_backdrop()` says so, and the solid base color is drawn.
+
+use std::cell::Cell;
+
+use rune::tok::{self, Theme};
+use rune::{Color, Cx, SystemAccent, SystemContrast};
+
+use crate::State;
+
+/// This build runs on Windows and draws its look by default. Unit tests keep the macOS look on
+/// every host, so their color assertions mean one thing; a test asks for Windows' with [`Look::Windows`].
+const HOST_IS_WINDOWS: bool = cfg!(windows) && !cfg!(test);
+
+/// Which host's look the window draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    /// This build's host (macOS, or Windows on Windows).
+    #[default]
+    Host,
+    /// The Windows 11 look, on any host.
+    Windows,
+}
+
+impl Look {
+    /// `SIMEE_LOOK`'s value: `windows` (any case) chooses the Windows look; anything else, the host's.
+    pub fn parse(value: Option<&str>) -> Look {
+        match value {
+            Some(v) if v.trim().eq_ignore_ascii_case("windows") => Look::Windows,
+            _ => Look::Host,
+        }
+    }
+
+    /// `SIMEE_LOOK` as this process started with it.
+    pub fn from_env() -> Look {
+        static ENV: std::sync::OnceLock<Look> = std::sync::OnceLock::new();
+        *ENV.get_or_init(|| Look::parse(std::env::var("SIMEE_LOOK").ok().as_deref()))
+    }
+
+    /// Whether this is the Windows look.
+    pub fn is_windows(self) -> bool {
+        self == Look::Windows || HOST_IS_WINDOWS
+    }
+}
+
+/// Windows 11's default accent, `#0078D4`, as WinUI's `AccentFillColorDefault` maps it
+/// (`SystemAccentColorDark1` on light, `SystemAccentColorLight2` on dark), until Rune reads the
+/// real one (anomalyco/rune#3875, #2005).
+const ACCENT_LIGHT: &str = "#005FB8";
+const ACCENT_DARK: &str = "#60CDFF";
+
+/// One role of the Windows neutrals: its value in light and in dark (sRGB with alpha).
+pub struct Pair(&'static str, &'static str);
+
+impl Pair {
+    pub fn get(&self, dark: bool) -> Color {
+        let hex = if dark { self.1 } else { self.0 };
+        rune::color::hex(hex).unwrap_or(Color::TRANSPARENT)
+    }
+}
+
+/// The WinUI theme resources `docs/design/desktop-windows.md` records, by role: the whole table,
+/// including the rows no surface draws yet.
+#[allow(dead_code)]
+pub mod neutrals {
+    use super::Pair;
+
+    /// `SolidBackgroundFillColorBase`, and Mica's fallback.
+    pub const BASE: Pair = Pair("#F3F3F3", "#202020");
+    /// `LayerFillColorDefault`: the stage's and inspector's content layer.
+    pub const LAYER: Pair = Pair("#FFFFFF80", "#3A3A3A4C");
+    /// `CardBackgroundFillColorDefault`.
+    pub const CARD: Pair = Pair("#FFFFFFB3", "#FFFFFF0D");
+    /// `ControlFillColorDefault`.
+    pub const CONTROL: Pair = Pair("#FFFFFFB3", "#FFFFFF0F");
+    /// `SubtleFillColorSecondary`.
+    pub const HOVER: Pair = Pair("#00000009", "#FFFFFF0F");
+    /// `SubtleFillColorTertiary`.
+    pub const PRESS: Pair = Pair("#00000006", "#FFFFFF0A");
+    /// `ControlStrokeColorDefault` and `DividerStrokeColorDefault`.
+    pub const STROKE: Pair = Pair("#0000000F", "#FFFFFF12");
+    /// `TextFillColorPrimary`.
+    pub const TEXT: Pair = Pair("#000000E4", "#FFFFFF");
+    /// `TextFillColorSecondary`.
+    pub const TEXT_SECONDARY: Pair = Pair("#0000009E", "#FFFFFFC5");
+    /// `TextFillColorTertiary`.
+    pub const TEXT_TERTIARY: Pair = Pair("#00000072", "#FFFFFF87");
+    /// `TextFillColorDisabled`.
+    pub const TEXT_DISABLED: Pair = Pair("#0000005C", "#FFFFFF5D");
+    /// `SmokeFillColorDefault`.
+    pub const SMOKE: Pair = Pair("#0000004D", "#0000004D");
+    /// `TextOnAccentFillColorPrimary`.
+    pub const TEXT_ON_ACCENT: Pair = Pair("#FFFFFF", "#000000");
+    /// A flyout's and menu's opaque surface (`SolidBackgroundFillColorQuarternary`'s neighbor):
+    /// translucent card fills would show the content through a menu.
+    pub const FLYOUT: Pair = Pair("#FCFCFC", "#2C2C2C");
+}
+
+/// One frame's host facts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostLook {
+    pub look: Look,
+    pub dark: bool,
+    /// The system's contrast theme, when one is on: no backdrop, the system's colors only.
+    pub contrast: Option<SystemContrast>,
+    /// Mica is on the window and drawn: the window's, the panes' and the title band's fills are
+    /// transparent over it.
+    pub mica: bool,
+    /// Rune's accent when it is the user's own, `None` while it is the fallback blue (#2005).
+    pub system_accent: Option<Color>,
+}
+
+/// What the system says, as a window's `Cx` has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sys {
+    pub dark: bool,
+    pub contrast: Option<SystemContrast>,
+    pub reduced_transparency: bool,
+    /// Rune applied the window's backdrop.
+    pub backdrop: bool,
+    pub accent: Color,
+}
+
+impl Sys {
+    pub fn read<S>(cx: &Cx<S>) -> Sys {
+        Sys {
+            dark: cx.system_dark(),
+            contrast: cx.system_contrast(),
+            reduced_transparency: cx.system_reduced_transparency(),
+            backdrop: cx.window_backdrop().is_active(),
+            accent: cx.accent(),
+        }
+    }
+}
+
+/// The look a window draws: a scene's choice, else `SIMEE_LOOK`'s, else the host's.
+pub fn look_of(s: &State) -> Look {
+    match s.settings_ui.look {
+        Look::Host => Look::from_env(),
+        chosen => chosen,
+    }
+}
+
+impl HostLook {
+    /// The main window's facts for this frame.
+    pub fn of(s: &State, cx: &Cx<State>) -> HostLook {
+        HostLook::resolve(look_of(s), s.dark, s.settings_ui.contrast, Sys::read(cx))
+    }
+
+    /// The facts from the look, the app's own scheme (`app_dark`), a contrast theme a scene
+    /// forces, and the system's.
+    pub fn resolve(look: Look, app_dark: bool, forced_contrast: Option<SystemContrast>, sys: Sys) -> HostLook {
+        let windows = look.is_windows();
+        // The window follows the system's light or dark live where the Windows look is the host's
+        // own; a scene (`app_dark`) and the macOS look keep the app's own choice.
+        let dark = if HOST_IS_WINDOWS && look != Look::Windows { sys.dark } else { app_dark };
+        let contrast = if windows { forced_contrast.or(sys.contrast) } else { None };
+        let mica = windows && contrast.is_none() && !sys.reduced_transparency && sys.backdrop;
+        let system_accent = (sys.accent != SystemAccent::DEFAULT.accent(sys.dark)).then_some(sys.accent);
+        HostLook { look, dark, contrast, mica, system_accent }
+    }
+
+    /// The facts for a look and a scheme alone (tests, scenes): no contrast theme, no Mica.
+    pub fn new(look: Look, dark: bool) -> HostLook {
+        HostLook { look, dark, contrast: None, mica: false, system_accent: None }
+    }
+
+    /// Whether the Windows look is drawn.
+    pub fn windows(&self) -> bool {
+        self.look.is_windows()
+    }
+
+    /// The window's theme: the macOS one as ever, or the Windows neutrals, or the contrast theme.
+    pub fn theme(&self) -> Theme {
+        let base = tok::theme(self.dark);
+        if !self.windows() {
+            return base;
+        }
+        if let Some(c) = &self.contrast {
+            return Theme {
+                bg: c.window,
+                card: c.window,
+                card_border: c.text,
+                text: c.text,
+                text_secondary: c.text,
+                separator: c.text,
+                control_track: c.button,
+                control_off: c.button,
+                indicator: c.highlight,
+                knob: c.button_text,
+                hover: c.highlight.alpha(0.5),
+                press: c.highlight,
+                shadow: Color::TRANSPARENT,
+                shadow_soft: Color::TRANSPARENT,
+                edge: Color::TRANSPARENT,
+                knob_shadow: Color::TRANSPARENT,
+            };
+        }
+        let d = self.dark;
+        Theme {
+            bg: neutrals::BASE.get(d),
+            card: neutrals::FLYOUT.get(d),
+            card_border: neutrals::STROKE.get(d),
+            text: neutrals::TEXT.get(d),
+            text_secondary: neutrals::TEXT_SECONDARY.get(d),
+            separator: neutrals::STROKE.get(d),
+            control_track: neutrals::CONTROL.get(d),
+            control_off: if d { neutrals::CONTROL.get(d) } else { neutrals::TEXT_TERTIARY.get(d).alpha(0.16) },
+            hover: neutrals::HOVER.get(d),
+            press: neutrals::PRESS.get(d),
+            ..base
+        }
+    }
+
+    /// Where the accent is meant: primary buttons, the selection, checked toggles, links, progress.
+    pub fn accent(&self) -> Color {
+        if let Some(c) = &self.contrast {
+            return c.highlight;
+        }
+        if !self.windows() {
+            return tok::accent(0, true);
+        }
+        self.system_accent.unwrap_or_else(|| rune::color::hex(if self.dark { ACCENT_DARK } else { ACCENT_LIGHT }).unwrap_or(Color::WHITE))
+    }
+
+    /// Text and icons on the accent.
+    pub fn on_accent(&self) -> Color {
+        match &self.contrast {
+            Some(c) => c.highlight_text,
+            None if self.windows() => neutrals::TEXT_ON_ACCENT.get(self.dark),
+            None => Color::WHITE,
+        }
+    }
+
+    /// The window's own fill: nothing under Mica (the material shows), else the base color.
+    pub fn window_fill(&self) -> Color {
+        if self.mica { Color::TRANSPARENT } else { self.theme().bg }
+    }
+
+    /// The device list's and title band's fill: on Mica itself under Windows, as the macOS look
+    /// draws its pane tone.
+    pub fn list_fill(&self, t: Theme) -> Color {
+        if !self.windows() { t.card } else { self.window_fill() }
+    }
+
+    /// The stage's and inspector's content layer: `LayerFillColorDefault` over the base (over
+    /// Mica, the layer's own alpha lets the material through), opaque in a contrast theme.
+    pub fn content_fill(&self, t: Theme) -> Option<Color> {
+        if !self.windows() {
+            return None;
+        }
+        if self.contrast.is_some() {
+            return Some(t.bg);
+        }
+        let layer = neutrals::LAYER.get(self.dark);
+        Some(if self.mica { layer } else { over(layer, t.bg) })
+    }
+}
+
+/// `top` over an opaque `bottom`, in the color's own (sRGB-blended) space.
+fn over(top: Color, bottom: Color) -> Color {
+    bottom.mix(top.alpha(1.0), top.a).alpha(1.0)
+}
+
+thread_local! {
+    static FRAME: Cell<Option<HostLook>> = const { Cell::new(None) };
+}
+
+/// Makes this frame's facts the ambient ones ([`accent`], [`current`]); the view calls it first.
+pub fn begin_frame(h: HostLook) {
+    FRAME.with(|f| f.set(Some(h)));
+}
+
+/// The facts of the frame being built: the host's own look when no view has begun one.
+pub fn current() -> HostLook {
+    FRAME.with(Cell::get).unwrap_or_else(|| HostLook::new(Look::Host, true))
+}
+
+/// The accent for what the view means as the accent, in the frame being built.
+pub fn accent() -> Color {
+    current().accent()
+}
+
+/// The text on [`accent`].
+pub fn on_accent() -> Color {
+    current().on_accent()
+}
+
+/// The Mica request for the main window and Settings: Rune applies it on Windows 11 22H2 and
+/// later, on a transparent DirectComposition window, and keeps no backdrop elsewhere.
+pub fn backdrop() -> rune::WindowBackdrop {
+    if cfg!(windows) { rune::WindowBackdrop::Mica } else { rune::WindowBackdrop::None }
+}
+
+/// The window options Mica needs: transparent, on Windows.
+pub fn options(options: Option<rune::WindowOptions>) -> Option<rune::WindowOptions> {
+    if cfg!(windows) { Some(rune::WindowOptions { transparent: true, ..options.unwrap_or_default() }) } else { options }
+}
+
+/// The main window's Mica: the backdrop and the transparent window it needs.
+pub fn configure(app: rune::App<State>, opened_at: Option<rune::WindowOptions>) -> rune::App<State> {
+    let app = app.window_backdrop(backdrop());
+    match options(opened_at) {
+        Some(o) => app.window_options(o),
+        None => app,
+    }
+}
+
+/// Keeps the app's own scheme where the system's is the truth: on the Windows host the window
+/// is dark or light as Windows says, so what reads `State::dark` (the pop-outs, the overlays)
+/// follows it. `dark` is `Cx::system_dark()` as the last view read it ([`begin_frame`]).
+pub fn follow_system(s: &mut State) -> bool {
+    if !HOST_IS_WINDOWS || look_of(s) == Look::Windows {
+        return false;
+    }
+    let dark = current().dark;
+    let changed = s.dark != dark;
+    s.dark = dark;
+    changed
+}
+
+/// The high-contrast black theme's colors, as Windows reports them (`COLOR_WINDOW` and the rest).
+fn contrast_black() -> SystemContrast {
+    let c = |h: &str| rune::color::hex(h).unwrap_or(Color::BLACK);
+    SystemContrast {
+        window: c("#000000"),
+        text: c("#FFFFFF"),
+        highlight: c("#1AEBFF"),
+        highlight_text: c("#000000"),
+        disabled: c("#3FF23F"),
+        button: c("#000000"),
+        button_text: c("#FFFFFF"),
+        link: c("#FFFF00"),
+    }
+}
+
+/// The Windows look's demo, dark: the solid base where no Mica shows (a headless run has none).
+fn windows_main_scene(s: &mut State) {
+    crate::demo(s);
+    s.settings_ui.look = Look::Windows;
+}
+
+fn windows_main_light_scene(s: &mut State) {
+    windows_main_scene(s);
+    s.dark = false;
+}
+
+/// The Windows look under a high-contrast theme: the system's colors, no backdrop.
+fn windows_high_contrast_scene(s: &mut State) {
+    windows_main_scene(s);
+    s.settings_ui.contrast = Some(contrast_black());
+}
+
+/// The Windows 11 look of the main window (#2019).
+pub static SCENES: &[crate::Scene] = &[
+    ("windows-high-contrast", windows_high_contrast_scene),
+    ("windows-main", windows_main_scene),
+    ("windows-main-light", windows_main_light_scene),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn srgb(c: Color) -> String {
+        c.hex()
+    }
+
+    #[test]
+    fn simee_look_windows_chooses_the_windows_look() {
+        assert_eq!(Look::parse(Some("windows")), Look::Windows);
+        assert_eq!(Look::parse(Some(" Windows ")), Look::Windows);
+        assert_eq!(Look::parse(Some("macos")), Look::Host);
+        assert_eq!(Look::parse(None), Look::Host);
+    }
+
+    #[test]
+    fn the_macos_look_is_runes_theme_unchanged() {
+        for dark in [true, false] {
+            let h = HostLook::new(Look::Host, dark);
+            assert_eq!(h.theme().bg, tok::theme(dark).bg);
+            assert_eq!(h.theme().card, tok::theme(dark).card);
+            assert_eq!(h.accent(), tok::accent(0, true));
+            assert_eq!(h.content_fill(h.theme()), None);
+        }
+    }
+
+    #[test]
+    fn the_windows_neutrals_are_the_designs_table() {
+        let light = HostLook::new(Look::Windows, false).theme();
+        let dark = HostLook::new(Look::Windows, true).theme();
+        assert_eq!(srgb(light.bg), "#f3f3f3ff");
+        assert_eq!(srgb(dark.bg), "#202020ff");
+        assert_eq!(srgb(light.text), "#000000e4");
+        assert_eq!(srgb(dark.text), "#ffffffff");
+        assert_eq!(srgb(light.text_secondary), "#0000009e");
+        assert_eq!(srgb(dark.text_secondary), "#ffffffc5");
+        assert_eq!(srgb(light.separator), "#0000000f");
+        assert_eq!(srgb(dark.separator), "#ffffff12");
+        assert_eq!(srgb(dark.hover), "#ffffff0f");
+        assert_eq!(srgb(light.press), "#00000006");
+        assert_eq!(srgb(neutrals::LAYER.get(true)), "#3a3a3a4c");
+        assert_eq!(srgb(neutrals::SMOKE.get(false)), "#0000004d");
+        assert_eq!(srgb(neutrals::TEXT_DISABLED.get(true)), "#ffffff5d");
+    }
+
+    #[test]
+    fn the_accent_is_windows_default_until_rune_reads_the_real_one() {
+        assert_eq!(srgb(HostLook::new(Look::Windows, false).accent()), "#005fb8ff");
+        assert_eq!(srgb(HostLook::new(Look::Windows, true).accent()), "#60cdffff");
+        assert_eq!(srgb(HostLook::new(Look::Windows, false).on_accent()), "#ffffffff");
+        assert_eq!(srgb(HostLook::new(Look::Windows, true).on_accent()), "#000000ff");
+        let mine = rune::color::hex("#ff00ff").unwrap();
+        let h = HostLook { system_accent: Some(mine), ..HostLook::new(Look::Windows, true) };
+        assert_eq!(h.accent(), mine, "a real accent wins once Rune reads it");
+    }
+
+    #[test]
+    fn a_contrast_theme_draws_with_the_system_colors_only() {
+        let sc = contrast_black();
+        let h = HostLook { contrast: Some(sc), mica: false, ..HostLook::new(Look::Windows, false) };
+        let t = h.theme();
+        assert_eq!((t.bg, t.text, t.card_border), (sc.window, sc.text, sc.text));
+        assert_eq!(h.accent(), sc.highlight, "the accent becomes highlight");
+        assert_eq!(h.on_accent(), sc.highlight_text);
+        assert_eq!(h.window_fill(), sc.window, "opaque: no backdrop");
+        assert_eq!(h.content_fill(t), Some(sc.window));
+        assert_eq!(t.shadow.a, 0.0);
+    }
+
+    #[test]
+    fn mica_leaves_the_window_and_list_transparent_and_the_stage_on_the_layer() {
+        let h = HostLook { mica: true, ..HostLook::new(Look::Windows, true) };
+        let t = h.theme();
+        assert_eq!(h.window_fill(), Color::TRANSPARENT);
+        assert_eq!(h.list_fill(t), Color::TRANSPARENT);
+        assert_eq!(h.content_fill(t), Some(neutrals::LAYER.get(true)));
+        let solid = HostLook::new(Look::Windows, true);
+        assert_eq!(solid.window_fill(), t.bg, "no Mica: the solid base");
+        let stage = solid.content_fill(t).expect("a layer");
+        assert_eq!(stage.a, 1.0, "the fallback layer is opaque");
+        assert_ne!(stage, t.bg);
+    }
+
+    #[test]
+    fn mica_is_requested_on_windows_only() {
+        assert_eq!(backdrop() == rune::WindowBackdrop::Mica, cfg!(windows));
+        assert_eq!(options(None).is_some_and(|o| o.transparent), cfg!(windows));
+    }
+
+    #[test]
+    fn the_ambient_frame_is_what_the_view_began() {
+        begin_frame(HostLook::new(Look::Windows, false));
+        assert_eq!(srgb(accent()), "#005fb8ff");
+        begin_frame(HostLook::new(Look::Windows, true));
+        assert_eq!(srgb(accent()), "#60cdffff");
+    }
+
+    /// The scenes through the real view: the window under the Windows look is the base color
+    /// (no Mica headless), the stage is the opaque layer over it, the primary button is the
+    /// accent's default, and the contrast scene is the system's ground; the macOS look
+    /// is untouched.
+    #[test]
+    fn the_windows_scenes_draw_the_windows_look() {
+        use rune::{Env, Runtime};
+        let fill = |scene: fn(&mut State), key: &str| {
+            let mut st = crate::init();
+            scene(&mut st);
+            let mut rt = Runtime::new(st, crate::view::view, (1340.0, 870.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.fill)
+        };
+        let dark = HostLook::new(Look::Windows, true);
+        let light = HostLook::new(Look::Windows, false);
+        assert_eq!(fill(windows_main_scene, "window"), Some(dark.theme().bg));
+        assert_eq!(fill(windows_main_scene, "stage"), dark.content_fill(dark.theme()));
+        assert_eq!(fill(windows_main_light_scene, "window"), Some(light.theme().bg));
+        assert_eq!(fill(windows_main_light_scene, "stage"), light.content_fill(light.theme()));
+        assert_eq!(fill(windows_high_contrast_scene, "window"), Some(contrast_black().window));
+        assert_eq!(fill(windows_high_contrast_scene, "stage"), Some(contrast_black().window));
+        assert_eq!(fill(crate::demo, "window"), Some(tok::theme(true).bg), "the macOS look is as it was");
+    }
+}

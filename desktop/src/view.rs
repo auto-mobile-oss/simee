@@ -9,6 +9,7 @@ use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
+use crate::host_look::{self, HostLook};
 use crate::layouts::Layout;
 use crate::registry::{ViewCx, ViewSlot, views};
 use crate::sidebar::PaneId;
@@ -20,15 +21,17 @@ pub const TOOLTIP_DELAY: f64 = 0.32;
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Tooltips are drawn by Rune in the window (captures include them), after the ~320 ms a
     // pointer rests on an element (rune#1037), not by the host's own.
-    cx.help_look(HelpLook::system(s.dark).delay(TOOLTIP_DELAY));
-    let t = tok::theme(s.dark);
+    let host = HostLook::of(s, cx);
+    host_look::begin_frame(host);
+    cx.help_look(HelpLook::system(host.dark).delay(TOOLTIP_DELAY));
+    let t = host.theme();
     // The mark's clock: none under the system's reduced motion, so every mark rests.
     let clock = (!cx.system_reduced_motion()).then_some(s.mark.t);
     // The sidebar is there whether or not a screen is (#560): a selection, a boot or a pop-out
     // never shows or hides it. Its tab bar lays out for the width it was last given (the first
     // frame's too, as the toolbar's room is).
     let tabs_w = cx.layout_with("sidebar-tabs", |r| r[2].floor());
-    let panel = crate::sidebar::panel(s, t, tabs_w);
+    let panel = on_layer(&host, t, crate::sidebar::panel(s, t, tabs_w));
     // The toolbar's room is what the layout gave it, read back in the same commit (the first
     // frame too: a headless snap has only one): not worked out from the window's width.
     let room = cx.layout_with("controls", |r| r[2].floor());
@@ -38,25 +41,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let leading = cx.titlebar_inset();
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
-    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
+    let (reduced, stage) = (cx.is_reduced_motion(), on_layer(&host, t, stage(s, &tools, t, clock, leading, stage_w)));
     // The 3D view's environment holds its motion still under reduced motion (#1383).
     crate::scene::environment::note_reduced_motion(s, reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
     let stage = match crate::placement::open_page(s) {
-        Some(pane) => crate::placement::page(s, pane, leading, t),
+        Some(pane) => on_layer(&host, t, crate::placement::page(s, pane, leading, t)),
         None => stage,
+    };
+    let list = |s: &State| {
+        let list = sidebar(s, t, clock, leading);
+        if host.windows() { list.fill(host.list_fill(t)) } else { list }
     };
     // The prototype layouts (#281) replace the arrangement; the default is the panes as ever.
     let root = match s.layout {
-        Layout::Panes => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
-        Layout::Placed => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
+        Layout::Panes => crate::panes::layout(s, t, leading, reduced, list(s), stage, panel),
+        Layout::Placed => crate::panes::layout(s, t, leading, reduced, list(s), stage, panel),
         Layout::Rail => {
-            let root = crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel);
+            let root = crate::panes::layout(s, t, leading, reduced, list(s), stage, panel);
             if crate::panes::rail_shown(s) { root.child(crate::layouts::rail(s, t)) } else { root }
         }
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
         Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
+    // The window's own fill is the material's to show under Mica (or the base, or the contrast
+    // theme's ground).
+    let root = if host.windows() { root.fill(host.window_fill()) } else { root };
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -75,13 +85,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root.children(views(ViewSlot::WindowOverlay, s, &cx_views))
 }
 
+/// The Windows look's content layer under the stage and the inspector; the macOS look leaves a
+/// column as it is.
+fn on_layer(host: &HostLook, t: Theme, column: El) -> El {
+    match host.content_fill(t) {
+        Some(layer) => column.fill(layer),
+        None => column,
+    }
+}
+
 /// A toolbar button: an icon (labeled for accessibility), with visible text only for the primary
 /// action, which also gets the accent fill.
 fn button(key: &str, glyph: &'static Icon, label: &str, action: Action, primary: bool, t: Theme) -> El {
     let b = crate::debug::icon_button(key, glyph, label, primary || key == "refresh-button", t, move |s: &mut State| {
         s.actions.push(action.clone())
     });
-    if primary { b.fill(tok::accent(0, true)) } else { b }
+    if primary { b.fill(host_look::accent()) } else { b }
 }
 
 /// The 3D view's toggle (#591): a cube.
@@ -117,10 +136,14 @@ pub fn toggle_button(key: &str, glyph: &'static Icon, label: &str, on: bool, why
         .px(7.0)
         .center_y()
         .radius(radius::SM)
-        .fill(if on { tok::accent(0, true) } else { t.control_off });
+        .fill(if on { host_look::accent() } else { t.control_off });
     match why {
         Some(_) => b.disabled(true).child(rune::icon(glyph, 15.0).color(t.text_secondary.alpha(0.5))),
-        None => b.child(rune::icon(glyph, 15.0).color(t.text)),
+        None => {
+            // On the Windows look the accent's own ink (black on the dark theme's light blue).
+            let ink = if on && host_look::current().windows() { host_look::on_accent() } else { t.text };
+            b.child(rune::icon(glyph, 15.0).color(ink))
+        }
     }
 }
 
@@ -689,7 +712,7 @@ pub struct Selection {
 /// The selected row's colors for theme `t` (`dark` or light). The text on the tint and the bar
 /// against the sidebar meet WCAG's 4.5:1 and 3:1 in both (a test checks).
 pub fn selection(t: Theme, dark: bool) -> Selection {
-    let accent = tok::accent(0, dark);
+    let accent = if host_look::current().windows() { host_look::accent() } else { tok::accent(0, dark) };
     Selection { fill: t.card.mix(accent, if dark { 0.24 } else { 0.14 }), bar: accent }
 }
 

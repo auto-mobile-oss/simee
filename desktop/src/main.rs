@@ -67,6 +67,7 @@ mod device;
 mod device_menu;
 mod disk_use;
 mod events;
+mod host_look;
 mod host_terms;
 mod hud;
 mod icons;
@@ -1963,6 +1964,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= timeline::poll(s);
     changed |= events::poll(s, tx);
     changed |= view::close_stale_menu(s);
+    changed |= host_look::follow_system(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
     if let Some((button, due)) = s.held
@@ -3101,6 +3103,7 @@ scene_sets![
     device_menu::SCENES,
     disk_use::SCENES,
     events::SCENES,
+    host_look::SCENES,
     hud::SCENES,
     layouts::SCENES,
     list::SCENES,
@@ -3248,10 +3251,8 @@ fn main() {
                 s
             })
             .compositor(scene::Scene::default());
-        let app = match opened_at {
-            Some(options) => app.window_options(options),
-            None => app,
-        };
+        // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
+        let app = host_look::configure(app, opened_at);
         // The View menu: titled on the first poll, retitled as the panes change.
         #[cfg(target_os = "macos")]
         panes::remember_app(app.handle());
