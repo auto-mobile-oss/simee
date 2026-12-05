@@ -66,6 +66,8 @@ pub struct BreakpointRules {
     stale: bool,
     /// The next poll sets these (the person said yes).
     want_set: Option<Vec<Value>>,
+    /// The rules a pending confirmation was built from: Yes is refused if `rules` differ by then.
+    asked_from: Option<Vec<Value>>,
 }
 
 impl BreakpointRules {
@@ -101,15 +103,17 @@ impl BreakpointRules {
     }
 
     /// The rules once `rule` is in: it takes the place of the rule it replaces, else goes last.
-    pub fn with(&self, rule: Value, replaces: Option<&str>) -> Vec<Value> {
+    /// An id another rule has is refused: it would silently replace that rule.
+    pub fn with(&self, rule: Value, replaces: Option<&str>) -> Result<Vec<Value>, String> {
+        let id = rule_id(&rule).to_owned();
+        if Some(id.as_str()) != replaces && self.rules.iter().any(|r| rule_id(r) == id) {
+            return Err(format!("A breakpoint with id `{id}` already exists: pick another id, or edit that one"));
+        }
         let (mut rules, mut placed) = (Vec::new(), false);
         for r in &self.rules {
-            let name = rule_id(r);
-            if Some(name) == replaces || name == rule_id(&rule) {
-                if !placed {
-                    rules.push(rule.clone());
-                    placed = true;
-                }
+            if Some(rule_id(r)) == replaces {
+                rules.push(rule.clone());
+                placed = true;
             } else {
                 rules.push(r.clone());
             }
@@ -117,13 +121,24 @@ impl BreakpointRules {
         if !placed {
             rules.push(rule);
         }
-        rules
+        Ok(rules)
     }
 
-    /// Queues `rules` for the next poll (`network_breakpoints`).
+    /// Remembers the listing a confirmation is about to be built from.
+    pub fn asking(&mut self) {
+        self.asked_from = Some(self.rules.clone());
+    }
+
+    /// Queues `rules` for the next poll (`network_breakpoints`), unless the listing they were
+    /// made from is gone: a stale list would undo what changed since.
     pub fn apply(&mut self, rules: Vec<Value>) {
         self.notice = None;
         self.refused = None;
+        if self.asked_from.take().is_some_and(|from| from != self.rules) {
+            self.refused = Some("The breakpoints changed while you were deciding: nothing was set, try again".into());
+            return;
+        }
+        self.loaded = false;
         self.want_set = Some(rules);
     }
 
@@ -236,12 +251,15 @@ fn pair_lines(v: &Value, sep: &str) -> String {
 /// Lines split at `sep` into `[name, value]` pairs, or why a line isn't one.
 fn parse_pairs(text: &str, sep: char, what: &str, shape: &str) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let (n, v) = line.split_once(sep).ok_or_else(|| format!("{what} `{line}` needs a `{sep}`: {shape}"))?;
         if n.trim().is_empty() {
             return Err(format!("{what} `{line}` has no name"));
         }
-        out.push(json!([n.trim(), v.trim()]));
+        // The name is trimmed; the pattern keeps its own spaces, but for the one a header's
+        // `Name: pattern` writes after the colon.
+        let v = if sep == ':' { v.strip_prefix(' ').unwrap_or(v) } else { v };
+        out.push(json!([n.trim(), v.trim_end_matches(['\r', '\n'])]));
     }
     Ok(out)
 }
@@ -501,7 +519,7 @@ fn save<S: Streams>(s: &mut S) {
     let Some(e) = b.editor.as_ref() else { return };
     let made = e.rule().and_then(|rule| {
         let name = rule_id(&rule).to_owned();
-        let set = b.with(rule, e.replaces.as_deref());
+        let set = b.with(rule, e.replaces.as_deref())?;
         check_list(&set)?;
         Ok((name, set))
     });
@@ -513,6 +531,7 @@ fn save<S: Streams>(s: &mut S) {
             }
             let about =
                 format!("Set breakpoint {name} ({} breakpoint{} in all, was {was})", set.len(), if set.len() == 1 { "" } else { "s" });
+            s.requests().breakpoint_rules.asking();
             s.ask_first(apply_tool(about, set));
         }
         Err(why) => {
@@ -569,6 +588,7 @@ pub fn view<S: Streams>(b: &BreakpointRules, t: Theme) -> El {
                         return;
                     }
                     let set = b.without(&remove_id);
+                    s.requests().breakpoint_rules.asking();
                     s.ask_first(remove_tool(&remove_id, set));
                 })),
         );
@@ -644,13 +664,13 @@ mod tests {
                 "id": "bp-1",
                 "on": "response",
                 "match": {"method": "POST", "host": "api.example.com", "path": "/v1/pay",
-                          "query": [["page", "2"], ["sort", "*"]], "headers": [["Authorization", "Bearer *"], ["x-a", "1"]]},
+                          "query": [["page", "2"], ["sort", " * "]], "headers": [["Authorization", "Bearer *"], ["x-a", "1"]]},
                 "timeout_ms": 45000,
             })
         );
         // What the editor sends is exactly `network_breakpoints {rules}` with the list it makes.
         let b = listed();
-        let set = b.with(rule.clone(), None);
+        let set = b.with(rule.clone(), None).unwrap();
         assert_eq!(params(&set), json!({"rules": [b.rules[0].clone(), b.rules[1].clone(), rule]}));
         assert_eq!(check_list(&set), Ok(()));
     }
@@ -678,8 +698,9 @@ mod tests {
         assert!(bad(&|e| e.query = TextEdit::new("=v")).contains("no name"));
         assert!(bad(&|e| e.id = TextEdit::new("x".repeat(129))).contains("128"));
         let b = listed();
-        let dup = b.with(json!({"id": "pay"}), Some("me"));
-        assert_eq!(dup.len(), 1, "renaming onto another id replaces it in place");
+        assert!(b.with(json!({"id": "pay"}), Some("me")).unwrap_err().contains("already exists"), "renaming onto another id");
+        assert!(b.with(json!({"id": "pay"}), None).unwrap_err().contains("already exists"), "a new rule on a taken id");
+        assert_eq!(b.rules.len(), 2, "nothing was replaced");
         assert!(check_list(&[json!({"id": "a"}), json!({"id": "a"})]).unwrap_err().contains("unique"));
     }
 
@@ -706,9 +727,9 @@ mod tests {
     fn rules_are_replaced_in_place_added_last_and_removed_by_id() {
         let b = listed();
         let ids = |v: Vec<Value>| v.iter().map(|r| rule_id(r).to_owned()).collect::<Vec<_>>();
-        assert_eq!(ids(b.with(json!({"id": "pay", "on": "response"}), Some("pay"))), ["pay", "me"]);
-        assert_eq!(ids(b.with(json!({"id": "new"}), None)), ["pay", "me", "new"]);
-        assert_eq!(ids(b.with(json!({"id": "renamed"}), Some("pay"))), ["renamed", "me"]);
+        assert_eq!(ids(b.with(json!({"id": "pay", "on": "response"}), Some("pay")).unwrap()), ["pay", "me"]);
+        assert_eq!(ids(b.with(json!({"id": "new"}), None).unwrap()), ["pay", "me", "new"]);
+        assert_eq!(ids(b.with(json!({"id": "renamed"}), Some("pay")).unwrap()), ["renamed", "me"]);
         assert_eq!(ids(b.without("pay")), ["me"]);
         assert_eq!(params(&b.without("pay"))["rules"].as_array().map(Vec::len), Some(1));
     }
@@ -738,6 +759,39 @@ mod tests {
         assert_eq!(b.refused.as_deref(), Some("gone"));
         b.failed("no proxy".into());
         assert!(!b.loaded && b.error.as_deref() == Some("no proxy"));
+    }
+
+    #[test]
+    fn a_second_change_waits_for_the_first_to_answer() {
+        let mut b = listed();
+        let first = b.without("pay");
+        b.apply(first);
+        assert!(!b.loaded, "Save and Remove dim until the next listing");
+        assert!(b.take_set_request().is_some());
+        b.listed(&sample_listing());
+        assert!(b.loaded);
+    }
+
+    #[test]
+    fn a_confirmation_made_from_an_old_listing_is_refused() {
+        let mut b = listed();
+        let set = b.without("pay");
+        b.asking();
+        b.listed(&json!({"breakpoints": [{"id": "other"}], "inspecting": true}));
+        b.apply(set.clone());
+        assert_eq!(b.take_set_request(), None);
+        assert!(b.refused.as_deref().is_some_and(|m| m.contains("changed")));
+        b.asking();
+        b.apply(vec![]);
+        assert_eq!(b.take_set_request(), Some(vec![]), "an unchanged listing goes through");
+    }
+
+    #[test]
+    fn pairs_keep_a_patterns_own_spaces() {
+        let q = parse_pairs("a= x \n b=y", '=', "Query parameter", "name=pattern").unwrap();
+        assert_eq!(q, [json!(["a", " x "]), json!(["b", "y"])]);
+        let h = parse_pairs("A:  x ", ':', "Header", "Name: pattern").unwrap();
+        assert_eq!(h, [json!(["A", " x "])]);
     }
 
     #[test]
