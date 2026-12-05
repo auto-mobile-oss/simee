@@ -1405,7 +1405,13 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.socket, None);
         let why = rt.state.socket_error.clone().expect("the reason is kept");
-        assert!(why.contains("bytes, longer than the") && why.contains("SIMEE_SOCKET"), "sim-api's reason: {why}");
+        // Unix refuses the path's length; Windows refuses a path where a pipe name goes.
+        let expected = if cfg!(windows) {
+            why.contains("is not a pipe name")
+        } else {
+            why.contains("bytes, longer than the") && why.contains("SIMEE_SOCKET")
+        };
+        assert!(expected, "sim-api's reason: {why}");
         let api = info(&rt, "api-status").expect("the API row");
         assert_eq!(api.help, Some(format!("This window isn't serving the simee API: {why}")));
         assert_eq!(info(&rt, "api-status-word").and_then(|w| w.text).as_deref(), Some("off"));

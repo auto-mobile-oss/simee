@@ -728,8 +728,13 @@ mod tests {
         let env =
             |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
         let home: &'static [(&str, &str)] = &[("HOME", "/Users/me")];
-        assert_eq!(default_path("macos", env(home)), Some(PathBuf::from("/Users/me/Library/Application Support/simee/desktop.json")));
-        assert_eq!(default_path("linux", env(home)), Some(PathBuf::from("/Users/me/.config/simee/desktop.json")));
+        assert_eq!(
+            default_path("macos", env(home)),
+            Some(PathBuf::from("/Users/me").join("Library/Application Support").join("simee").join(FILE))
+        );
+        assert_eq!(default_path("linux", env(home)), Some(PathBuf::from("/Users/me").join(".config").join("simee").join(FILE)));
+        // `/cfg` is absolute only on unix (Windows wants a drive), so the XDG cases run there.
+        #[cfg(unix)]
         assert_eq!(
             default_path("linux", env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/cfg")])),
             Some(PathBuf::from("/cfg/simee/desktop.json"))
@@ -737,7 +742,7 @@ mod tests {
         // A relative XDG directory is ignored, as the spec says.
         assert_eq!(
             default_path("linux", env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "cfg")])),
-            Some(PathBuf::from("/h/.config/simee/desktop.json"))
+            Some(PathBuf::from("/h").join(".config").join("simee").join(FILE))
         );
         assert_eq!(default_path("windows", env(&[("APPDATA", "C:\\A")])), Some(PathBuf::from("C:\\A").join("simee").join(FILE)));
         assert_eq!(default_path("macos", env(&[("SIMEE_DESKTOP_SETTINGS", "/x.json"), ("HOME", "/h")])), Some(PathBuf::from("/x.json")));
