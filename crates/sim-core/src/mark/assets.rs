@@ -322,6 +322,10 @@ pub const FAVICON: Style = Style::MARK.finish(Finish::Flat).pad(0.96);
 /// The mark's PNGs: shaded, nearly filling the square.
 pub const MARK_PNG: Style = Style::MARK.pad(0.94);
 
+/// The sizes in `windows/simee.ico`: Explorer, the taskbar and the title bar at 100% to 250%
+/// display scaling, and the 256 px entry for large views. Every entry is a PNG.
+pub const WINDOWS_ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+
 /// The sizes every square PNG comes in.
 pub const SIZES: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
 
@@ -357,6 +361,11 @@ pub fn rasters() -> Result<Vec<Asset>, String> {
     out.push(asset("macos/simeeTemplate@2x.png", mark_png(32, &TEMPLATE)?));
     let favicons = [16, 32, 48].into_iter().map(|s| Ok((s, mark_png(s, &FAVICON)?))).collect::<Result<Vec<_>, String>>()?;
     out.push(asset("favicon.ico", ico(&favicons)));
+    let windows = WINDOWS_ICO_SIZES
+        .into_iter()
+        .map(|s| Ok((s, mark_png(s, if s < 48 { &FAVICON } else { &MARK_PNG })?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    out.push(asset("windows/simee.ico", ico(&windows)));
     out.push(asset("png/simee-motion.png", motion_sheet(64, 8)?));
     Ok(out)
 }
@@ -529,6 +538,25 @@ mod tests {
             assert!(worst <= 2, "{name}: an opaque pixel is off by {worst}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_windows_ico_holds_each_size_and_a_png_at_256() {
+        let ico = std::fs::read(brand_dir().join("windows/simee.ico")).expect("windows/simee.ico (run scripts/brand.sh)");
+        assert_eq!(&ico[..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        assert_eq!(count, WINDOWS_ICO_SIZES.len());
+        for (i, want) in WINDOWS_ICO_SIZES.into_iter().enumerate() {
+            let e = &ico[6 + 16 * i..22 + 16 * i];
+            assert_eq!(e[0], e[1], "entry {i} is square");
+            let side = if e[0] == 0 { 256 } else { u32::from(e[0]) };
+            assert_eq!(side, want, "entry {i}");
+            let len = u32::from_le_bytes(e[8..12].try_into().expect("len")) as usize;
+            let at = u32::from_le_bytes(e[12..16].try_into().expect("offset")) as usize;
+            let png = &ico[at..at + len];
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "entry {i} is a PNG");
+            assert_eq!(png_size(png), Some((want, want)), "entry {i}");
+        }
     }
 
     #[test]
