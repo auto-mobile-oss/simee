@@ -52,7 +52,8 @@ if ! verified; then
   # Download beside the target and move it into place only once it is whole.
   rm -f "$dir/$archive" "$dir/$archive.part"
   echo "mediamtx-fetch: downloading $base/$archive" >&2
-  curl -fsSL --retry 3 -o "$dir/$archive.part" "$base/$archive"
+  # Six retries back off for about a minute: a hosted runner's DNS once failed for longer than three (7 s).
+  curl -fsSL --retry 6 -o "$dir/$archive.part" "$base/$archive"
   mv "$dir/$archive.part" "$dir/$archive"
   if ! verified; then
     echo "mediamtx-fetch: $archive does not match the pinned SHA-256 $sha (got $(sha256_of "$dir/$archive"))" >&2
