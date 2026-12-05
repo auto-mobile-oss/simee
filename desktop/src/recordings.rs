@@ -407,7 +407,9 @@ fn rename_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
-fn row_el(r: &Row, selected: bool, editing: bool, now_ms: u64, m: &Model, dark: bool, t: Theme) -> El {
+fn row_el(r: &Row, place: (usize, usize), now_ms: u64, m: &Model, dark: bool, t: Theme) -> El {
+    let selected = m.selected.as_deref() == Some(r.id.as_str());
+    let editing = m.editing.as_deref() == Some(r.id.as_str());
     let id = r.id.clone();
     let key = |part: &str| format!("recording-{}-{part}", r.id);
     let mut head = row().w_full().gap(6.0).center_y();
@@ -441,6 +443,7 @@ fn row_el(r: &Row, selected: bool, editing: bool, now_ms: u64, m: &Model, dark: 
                     .key(key("title"))
                     .role("option")
                     .label(r.title().to_owned())
+                    .position_in_set(place.0, place.1)
                     .checked(selected)
                     .grow(1.0)
                     .min_w(0.0)
@@ -660,9 +663,9 @@ pub fn body(s: &State, t: Theme) -> El {
     if shown.is_empty() {
         return c.child(note("recordings-none", format!("No recording matches “{}”", m.query.text.trim()), t));
     }
-    for r in shown {
-        let selected = m.selected.as_deref() == Some(r.id.as_str());
-        c = c.child(row_el(r, selected, m.editing.as_deref() == Some(r.id.as_str()), m.now_ms, m, s.dark, t));
+    let of = shown.len();
+    for (i, r) in shown.into_iter().enumerate() {
+        c = c.child(row_el(r, (i + 1, of), m.now_ms, m, s.dark, t));
     }
     c
 }

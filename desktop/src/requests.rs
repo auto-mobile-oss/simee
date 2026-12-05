@@ -1393,11 +1393,14 @@ fn header_list(key: &str, headers: &[(String, String)], why: &'static str, t: Th
 fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
     let counts = st.counts();
     let mut bar = row().key("requests-filters").gap(4.0).flex_wrap();
-    let tab = |key: String, label: String, on: bool, mark: bool| {
+    let counts: Vec<_> = counts.into_iter().filter(|(_, n)| *n > 0).collect();
+    let of = counts.len() + 1;
+    let tab = |key: String, label: String, on: bool, mark: bool, at: usize| {
         let mut b = row()
             .key(key)
             .role("tab")
             .label(label.clone())
+            .position_in_set(at, of)
             .checked(on)
             .h(22.0)
             .px(7.0)
@@ -1412,12 +1415,12 @@ fn filter_tabs<S: Streams>(st: &Stream, t: Theme) -> El {
         b
     };
     bar = bar.child(
-        tab("requests-filter-all".into(), format!("All {}", st.rows.len()), st.filter.is_none(), false)
+        tab("requests-filter-all".into(), format!("All {}", st.rows.len()), st.filter.is_none(), false, 1)
             .on_press(|s: &mut S| s.requests().set_filter(None)),
     );
-    for (c, n) in counts.into_iter().filter(|(_, n)| *n > 0) {
+    for (i, (c, n)) in counts.into_iter().enumerate() {
         bar = bar.child(
-            tab(format!("requests-filter-{}", c.id()), format!("{} {n}", c.label()), st.filter == Some(c), st.unseen(c))
+            tab(format!("requests-filter-{}", c.id()), format!("{} {n}", c.label()), st.filter == Some(c), st.unseen(c), i + 2)
                 .on_press(move |s: &mut S| s.requests().set_filter(Some(c))),
         );
     }
@@ -1687,13 +1690,14 @@ fn detail<S: Streams>(
     // (#662: 280 points in a 1000-point window); Run and Close keep their place at the end.
     let mut list =
         row().key("detail-tablist").role("tablist").label("Request detail").focus_group().grow(1.0).min_w(0.0).gap(4.0).flex_wrap();
-    for d in Detail::ALL {
+    for (i, d) in Detail::ALL.into_iter().enumerate() {
         let on = d == tab;
         list = list.child(
             row()
                 .key(format!("detail-tab-{}", d.id()))
                 .role("tab")
                 .label(d.label())
+                .position_in_set(i + 1, Detail::ALL.len())
                 .focus_selected(on)
                 .h(24.0)
                 .px(8.0)

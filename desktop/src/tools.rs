@@ -274,6 +274,10 @@ pub enum Switch {
     Island,
     Mute,
     Recording,
+    /// The screen recording of the selected device (#2026: the Record tool says it's on).
+    ScreenRecord,
+    /// The selected device's screen is shared (#2026: the Share tool says it's on).
+    ScreenShare,
     /// A dev overlay tool ([`crate::overlays`]): on while it is drawn or taking the pointer.
     Dev(crate::overlays::Command),
 }
@@ -297,6 +301,8 @@ impl Switch {
             Switch::Island => d.island_hidden,
             Switch::Mute => d.muted,
             Switch::Recording => d.recording.is_some(),
+            Switch::ScreenRecord => s.record.rec.recording(),
+            Switch::ScreenShare => s.selected.as_deref().is_some_and(|u| matches!(s.share.phase(u), crate::share::Phase::Live { .. })),
         }
     }
 }

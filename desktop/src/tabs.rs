@@ -203,7 +203,7 @@ pub fn layout_switch(s: &State, t: Theme) -> El {
 
 /// One tab: its label (or the rename field) and count. A press opens it; a group's right-click
 /// opens its menu; a dragged device over it that it would take lights it.
-fn tab(s: &State, tab: &Tab, on: bool, t: Theme) -> El {
+fn tab(s: &State, tab: &Tab, place: (usize, usize), on: bool, t: Theme) -> El {
     let id = tab.id.clone();
     let (open_id, layout_id, menu_id) = (id.clone(), id.clone(), id.clone());
     let dragging = s.split.drag.as_ref().and_then(|g| match &g.source {
@@ -239,6 +239,7 @@ fn tab(s: &State, tab: &Tab, on: bool, t: Theme) -> El {
         .key(format!("group-tab:{id}"))
         .role("tab")
         .label(tab.label.clone())
+        .position_in_set(place.0, place.1)
         .help(help)
         .checked(on)
         .h(TAB_H)
@@ -284,8 +285,8 @@ fn strip(s: &State, tabs: &[Tab], fit: &Fit, open: Option<usize>, t: Theme, lead
         .center_y()
         .fill(t.bg);
     let mut strip = crate::panes::drag_band(strip);
-    for &i in &fit.shown {
-        strip = strip.child(tab(s, &tabs[i], open == Some(i), t));
+    for (at, &i) in fit.shown.iter().enumerate() {
+        strip = strip.child(tab(s, &tabs[i], (at + 1, fit.shown.len()), open == Some(i), t));
     }
     if !fit.more.is_empty() {
         let label = format!("More: {}", fit.more.iter().map(|&i| tabs[i].label.as_str()).collect::<Vec<_>>().join(", "));

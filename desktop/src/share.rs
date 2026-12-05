@@ -588,6 +588,10 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
     let tool = |id: &str, label: &str, about: &str, glyph: &'static Icon, op: Op| {
         let mut t = Tool::new(format!("share:{id}"), format!("tool-share-{id}"), label).about(about).section(SECTION, glyph);
         t.does = crate::tools::Does::Act(Action::Share(op));
+        if op == Op::Toggle {
+            // On while sharing, so a screen reader hears a toggle button, not a plain one (#2026).
+            t.look = crate::tools::Look::Pressed(crate::tools::Switch::ScreenShare);
+        }
         t
     };
     vec![
