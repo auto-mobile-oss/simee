@@ -571,8 +571,8 @@ pub mod signposts {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde_json::{Value, json};
-    use sim_core::platform::Platform;
     use sim_core::hitches::{Hitches, Tap, UNAVAILABLE};
+    use sim_core::platform::Platform;
 
     use super::lock;
 
