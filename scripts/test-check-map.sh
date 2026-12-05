@@ -2,6 +2,10 @@
 # scripts/check-map.py on a fixture tree: a named module passes; a missing MAP.md, an unnamed
 # module, a bullet for a deleted file and a stale baseline line each fail.
 set -euo pipefail
+command -v python3 >/dev/null 2>&1 || {
+  echo "test-check-map: skipped: python3 not installed"
+  exit 0
+}
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
