@@ -16,7 +16,8 @@
 //! `stream_status` every [`RENEW`] while it runs; that read is also how an ended stream (the
 //! device shut down, the server went away) comes back as a failure with its reason. Streams keep
 //! running when the stage shows another device, and end with the app. Every call goes through
-//! the share's own API thread, so the window never waits for one. The state of one device's
+//! the share's own API threads, one per device, so the window never waits for one and a slow
+//! start on one device never holds up another's renewals. The state of one device's
 //! control is [`Machine`], pure and tested on its own.
 
 use std::collections::BTreeMap;
@@ -268,8 +269,42 @@ type Results = Arc<Mutex<Vec<(String, Answer)>>>;
 
 /// The thread that calls the API for the window.
 struct Worker {
-    jobs: Sender<(String, Job)>,
+    /// One thread per device, started on its first job: a slow `stream_start` for one device
+    /// never delays another's renewals (the API's lease is shorter than its start timeout).
+    jobs: BTreeMap<String, Sender<Job>>,
     results: Results,
+    waker: rune::Waker,
+    call: Call,
+}
+
+impl Worker {
+    fn send(&mut self, device: &str, job: Job) -> bool {
+        if !self.jobs.contains_key(device) {
+            let (tx, rx) = channel::<Job>();
+            let (out, waker, call, name) = (self.results.clone(), self.waker.clone(), self.call, device.to_owned());
+            let spawned = std::thread::Builder::new().name("simee-share".into()).spawn(move || {
+                let mut session = sim_api::Session::default();
+                for job in rx {
+                    let (method, params) = job.call(&name);
+                    let r = call(&mut session, method, &params);
+                    let answer = match job {
+                        Job::Start { .. } => Answer::Started(r),
+                        Job::Renew { .. } => Answer::Status(r),
+                        Job::Stop { .. } => Answer::Stopped(r),
+                    };
+                    if let Ok(mut r) = out.lock() {
+                        r.push((name.clone(), answer));
+                    }
+                    waker();
+                }
+            });
+            if spawned.is_err() {
+                return false;
+            }
+            self.jobs.insert(device.to_owned(), tx);
+        }
+        self.jobs.get(device).is_some_and(|t| t.send(job).is_ok())
+    }
 }
 
 /// The main window's Share controls, one [`Machine`] per device that has shared.
@@ -290,28 +325,7 @@ impl Share {
     }
 
     pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
-        let (jobs, rx) = channel::<(String, Job)>();
-        let results: Results = Arc::default();
-        let out = results.clone();
-        let spawned = std::thread::Builder::new().name("simee-share".into()).spawn(move || {
-            let mut session = sim_api::Session::default();
-            for (device, job) in rx {
-                let (method, params) = job.call(&device);
-                let r = call(&mut session, method, &params);
-                let answer = match job {
-                    Job::Start { .. } => Answer::Started(r),
-                    Job::Renew { .. } => Answer::Status(r),
-                    Job::Stop { .. } => Answer::Stopped(r),
-                };
-                if let Ok(mut r) = out.lock() {
-                    r.push((device, answer));
-                }
-                waker();
-            }
-        });
-        if spawned.is_ok() {
-            self.worker = Some(Worker { jobs, results });
-        }
+        self.worker = Some(Worker { jobs: BTreeMap::new(), results: Arc::default(), waker, call });
     }
 
     /// A headless scene's control for `device`, in `phase`.
@@ -332,8 +346,8 @@ impl Share {
         self.note.take()
     }
 
-    fn submit(&self, device: &str, job: Job) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.jobs.send((device.to_owned(), job)).is_ok())
+    fn submit(&mut self, device: &str, job: Job) -> bool {
+        self.worker.as_mut().is_some_and(|w| w.send(device, job))
     }
 
     /// A press for `device`, shared to `whip_url` when it starts.
@@ -411,7 +425,12 @@ fn whip_for(s: &State, udid: &str) -> String {
 
 /// A press, key or tool in the main window.
 pub fn apply_main(s: &mut State, op: Op, tx: &mut Tx) {
-    let Some(udid) = stage_device(s) else { return };
+    let Some(udid) = stage_device(s) else {
+        if op != Op::Dismiss {
+            s.status = Some("Can't share: no screen is showing for the selected device".to_owned());
+        }
+        return;
+    };
     match op {
         Op::Toggle => {
             let whip = whip_for(s, &udid);
@@ -451,11 +470,21 @@ pub fn button_label(phase: &Phase) -> &'static str {
     }
 }
 
-/// The stage device's toolbar button: its label, and why it can't be pressed now (a call is out).
+/// Why `udid` can't be shared from the main window now: no screen shows, or it has its own window.
+fn unavailable(s: &State, udid: &str) -> Option<String> {
+    if s.popouts.is_open(udid) {
+        return Some("Share: the device is in its own window".to_owned());
+    }
+    let on_stage = s.selected.as_deref() == Some(udid);
+    (!(on_stage && s.showing_screen())).then(|| "Share: no screen is showing for this device".to_owned())
+}
+
+/// The stage device's toolbar button: its label, and why it can't be pressed now (a call is out,
+/// or no screen is showing).
 pub fn toolbar(s: &State, udid: &str) -> (String, Option<String>) {
     let phase = s.share.phase(udid);
     let label = button_label(&phase).to_owned();
-    let why = phase.busy().then(|| format!("{label}…"));
+    let why = if let Some(why) = unavailable(s, udid) { Some(why) } else { phase.busy().then(|| format!("{label}…")) };
     (label, why)
 }
 
@@ -843,6 +872,39 @@ mod tests {
         assert_eq!(s.phase("A1"), Phase::Failed("The stream ended: the WHIP peer disconnected".into()));
     }
 
+    /// Held while the fake's `stream_start` for `slow` runs: the test's gate for a hung WHIP server.
+    static GATE: Mutex<()> = Mutex::new(());
+
+    fn gated(session: &mut sim_api::Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "stream_start" && p["device"] == "slow" {
+            drop(GATE.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+        fake(session, method, p)
+    }
+
+    #[test]
+    fn two_devices_share_independently_and_a_slow_start_never_holds_up_a_renewal() {
+        let _g = serial();
+        let mut s = Share::default();
+        s.start_with(Arc::new(|| {}), gated);
+        s.toggle("A1", "http://127.0.0.1:8889/a/whip");
+        until(&mut s, 0.0, "A live", |s| matches!(s.phase("A1"), Phase::Live { .. }));
+        // B's start hangs on the gate; A's lease renews meanwhile.
+        let hold = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        s.toggle("slow", "http://127.0.0.1:8889/b/whip");
+        assert_eq!(s.phase("slow"), Phase::Starting);
+        let mut m = s.devices.remove("A1").expect("A1");
+        let job = m.due(RENEW.as_secs_f64()).expect("due");
+        s.devices.insert("A1".into(), m);
+        s.submit("A1", job);
+        until(&mut s, 10.0, "A renewed while B starts", |_| calls().iter().any(|(m, p)| m == "stream_status" && p["device"] == "A1"));
+        assert_eq!(s.phase("slow"), Phase::Starting, "B is still starting");
+        assert!(matches!(s.phase("A1"), Phase::Live { .. }), "A kept its stream");
+        drop(hold);
+        until(&mut s, 11.0, "B live", |s| matches!(s.phase("slow"), Phase::Live { .. }));
+        assert!(matches!(s.phase("A1"), Phase::Live { .. }));
+    }
+
     #[test]
     fn without_an_api_thread_a_press_fails_and_says_so() {
         let mut s = Share::default();
@@ -909,6 +971,27 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(info(&rt, PLATE_KEY).is_none(), "idle: no plate");
         assert_eq!(info(&rt, BUTTON_KEY).and_then(|e| e.label).as_deref(), Some(button_label(&Phase::Idle)));
+    }
+
+    #[test]
+    fn share_is_dimmed_with_its_reason_when_no_screen_is_showing_and_a_press_says_so() {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.live = None;
+        s.screen = None;
+        s.offline_screen = false;
+        assert!(!s.showing_screen());
+        let udid = s.selected.clone().expect("a selected device");
+        let (_, why) = toolbar(&s, &udid);
+        assert_eq!(why.as_deref(), Some("Share: no screen is showing for this device"));
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let button = info(&rt, BUTTON_KEY).expect("the Share button stays on the toolbar");
+        assert_eq!(button.help.as_deref(), Some("Share: no screen is showing for this device"));
+        apply_main(&mut rt.state, Op::Toggle, &mut Tx::default());
+        assert_eq!(rt.state.share.phase(&udid), Phase::Idle);
+        assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("no screen is showing")));
     }
 
     #[test]
