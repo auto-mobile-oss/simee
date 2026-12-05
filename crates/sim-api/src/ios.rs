@@ -5645,7 +5645,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 74);
+        assert_eq!(slim.disabled.len(), 80);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -5898,7 +5898,7 @@ mod tests {
     }
 
     /// `boot {profile: "slim"}` as it was when the profile became a table (#199): the same 74
-    /// labels in the same order, each written disabled before the boot. A change to the profile
+    /// labels in the same order, then the six the 2026-12-04 research added, each written disabled before the boot. A change to the profile
     /// changes this pin on purpose, with its evidence in the table.
     const SLIM_AT_199: &str = "com.apple.PosterBoard com.apple.chronod com.apple.assistantd com.apple.assistant_cdmd \
         com.apple.siriactionsd com.apple.siriinferenced com.apple.siriknowledged com.apple.sirittsd com.apple.siri.context.service \
@@ -5914,7 +5914,9 @@ mod tests {
         com.apple.brook.brookcompaniond com.apple.findmy.findmylocated com.apple.triald com.apple.mlhostd com.apple.jetpackassetd \
         com.apple.replicatord com.apple.diagnosticextensionsd com.apple.linkd com.apple.nanotimekitcompaniond com.apple.nanoprefsyncd.2 \
         com.apple.dataaccess.dataaccessd com.apple.Safari.passwordbreachd com.apple.activitysharingd com.apple.activityawardsd \
-        com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification";
+        com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification \
+        com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
+        com.apple.ScreenTimeSettingsAgent";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -5925,7 +5927,7 @@ mod tests {
         // What the boot of a shut-down device hands CoreSimulator (no earlier overrides): each disabled.
         let missing = std::env::temp_dir().join(format!("simee-no-such-{}/disabled.plist", std::process::id()));
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 74);
+        assert_eq!(jobs.len(), 80);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -6011,29 +6013,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!(r, Applied { changed: 74, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (74, 74, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 74);
+        assert_eq!(r, Applied { changed: 80, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (80, 80, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 80);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (74, 74, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (80, 80, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 74, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (74, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 80, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (80, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (73, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (79, vec!["com.apple.linkd".to_owned()]));
     }
 
     /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).

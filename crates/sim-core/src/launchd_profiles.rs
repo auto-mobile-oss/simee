@@ -309,6 +309,43 @@ pub const SLIM: &[Job] = &[
     measured("com.apple.avatarsd", "Memoji", LATE12, "Memoji"),
     measured("com.apple.modelcatalogd", "Apple Intelligence's model catalog", LATE12, "Apple Intelligence model downloads"),
     measured("com.apple.familynotification", "Family Sharing alerts", LATE12, "Family Sharing alerts"),
+    measured(
+        "com.apple.remotemanagementd",
+        "MDM and declarative device management, with no MDM server on a test device; it starts ~14 subscriber services",
+        "~3.5 CPU-s from its subscribers (AccountSubscriber, ExtensibleSSO, ASConfiguration, NetworkExtension) in a slim clone's first 3 minutes, \
+         6.7 CPU-s in a stock boot's burst 5-7 minutes after settling (iOS 27.2, N=1, #199)",
+        "MDM enrollment and managed profiles",
+    ),
+    measured(
+        "com.apple.AppSSODaemon",
+        "Extensible SSO, with no identity provider configured on a test device",
+        "0.3 CPU-s in a slim clone's first 13 minutes, 0.48 CPU-s with GSSCred in a stock boot's burst (iOS 27.2, N=1, #199)",
+        "Extensible SSO sign-in",
+    ),
+    measured(
+        "com.apple.GSSCred",
+        "Kerberos credential cache, with no Kerberos realm on a test device",
+        "0.2 CPU-s in a slim clone's first 13 minutes (iOS 27.2, N=1, #199)",
+        "Kerberos sign-in",
+    ),
+    measured(
+        "com.apple.finhealthd",
+        "FinanceKit's health data, the daemon financed (off already) feeds",
+        "0.3 CPU-s in a slim clone's first 13 minutes (iOS 27.2, N=1, #199)",
+        "FinanceKit health data",
+    ),
+    measured(
+        "com.apple.healthcontentd",
+        "Health content downloads, with healthd (off already) and no Apple Account",
+        "0.63 CPU-s with finhealthd in a stock boot's burst 5-7 minutes after settling (iOS 27.2, #199)",
+        "Health content downloads",
+    ),
+    measured(
+        "com.apple.ScreenTimeSettingsAgent",
+        "Screen Time's settings pane, beside the Screen Time agents `slim` turns off already",
+        "1.8 CPU-s in a slim clone's first 13 minutes (iOS 27.2, N=1, #199)",
+        "the Screen Time settings pane",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -411,7 +448,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 74);
+        assert_eq!(SLIM.len(), 80);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -419,10 +456,28 @@ mod tests {
     }
 
     #[test]
+    fn the_six_jobs_added_for_the_settle_research_are_the_tables_tail() {
+        // #199's 2026-12-04 research: none is a foreground job, so settle time doesn't move; each
+        // is off a slim clone's background CPU and none is reached by a simee method or AutoMobile.
+        let tail = [
+            "com.apple.remotemanagementd",
+            "com.apple.AppSSODaemon",
+            "com.apple.GSSCred",
+            "com.apple.finhealthd",
+            "com.apple.healthcontentd",
+            "com.apple.ScreenTimeSettingsAgent",
+        ];
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[74..], tail);
+        assert!(SLIM[74..].iter().all(|j| !j.saves.is_empty()));
+        assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
+    }
+
+    #[test]
     fn the_labels_are_the_tables_in_order() {
         let labels: [&str; SLIM.len()] = labels(SLIM);
         assert!(labels.iter().zip(SLIM).all(|(l, j)| *l == j.label));
-        assert_eq!((labels[0], labels[73]), ("com.apple.PosterBoard", "com.apple.familynotification"));
+        assert_eq!((labels[0], labels[79]), ("com.apple.PosterBoard", "com.apple.ScreenTimeSettingsAgent"));
     }
 
     #[test]
