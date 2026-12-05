@@ -365,6 +365,8 @@ fn show_resources(s: &mut State) {
 /// The window's root: the window with its screenshot previews, and the sheet over both.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = crate::shot_preview::view(s, cx);
+    // Windows' focus rectangle (#2021), for the look the view just began.
+    crate::host_look::apply_focus_visual(cx);
     match &s.admission.sheet {
         Some(sheet) => root.child(scrim(sheet, tok::theme(s.dark))),
         None => root,
@@ -375,8 +377,9 @@ fn verdict_color(verdict: &str) -> Color {
     if verdict == "hold" { tok::accent(3, true) } else { tok::accent(2, true) }
 }
 
+/// A button of the sheet; [`crate::palette::dialog_buttons`] focuses the default one.
 fn sheet_button(choice: Choice, primary: bool, t: Theme) -> El {
-    let mut b = row()
+    row()
         .key(choice.key())
         .role("button")
         .label(choice.label())
@@ -386,11 +389,7 @@ fn sheet_button(choice: Choice, primary: bool, t: Theme) -> El {
         .radius(radius::SM)
         .fill(if primary { tok::accent(0, true) } else { t.control_off })
         .on_press(move |s: &mut State| choose(s, choice))
-        .child(text(choice.label()).font(type_::LABEL).color(t.text));
-    if primary {
-        b = b.autofocus();
-    }
-    b
+        .child(text(choice.label()).font(type_::LABEL).color(t.text))
 }
 
 /// The debug panel's switch, for "don't ask again".
@@ -438,10 +437,16 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, show_resources));
     // Boot N is the default when the host takes some; otherwise Cancel.
     let default = sheet.choices.iter().copied().find(|c| matches!(c, Choice::Boot(_))).unwrap_or(Choice::Cancel);
-    let mut buttons = row().w_full().gap(8.0).center_y().child(el().grow(1.0));
-    for c in [Choice::Cancel].into_iter().chain(sheet.choices.iter().copied().filter(|c| *c != Choice::Cancel).rev()) {
-        buttons = buttons.child(sheet_button(c, c == default, t));
-    }
+    // In macOS order (Cancel first, the primary last), laid out as the host orders them (#2021).
+    let order: Vec<Choice> =
+        [Choice::Cancel].into_iter().chain(sheet.choices.iter().copied().filter(|c| *c != Choice::Cancel).rev()).collect();
+    let at = order.iter().position(|c| *c == default);
+    let buttons = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el().grow(1.0))
+        .children(crate::palette::dialog_buttons(order.into_iter().map(|c| sheet_button(c, c == default, t)).collect(), at));
     let card = col()
         .key("admission-sheet")
         .role("alertdialog")

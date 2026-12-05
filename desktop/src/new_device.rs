@@ -690,13 +690,18 @@ fn step_by(s: &mut State, key: &Key) -> bool {
 }
 
 /// The window's keys while no text field has them: arrows move, Return is Next, Escape cancels.
-/// The window's own `on_key` asks first too, so the keys work wherever focus is.
-pub fn on_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+/// The window's own `on_key` asks first too, so the keys work wherever focus is. On Windows
+/// (#2021) Return presses Back or Cancel instead while Tab has put focus on it, as in a Win32
+/// dialog, where the focused button is the default.
+pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if s.new_device.form.is_none() || k.mods.cmd || k.mods.ctrl || k.mods.alt {
         return false;
     }
+    let windows = crate::host_look::windows_controls();
     match &k.key {
         Key::Escape => cancel(s),
+        Key::Enter if windows && tx.focus_within("new-device-cancel") => cancel(s),
+        Key::Enter if windows && tx.focus_within("new-device-back") => back(s),
         Key::Enter => next(s),
         other => return step_by(s, other),
     }
@@ -760,9 +765,10 @@ pub fn create(s: &mut State) {
 
 // ----- view -------------------------------------------------------------------------------------
 
+/// A button of the window's footer: a Tab stop on Windows (#2021), where Tab visits every button.
 fn button(key: &str, label: &str, primary: bool, enabled: bool, t: Theme) -> El {
-    row()
-        .key(key.to_owned())
+    let b = row().focusable(crate::host_look::windows_controls());
+    b.key(key.to_owned())
         .role("button")
         .label(label.to_owned())
         .disabled(!enabled)
@@ -1115,13 +1121,17 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
         "Next"
     };
     let can_go = ready && form.ready().is_ok();
-    let buttons = row()
-        .w_full()
-        .gap(8.0)
-        .child(button("new-device-cancel", "Cancel", false, true, t).on_press(cancel))
-        .child(el().grow(1.0))
-        .child(button("new-device-back", "Back", false, ready && form.step != Step::Kind, t).on_press(back))
-        .child(button(if last { "new-device-create" } else { "new-device-next" }, forward, true, can_go, t).on_press(next));
+    let cancel_button = button("new-device-cancel", "Cancel", false, true, t).on_press(cancel);
+    let back_button = button("new-device-back", "Back", false, ready && form.step != Step::Kind, t).on_press(back);
+    let forward_button = button(if last { "new-device-create" } else { "new-device-next" }, forward, true, can_go, t).on_press(next);
+    let buttons = row().w_full().gap(8.0);
+    // macOS: Cancel at the leading edge, Back and Next at the trailing one. Windows (#2021): a
+    // wizard's Back, Next and Cancel together at the trailing edge, Cancel last.
+    let buttons = if crate::host_look::windows_controls() {
+        buttons.child(el().grow(1.0)).child(back_button).child(forward_button).child(cancel_button)
+    } else {
+        buttons.child(cancel_button).child(el().grow(1.0)).child(back_button).child(forward_button)
+    };
     let card = col()
         .key("new-device-sheet")
         .role("dialog")
@@ -1331,6 +1341,36 @@ mod tests {
 
     fn form(rt: &Runtime<State>) -> &Form {
         rt.state.new_device.form.as_ref().expect("the window")
+    }
+
+    fn left(rt: &Runtime<State>, key: &str) -> f32 {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key}")).rect[0]
+    }
+
+    /// #2021: on Windows a wizard's Back, Next, Cancel at the trailing edge, and Return presses
+    /// the button Tab moved to; macOS keeps Cancel at the leading edge.
+    #[test]
+    fn windows_orders_back_next_cancel_and_return_presses_the_focused_cancel() {
+        {
+            let _host = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+            let mut rt = runtime(recording);
+            open_on(&mut rt, Platform::Ios);
+            rt.frame(1.0 / 60.0);
+            let (back, next, cancel) = (left(&rt, "new-device-back"), left(&rt, "new-device-next"), left(&rt, "new-device-cancel"));
+            assert!(back < next && next < cancel, "Back {back}, Next {next}, Cancel {cancel}");
+            rt.update(|_, tx| tx.focus("new-device-cancel", true));
+            rt.frame(1.0 / 60.0);
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.new_device.form.is_none(), "Return pressed the focused Cancel");
+        }
+        let _host = crate::shortcut_label::as_host(crate::host_terms::Host::Macos);
+        let mut rt = runtime(recording);
+        open_on(&mut rt, Platform::Ios);
+        rt.frame(1.0 / 60.0);
+        assert!(left(&rt, "new-device-cancel") < left(&rt, "new-device-back"));
+        rt.update(|_, tx| tx.focus("new-device-cancel", true));
+        key(&mut rt, Key::Enter);
+        assert_eq!(form(&rt).step, Step::Type, "macOS: Return is Next wherever focus is");
     }
 
     /// Opens the window on `platform`.

@@ -297,6 +297,31 @@ pub fn on_accent() -> Color {
     current().on_accent()
 }
 
+/// Whether the window's controls behave as Windows' (#2021, `docs/design/desktop-windows.md`
+/// "Controls"): the Windows look is drawn, or the frame is Windows' (the host, a scene emulating
+/// it, or a test's `as_host`). Dialog buttons then come in Windows' order with Return on the
+/// default button, and focus shows as Windows' focus rectangle.
+pub fn windows_controls() -> bool {
+    current().windows() || crate::window_frame::host() == crate::host_terms::Host::Windows
+}
+
+/// Windows' focus visual for `h`, as `Cx::focus_ring` takes it: the two-stroke rectangle's 2-pt
+/// outer stroke in the primary text color, 1 pt outside the control so the gap shows the surface
+/// under it (the base color, standing in for the 1-pt inner stroke). `None` keeps Rune's default,
+/// AppKit's ring, as the macOS look always drew it. Like any default ring it shows only after
+/// keyboard navigation, as Windows shows its own.
+pub fn focus_visual(h: &HostLook, windows: bool) -> Option<(f32, f32, Color)> {
+    windows.then(|| (2.0, 1.0, h.theme().text))
+}
+
+/// Sets this frame's focus ring ([`focus_visual`]) on a window's `cx`, after its view began the
+/// frame ([`begin_frame`]); nothing outside the Windows controls.
+pub fn apply_focus_visual<S>(cx: &mut Cx<S>) {
+    if let Some((width, offset, color)) = focus_visual(&current(), windows_controls()) {
+        cx.focus_ring(width, offset, color);
+    }
+}
+
 /// The Mica request for the main window and Settings: Rune applies it on Windows 11 22H2 and
 /// later, on a transparent DirectComposition window, and keeps no backdrop elsewhere.
 pub fn backdrop() -> rune::WindowBackdrop {
@@ -378,6 +403,17 @@ mod tests {
 
     fn srgb(c: Color) -> String {
         c.hex()
+    }
+
+    /// #2021: Windows' focus rectangle, in the text color of the look's scheme or contrast theme;
+    /// none (Rune's AppKit ring) for the macOS controls.
+    #[test]
+    fn the_windows_focus_visual_is_a_two_point_text_colored_rectangle() {
+        for dark in [true, false] {
+            let h = HostLook::new(Look::Windows, dark);
+            assert_eq!(focus_visual(&h, true), Some((2.0, 1.0, neutrals::TEXT.get(dark))));
+            assert_eq!(focus_visual(&HostLook::new(Look::Host, dark), false), None);
+        }
     }
 
     #[test]
