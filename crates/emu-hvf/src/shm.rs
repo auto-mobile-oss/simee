@@ -34,6 +34,22 @@ pub fn unlink(name: &str) -> io::Result<()> {
     Ok(rustix::shm::unlink(name)?)
 }
 
+/// Makes sure `len` bytes of `file` are really there. Linux's tmpfs only counts a length: pages
+/// are taken when first touched, so a full `/dev/shm` shows up as `SIGBUS` in whoever touches
+/// them. `fallocate` takes them now and fails with `StorageFull` instead. macOS allocates at
+/// `ftruncate`, so there is nothing more to do there.
+#[cfg(unix)]
+pub fn reserve(file: &File, len: u64) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        file.set_len(len)?;
+        rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, len)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, len);
+    Ok(())
+}
+
 #[cfg(unix)]
 fn check(name: &str) -> io::Result<()> {
     if name.len() > NAME_MAX || !name.starts_with('/') || name[1..].contains('/') || name.len() < 2 {
@@ -49,6 +65,11 @@ fn unsupported<T>() -> io::Result<T> {
 
 #[cfg(not(unix))]
 pub fn create(_name: &str) -> io::Result<File> {
+    unsupported()
+}
+
+#[cfg(not(unix))]
+pub fn reserve(_file: &File, _len: u64) -> io::Result<()> {
     unsupported()
 }
 
@@ -76,9 +97,13 @@ mod tests {
         map.as_mut_slice()[100..103].copy_from_slice(&[7, 8, 9]);
         map.store_u64(8, 42);
         let view = SharedView::new(&open_read(&name).expect("open")).expect("view");
-        // The host rounds an object up to whole pages: 16 KiB on Apple silicon's macOS, so the
-        // view is longer than what was set there (rings are sized in 16 KiB pages, `ring::PAGE`).
+        // macOS rounds an object up to whole pages: 16 KiB on Apple silicon, so the view is
+        // longer than what was set there (rings are sized in 16 KiB pages, `ring::PAGE`). Linux's
+        // tmpfs keeps the exact length, whatever its page size.
+        #[cfg(target_os = "macos")]
         assert_eq!(view.len(), 4096usize.next_multiple_of(rustix::param::page_size()));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(view.len(), 4096);
         let mut got = [0u8; 3];
         view.read_at(100, &mut got);
         assert_eq!(got, [7, 8, 9]);
@@ -87,6 +112,21 @@ mod tests {
         assert_eq!(open_read(&name).expect_err("gone").kind(), io::ErrorKind::NotFound);
         // Mapped memory outlives its name.
         assert_eq!(map.load_u64(8), 42);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reserve_takes_the_pages_and_reports_a_full_filesystem() {
+        let name = format!("/emu-hvf-r-{}", std::process::id());
+        let file = create(&name).expect("create");
+        reserve(&file, 8192).expect("reserve");
+        assert_eq!(file.metadata().expect("stat").len(), 8192);
+        use std::os::unix::fs::MetadataExt;
+        assert!(file.metadata().expect("stat").blocks() > 0, "pages are allocated, not just counted");
+        // More than any filesystem has: an error to fall back on, never a signal.
+        let err = reserve(&file, i64::MAX as u64 / 2).expect_err("too big");
+        assert!(matches!(err.kind(), io::ErrorKind::StorageFull | io::ErrorKind::FileTooLarge | io::ErrorKind::InvalidInput), "{err}");
+        unlink(&name).expect("unlink");
     }
 
     #[test]

@@ -545,7 +545,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reads_a_shared_memory_ring() {
-        let name = ring::shm_name(2_147_483_000, std::process::id().into()).expect("name");
+        // This process's own PID with an id no server hands out: `remove_stale_rings` in a
+        // concurrent test only unlinks rings of processes that are gone, and this one is not.
+        let name = ring::shm_name(std::process::id(), 2_147_483_000).expect("name");
         let file = emu_hvf::shm::create(&name).expect("object");
         let layout = ring::Layout::new(3, 8);
         let mut map = emu_hvf::SharedMap::new(&file, layout.file_len() as usize).expect("map");

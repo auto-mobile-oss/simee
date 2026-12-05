@@ -1553,6 +1553,8 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- Resident memory of Android display rings (#1680): every shm ring is now sized for a full-screen frame and fully touched, even for a client that asked for small frames. About 31 MB per client at 1080x2424 against about 3.5 MB before, as resident anonymous memory. Not measured: RSS of `emu` with 1, 4 and 8 display clients, small `hello` widths against full, to see what it costs farm density.
+
 - iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
 
 - What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
