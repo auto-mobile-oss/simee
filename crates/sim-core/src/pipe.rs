@@ -59,7 +59,7 @@ pub fn default_endpoint(sid: Option<&str>, user: Option<&str>) -> String {
 /// The pipe an AVD's display server listens on: `\\.\pipe\simee-display-<hash>`, where the hash is
 /// of the AVD directory's path as spelled by the file system (`canonicalize`, else as given), so
 /// the emulator and every client that names the same AVD agree without a file to read. The
-/// path is lower-cased and its separators and `\\?\` prefix normalised first, as Windows
+/// path is lower-cased and its separators and `\\?\` prefix normalized first, as Windows
 /// compares paths.
 pub fn display_endpoint(avd_dir: &std::path::Path) -> String {
     let path = std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf());
