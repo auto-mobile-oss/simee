@@ -1,0 +1,9 @@
+# crates/sim-rtc: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the WHIP publisher (no async runtime): `whip.rs` (RFC 9725 client), `http.rs`/`url.rs` (blocking HTTP/1.1 on `std::net`)
+
+- `h264.rs` (Annex B, access units, SPS `profile-level-id`, SPS/PPS before IDRs)
+- `publisher.rs` (str0m in RTP mode, one thread per publisher, the encoder callback). Docs: `docs/streaming.md`.
+- `rtp.rs` (RFC 6184, FU-A)

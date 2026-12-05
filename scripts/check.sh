@@ -108,6 +108,8 @@ step "bench-summary test" bash scripts/test-android-bench-summary.sh
 step "environment bench test" bash scripts/bench/test-environment.sh
 step "release-changelog test" bash scripts/test-release-changelog.sh
 step "check-new-crates test" bash scripts/test-check-new-crates.sh
+# The crate maps checker, on a fixture tree (needs python3 like the step below).
+step "crate maps test" bash scripts/test-check-map.sh
 # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
 step "qemu-build test" bash scripts/test-qemu-build.sh
 # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
@@ -167,6 +169,8 @@ fi
 step clippy cargo clippy --all-targets --quiet -- -D warnings
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
 step "macOS test list" python3 scripts/ci-scope.py check
+# Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
+step "crate maps" python3 scripts/check-map.py
 if [[ $mode != quick ]]; then
   case "$(uname -s)" in
     Linux) others=(aarch64-apple-darwin x86_64-apple-darwin) ;;

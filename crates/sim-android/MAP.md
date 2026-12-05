@@ -1,0 +1,17 @@
+# crates/sim-android: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the Android backend's client: AVDs as labeled devices, system images as runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console client (`console.rs`) and the display socket client (`display.rs`)
+
+- `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
+- `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's processes for one window of recomposition and skip counts; docs/research/compose-inspector.md)
+- `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers started and stopped by broadcast, `perfetto` over `adb exec-out`)
+- `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`)
+- `forward.rs` (`adb forward` and `reverse`)
+- `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
+- `mem.rs` (one app's smaps, meminfo, unreachable scan and `am dumpheap` over adb)
+- `method_trace.rs` (`method_trace`: `am profile start --streaming`, a window, `stop`, the file read over `adb exec-out cat` (256 MiB cap) and removed from the device on every path; #723)
+- `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge)
+- `wear_debug.rs` (a Play Store phone set up for account-free Wear pairing in one `emu -debug-boot`, then a normal boot; #424)
+- `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230)

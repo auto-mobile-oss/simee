@@ -1,0 +1,8 @@
+# crates/sim-coresim: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the service boundary: `Context` (service + device set), `Device` (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri Remote's touch surface, CarPlay touches)
+
+- `carplay.rs` (attaching the CarPlay display)
+- `nstat.rs` (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs` holds the Objective-C runtime helpers.

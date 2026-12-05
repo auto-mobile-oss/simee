@@ -1,0 +1,11 @@
+# crates/emu-container: module map
+
+<!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
+
+the container backend's host side, safe Rust (Android's userspace in a container on the host's kernel, #210): `probe.rs` (binderfs, memfd, cgroups v2, user namespaces, overlayfs, each missing piece with its fix, over an injectable `/proc` and `/sys` view)
+
+- `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
+- `image.rs` (the official Redroid image pinned by SHA-256; a download only on request)
+- `launch.rs` (the namespaces, id maps, mounts and `/init` arguments as data, run through `unshare(1)`; container root is a subordinate id, never the user's uid or root's)
+- `net.rs` (the container's own network namespace: pasta, slirp4netns or a veth pair, adb only on `127.0.0.1`)
+- `select.rs` (KVM, then container, then TCG; `-backend` overrides; `choose` is the one call `apps/emu` makes)

@@ -179,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 24] = [
+pub const SHARED_LABELS: [&str; 26] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -187,6 +187,7 @@ pub const SHARED_LABELS: [&str; 24] = [
     "environment bench test",
     "release-changelog test",
     "check-new-crates test",
+    "crate maps test",
     "qemu-build test",
     "ios-safe-areas test",
     "golden-cache test",
@@ -200,6 +201,7 @@ pub const SHARED_LABELS: [&str; 24] = [
     "clippy",
     "rustdoc",
     "macOS test list",
+    "crate maps",
     "tests",
     "desktop clippy",
     "desktop rustdoc",
@@ -249,6 +251,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("environment bench test", "bash not installed"));
         steps.push(skip("release-changelog test", "bash not installed"));
         steps.push(skip("check-new-crates test", "bash not installed"));
+        steps.push(skip("crate maps test", "bash not installed"));
         steps.push(skip("qemu-build test", "bash not installed"));
         steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
@@ -271,6 +274,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
+        // Needs python3 too: with none it says it skipped and passes.
+        steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
@@ -313,6 +318,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("macOS test list", "python3", &["scripts/ci-scope.py", "check"]));
     } else {
         steps.push(skip("macOS test list", "python3 not installed"));
+    }
+    if have.python {
+        steps.push(step("crate maps", "python3", &["scripts/check-map.py"]));
+    } else {
+        steps.push(skip("crate maps", "python3 not installed"));
     }
     if mode != Mode::Quick {
         // The other platform's code, type-checked from here when its std is installed.
@@ -639,6 +649,7 @@ mod tests {
                 "environment bench test",
                 "release-changelog test",
                 "check-new-crates test",
+                "crate maps test",
                 "qemu-build test",
                 "ios-safe-areas test",
                 "golden-cache test",
@@ -659,7 +670,7 @@ mod tests {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        assert_eq!(run, ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "tests"]);
+        assert_eq!(run, ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "crate maps", "tests"]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "bash and shellcheck not both installed"));
         assert!(
             steps.iter().any(
