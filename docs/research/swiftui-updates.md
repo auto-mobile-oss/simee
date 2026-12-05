@@ -235,15 +235,15 @@ counts equal the app's are open until it runs on a device in the default set.
 Source `trace`: `nodes` with the view's type name, its `module` and whether it is the app's (`app`), its evaluations and `total_ms` (time inside
 them, what they pulled included); `updates`; `update_ms` (time in outermost evaluations); `passes`
 (update passes of a view graph that evaluated a body: a list's cells are graphs of their own, so
-there can be several a frame); `per_frame` (the passes that begin within 8 ms of each other, as
-one entry); `exact: true`; `duration_ms` from the trace's own first and last event.
+there can be several a frame); `per_frame` (one entry per Core Animation commit that followed a
+pass, or without commits the passes that begin within 8 ms of each other); `exact: true`; `duration_ms` from the trace's own first and last event.
 
 | Field | iOS | Why |
 | --- | --- | --- |
 | `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/kaeawc/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
 | `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`) | Names (`__tick`, `_model`) aren't in the trace: `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)); not yet checked against a device |
-| `frames` | null; `limits` says why | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
+| `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
 | `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
@@ -265,30 +265,47 @@ didn't draw.
 What would fill it is Core Animation's `Commit` signpost. `log stream --signpost --style ndjson` in
 the device shows one per committed transaction, with `machTimestamp`, `processID` and `threadID`
 (iOS 27.2 host check on #736: Commit to Commit median 16.7 ms, and stalls show as 33 ms and 83 ms
-gaps). The host side is built and tested on hand-written lines. `sim_core::signpost::commits` reads
-the lines, keeps one process's commits and converts mach ticks with a `Timebase`. `next_commit`
+gaps). The host side is tested on hand-written lines. `sim_core::signpost::commits` reads
+the lines, keeps one process's commits and converts mach ticks with a `StreamClock`. `next_commit`
 assigns a pass to the commit that follows it. `ui_trace::trace_result_with` then fills `frames`
-with the commits inside the trace's span and keys `per_frame` by commit. The clocks join without an
-offset: the trace's seconds are `CLOCK_UPTIME_RAW`, which is `mach_absolute_time` scaled by the
-timebase.
+with the commits inside the trace's span and keys `per_frame` by commit.
 
-What is left, in order:
+The clocks don't join without an offset. The trace's seconds are `CLOCK_UPTIME_RAW`
+(`mach_absolute_time`, stopped while the host sleeps), but `log`'s `machTimestamp` is mach
+continuous time, which counts sleep. A host check on 2026-12-05 (`log stream --style ndjson
+--signpost` for 2 s on an Apple silicon Mac that had slept since boot): all 1,983 stamps, times
+125/3, fell inside the `CLOCK_MONOTONIC_RAW` readings taken around the stream and none inside the
+`CLOCK_UPTIME_RAW` ones; the two clocks were 71,642 s apart. Without the offset every commit lands
+20 hours past the trace and `frames` is 0. So `StreamClock` subtracts the continuous clock's lead,
+`sim_hostclock::continuous_offset_ns` (`CLOCK_MONOTONIC_RAW` read between two `CLOCK_UPTIME_RAW`
+reads), read just before the window opens. A host sleep during the window moves it; such a window's
+trace is unreliable anyway.
 
-1. Run the log stream from `ios.rs`'s `ui_updates` for the window: `log stream --signpost --style
-   ndjson --predicate` with `signpost::PREDICATE`, started in the device before `start`, read until
-   `stop` has its answer, then stopped. A pass is counted only inside the trace's span, so the
-   stream has to be attached before the trace begins. Waiting for its first line (the `Filtering
-   the log data` banner) before sending `start` is the likely gate. The gap between that line and
-   delivery is unmeasured.
-2. A host timebase. `sim-api` forbids `unsafe`, so `mach_timebase_info` belongs in
-   `sim-hostclock`, next to `mono_ns` (125/3 on Apple silicon, 1/1 on Intel). Or the inserted
-   library could report the app's timebase in a file of its own.
-3. Device checks before `frames` is published as drawn frames:
+Wired on 2026-12-05, without a device. `ios.rs`'s `ui_updates` starts `log stream --signpost
+--style ndjson --predicate` with `signpost::predicate(pid)` (`PREDICATE` and `processID == pid`)
+through `Device::exec_stream`, before `start`. `ui_trace::measure_with_commits` waits up to 5 s for
+the stream's first line (the `Filtering the log data` banner) before sending `start`, reads on for
+250 ms after `stop` answered, then signals the stream and waits up to 5 s for its output to end.
+The host timebase is `sim_hostclock::mach_timebase` (`mach_timebase_info`; `(1, 1)` off macOS).
+The stream is started only once the app's window lock is held, so a window refused because
+another is open doesn't start it; a window the app refuses (no SwiftUI) has started it and stops it.
+A stream whose output ended on its own is never signaled afterwards: its pid may be reused.
+A stream that fails to start, ends at once or prints nothing leaves the window as it was: `frames`
+null and the reason in `limits`. A stream that delivered no commit of the app gives `frames` 0, and
+`limits` says it may be the stream. Tested on fake stream output (`ui_trace`'s tests).
+
+What is left, all on a device:
+
+1. Check the gate: that the banner comes after `log` is attached, so commits from the trace's first
+   milliseconds are seen, and that 250 ms after `stop` is enough for the last commits to arrive.
+   Check that `processID == pid` is accepted in the predicate; if it isn't, every window reports
+   `frames` 0 and the predicate falls back to `PREDICATE` (the parser keeps one process anyway).
+2. Device checks before `frames` is published as drawn frames:
    - The host check saw 578 commits in 8 s on the sample. That is 72/s against a 60 Hz display, so
      some commits are not frames: transactions committed off the main thread, or with nothing to
      draw. Keeping only the main thread's commits (`threadID` of the first commit at
      launch, or the thread the library answers on) may close the gap. Until that is checked,
-     the field counts commits, and `limits` has to say so.
+     `limits` says `frames` counts commits and that commits may exceed displayed frames.
    - Measure the in-device `log` process's CPU while it streams.
    - Expect about 60 commits a second on the sample while `PulseDot` animates.
 

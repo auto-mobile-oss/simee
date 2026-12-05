@@ -13,7 +13,7 @@ for both is to match the stock tools exactly and then exceed them.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
   `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
-  `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (one `clock_gettime(CLOCK_UPTIME_RAW)` call on macOS), `crates/emu-sparse`'s `src/macos.rs` (one
+  `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (on macOS, one call each: `clock_gettime(CLOCK_UPTIME_RAW)` for the uptime clock, `clock_gettime(CLOCK_MONOTONIC_RAW)` for the continuous clock, and `mach_timebase_info`), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
