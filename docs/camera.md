@@ -177,7 +177,7 @@ then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STR
 **Capture (Windows):** Media Foundation. The camera's native media types are its formats; simee
 picks the one nearest the request, size first, then rate (the same choice as V4L2's), selects it on
 an `IMFSourceReader` and reads samples on the capture loop's thread. NV12, YUY2 and I420 frames are
-handled as on Linux (NV12 and I420 stay planar); Motion JPEG is decoded here. Rows are copied through `IMF2DBuffer::Lock2D` at the pitch it reports (a plain `Lock`
+handled as on Linux (NV12 and I420 stay planar); Motion JPEG is decoded here. Rows are copied through `IMF2DBuffer2::Lock2DSize` at the pitch it reports, checked against the locked extent (a plain `Lock`
 otherwise, unpadded). Types in other formats (RGB, H.264) are ignored. Closing a camera shuts its media source down first, which ends a read
 blocked on a stalled camera. An unplug (`MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED`) gives `Missing`,
 another program holding the camera (preempted, sharing violation) gives `Busy`, and access denied
