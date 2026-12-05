@@ -12,13 +12,14 @@
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sim_core::stream::Input;
 use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat};
 use sim_coresim::{Display, FrameWatch};
 
 use crate::android_frames::{FrameReader, HeldSurface};
+use crate::seed_watch::{Gone, Probe, SeedWatcher};
 use crate::stream::Source;
 use crate::{Error, Result};
 
@@ -54,11 +55,34 @@ impl Signal {
     }
 }
 
-/// An iOS device's main display. Keep it on the thread that made the device's `Context`.
-pub struct IosSource {
+/// What [`SeedWatcher`] reads off an iOS display: its callback signal and surface seed.
+struct IosProbe {
     display: Display,
     signal: Arc<Signal>,
-    _watch: FrameWatch,
+}
+
+impl Probe for IosProbe {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn seed(&mut self) -> Option<u32> {
+        self.display.surface_handle().map(|s| s.seed())
+    }
+
+    fn wait_signal(&mut self, deadline: Instant) -> Option<Instant> {
+        self.signal.wait(deadline)
+    }
+
+    fn pause(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// An iOS device's main display. Keep it on the thread that made the device's `Context`.
+pub struct IosSource {
+    watcher: SeedWatcher<IosProbe>,
+    _watch: Option<FrameWatch>,
     /// The surface the current pixel buffer wraps, by address (a rotation brings a new one).
     surface: Option<(usize, sim_coresim::Surface, PixelBuffer)>,
     /// A surface has been seen; one that is gone after that means the device went away.
@@ -71,16 +95,25 @@ fn device_gone(seen_surface: bool, has_surface: bool) -> bool {
 }
 
 impl IosSource {
-    /// Follows `display`'s frame callback. The surface already on screen counts as the first frame.
+    /// Follows `display`'s frame callback, and its surface seed where the callback doesn't fire
+    /// (or can't be registered). The surface already on screen counts as the first frame.
     pub fn new(display: Display) -> Result<IosSource> {
         let signal = Arc::new(Signal::default());
         let s = signal.clone();
-        let watch = display.watch_frames(move || s.post(Instant::now())).map_err(|e| Error::Source(e.to_string()))?;
-        let display_has_surface = display.surface().is_some();
-        if display_has_surface {
-            signal.post(Instant::now());
-        }
-        Ok(IosSource { display, signal, _watch: watch, surface: None, seen_surface: display_has_surface })
+        let watch = match display.watch_frames(move || s.post(Instant::now())) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("simee: no frame callback ({e}); following the surface seed");
+                None
+            }
+        };
+        let seen_surface = display.surface().is_some();
+        let watcher = SeedWatcher::new(IosProbe { display, signal }, watch.is_some(), seen_surface);
+        Ok(IosSource { watcher, _watch: watch, surface: None, seen_surface })
+    }
+
+    fn display(&self) -> &Display {
+        &self.watcher.probe().display
     }
 }
 
@@ -88,15 +121,11 @@ impl Source for IosSource {
     type Picture = PixelBuffer;
 
     fn wait(&mut self, deadline: Instant) -> Result<Option<Instant>> {
-        let frame = self.signal.wait(deadline);
-        if frame.is_none() && device_gone(self.seen_surface, self.display.surface().is_some()) {
-            return Err(Error::Source("the display has no surface any more (the device went away)".into()));
-        }
-        Ok(frame)
+        self.watcher.wait(deadline).map_err(|Gone| Error::Source("the display has no surface any more (the device went away)".into()))
     }
 
     fn picture(&mut self) -> Result<Option<&PixelBuffer>> {
-        let Some(surface) = self.display.surface_handle() else {
+        let Some(surface) = self.display().surface_handle() else {
             return if device_gone(self.seen_surface, false) {
                 Err(Error::Source("the display has no surface any more (the device went away)".into()))
             } else {

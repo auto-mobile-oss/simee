@@ -23,6 +23,9 @@
 //!   scales them to `max_size`, on reused buffers; `linux_source` (Linux): [`AndroidSource`] gives
 //!   emu's RGBA frames as they are, a [`Picture`].
 //!
+//!   [`seed_watch`]: when an iOS framebuffer has a new frame: its frame callback, with a re-check of the seed
+//!   after one, or polling the seed where callbacks don't fire.
+//!
 //! Elsewhere, and on Linux without the `openh264` feature, there is no encoder
 //! ([`Error::Unsupported`]); the pure parts build and test everywhere. Design and measurements:
 //! `docs/streaming.md`.
@@ -38,6 +41,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod linux_source;
 pub mod pacing;
+pub mod seed_watch;
 #[cfg(target_os = "macos")]
 mod source;
 pub mod stream;

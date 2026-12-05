@@ -998,9 +998,10 @@ observations and not [benchmarks](benchmarks.md) rows):
 - **Pipelined encoding.** One picture is in flight at a time, so a full-size iPhone stream can't
   quite reach 60 fps (17 ms per moving frame); submitting the next frame before the previous one
   is out would lift the rate, not the latency.
-- **iOS runtimes without frame callbacks.** `IosSource` follows `Display::watch_frames`; a runtime
-  whose callback never fires gets only heartbeats (the desktop's capture falls back to polling the
-  surface seed; the encoder doesn't yet).
+- **iOS frames without callbacks.** `IosSource` follows `Display::watch_frames`, re-checks the surface
+  seed 1, 1, 2, 4, 8 and 16 ms after a callback that saw no change (`seed_watch.rs`), and polls the seed
+  when no callback is registered or callbacks stop matching changes. Tested with fakes only: no installed
+  runtime (26.5, 27.1, 27.2) turns callbacks off, and the encode rows haven't been re-run with it.
 
 - **The device view's stream** (#1175): measured only on Linux with the synthetic device. Not yet:
   the iOS 27.2 first-frame and change-to-page numbers on a Mac under the quiet-host protocol,
