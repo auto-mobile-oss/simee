@@ -431,12 +431,12 @@ pub fn apply(v: &AppleChangeView, o: &ApplyOptions) -> Result<Value, String> {
             results.push(result(&id, "not_staged", json!({"reason": "nothing is staged for it: `tooling_stage` with platform ios first"})));
             continue;
         };
-        results.push(apply_one(v, &rules, o, &stage));
+        results.push(apply_one(v, &rules, o, &stage, (n as u64, total)));
     }
     Ok(report("tooling_apply", results, &rules, json!({})))
 }
 
-fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage) -> Value {
+fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage, (n, total): (u64, u64)) -> Value {
     let item = &s.item;
     let id = item.id();
     let inv = match (v.inventory)(false) {
@@ -512,7 +512,7 @@ fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage) ->
             None => json!({"status": "skipped", "reason": "simctl doesn't list the new runtime yet, so its identifier isn't known"}),
             Some(rid) => {
                 let argv = rt::prewarm_argv(rid);
-                call_step("applying", 0, 1, format!("{id}: building the dyld shared cache"));
+                call_step("applying", n, total, format!("{id}: building the dyld shared cache"));
                 match (v.run)(&id, &argv) {
                     Exec::Done => json!({"status": "done", "command": rt::command(&argv)}),
                     e => json!({"status": if matches!(e, Exec::Cancelled) { "canceled" } else { "failed" }, "reason": failed(&e),
