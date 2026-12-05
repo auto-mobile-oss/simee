@@ -59,6 +59,7 @@ parameters" gives the cut as JSON. These names map to `Cut`'s fields: `n` is `si
 | `macos/simeeTemplate.png`, `@2x` | Menu bar template image: black at three opacities, which macOS tints |
 | `simee-template.svg` | The template as a vector |
 | `favicon.ico` | 16, 32 and 48 px, flat tones |
+| `windows/simee.ico` | The Windows icon: 16, 20, 24, 32, 40, 48, 64 and 256 px, every entry a PNG, flat tones under 48 px |
 | `png/simee-motion.png` | Every motion state below, one row each, 8 moments across its period |
 
 The app icon's ground is a superellipse (exponent 5) 824 of 1024 units wide, Apple's icon grid
