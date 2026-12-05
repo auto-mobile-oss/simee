@@ -1905,6 +1905,27 @@ fn android_action(s: &State, f: impl FnOnce(&sim_android::Device) -> Result<(), 
     }
 }
 
+/// ⌘V on an Android screen: types `text` into the focused field on the console worker, as the
+/// API's `type` does (US keys as key events, anything else pasted through the guest clipboard),
+/// however long it is up to the API's cap. A text over it, or one the device can't take, says so
+/// on the status line instead of being cut short.
+fn android_paste(s: &mut State, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Err(e) = sim_core::paste::check_length(text) {
+        s.status = Some(e);
+        return;
+    }
+    let (Some(sc), Some(backend)) = (&s.screen, s.android_backend.clone()) else { return };
+    let text = text.to_owned();
+    sc.console(move |d| {
+        let mode = sim_core::textedit::TypeMode::Auto;
+        d.check_type(&backend, &text, mode)?;
+        d.type_text_as(&backend, &text, mode, true, sim_android::PASTE_SETTLE).map(|_| None)
+    });
+}
+
 /// Rotates the Android device on the console worker; the status line gets the rotate's note when
 /// the guest didn't follow the turn.
 fn android_rotate(s: &State) {
@@ -6256,6 +6277,150 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.inputs.len(), 2, "{:?}", rt.state.inputs);
         assert!(matches!(&rt.state.inputs[0], Input::Key(KeyAction::Strokes(s)) if s[0].usage == 0x04));
+    }
+
+    /// #1959: a click on the screen moves the keyboard from the sidebar's search to the device,
+    /// so what is typed next reaches the device and not the query.
+    #[test]
+    fn a_click_on_the_screen_takes_the_keyboard_from_the_search() {
+        let mut rt = runtime(demo);
+        rt.on_key = Some(on_key);
+        rt.key(cmd('k'));
+        rt.frame(1.0 / 60.0);
+        for c in "iphone".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        assert!(rt.state.search.focused);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.search.text, "iphone", "the query is left alone");
+        assert_eq!(rt.state.inputs.len(), 10, "{:?}", rt.state.inputs);
+    }
+
+    /// #1959: host keys on the focused screen become the strokes sent to the device, in order:
+    /// the digits, shifted letters and punctuation, and the editing keys with their shift.
+    #[test]
+    fn host_typing_on_the_screen_queues_the_strokes_for_each_key() {
+        let mut rt = runtime(demo);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418hello, World!".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        let mut shift_left = KeyEvent::from(Key::Left);
+        shift_left.mods.shift = true;
+        for k in [KeyEvent::from(Key::Backspace), KeyEvent::from(Key::Tab), shift_left, KeyEvent::from(Key::Enter)] {
+            rt.key(k);
+        }
+        rt.frame(1.0 / 60.0);
+        let strokes: Vec<_> = rt
+            .state
+            .inputs
+            .iter()
+            .flat_map(|i| match i {
+                Input::Key(KeyAction::Strokes(s)) => s.clone(),
+                other => panic!("not a keystroke: {other:?}"),
+            })
+            .collect();
+        let typed: String = "9235552418hello, World!".chars().collect();
+        assert_eq!(&strokes[..typed.len()], &typed.chars().map(|c| sim_core::hid::keystroke(c).unwrap()).collect::<Vec<_>>()[..]);
+        let editing: Vec<_> = strokes[typed.len()..].iter().map(|s| (s.usage, s.shift)).collect();
+        // An iPhone keeps its named keys plain: Shift+← is ← there.
+        assert_eq!(editing, [(0x2a, false), (0x2b, false), (0x50, false), (sim_core::hid::KEY_RETURN, false)]);
+    }
+
+    /// #1959: on an Android screen the host's Shift stays on a named key, so Shift+← selects.
+    #[test]
+    fn android_named_keys_keep_the_hosts_shift() {
+        let (dir, _lines) = recording_display("shift");
+        let mut rt = runtime(android_scene);
+        rt.update(|s, _| {
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+        });
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for (key, shift) in [(Key::Left, true), (Key::Tab, true), (Key::Left, false)] {
+            let mut k = KeyEvent::from(key);
+            k.mods.shift = shift;
+            rt.key(k);
+        }
+        rt.frame(1.0 / 60.0);
+        let shifts: Vec<_> = rt
+            .state
+            .inputs
+            .iter()
+            .map(|i| match i {
+                Input::Key(KeyAction::Strokes(s)) => (s[0].usage, s[0].shift),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shifts, [(0x50, true), (0x2b, true), (0x50, false)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1959: a long clipboard isn't cut at the stroke queue's limit: ⌘V hands the whole text to the
+    /// console worker's `type`, and one over the API's cap says so.
+    #[test]
+    fn a_paste_over_the_stroke_queue_is_not_cut_and_one_over_the_cap_says_so() {
+        let mut rt = runtime(android_scene);
+        let long = "x".repeat(sim_core::paste::MAX_TYPE_CHARS + 1);
+        rt.update(|s, _| android_paste(s, &long));
+        assert!(rt.state.status.as_deref().is_some_and(|m| m.contains("5000")), "{:?}", rt.state.status);
+        assert!(rt.state.inputs.is_empty(), "no keystrokes were queued from the clipboard");
+    }
+
+    /// #1959, on an Android scene with a real screen over a fake display socket: from the search
+    /// box (⌘K, a query typed) or not, flat or in the 3D view, a click on the screen and then the
+    /// number row's digits reach the socket as the number row's evdev keys, in order.
+    #[test]
+    fn host_digits_over_an_android_canvas_reach_the_display_socket() {
+        for (case, search, view3d) in [("flat", false, false), ("search", true, false), ("3d", false, true), ("3d-search", true, true)] {
+            let (dir, lines) = recording_display(&format!("digits-{case}"));
+            let mut rt = polled_runtime(android_scene);
+            rt.on_key = Some(on_key);
+            rt.update(|s, _| {
+                s.offline = false;
+                s.offline_screen = false;
+                if view3d {
+                    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+                }
+                let console = work::Worker::start(
+                    "test-console",
+                    android::lookup(sim_android::Android::default(), "pixel_9".into()),
+                    s.outbox.clone(),
+                );
+                s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            });
+            rt.frame(1.0 / 60.0);
+            if search {
+                rt.key(cmd('k'));
+                rt.frame(1.0 / 60.0);
+                for c in "iphone".chars() {
+                    rt.key(KeyEvent::from(Key::Text(c.to_string())));
+                }
+            }
+            press(&mut rt, if view3d { "scene-3d" } else { "device-screen" });
+            for c in "9235552418".chars() {
+                rt.key(KeyEvent::from(Key::Text(c.to_string())));
+            }
+            rt.frame(1.0 / 60.0);
+            let start = std::time::Instant::now();
+            while lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).count() < 10 {
+                assert!(start.elapsed() < Duration::from_secs(5), "{case}: {:?}", lines.lock().expect("lines"));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let keys: Vec<String> = lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).cloned().collect();
+            assert_eq!(keys, ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"], "{case}");
+            assert_eq!(rt.state.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

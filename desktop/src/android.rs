@@ -539,6 +539,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #1959: a number typed on the host keyboard (the dialer's case) reaches the display socket as
+    /// the number row's evdev codes, in order, with no console work.
+    #[test]
+    fn host_digits_reach_the_display_socket_as_number_row_keys() {
+        let dir = PathBuf::from("/tmp").join(format!("rs-digits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut lines = BufReader::new(conn).lines();
+            (0..13).map(|_| lines.next().expect("line").expect("utf8")).collect::<Vec<_>>()
+        });
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        screen.strokes("9235552418".chars().map(stroke).collect());
+        let lines = server.join().expect("server");
+        assert_eq!(lines[3..], ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A hinge poll on the console doesn't hold typing back (#154): a plain key typed while a
     /// query runs taps over the display socket at once, and the query doesn't end a stroke job.
     #[test]
