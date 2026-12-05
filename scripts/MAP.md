@@ -14,6 +14,7 @@
 - `desktop-app.sh` (the desktop as `simee.app` with its icon)
 - `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
+- `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
 - `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it)
 - `mediamtx.sh` (MediaMTX on free ports by hand)
 - `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT)
@@ -23,3 +24,6 @@
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 
 - `test-check-map.sh`: `check-map.py` on a fixture tree
+- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
+- `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
