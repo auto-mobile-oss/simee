@@ -7,6 +7,7 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `audit.rs`
 - `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations, the policy's guarded backend, which devices a call names)
 - `docs/mcp-clients.md` (`simee mcp install`).
+- `docs_gen.rs` (the generated blocks of `docs/api.md` and `docs/mcp.md`, #1764: the method table, the toolsets and the tasks, printed from `METHODS`, the catalog and `tools::LONG_RUNNING`; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `drain.rs` (stop taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`
 - `policy.rs`
 - `resources.rs` (`simee://` URIs)
