@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use emu_vmm::display::{DisplaySink, Readback};
 use sim_android::display::Frames;
+use sim_core::net::UnixStream;
 use sim_core::pixels::{self, PixelFormat};
 use sim_core::rotation::{Rotation, rotate_rgba_into};
 

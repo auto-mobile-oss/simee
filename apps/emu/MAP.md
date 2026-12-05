@@ -5,7 +5,7 @@
 the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK flags)
 
 - `console.rs` (console server, running-instance file; its commands build and test on any host)
-- `display_server.rs` (frames and input on `display.sock`, frames through a shared ring for clients that ask; builds and tests on any host)
+- `display_server.rs` (frames and input on `display.sock` (an owner-only named pipe on Windows), frames through a shared ring for clients that ask; builds and tests on any host)
 - `grpc.rs` (stock's gRPC service, opt-in with `-grpc <port>` or `SIMEE_EMU_GRPC`, on 127.0.0.1 with the token in the running-instance file (0600): `streamAudio` from the sound card's tap, `injectAudio` into its capture, other methods UNIMPLEMENTED; its `Limits` bound what a peer can make it hold, docs/android.md "The gRPC service")
 - `instance.rs` (disks, bootconfig, boot props)
 - `provision.rs` (`-provision`, `-list-images`)

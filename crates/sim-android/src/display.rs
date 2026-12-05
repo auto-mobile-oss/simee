@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use emu_avd::display_link::{self, Stream};
 use sim_core::frame_trace::{self, Stage};
 use sim_core::hostfs::FileExt;
-use sim_core::net::UnixStream;
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, HEADER_LEN, Input, Record, ring};
 
@@ -25,20 +25,21 @@ pub fn prioritize_frame_thread() {
     emu_hvf::host::set_frame_thread();
 }
 
-/// The display socket of the AVD in `avd_dir`.
+/// The display socket of the AVD in `avd_dir`: `<avd>/simee/display.sock`, or on Windows the
+/// named pipe `\\.\pipe\simee-display-<hash>` ([`display_link::endpoint`]).
 pub fn socket(avd_dir: &Path) -> PathBuf {
-    emu_avd::state_dir(avd_dir).join("display.sock")
+    display_link::endpoint(avd_dir)
 }
 
 /// One connection to a display socket.
 pub struct Display {
-    stream: UnixStream,
+    stream: Stream,
 }
 
 impl Display {
     pub fn connect(avd_dir: &Path) -> Result<Display, String> {
         let path = socket(avd_dir);
-        let stream = UnixStream::connect(&path).map_err(|e| format!("{}: {e} (is the device running with a display?)", path.display()))?;
+        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e} (is the device running with a display?)", path.display()))?;
         Ok(Display { stream })
     }
 
@@ -69,7 +70,7 @@ impl Display {
     }
 
     /// A second handle on the same connection (for a reader thread).
-    pub fn try_clone(&self) -> Result<UnixStream, String> {
+    pub fn try_clone(&self) -> Result<Stream, String> {
         self.stream.try_clone().map_err(|e| e.to_string())
     }
 }
@@ -80,7 +81,7 @@ impl Display {
 /// frames are the smallest the emulator makes, at a few a second, and are never read. Dropping
 /// it closes the connection, and its thread ends.
 pub struct RotationWatch {
-    stream: UnixStream,
+    stream: Stream,
     /// Cleared when the connection ends on the emulator's side (it quit or restarted).
     running: Arc<AtomicBool>,
 }
@@ -122,7 +123,7 @@ impl RotationWatch {
 
 impl Drop for RotationWatch {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = display_link::shutdown(&self.stream);
     }
 }
 
@@ -176,7 +177,7 @@ pub struct Frames<R> {
     reader: BufReader<R>,
     ring: Option<Ring>,
     /// Where to ask for socket frames when an announced ring can't be opened.
-    fallback: Option<UnixStream>,
+    fallback: Option<Stream>,
     /// Frames announced in the ring but overwritten before they could be read (or in a ring
     /// that couldn't be opened).
     pub torn: u64,
@@ -228,7 +229,7 @@ impl<R: Read> Frames<R> {
 
     /// When an announced ring can't be opened (another user's file, a sandbox), ask for frames on
     /// the socket through `writer` (the connection's write side) instead of skipping them.
-    pub fn with_fallback(mut self, writer: UnixStream) -> Frames<R> {
+    pub fn with_fallback(mut self, writer: Stream) -> Frames<R> {
         self.fallback = Some(writer);
         self
     }
@@ -446,21 +447,23 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use sim_core::gesture::Phase;
     #[cfg(unix)]
-    use sim_core::net::UnixListener;
-    #[cfg(unix)]
+    use sim_core::net::UnixStream;
     use std::io::{BufRead, BufReader};
 
-    // Sockets under /tmp: Windows has no Unix sockets here yet.
-    #[cfg(unix)]
+    /// Where a test's AVD directory goes: under /tmp on unix, since the socket path must fit a
+    /// unix socket address (104 bytes on macOS); the pipe's name doesn't depend on it elsewhere.
+    fn scratch(tag: &str) -> PathBuf {
+        let root = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+        root.join(format!("sa-{tag}-{}", std::process::id()))
+    }
+
     #[test]
     fn sends_input_lines_and_reads_frames() {
-        // Under /tmp: the socket path must fit a unix socket address (104 bytes on macOS).
-        let dir = PathBuf::from("/tmp").join(format!("sa-display-{}", std::process::id()));
+        let dir = scratch("display");
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(socket(&dir)).expect("bind");
+        let listener = display_link::Listener::bind(socket(&dir)).expect("bind");
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept");
             let mut lines = BufReader::new(conn.try_clone().expect("clone")).lines();
@@ -486,16 +489,14 @@ mod tests {
     #[test]
     fn a_missing_socket_says_so() {
         let err = Display::connect(Path::new("/nonexistent-avd")).err().expect("no socket");
-        assert!(err.contains("display.sock") && err.contains("is the device running"), "{err}");
+        assert!(err.contains(&*socket(Path::new("/nonexistent-avd")).to_string_lossy()) && err.contains("is the device running"), "{err}");
     }
 
-    // Sockets under /tmp: Windows has no Unix sockets here yet.
-    #[cfg(unix)]
     #[test]
     fn a_rotation_watch_reports_each_record_and_closes_on_drop() {
-        let dir = PathBuf::from("/tmp").join(format!("sa-rotwatch-{}", std::process::id()));
+        let dir = scratch("rotwatch");
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(socket(&dir)).expect("bind");
+        let listener = display_link::Listener::bind(socket(&dir)).expect("bind");
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept");
             let mut lines = BufReader::new(conn.try_clone().expect("clone")).lines();
@@ -588,6 +589,7 @@ mod tests {
     /// A client that fell behind: the server announces 8 phone-sized frames in one burst before
     /// the client reads any. Prints the time to catch up per burst and the frames read.
     /// `cargo test --release -p simee-android display_burst_bench -- --ignored --nocapture`
+    #[cfg(unix)]
     #[test]
     #[ignore = "bench"]
     fn display_burst_bench() {
@@ -616,6 +618,7 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[cfg(unix)]
     #[derive(Clone, Copy, Debug)]
     enum How {
         Next,
@@ -623,6 +626,7 @@ mod tests {
         NewestInto,
     }
 
+    #[cfg(unix)]
     fn burst_run(path: &Path, how: How, slots: u32, bursts: usize, (w, h): (u32, u32)) {
         let len = w * h * 4;
         let (client, mut server) = UnixStream::pair().expect("pair");

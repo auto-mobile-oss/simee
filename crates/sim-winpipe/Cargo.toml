@@ -16,6 +16,9 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [target.'cfg(windows)'.dependencies]
+interprocess.workspace = true
+sim-core.workspace = true
+widestring.workspace = true
 windows-sys.workspace = true
 
 [lints.rust]
