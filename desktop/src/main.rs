@@ -63,6 +63,7 @@ mod device;
 mod device_menu;
 mod disk_use;
 mod events;
+mod host_terms;
 mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
