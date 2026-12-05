@@ -1,0 +1,16 @@
+1
+app	UpdatesSample	Probe
+app	UpdatesSample	Model
+app	UpdatesSample	Observed
+app	UpdatesSample	StaticHeader
+app	UpdatesSample	CounterLabel
+app	UpdatesSample	EighthLabel
+app	UpdatesSample	PublishedLabel
+app	UpdatesSample	ObservedLabel
+app	UpdatesSample	Spinner
+app	UpdatesSample	PulseDot
+app	UpdatesSample	Row
+app	UpdatesSample	Rows
+app	UpdatesSample	RootView
+app	UpdatesSample	UpdatesSampleApp
+framework	SwiftUI	RootView

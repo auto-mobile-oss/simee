@@ -29,6 +29,7 @@
 - `Frame` and PNG encoding
 - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes")
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
+- `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
 - geometry
 - gesture planning
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)

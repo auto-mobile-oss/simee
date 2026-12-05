@@ -1,7 +1,8 @@
 //! Environment effects in the 3D view (#1378): the glass over the live screen lit by the device's
 //! environment (`sim_core::environment`, set with the API's `environment`). This module reads the
 //! saved settings, keeps the frame-time meter and quality governor, packs what the shader wants
-//! (`environment.wgsl`, appended to scene.wgsl) and draws the frame-time HUD. The scene's own
+//! (`environment.wgsl`, appended to scene.wgsl) and draws the frame-time HUD. Each preset's own
+//! part (its uniform block, readout and scenes) is its module here. The scene's own
 //! files change by a few lines: the frame uniform grows by [`VEC4`] and the screen's branch calls
 //! the glass.
 //!
@@ -19,33 +20,35 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Hold, Quality, Resolved, Settings, Weather};
+use sim_core::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved, Settings};
 
 use crate::State;
 
+// One module per environment preset (#1766): its block of the uniform, its readout and its
+// `--scene`s. Its shading is `environment_<preset>.wgsl`.
 pub mod city;
+pub mod daylight;
+pub mod forest;
+pub mod highway;
+pub mod jog;
+pub mod sunlight;
+pub use daylight::{coated_scene, glare_scene, low_scene, medium_scene, moving_scene, rain_scene, scene};
+pub use forest::{forest_low_scene, forest_overcast_scene, forest_scene, forest_walking_scene};
+pub use highway::{highway_day_scene, highway_mount_scene, highway_night_scene, highway_rain_scene};
+pub use jog::{
+    jogging_low_scene, jogging_moving_scene, jogging_scene, jogging_shade_scene, jogging_watch_scene, jogging_watch_swing_scene,
+};
+pub use sunlight::{sunlight_golden_scene, sunlight_noon_scene, sunlight_overcast_scene};
 
-/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
-/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
-/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
-/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
-/// follows it at [`city::BASE`].
-pub const FOREST_AT: usize = 14;
-/// Jogging (#1383): the trail's switch, shade, roll and distance, then the world's shift and streak
-/// (environment.wgsl's `JOG_AT`).
-pub const JOGGING_AT: usize = city::BASE + city::VEC4;
-pub const JOGGING_VEC4: usize = 2;
-/// The highway drive (#1382): on, night, the windshield's rain and the road's curvature, then the
-/// car's heading, speed and distance (environment.wgsl reads `fr.env[24]` and `fr.env[25]`).
-pub const HIGHWAY_AT: usize = JOGGING_AT + JOGGING_VEC4;
-pub const HIGHWAY_VEC4: usize = 2;
+/// The glass's own vec4s at the start of the frame uniform's `env`. After them each environment
+/// that needs one has its own block, its module's `BASE` and `VEC4`, one after another and never
+/// overlapping (`every_environments_uniform_slots_are_its_own` checks it): the forest's canopy,
+/// the night city's lights, jogging's pair, then the highway's.
+pub const GLASS_VEC4: usize = 14;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
-/// forest's canopy, the night city's block, jogging's reserved pair, then the highway's.
-pub const VEC4: usize = HIGHWAY_AT + HIGHWAY_VEC4;
-/// Meters run wrap at this in the uniform, so the trail's texture keeps its precision (a multiple
-/// of the shade's 7 m spacing).
-const RUN_WRAP: f32 = 3500.0;
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's and every
+/// environment's block.
+pub const VEC4: usize = highway::BASE + highway::VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -427,37 +430,27 @@ fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
         return Some(city::readout(r, c));
     }
     if r.canopy.is_some() {
-        return forest_text(r, seconds);
+        return forest::readout(r, seconds);
     }
-    let verdict = |c: f32| {
-        if c >= 4.5 {
-            "readable"
-        } else if c >= 3.0 {
-            "large text only"
-        } else {
-            "washed out"
-        }
-    };
     match (r.name, r.motion.gait) {
         // A drive's curves sweep the sun on and off the glass, so it reads out too (#1382).
         (name, None) if name == "sunlight" || r.drive.is_some() => {
             let c = r.contrast_at_time(seconds);
             Some(format!("contrast {c:.1}:1 · {}", verdict(c)))
         }
-        // A runner's line says what the moment is: in sun or shade, and for a watch whether it is
-        // raised for a glance, as well as the contrast the screen keeps then.
-        (_, Some(g)) => {
-            let t = r.motion.time(seconds);
-            let c = r.contrast_at_time(seconds);
-            let light = if r.sun_share(seconds) >= 0.5 { "sun" } else { "shade" };
-            let glance = match g.hold {
-                Hold::Wrist if g.glance(t) >= 0.5 => " · glancing",
-                Hold::Wrist => " · arm swinging",
-                Hold::Hand => "",
-            };
-            Some(format!("{light}{glance} · contrast {c:.1}:1 · {}", verdict(c)))
-        }
+        (_, Some(g)) => Some(jog::readout(r, g, seconds)),
         _ => None,
+    }
+}
+
+/// A contrast ratio against WCAG's 4.5:1 for body text and 3:1 for large, in words.
+fn verdict(c: f32) -> &'static str {
+    if c >= 4.5 {
+        "readable"
+    } else if c >= 3.0 {
+        "large text only"
+    } else {
+        "washed out"
     }
 }
 
@@ -582,7 +575,7 @@ impl Draw {
     /// Whether the environment draws its surroundings behind the device (a runner's trail), in
     /// place of the stage's color and the floor: a device carried in the hand stands on nothing.
     pub fn backdrop(&self) -> bool {
-        self.uniform[JOGGING_AT * 4] > 0.5
+        self.uniform[jog::BASE * 4] > 0.5
     }
 }
 
@@ -656,19 +649,11 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    put(FOREST_AT, forest_canopy(r));
-    if let Some(d) = &r.drive {
-        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(t)]);
-        put(HIGHWAY_AT + 1, [d.heading_at(t).to_radians(), d.speed, d.speed * t, 0.0]);
-    }
-    if let Some(g) = r.motion.gait {
-        // A paused moment keeps its streak: the snapshot shows how the trail smears at that phase,
-        // and the screen, never blurred, is what there is to inspect.
-        let (shift, blur) = (g.world_shift(t), g.blur(t));
-        put(JOGGING_AT, [1.0, r.sun_share(seconds), -g.wobble(t).to_radians(), g.distance(t).rem_euclid(RUN_WRAP)]);
-        put(JOGGING_AT + 1, [shift[0], shift[1], blur[0], blur[1]]);
-    }
+    // Each environment's own block, all zero for the others (one line a preset, sorted).
     city::pack(r, &mut u);
+    forest::pack(r, &mut u);
+    highway::pack(r, t, &mut u);
+    jog::pack(r, seconds, &mut u);
     Draw { uniform: u, stage: stage(r), pinned: r.quality.is_some() }
 }
 
@@ -732,257 +717,6 @@ pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
                     .map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE).wrap()),
             ),
     )
-}
-
-/// `--scene environment`: the starter environment on a phone in the 3D view at 3/4, at the time
-/// and pose the snapshot pins.
-pub fn scene(s: &mut State) {
-    scene_with(s, Settings { name: "daylight".into(), quality: Some(Quality::High), ..Settings::default() });
-}
-
-/// A glossy phone in the afternoon sun, turned so the glass mirrors it: the glint.
-pub fn glare_scene(s: &mut State) {
-    scene_with(
-        s,
-        Settings {
-            name: "daylight".into(),
-            time_of_day: Some(16.2),
-            heading: Some(31.0),
-            quality: Some(Quality::High),
-            ..Settings::default()
-        },
-    );
-}
-
-/// The same sun on anti-reflective glass.
-pub fn coated_scene(s: &mut State) {
-    scene_with(
-        s,
-        Settings {
-            name: "daylight".into(),
-            time_of_day: Some(16.2),
-            heading: Some(31.0),
-            coating: Some(sim_core::environment::Coating::AntiReflective),
-            quality: Some(Quality::High),
-            ..Settings::default()
-        },
-    );
-}
-
-/// Rain on the glass.
-pub fn rain_scene(s: &mut State) {
-    scene_with(
-        s,
-        Settings {
-            name: "daylight".into(),
-            weather: Some(sim_core::environment::Weather::Rain),
-            quality: Some(Quality::High),
-            ..Settings::default()
-        },
-    );
-}
-
-/// Quality low, for the cost's comparison.
-pub fn low_scene(s: &mut State) {
-    scene_with(
-        s,
-        Settings {
-            name: "daylight".into(),
-            time_of_day: Some(16.2),
-            heading: Some(31.0),
-            quality: Some(Quality::Low),
-            ..Settings::default()
-        },
-    );
-}
-
-/// Quality medium, for the cost's comparison.
-pub fn medium_scene(s: &mut State) {
-    scene_with(
-        s,
-        Settings {
-            name: "daylight".into(),
-            time_of_day: Some(16.2),
-            heading: Some(31.0),
-            quality: Some(Quality::Medium),
-            ..Settings::default()
-        },
-    );
-}
-
-/// The hand's sway running, at the quality the governor holds: what the frame-time numbers are
-/// measured on (`--frames`).
-pub fn moving_scene(s: &mut State) {
-    scene_with(s, Settings { name: "daylight".into(), time_of_day: Some(16.2), heading: Some(31.0), ..Settings::default() });
-    s.envfx.started = Some(Instant::now());
-}
-
-/// Sunlight on a glossy phone at noon, tipped so the glass mirrors the sun: the worst case, the
-/// screen washed out and the HUD saying so.
-pub fn sunlight_noon_scene(s: &mut State) {
-    scene_with(s, sunlight(12.0, |v| v.tilt = Some(35.0)));
-}
-
-/// Sunlight in the low golden-hour sun: warm light skimming the glass.
-pub fn sunlight_golden_scene(s: &mut State) {
-    scene_with(s, sunlight(17.4, |v| v.tilt = Some(5.0)));
-}
-
-/// The same noon under full cloud: no glint, a flat sky, contrast back.
-pub fn sunlight_overcast_scene(s: &mut State) {
-    scene_with(s, sunlight(12.0, |v| (v.tilt, v.cloud_cover) = (Some(35.0), Some(1.0))));
-}
-
-fn sunlight(hours: f32, f: impl FnOnce(&mut Settings)) -> Settings {
-    let mut v = Settings { name: "sunlight".into(), time_of_day: Some(hours), quality: Some(Quality::High), ..Settings::default() };
-    f(&mut v);
-    v
-}
-
-// Forest (#1381).
-
-/// The canopy's slot of the uniform (environment.wgsl's `fr.env[14]`): zeros without one.
-fn forest_canopy(r: &Resolved) -> [f32; 4] {
-    r.canopy.map_or([0.0; 4], |c| [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk])
-}
-
-/// Under a canopy the screen reads two ways at once: in the leaves' shade and in a sunfleck.
-fn forest_text(r: &Resolved, seconds: f32) -> Option<String> {
-    let (shade, fleck) = r.dapple_contrast(r.motion.pose(seconds))?;
-    if r.sun_lux <= 0.0 {
-        return Some(format!("contrast {shade:.1}:1 · no sun through the leaves"));
-    }
-    Some(format!("contrast {shade:.1}:1 in shade · {fleck:.1}:1 in a sunfleck"))
-}
-
-/// `--scene forest`: a hike at midday under the leaves, a sunfleck across the screen's lower half
-/// (the pattern's time 0) and its top in shade.
-pub fn forest_scene(s: &mut State) {
-    scene_with(s, forest(|_| {}));
-}
-
-/// The same at quality low (one layer of leaves, hard edges), for the cost's comparison.
-pub fn forest_low_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.quality = Some(Quality::Low)));
-}
-
-/// The same under full cloud: no sun through the gaps, so no flecks, and dimmer leaves.
-pub fn forest_overcast_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.cloud_cover = Some(1.0)));
-}
-
-/// The walk running at the quality the governor holds: the flecks sweep down the screen
-/// (`--frames`).
-pub fn forest_walking_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.quality = None));
-    s.envfx.started = Some(Instant::now());
-}
-
-fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
-    let mut v = Settings { name: "forest".into(), quality: Some(Quality::High), ..Settings::default() };
-    f(&mut v);
-    v
-}
-
-/// The highway (#1382) at `hours` under `weather`, from a CarPlay head unit in its cabin, straight
-/// on so the windshield is in view.
-fn highway(hours: f32, weather: Weather) -> Settings {
-    Settings {
-        name: "highway".into(),
-        time_of_day: Some(hours),
-        weather: Some(weather),
-        quality: Some(Quality::High),
-        ..Settings::default()
-    }
-}
-
-/// Jogging on the trail with a phone in the hand, paused mid-run in the sun (the trail's streak
-/// at that phase behind a sharp screen).
-pub fn jogging_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 5.0, Quality::High));
-}
-
-/// The same run a few seconds earlier, under the trees: the glass in shade.
-pub fn jogging_shade_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 1.5, Quality::High));
-}
-
-/// The same run at quality low, for the cost's comparison: one sharp sample of the trail.
-pub fn jogging_low_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 5.0, Quality::Low));
-}
-
-/// An Apple Watch raised for a glance, in the sun.
-pub fn jogging_watch_scene(s: &mut State) {
-    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 9.0, Quality::High));
-}
-
-/// The watch between glances: the arm swinging, the wrist turned away and the trail smeared.
-pub fn jogging_watch_swing_scene(s: &mut State) {
-    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 6.0, Quality::High));
-}
-
-/// The run going, at the quality the governor holds: what the frame-time numbers are measured on
-/// (`--frames`).
-pub fn jogging_moving_scene(s: &mut State) {
-    scene_with(s, Settings { name: "jogging".into(), hold: Some(Hold::Hand), ..Settings::default() });
-    s.envfx.started = Some(Instant::now());
-}
-
-/// `jogging` paused `at` seconds into the run.
-fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
-    Settings {
-        name: "jogging".into(),
-        hold: Some(hold),
-        paused: Some(true),
-        motion_time: Some(at),
-        quality: Some(quality),
-        ..Settings::default()
-    }
-}
-
-/// The seconds of motion a highway scene is pinned at: an oncoming car near, the wipers mid-sweep,
-/// the road starting a bend.
-const DRIVE_AT: f32 = 5.6;
-
-fn drive_scene(s: &mut State, settings: Settings) {
-    crate::carplay_scene(s);
-    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.view3d.view = super::View::new(super::Preset::Front);
-    pin_drive(s, &settings);
-}
-
-fn pin_drive(s: &mut State, settings: &Settings) {
-    s.envfx.fix(settings);
-    s.envfx.set_hud("still · snapshot");
-    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, DRIVE_AT));
-    s.envfx.started = None;
-    s.envfx.pinned_at = Some(DRIVE_AT);
-}
-
-/// `--scene highway-day`: the afternoon sun over the driver's shoulder, the road curving.
-pub fn highway_day_scene(s: &mut State) {
-    drive_scene(s, highway(16.5, Weather::Clear));
-}
-
-/// `--scene highway-night`: the head unit at night brightness, the cabin's ambient light, oncoming
-/// headlights over the median.
-pub fn highway_night_scene(s: &mut State) {
-    drive_scene(s, highway(22.0, Weather::Clear));
-}
-
-/// `--scene highway-rain`: a gray afternoon, the wipers and the water between their passes.
-pub fn highway_rain_scene(s: &mut State) {
-    drive_scene(s, highway(16.5, Weather::Rain));
-}
-
-/// `--scene highway-mount`: a phone in a dash mount on the same drive, the glass mirroring the
-/// cabin and the sun through its windows.
-pub fn highway_mount_scene(s: &mut State) {
-    crate::demo(s);
-    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
-    pin_drive(s, &highway(16.5, Weather::Clear));
 }
 
 /// `--scene environment-bench` (#1384, `scripts/bench/environment.sh`): the environment
@@ -1075,20 +809,21 @@ mod tests {
         assert!(text.contains("\"frame\":0"), "{text}");
     }
 
+    use super::jog::jogging;
     use super::*;
-    use sim_core::environment::{Coating, Weather};
+    use sim_core::environment::{Coating, Hold, Weather};
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
     }
 
     /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
-    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    /// [`GLASS_VEC4`]. A new environment that packs its own slots adds its row here.
     const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
-        ("forest", FOREST_AT..FOREST_AT + 1),
+        ("forest", forest::BASE..forest::BASE + forest::VEC4),
         ("night_city", city::BASE..city::BASE + city::VEC4),
-        ("jogging", JOGGING_AT..JOGGING_AT + JOGGING_VEC4),
-        ("highway", HIGHWAY_AT..HIGHWAY_AT + HIGHWAY_VEC4),
+        ("jogging", jog::BASE..jog::BASE + jog::VEC4),
+        ("highway", highway::BASE..highway::BASE + highway::VEC4),
     ];
 
     /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
@@ -1097,7 +832,7 @@ mod tests {
     /// reads each where it is packed.
     #[test]
     fn every_environments_uniform_slots_are_its_own() {
-        let mut end = FOREST_AT;
+        let mut end = GLASS_VEC4;
         for (name, block) in BLOCKS {
             assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
             end = block.end;
@@ -1114,7 +849,7 @@ mod tests {
                 if let (Some(b), 22.0) = (&own, hours) {
                     assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
                 }
-                for slot in FOREST_AT..VEC4 {
+                for slot in GLASS_VEC4..VEC4 {
                     let v = &d.uniform[slot * 4..slot * 4 + 4];
                     if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
                         assert_eq!(v, [0.0; 4], "{} at {hours} writes slot {slot}, which isn't its own", p.name);
@@ -1123,11 +858,11 @@ mod tests {
             }
         }
         let wgsl = crate::scene::gpu::SCENE_WGSL;
-        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("fr.env[{}].x > 0.0", forest::BASE)), "environment.wgsl reads the canopy at forest::BASE");
         assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
-        assert!(wgsl.contains(&format!("fr.env[{HIGHWAY_AT}].x > 0.5")), "environment.wgsl reads the highway at HIGHWAY_AT");
+        assert!(wgsl.contains(&format!("fr.env[{}].x > 0.5", highway::BASE)), "environment.wgsl reads the highway at highway::BASE");
         assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
-        assert!(wgsl.contains(&format!("const JOG_AT: u32 = {JOGGING_AT}u;")), "environment.wgsl reads the run at JOGGING_AT");
+        assert!(wgsl.contains(&format!("const JOG_AT: u32 = {}u;", jog::BASE)), "environment_jog.wgsl reads the run at jog::BASE");
     }
 
     /// #1384: the bench takes the saved settings' JSON or `off`, and refuses what it can't measure
@@ -1540,99 +1275,6 @@ mod tests {
         assert!(!hud_sample(&auto).0.contains("pinned"));
     }
 
-    #[test]
-    fn sunlight_reaches_the_uniform_and_the_readout_follows_the_glare() {
-        let on = |f: &dyn Fn(&mut Settings)| resolved(sunlight(12.0, f));
-        let glint = on(&|v| v.tilt = Some(35.0));
-        let d = pack(&glint, Quality::High, 0.0);
-        assert_eq!(d.uniform[52..56], [0.0, 1.0, 1.0, 1.0], "wet, intensity, no lenses");
-        // A held device is steady: the pose at any time is the same, so the view needn't redraw.
-        assert!(!glint.motion.moves());
-        assert_eq!(pack(&glint, Quality::High, 9.0).uniform[24..36], d.uniform[24..36]);
-        // Polarized lenses: less reflected light, and Malus's share of the screen's own.
-        let lens = on(&|v| (v.polarized, v.roll) = (Some(true), Some(45.0)));
-        let l = pack(&lens, Quality::High, 0.0);
-        assert!(
-            (l.uniform[54] - sim_core::environment::POLARIZED_GLARE).abs() < 1e-6 && (l.uniform[55] - 0.5).abs() < 1e-3,
-            "{:?}",
-            &l.uniform[52..56]
-        );
-        let washed = contrast_text(&glint, 0.0).expect("sunlight has a readout");
-        assert!(washed.contains("washed out"), "{washed}");
-        // Under full cloud the same tilt reflects a flat sky: a dim screen is only fit for large text, a bright one reads.
-        let gray = |b: f32| {
-            contrast_text(&on(&|v| (v.tilt, v.cloud_cover, v.brightness) = (Some(35.0), Some(1.0), Some(b))), 0.0).expect("readout")
-        };
-        assert!(gray(0.5).contains("large text only"), "{}", gray(0.5));
-        assert!(gray(1.0).contains("readable"), "{}", gray(1.0));
-        assert_eq!(contrast_text(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), 0.0), None);
-    }
-
-    #[test]
-    fn the_contrast_line_comes_back_when_the_3d_view_is_toggled_or_sunlight_is_set_with_it_off() {
-        let has = |s: &State| s.envfx.hud.is_some() && s.envfx.readout.is_some();
-        let mut s = crate::init();
-        sunlight_noon_scene(&mut s);
-        s.envfx.hud = None;
-        assert!(sample(&mut s, 10.0) && has(&s), "shown at once");
-        s.view3d.on = false;
-        assert!(sample(&mut s, 11.0), "hiding the view clears the HUD");
-        assert!(s.envfx.hud.is_none() && s.envfx.readout.is_some(), "the held readout is kept");
-        s.view3d.on = true;
-        assert!(sample(&mut s, 12.0) && has(&s), "toggled back on: the contrast line returns");
-        assert!(hud(&s, None).is_some());
-        // Settings set while the view is off: the readout waits for the view.
-        s.view3d.on = false;
-        let _ = sample(&mut s, 13.0);
-        s.envfx.fix(&sunlight(12.0, |v| v.tilt = Some(35.0)));
-        s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-        s.view3d.on = true;
-        let _ = sample(&mut s, 14.0);
-        assert!(has(&s));
-    }
-
-    #[test]
-    fn a_runner_draws_the_trail_moved_against_the_device_and_shades_the_glass() {
-        let r = resolved(jogging(Hold::Hand, 5.0, Quality::High));
-        let d = pack(&r, Quality::High, 0.0);
-        assert!(d.backdrop(), "a runner draws the trail behind the device");
-        let g = r.motion.gait.expect("a gait");
-        let u = &d.uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8];
-        assert_eq!(u[0], 1.0);
-        assert_eq!(u[1], r.sun_share(0.0), "the sun the glass gets: the device's");
-        assert!((u[3] - g.distance(5.0)).abs() < 1e-3, "the paused moment's distance, {}", u[3]);
-        assert_eq!([u[4], u[5]], g.world_shift(5.0), "the world against the device");
-        assert_eq!([u[6], u[7]], g.blur(5.0), "and its streak at that phase");
-        // Paused, every frame is the same picture; running, the world moves.
-        assert_eq!(pack(&r, Quality::High, 3.0), d);
-        let running = resolved(Settings { name: "jogging".into(), ..Settings::default() });
-        assert_ne!(
-            pack(&running, Quality::High, 0.1).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8],
-            pack(&running, Quality::High, 0.2).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8]
-        );
-        // The distance wraps, so the trail's texture keeps its precision over a long run.
-        assert!(pack(&running, Quality::High, 2.0 * 3600.0).uniform[JOGGING_AT * 4 + 3] < RUN_WRAP);
-        // Nothing else draws a backdrop.
-        let day = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(!pack(&day, Quality::High, 1.0).backdrop());
-        assert_eq!(pack(&day, Quality::High, 1.0).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8], [0.0; 8]);
-    }
-
-    #[test]
-    fn the_jogging_scenes_hold_the_moments_they_name() {
-        let line = |settings: Settings| contrast_text(&resolved(settings), 0.0).expect("a runner's line");
-        assert!(line(jogging(Hold::Hand, 5.0, Quality::High)).starts_with("sun · contrast"));
-        assert!(line(jogging(Hold::Hand, 1.5, Quality::High)).starts_with("shade · contrast"));
-        assert!(line(jogging(Hold::Wrist, 9.0, Quality::High)).starts_with("sun · glancing"));
-        assert!(line(jogging(Hold::Wrist, 6.0, Quality::High)).starts_with("sun · arm swinging"));
-        // A swinging arm streaks the trail more than a raised watch does.
-        let streak = |at: f32| {
-            let d = pack(&resolved(jogging(Hold::Wrist, at, Quality::High)), Quality::High, 0.0);
-            d.uniform[JOGGING_AT * 4 + 6].hypot(d.uniform[JOGGING_AT * 4 + 7])
-        };
-        assert!(streak(6.0) > streak(9.0), "{} vs {}", streak(6.0), streak(9.0));
-    }
-
     /// #1466: the run moves the trail, not the UI: two seconds of it rebuild the tree only as often
     /// as the HUD's words change (once a second), however many frames it draws.
     #[test]
@@ -1758,87 +1400,5 @@ mod tests {
         let began = frame_begin_at(clock.advance(13));
         frame_end_at(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
-    }
-
-    #[test]
-    fn the_forest_canopy_reaches_the_uniform_and_the_hud_reads_shade_and_fleck() {
-        let r = resolved(forest(|_| {}));
-        let d = pack(&r, Quality::High, 0.0);
-        let c = sim_core::environment::FOREST_CANOPY;
-        assert_eq!(d.uniform[56..60], [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk], "the canopy's slot");
-        assert!(d.uniform[57] > 5.0 && d.uniform[57] < 12.0, "flecks about a phone across: {}", d.uniform[57]);
-        // Other environments leave the slot zero, which the shader reads as no canopy.
-        let open = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert_eq!(pack(&open, Quality::High, 0.0).uniform[56..60], [0.0; 4]);
-        // The walk moves the pose, so the view keeps drawing.
-        assert!(r.motion.moves());
-        assert_ne!(pack(&r, Quality::High, 0.4).uniform[24..36], d.uniform[24..36]);
-        let line = contrast_text(&r, 0.0).expect("a forest has a readout");
-        assert!(line.contains("in shade") && line.contains("in a sunfleck"), "{line}");
-        // The stage under the leaves is green, not the open sky's blue.
-        let st = stage(&r);
-        assert!(st[1] > st[0] && st[1] > st[2], "{st:?}");
-    }
-
-    #[test]
-    fn the_forest_scenes_pin_the_quality_and_the_walk_runs() {
-        let mut s = crate::init();
-        forest_scene(&mut s);
-        let r = s.envfx.resolved().expect("on");
-        assert_eq!((r.name, r.quality), ("forest", Some(Quality::High)));
-        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.contains("sunfleck")));
-        forest_low_scene(&mut s);
-        assert_eq!(s.envfx.resolved().and_then(|r| r.quality), Some(Quality::Low));
-        forest_overcast_scene(&mut s);
-        assert_eq!(s.envfx.resolved().map(|r| r.sun_lux), Some(0.0));
-        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.envfx.readout);
-        forest_walking_scene(&mut s);
-        assert!(s.envfx.started.is_some() && s.envfx.resolved().is_some_and(|r| r.quality.is_none()));
-    }
-
-    /// #1382: the drive's slots carry the night, the windshield's rain, the curve and how far the car
-    /// has gone, and the sun turns with the road; every other environment leaves them zero.
-    #[test]
-    fn the_highway_reaches_the_uniform_and_turns_the_sun_with_the_road() {
-        let day = resolved(highway(16.5, Weather::Clear));
-        let d = pack(&day, Quality::High, 3.0);
-        assert_eq!((d.uniform[96], d.uniform[97], d.uniform[98]), (1.0, 0.0, 0.0), "on, day, a dry windshield");
-        let drive = day.drive.expect("drive");
-        assert_eq!(d.uniform[99], drive.curvature_at(3.0));
-        assert_eq!((d.uniform[101], d.uniform[102]), (30.0, 90.0), "30 m/s for 3 s");
-        assert_ne!(pack(&day, Quality::High, 9.0).uniform[4..7], d.uniform[4..7], "the sun moves as the road turns");
-        let wet_night = resolved(Settings { time_of_day: Some(22.0), weather: Some(Weather::Rain), ..highway(0.0, Weather::Clear) });
-        let n = pack(&wet_night, Quality::Low, 0.0);
-        assert_eq!((n.uniform[97], n.uniform[98]), (1.0, 1.0), "night, rain on the windshield");
-        assert_eq!(n.uniform[11], 0.0, "and none on the device's glass");
-        assert!(n.uniform[40] > 1.0 && n.uniform[43] == 1.0, "the cabin's ambient strip is on: {:?}", &n.uniform[36..44]);
-        assert_eq!(d.uniform[40], 0.0, "and out by day");
-        let elsewhere = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::High, 3.0);
-        assert!(elsewhere.uniform[96..104].iter().all(|v| *v == 0.0));
-    }
-
-    /// The `--snap` scenes: a head unit by day, at night and in the rain, a phone in a mount, each
-    /// drawn at the pinned moment with the contrast line.
-    #[test]
-    fn the_highway_scenes_pin_a_moment_of_the_drive() {
-        for (scene, night, rain) in [
-            (highway_day_scene as fn(&mut State), false, false),
-            (highway_night_scene, true, false),
-            (highway_rain_scene, false, true),
-            (highway_mount_scene, false, false),
-        ] {
-            let mut s = crate::init();
-            scene(&mut s);
-            let r = s.envfx.resolved().expect("on").clone();
-            assert_eq!(r.name, "highway");
-            assert_eq!(r.night() > 0.5, night);
-            assert_eq!(r.drive.expect("drive").rain > 0.0, rain);
-            assert!(s.envfx.readout.is_some(), "the contrast line");
-            let a = draw_of(&s).expect("drawn");
-            std::thread::sleep(Duration::from_millis(5));
-            assert_eq!(draw_of(&s), Some(a.clone()), "a pinned moment, not the clock's");
-            assert_eq!(a.uniform[102], 30.0 * DRIVE_AT);
-        }
-        assert!(Live::default().pinned_at.is_none());
     }
 }

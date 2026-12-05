@@ -259,14 +259,20 @@ func tap(root: pid_t, out: String?, mute: Bool, stream: Bool) {
 
     // Meanwhile follow the device's audio clients.
     var current = Set(clients)
+    // Whether a tap is running: a rebuild that fails leaves none, and the next tick tries again
+    // (even when the clients went back to the set the stopped tap had).
+    var live = true
     while stop.wait(timeout: .now() + 0.5) == .timedOut {
         let now = Set(deviceClients(root: root))
-        guard !now.isEmpty, now != current else { continue }
-        current = now
+        guard !now.isEmpty, now != current || !live else { continue }
         session.stop()
+        live = false
         // Set before the new tap starts, so its first buffer carries it.
         capture.lock.lock(); capture.rebuilt = true; capture.lock.unlock()
-        if let next = start(Array(now)) { session = next }
+        guard let next = start(Array(now)) else { continue }
+        session = next
+        current = now
+        live = true
         // Stdout is the binary stream in stream mode: the debug line goes to stderr there.
         if ProcessInfo.processInfo.environment["SIMAUDIO_DEBUG"] != nil {
             if stream {

@@ -83,7 +83,8 @@ is the evaluation's cost.
 | `Spinner`, `StaticHeader` | 0 | 0 | 0 |
 
 Since launch, the trace has one `RootView` more than the app counted: SwiftUI has a view of that
-name too, and type names in the trace carry no module.
+name too, and type names in the trace carry no module. See [Modules](#modules) for how the two are
+told apart.
 
 **The limit that rules the launch variable out.** The file grows in blocks of about 64 KB, and
 nothing outside the process flushes the last one: not ending the app (`simctl terminate`, SIGTERM
@@ -95,7 +96,7 @@ app's whole life: 153 KB/s for the sample, about 13 GB a day.
 `AGGraphStopTracing(NULL)` start and stop the same trace in a running process. Stopping writes
 every subgraph's nodes with their types (how a view made before the trace began gets its name)
 and closes the file, so nothing is left in a buffer. They have to be called in the app, so
-`launch {ui_trace: true}` inserts a library (`crates/sim-api/native/uitrace.c`, about 110 lines of C)
+`launch {ui_trace: true}` inserts a library (`crates/sim-api/native/uitrace.c`, about 250 lines of C)
 through `DYLD_INSERT_LIBRARIES`. It looks the two functions up by name, watches one directory with
 kqueue, and otherwise does nothing: no thread, no timer. `ui_updates` asks it through files in the
 app's `TMPDIR` (a simulator app's files are the host's), and the trace's own first and last
@@ -129,6 +130,42 @@ Settings (`com.apple.Preferences`), launched with the library, names its views
 AttributeGraph in it answers that it has no SwiftUI. Not tried: watchOS and visionOS simulators
 (the library is built for iOS and tvOS, like the network shaper), an app with a hardened runtime
 that refuses inserted libraries, and physical devices, which simee doesn't drive.
+
+## Modules
+
+A node type record in this runtime has `1` its id, `2` the computing type's name, `3` the value
+type's name, `4` a small number (4, 28), `5` a size in bytes (48, 64, 376) and `6` flags (10, 14,
+19, 34): no metadata pointer, image or module ([#737](https://github.com/kaeawc/simee/issues/737),
+checked 2026-12-04 on 255 type records of a 4 s trace). The module is known inside the process, so
+the library writes it: at `stop`, before it answers, `<pid>.modules` lists the nominal types of
+every image inside the app's bundle (the directory of its executable: the app, its frameworks and
+dylibs), read from each image's `__swift5_types` and `__swift5_types2` (relative offsets to type
+context descriptors, the stable Swift ABI: name at +8, the parent chain up to the module), with
+nested types as `Outer.Inner`; then the types of SwiftUI's images that share a name with one of
+them. `sim_core::agtrace::Modules` reads it:
+
+```
+1
+app	UpdatesSample	RootView
+app	UpdatesSample	Row
+framework	SwiftUI	RootView
+```
+
+A view whose name (generics left out) is the app's carries its module and `app: true`; every other
+view is a framework's (`app: false`, no module). A name both declare has one body node type for
+each (on the sample, type 61 `DynamicBody<ViewBodyAccessor<RootView>>` is the app's and type 35
+`StaticBody<ViewBodyAccessor<RootView>>` SwiftUI's). Of those, the app's are the ones whose value
+type (what the body returns) names another of the app's types: the app's `RootView` returns a
+`TupleView` of `StaticHeader`, `CounterLabel` and so on, SwiftUI's a `ModifiedContent` of its own
+types. Where all or none do, the rule can't tell them apart and they stay one row, the app's. A
+`StaticBody` and a `DynamicBody` of one type have one value type, so they stay one row. On the
+launch fixture with a module list written by hand from the sample's source, `RootView` becomes the
+app's 8 (what the app counted) and SwiftUI's 1.
+
+Checked on the host, not on a simulator: the library inserted into a macOS SwiftUI program lists
+its types (a nested and a private one included) and SwiftUI's `Text` and `EmptyView` for the
+program's types of those names, in 24 ms from `stop` to the answer. A library built before this
+writes no list, and the rows are one a name, as before.
 
 ## Instruments' SwiftUI template
 
@@ -191,7 +228,7 @@ counts equal the app's are open until it runs on a device in the default set.
 
 ## What `ui_updates` returns on iOS, and what it can't
 
-Source `trace`: `nodes` with the view's type name, its evaluations and `total_ms` (time inside
+Source `trace`: `nodes` with the view's type name, its `module` and whether it is the app's (`app`), its evaluations and `total_ms` (time inside
 them, what they pulled included); `updates`; `update_ms` (time in outermost evaluations); `passes`
 (update passes of a view graph that evaluated a body: a list's cells are graphs of their own, so
 there can be several a frame); `per_frame` (the passes that begin within 8 ms of each other, as
@@ -203,7 +240,7 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 | `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`) | Names (`__tick`, `_model`) aren't in the trace: `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)); not yet checked against a device |
 | `frames` | null | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([#736](https://github.com/kaeawc/simee/issues/736)) |
-| Names | no module | Two types of one name are one row ([#737](https://github.com/kaeawc/simee/issues/737)) |
+| `module`, `app` | the app's types: their module and `true`; others: null and `false`; both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
 | watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |

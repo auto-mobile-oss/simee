@@ -18,7 +18,7 @@
 //!
 //! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|serial|booted>` preselects a device);
 //! `cargo run -- --snap shot.png --scene demo` renders headless (scenes: demo, android, foldable,
-//! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, vision-pro, android-xr,
+//! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, android-car, vision-pro, android-xr,
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
 //! sidebar-hidden, inspector-hidden, panes-hidden, panes-wide, toggled-list, toggled-panel, panel-empty,
 //! resources, resources-memory, admission,
@@ -52,6 +52,7 @@ mod android;
 mod bezel;
 mod breakpoints;
 mod camera_tool;
+mod car;
 mod controls;
 mod data;
 mod database;
@@ -166,6 +167,9 @@ pub enum Action {
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
+    /// Android phones and foldables: the Android Auto head unit on (the API's `car_start`, then the
+    /// view shows it in the phone's place and takes its touches) or off (`car_stop`, the phone again).
+    ToggleCar,
     /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
     /// unlink, through the API ([`link_control`]).
     Link(link_control::Op),
@@ -282,6 +286,8 @@ pub struct State {
     /// A headless scene shows the iPhone's CarPlay display: the iPhone's screen size to go back
     /// to (a live device says itself, [`device::Shared::showing_carplay`]).
     offline_carplay: Option<(u32, u32)>,
+    /// The Android Auto head unit shown in a phone's place ([`car`], #1960).
+    pub car: car::Slot,
     /// The UI thread's simulator service connection, made when an iOS device is first shown
     /// (the scanner has its own).
     ctx: Option<Result<Context, String>>,
@@ -466,6 +472,9 @@ impl State {
     /// The device screen in pixels, upright; the device's configured size (or a phone) until the
     /// first frame.
     pub fn screen_size(&self) -> (u32, u32) {
+        if let Some((_, size)) = self.car_view() {
+            return size;
+        }
         let live = self.live.as_ref().and_then(|l| l.shared.size());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.offline_size)
     }
@@ -474,6 +483,9 @@ impl State {
     /// turns the screen: a live iOS screen's from one snapshot ([`live_view_of`]), so a fold swap
     /// or a turn between the two reads can't pair one screen's size with another's turn (#957).
     pub fn screen_view(&self) -> ((u32, u32), Rotation) {
+        if let Some((_, size)) = self.car_view() {
+            return (size, Rotation::Deg0);
+        }
         let (live, turn) = match &self.live {
             Some(l) => live_view_of(Some(&l.shared)),
             None => (None, self.screen.as_ref().map_or(self.offline_turn, android::Screen::rotation)),
@@ -485,6 +497,9 @@ impl State {
     /// Duo's inner screen is stored, as a turned iOS device's panel lies) clockwise to show them
     /// upright.
     pub fn screen_rotation(&self) -> Rotation {
+        if self.car_view().is_some() {
+            return Rotation::Deg0;
+        }
         if self.live.is_some() {
             return self.live_turn();
         }
@@ -508,6 +523,11 @@ impl State {
     /// Whether a device screen is shown (live, or a headless scene's).
     pub fn showing_screen(&self) -> bool {
         self.live.is_some() || self.screen.is_some() || self.offline_screen
+    }
+
+    /// The Android Auto head unit shown in the selected phone's place: its pixels and size.
+    pub fn car_view(&self) -> Option<(rune::Pixels, (u32, u32))> {
+        self.car.view(self.selected.as_deref()?)
     }
 
     /// Whether the screen shown is the iPhone's CarPlay display: its size, touches and body
@@ -652,6 +672,8 @@ impl State {
         if self.screen.as_ref().is_some_and(|sc| sc.udid != info.udid) {
             self.pause_screen();
         }
+        // The head unit is shown for the device it was started on only.
+        self.car.keep_for(&info.udid);
         self.shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
         match info.platform {
             Platform::Ios => {
@@ -853,6 +875,7 @@ fn init() -> State {
         offline_size: (1206, 2622),
         offline_turn: Rotation::Deg0,
         offline_carplay: None,
+        car: car::Slot::default(),
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
@@ -1027,13 +1050,18 @@ fn android_info(udid: &str, form_factor: FormFactor, image: &str, state: DeviceS
 /// A synthetic screen of `w` x `h` for headless scenes.
 fn gradient(s: &mut State, w: u32, h: u32) {
     s.offline_size = (w, h);
+    s.pixels.set(w, h, synthetic_rgba(w, h));
+}
+
+/// The synthetic screen's pixels: a gradient of `w` x `h`.
+fn synthetic_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
             rgba.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, 200, 255]);
         }
     }
-    s.pixels.set(w, h, rgba);
+    rgba
 }
 
 /// Fixed data and a synthetic screen for snapshots and tests.
@@ -1120,6 +1148,14 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
 
 fn android_scene(s: &mut State) {
     select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+}
+
+/// A Pixel 9 with the Android Auto head unit on: the DHU's 1280x720 in the phone's place, and the
+/// car button that turns it off (#1960).
+fn android_car_scene(s: &mut State) {
+    android_scene(s);
+    let (w, h) = car::DEFAULT_SIZE;
+    s.car.show(car::Car::synthetic("pixel_9", (w, h), synthetic_rgba(w, h)));
 }
 
 /// A phone turned a quarter clockwise: its frames lie as the panel does (360x800) and the view
@@ -1869,6 +1905,27 @@ fn android_action(s: &State, f: impl FnOnce(&sim_android::Device) -> Result<(), 
     }
 }
 
+/// ⌘V on an Android screen: types `text` into the focused field on the console worker, as the
+/// API's `type` does (US keys as key events, anything else pasted through the guest clipboard),
+/// however long it is up to the API's cap. A text over it, or one the device can't take, says so
+/// on the status line instead of being cut short.
+fn android_paste(s: &mut State, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Err(e) = sim_core::paste::check_length(text) {
+        s.status = Some(e);
+        return;
+    }
+    let (Some(sc), Some(backend)) = (&s.screen, s.android_backend.clone()) else { return };
+    let text = text.to_owned();
+    sc.console(move |d| {
+        let mode = sim_core::textedit::TypeMode::Auto;
+        d.check_type(&backend, &text, mode)?;
+        d.type_text_as(&backend, &text, mode, true, sim_android::PASTE_SETTLE).map(|_| None)
+    });
+}
+
 /// Rotates the Android device on the console worker; the status line gets the rotate's note when
 /// the guest didn't follow the turn.
 fn android_rotate(s: &State) {
@@ -1901,6 +1958,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    if let Some(note) = s.car.take_ended() {
+        s.status = Some(note.into());
+        changed = true;
+    }
     changed |= thumbs::poll(s);
     changed |= timeline::poll(s);
     changed |= events::poll(s, tx);
@@ -1924,6 +1985,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if action == Action::ToggleCarPlay {
             toggle_carplay(s);
+            continue;
+        }
+        if action == Action::ToggleCar {
+            toggle_car(s);
             continue;
         }
         if let Action::Link(op) = action {
@@ -2104,7 +2169,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => vision_nav::toggle(s),
             Action::Head(step) => vision_nav::step(s, step),
             Action::Recenter => vision_nav::recenter(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d
+            | Action::ToggleCarPlay
+            | Action::ToggleCar
+            | Action::Link(_)
+            | Action::View3d(_)
+            | Action::PopOut(_)
+            | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
@@ -2149,7 +2220,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.actions.push(Action::Screenshot);
                 tx.request_poll();
             }
-            Input::Key(KeyAction::Strokes(strokes)) if s.screen.is_some() => {
+            // Typing while the head unit shows goes nowhere: not to the hidden phone.
+            Input::Key(KeyAction::Strokes(strokes)) if s.screen.is_some() && s.car_view().is_none() => {
                 if let Some(sc) = &s.screen {
                     sc.strokes(strokes);
                 }
@@ -2446,6 +2518,54 @@ fn toggle_carplay(s: &mut State) {
     });
 }
 
+/// The toolbar's Android Auto button: `car_start` off the UI thread (it checks the phone and starts
+/// the head unit, seconds), then the view shows the head unit in the phone's place and its touches
+/// are the head unit's; off, the phone comes back at once and `car_stop` ends the head unit
+/// behind it. A headless scene swaps a synthetic head unit.
+fn toggle_car(s: &mut State) {
+    let Some(udid) = s.selected.clone() else { return };
+    let on = !s.car.shows(&udid);
+    if s.offline {
+        if on {
+            let (w, h) = car::DEFAULT_SIZE;
+            s.car.show(car::Car::synthetic(&udid, (w, h), synthetic_rgba(w, h)));
+        } else {
+            s.car.clear();
+        }
+        return;
+    }
+    let Some(backend) = s.android_backend.clone() else { return };
+    let (slot, waker, call) = (s.car.clone(), s.waker.clone(), s.api);
+    let generation = if on {
+        slot.begin(&udid)
+    } else {
+        slot.clear();
+        0
+    };
+    s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
+        let find = android::lookup(backend.clone(), udid.clone());
+        car_job(call, &udid, on, || find().and_then(|d| d.head_unit()).is_ok_and(|h| h.is_some()))?;
+        if on {
+            // Dropped, ending its poller, when the window moved on while the head unit started:
+            // the head unit keeps running, for the next press to attach to.
+            slot.show_started(generation, car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
+        }
+        Ok(())
+    });
+}
+
+/// The API calls the Android Auto button makes: `car_stop` off; on, `car_start` unless a head unit
+/// already runs for the device (started here before, or from the CLI), which is attached to as is.
+fn car_job(call: admission::Call, udid: &str, on: bool, running: impl FnOnce() -> bool) -> Result<(), String> {
+    let params = serde_json::json!({"device": udid});
+    if !on {
+        call(&mut sim_api::Session::default(), "car_stop", &params)?;
+    } else if !running() {
+        call(&mut sim_api::Session::default(), "car_start", &params)?;
+    }
+    Ok(())
+}
+
 /// Window shortcuts the focused control left alone: ⌘3 toggles the 3D view; while it shows, ⌘0,
 /// ⌘1 ⌘2 ⌘4 ⌘5, ⌘F and ⌘[ ⌘] move it ([`scene::Command::for_key`]). ⌘S saves a screenshot
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
@@ -2676,6 +2796,9 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
 
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
+    if let Some(udid) = s.selected.as_deref().filter(|u| s.car.shows(u)) {
+        return car_touch(s, udid, input);
+    }
     let (x, y, phase) = match input {
         Input::Down(x, y) => (x, y, Phase::Down),
         Input::Move(x, y) => (x, y, Phase::Move),
@@ -2705,6 +2828,22 @@ fn apply(s: &State, input: Input) {
         }
     } else if let Some(sc) = &s.screen {
         sc.touch(x, y, phase);
+    }
+}
+
+/// A touch on the head unit shown in a phone's place: a press and release is a `tap` or `swipe` on
+/// the head unit's console, in its pixels; typing and hover stay off it.
+fn car_touch(s: &State, udid: &str, input: Input) {
+    let (x, y, phase) = match input {
+        Input::Down(x, y) | Input::Edge(x, y, Phase::Down, _) => (x, y, Phase::Down),
+        Input::Move(x, y) | Input::Edge(x, y, Phase::Move, _) => (x, y, Phase::Move),
+        Input::Up(x, y) | Input::Edge(x, y, Phase::Up, _) => (x, y, Phase::Up),
+        _ => return,
+    };
+    if let Some(command) = s.car.touch(x, y, phase)
+        && let Some(sc) = s.screen.as_ref().filter(|sc| sc.udid == udid)
+    {
+        sc.console(move |d| d.car_command(&command).map(|()| None));
     }
 }
 
@@ -2776,6 +2915,7 @@ static SCENES: &[Scene] = &[
     ("apple-tv", apple_tv_scene),
     ("auto", auto_scene),
     ("carplay", carplay_scene),
+    ("android-car", android_car_scene),
     ("carplay-pair", scene::carplay_pair_scene),
     // The head unit and its cabin in 3D (#1376).
     ("carplay-3d", carplay_3d_scene),
@@ -4816,6 +4956,36 @@ mod tests {
         assert_eq!(rt.state.screen_size(), (800, 480));
     }
 
+    /// The headless `android-car` scene: a Pixel 9 with the Android Auto head unit in the phone's
+    /// place at the DHU's 1280x720, the car button to turn it off, and the phone back when it is.
+    #[test]
+    fn the_android_car_scene_shows_the_head_unit_in_the_phones_place() {
+        let phone = runtime(android_scene);
+        let mut rt = polled_runtime(android_car_scene);
+        assert!(rt.find("car-button").is_some());
+        assert_eq!(rt.state.screen_size(), car::DEFAULT_SIZE);
+        let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        assert!((w / h - 1280.0 / 720.0).abs() < 0.01, "the head unit's shape: {w}x{h}");
+        press(&mut rt, "car-button");
+        run_for(&mut rt, 0.5);
+        assert_eq!(rt.state.screen_size(), phone.state.screen_size(), "the phone again");
+        let ([_, _, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        assert!(h > w, "the phone's portrait screen: {w}x{h}");
+        press(&mut rt, "car-button");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.screen_size(), car::DEFAULT_SIZE);
+    }
+
+    /// A head unit that exited puts the phone back and says so.
+    #[test]
+    fn an_exited_head_unit_returns_to_the_phone() {
+        let mut rt = polled_runtime(android_car_scene);
+        rt.state.car.end_for_test();
+        run_for(&mut rt, 0.2);
+        assert_eq!(rt.state.screen_size(), (360, 800));
+        assert_eq!(rt.state.status.as_deref(), Some("The Android Auto head unit exited"));
+    }
+
     /// What the fake API's calls asked for, in order: `(method, device)`.
     static API_CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -4824,6 +4994,62 @@ mod tests {
         let device = params["device"].as_str().unwrap_or_default().to_owned();
         API_CALLS.lock().unwrap_or_else(|e| e.into_inner()).push((method.to_owned(), device));
         Ok(serde_json::Value::Null)
+    }
+
+    /// The Android Auto button's API calls: `car_start` to turn on, `car_stop` to turn off, and no
+    /// `car_start` (it would refuse) for a head unit already running.
+    #[test]
+    fn the_car_job_starts_attaches_and_stops() {
+        static CAR_CALLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        fn car_api(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+            CAR_CALLS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((method.to_owned(), params["device"].as_str().unwrap_or_default().to_owned()));
+            Ok(serde_json::Value::Null)
+        }
+        let calls = || CAR_CALLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        car_job(car_api, "pixel_9", true, || false).expect("start");
+        car_job(car_api, "pixel_9", true, || true).expect("attach");
+        car_job(car_api, "pixel_9", false, || panic!("off never asks")).expect("stop");
+        assert_eq!(calls(), [("car_start".to_string(), "pixel_9".to_string()), ("car_stop".to_string(), "pixel_9".to_string())]);
+    }
+
+    /// A start that lands after the window left its device, or after the button turned it off,
+    /// shows nothing and ends its poller.
+    #[test]
+    fn a_start_that_lost_its_device_shows_nothing() {
+        let slot = car::Slot::default();
+        let make = |u: &str| car::Car::synthetic(u, (800, 480), vec![0; 800 * 480 * 4]);
+        let g = slot.begin("pixel_9");
+        slot.keep_for("pixel_fold");
+        assert!(!slot.show_started(g, make("pixel_9")), "the window moved to another device");
+        assert!(!slot.shows("pixel_9"));
+        let g = slot.begin("pixel_9");
+        slot.keep_for("pixel_9");
+        assert!(slot.show_started(g, make("pixel_9")), "the same device keeps its start");
+        let g = slot.begin("pixel_9");
+        slot.clear();
+        assert!(!slot.show_started(g, make("pixel_9")), "turned off meanwhile");
+        assert!(!slot.shows("pixel_9"));
+    }
+
+    /// A click on the head unit lands at its pixels, and the press and release is its `tap`.
+    #[test]
+    fn a_click_on_the_head_unit_is_a_tap_at_its_pixels() {
+        let mut rt = runtime(android_car_scene);
+        let ([x, y, w, h], _) = rt.presented("device-screen").expect("screen drawn");
+        rt.pointer_down(x + w * 0.25, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
+        rt.frame(1.0 / 60.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 2.0;
+        let inputs = rt.state.inputs.clone();
+        assert!(matches!(inputs.first(), Some(Input::Down(px, py)) if near(*px, 320.0) && near(*py, 360.0)), "{inputs:?}");
+        let (Some(Input::Down(dx, dy)), Some(Input::Up(ux, uy))) = (inputs.first(), inputs.last()) else { panic!("{inputs:?}") };
+        let slot = &rt.state.car;
+        assert!(slot.touch(*dx, *dy, Phase::Down).is_none());
+        assert!(matches!(slot.touch(*ux, *uy, Phase::Up), Some(sim_android::dhu::Command::Tap { x: 320, y: 360 })));
     }
 
     /// A Duo fold while that device's CarPlay attaches waits: the attach holds the device's job
@@ -6051,6 +6277,150 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.inputs.len(), 2, "{:?}", rt.state.inputs);
         assert!(matches!(&rt.state.inputs[0], Input::Key(KeyAction::Strokes(s)) if s[0].usage == 0x04));
+    }
+
+    /// #1959: a click on the screen moves the keyboard from the sidebar's search to the device,
+    /// so what is typed next reaches the device and not the query.
+    #[test]
+    fn a_click_on_the_screen_takes_the_keyboard_from_the_search() {
+        let mut rt = runtime(demo);
+        rt.on_key = Some(on_key);
+        rt.key(cmd('k'));
+        rt.frame(1.0 / 60.0);
+        for c in "iphone".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        assert!(rt.state.search.focused);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.search.text, "iphone", "the query is left alone");
+        assert_eq!(rt.state.inputs.len(), 10, "{:?}", rt.state.inputs);
+    }
+
+    /// #1959: host keys on the focused screen become the strokes sent to the device, in order:
+    /// the digits, shifted letters and punctuation, and the editing keys with their shift.
+    #[test]
+    fn host_typing_on_the_screen_queues_the_strokes_for_each_key() {
+        let mut rt = runtime(demo);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418hello, World!".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        let mut shift_left = KeyEvent::from(Key::Left);
+        shift_left.mods.shift = true;
+        for k in [KeyEvent::from(Key::Backspace), KeyEvent::from(Key::Tab), shift_left, KeyEvent::from(Key::Enter)] {
+            rt.key(k);
+        }
+        rt.frame(1.0 / 60.0);
+        let strokes: Vec<_> = rt
+            .state
+            .inputs
+            .iter()
+            .flat_map(|i| match i {
+                Input::Key(KeyAction::Strokes(s)) => s.clone(),
+                other => panic!("not a keystroke: {other:?}"),
+            })
+            .collect();
+        let typed: String = "9235552418hello, World!".chars().collect();
+        assert_eq!(&strokes[..typed.len()], &typed.chars().map(|c| sim_core::hid::keystroke(c).unwrap()).collect::<Vec<_>>()[..]);
+        let editing: Vec<_> = strokes[typed.len()..].iter().map(|s| (s.usage, s.shift)).collect();
+        // An iPhone keeps its named keys plain: Shift+← is ← there.
+        assert_eq!(editing, [(0x2a, false), (0x2b, false), (0x50, false), (sim_core::hid::KEY_RETURN, false)]);
+    }
+
+    /// #1959: on an Android screen the host's Shift stays on a named key, so Shift+← selects.
+    #[test]
+    fn android_named_keys_keep_the_hosts_shift() {
+        let (dir, _lines) = recording_display("shift");
+        let mut rt = runtime(android_scene);
+        rt.update(|s, _| {
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+        });
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for (key, shift) in [(Key::Left, true), (Key::Tab, true), (Key::Left, false)] {
+            let mut k = KeyEvent::from(key);
+            k.mods.shift = shift;
+            rt.key(k);
+        }
+        rt.frame(1.0 / 60.0);
+        let shifts: Vec<_> = rt
+            .state
+            .inputs
+            .iter()
+            .map(|i| match i {
+                Input::Key(KeyAction::Strokes(s)) => (s[0].usage, s[0].shift),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shifts, [(0x50, true), (0x2b, true), (0x50, false)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1959: a long clipboard isn't cut at the stroke queue's limit: ⌘V hands the whole text to the
+    /// console worker's `type`, and one over the API's cap says so.
+    #[test]
+    fn a_paste_over_the_stroke_queue_is_not_cut_and_one_over_the_cap_says_so() {
+        let mut rt = runtime(android_scene);
+        let long = "x".repeat(sim_core::paste::MAX_TYPE_CHARS + 1);
+        rt.update(|s, _| android_paste(s, &long));
+        assert!(rt.state.status.as_deref().is_some_and(|m| m.contains("5000")), "{:?}", rt.state.status);
+        assert!(rt.state.inputs.is_empty(), "no keystrokes were queued from the clipboard");
+    }
+
+    /// #1959, on an Android scene with a real screen over a fake display socket: from the search
+    /// box (⌘K, a query typed) or not, flat or in the 3D view, a click on the screen and then the
+    /// number row's digits reach the socket as the number row's evdev keys, in order.
+    #[test]
+    fn host_digits_over_an_android_canvas_reach_the_display_socket() {
+        for (case, search, view3d) in [("flat", false, false), ("search", true, false), ("3d", false, true), ("3d-search", true, true)] {
+            let (dir, lines) = recording_display(&format!("digits-{case}"));
+            let mut rt = polled_runtime(android_scene);
+            rt.on_key = Some(on_key);
+            rt.update(|s, _| {
+                s.offline = false;
+                s.offline_screen = false;
+                if view3d {
+                    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+                }
+                let console = work::Worker::start(
+                    "test-console",
+                    android::lookup(sim_android::Android::default(), "pixel_9".into()),
+                    s.outbox.clone(),
+                );
+                s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            });
+            rt.frame(1.0 / 60.0);
+            if search {
+                rt.key(cmd('k'));
+                rt.frame(1.0 / 60.0);
+                for c in "iphone".chars() {
+                    rt.key(KeyEvent::from(Key::Text(c.to_string())));
+                }
+            }
+            press(&mut rt, if view3d { "scene-3d" } else { "device-screen" });
+            for c in "9235552418".chars() {
+                rt.key(KeyEvent::from(Key::Text(c.to_string())));
+            }
+            rt.frame(1.0 / 60.0);
+            let start = std::time::Instant::now();
+            while lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).count() < 10 {
+                assert!(start.elapsed() < Duration::from_secs(5), "{case}: {:?}", lines.lock().expect("lines"));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let keys: Vec<String> = lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).cloned().collect();
+            assert_eq!(keys, ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"], "{case}");
+            assert_eq!(rt.state.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

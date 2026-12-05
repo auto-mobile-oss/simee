@@ -6,6 +6,7 @@ Rune app, one window for both platforms:
 
 - `android.rs` (live Android device: frames and input over `display.sock`)
 - `breakpoints.rs` (the Network pane's paused requests, #709: what `network_paused` lists, Continue, Drop and a form whose edits become `network_release`'s `edit`; scene `network-paused`)
+- `car.rs` (the Android Auto head unit in an Android phone's place, #1960: the car button's `Slot`, a poller reading the head unit's screenshots, press and release as `tap`/`swipe`, the exit that returns to the phone; scene `android-car`)
 - `camera_tool.rs` (the sidebar's Camera pane: the device's links, a list to link from, drags and file drops; and the Camera sources host page, #1372: the camera permission, the catalog's previews over `simee-camera`'s hub, which devices use each source; scenes `placed-camera-sources`, `camera-sources-blocked`)
 - `controls.rs` (the toolbar each platform and form factor gets)
 - `database.rs` (the Database pane, #1852, both platforms: apps, `db_list`'s databases, `db_tables`' tables, a table's rows paged through `db_query`, a read-only query box with its error inline, writes (the box's Write… and cell edits as one bound `UPDATE`) through `db_exec` behind the confirmation sheet; live checks at most once a second with `if_changed`, redrawing only on a change; every call on the debug panel's slow lane; scenes `pane-database`, `pane-database-query`, `-query-error`, `-edit`, `-confirm`)

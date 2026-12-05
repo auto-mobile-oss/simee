@@ -695,16 +695,12 @@ wpI3ow==
         assert!(r.get("ca").is_some() && r["devices"].is_array(), "{r}");
     }
 
-    /// Each method works on both platforms, and docs/api.md has its row as `help` writes it.
+    /// Each method works on both platforms.
     #[test]
-    fn the_methods_are_on_both_platforms_and_in_the_docs() {
-        let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md")).expect("docs/api.md");
+    fn the_methods_are_on_both_platforms() {
         let ours = |m: &&str| super::METHODS.contains(m) || *m == super::HOST_METHOD;
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| ours(m)) {
+        for (method, ..) in crate::METHODS.iter().filter(|(m, ..)| ours(m)) {
             assert_eq!(crate::platforms(method), &sim_core::platform::Platform::ALL, "{method}");
-            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
         }
         assert_eq!(crate::METHODS.iter().filter(|(m, ..)| ours(m)).count(), 4);
     }

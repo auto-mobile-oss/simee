@@ -29,7 +29,7 @@ const CITY_SLOT: f32 = 0.7;
 const CITY_HEAD: vec3f = vec3f(1.0, 0.94, 0.86);
 const CITY_TAIL: vec3f = vec3f(1.0, 0.04, 0.02);
 
-// Cell `id`'s hash number `salt` (0..1), on environment.wgsl's integer `forest_hash`. Not
+// Cell `id`'s hash number `salt` (0..1), on environment_forest.wgsl's integer `forest_hash`. Not
 // `hash21`: its sine of arguments in the thousands differs between GPUs past the fourth decimal,
 // and its x43758 makes that a different hash, so a GitHub macOS VM's paravirtual GPU parked no car
 // behind the viewer in the street snapshot where a Mac's GPU and lavapipe do. Every GPU computes

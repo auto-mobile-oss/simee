@@ -360,6 +360,17 @@ at exit leaves one truncated, and one bad file fails the whole merge. Each dropp
 the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
 the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
 
+## Generated docs
+
+The method table in docs/api.md, the toolset lists in docs/mcp.md and the list of tools that run
+as tasks are printed from `METHODS`, `sim_api::catalog` and `tools::LONG_RUNNING`, between
+`<!-- generated:NAME -->` and `<!-- /generated -->` markers (#1764). Don't edit between them: change
+the table, then run `cargo xtask docs`. A test (`simee-mcp`'s `generated_docs_are_current`, part of
+`cargo t`) fails when a block is stale. After a rebase or a merge conflict inside a block, take
+either side and run `cargo xtask docs`; never merge the lines by hand. The generator is
+`crates/sim-mcp/src/docs_gen.rs` and the marker splice is `sim_core::generated`. Each tool is on
+its own line, so adding two to one toolset can't conflict.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
