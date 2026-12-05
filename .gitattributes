@@ -2,3 +2,7 @@
 # committed fixtures, snapshots and generated assets (the brand SVGs, the MCP tools snapshot, the
 # helper sources a test compares byte for byte) into CRLF, and their tests fail there.
 * text=auto eol=lf
+
+# A list of independent bullets (docs/benchmarks-pending.md): two PRs that each add one keep both.
+# Never for a table or an ordered list.
+/docs/benchmarks-pending.md merge=union

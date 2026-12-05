@@ -295,9 +295,12 @@ says `use sim_core::...`, while a crate's own tests and examples use its package
 crate ships the MIT text through a `LICENSE` symlink to the root one. The desktop app
 (`desktop/`) is not published.
 
-1. Add what changed under `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md) as you go.
+1. Add what changed as a fragment, `changelog.d/<issue-or-pr>-<slug>.md` with a `kind:` front
+   matter ([changelog.d/README.md](../changelog.d/README.md)), and never edit
+   [CHANGELOG.md](../CHANGELOG.md): two PRs inserting at one anchor conflict, two new files don't.
+   `scripts/test-release-changelog.sh` lints the fragments.
 2. `scripts/release.sh 0.2.0` branches from `origin/main`, bumps the workspace version and the
-   pins (and both lockfiles), moves the Unreleased entries under `## [0.2.0] - <date>`, pushes
+   pins (and both lockfiles), moves the fragments (deleting them) and any Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
 3. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
