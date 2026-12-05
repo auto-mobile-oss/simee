@@ -761,6 +761,9 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
         // Wrapped, not cut short: at the minimum width it takes two lines (#725).
         below = below.child(text(note).key("narrow-note").font(type_::LABEL).color(t.text).wrap());
     }
+    if s.scripted {
+        below = below.child(text(crate::SCRIPTED_NOTE).key("scripted-note").font(type_::LABEL).color(t.text).wrap());
+    }
     if let Some(msg) = &s.status {
         below = below.child(text(msg.clone()).key("status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
@@ -1384,6 +1387,29 @@ mod tests {
         assert_eq!(note.text.as_deref(), crate::panes::narrow_note(&rt.state));
         assert!(!note.text_cut, "whole: {:?}", note.rect);
         assert!(note.rect[0] >= 0.0 && note.rect[0] + note.rect[2] <= 420.5, "inside the window: {:?}", note.rect);
+    }
+
+    /// #251: a window run from a `--window-script` says so on its stage; a normal one doesn't.
+    #[test]
+    fn a_scripted_window_is_labeled() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        settle(&mut rt);
+        assert!(info(&rt, "scripted-note").is_none(), "an ordinary window has no note");
+        rt.update(|s, _| s.scripted = true);
+        settle(&mut rt);
+        let note = info(&rt, "scripted-note").expect("the note");
+        assert_eq!(note.text.as_deref(), Some(crate::SCRIPTED_NOTE));
+        assert!(!note.text_cut, "whole: {:?}", note.rect);
+    }
+
+    /// #251: only `--window-script` marks a run scripted, in either spelling.
+    #[test]
+    fn window_script_flags_mark_a_scripted_run() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(crate::is_scripted(v(&["simee", "--window-script", "a.json"])));
+        assert!(crate::is_scripted(v(&["simee", "--window-script=a.json"])));
+        assert!(!crate::is_scripted(v(&["simee", "--script", "a.json"])));
+        assert!(!crate::is_scripted(v(&["simee"])));
     }
 
     /// #725: a socket the window can't serve the API on says why, with sim-api's reason: in the
