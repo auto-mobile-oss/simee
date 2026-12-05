@@ -102,7 +102,9 @@ fn forget_in(state: &std::path::Path, device: &str) {
 }
 
 pub(crate) fn store() -> Result<Store, String> {
-    crate::state_dir().map(|d| Store::at(d.join("finish"))).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
+    crate::state_dir()
+        .map(|d| Store::at(d.join("finish")))
+        .ok_or_else(|| "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())
 }
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {

@@ -518,7 +518,9 @@ pub(crate) fn dir() -> Result<PathBuf, String> {
     if let Some(d) = tests::ca_dir() {
         return Ok(d);
     }
-    crate::state_dir().map(|d| d.join("inspect")).ok_or_else(|| "no state directory for the simee CA: set HOME or SIMEE_STATE_DIR".into())
+    crate::state_dir()
+        .map(|d| d.join("inspect"))
+        .ok_or_else(|| "no state directory for the simee CA: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".into())
 }
 
 /// What a device was made to trust and point at while inspecting, so any simee process can undo

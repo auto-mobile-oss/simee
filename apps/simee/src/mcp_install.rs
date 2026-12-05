@@ -361,10 +361,9 @@ impl Remote {
         } else {
             let file = match &a.token_file {
                 Some(f) => std::path::absolute(f).unwrap_or_else(|_| f.clone()),
-                None => host
-                    .token_file
-                    .clone()
-                    .context("no state directory for the token file: set HOME or SIMEE_STATE_DIR, or pass --token-file")?,
+                None => host.token_file.clone().context(
+                    "no state directory for the token file: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR, or pass --token-file",
+                )?,
             };
             let token = if read_token {
                 sim_mcp::http::ensure_token_file(&file).with_context(|| format!("token file {}", file.display()))?;

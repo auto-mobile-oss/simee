@@ -61,6 +61,16 @@ blocked until the process ends) or a half-close.
 Not covered on Windows yet: the server cannot drain on Ctrl-C (#245's console events), so Ctrl-C
 ends it at once, and `simee mcp --http` likewise has no drain.
 
+**State directory.** `<state dir>` in this document is `$SIMEE_STATE_DIR` when set, else
+`~/Library/Application Support/simee` on macOS, `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`)
+on Linux and `%LOCALAPPDATA%\simee` on Windows (#2014). Windows doesn't look at `HOME`, so Git Bash's
+doesn't move it, and with neither `SIMEE_STATE_DIR` nor `LOCALAPPDATA` set there is no state
+directory and the methods that need one say so. It is the local profile, not the roaming one:
+recordings and the perf store are large and belong to the machine (the desktop's small settings
+file stays under `%APPDATA%`). The MCP audit log follows it (`SIMEE_MCP_AUDIT_DIR` still comes
+first), network segments default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
+`owner.sock` has no Windows form yet: another process's call to it answers `unsupported`.
+
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
 rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host load 19 to 22):
