@@ -38,7 +38,9 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    # 45: a change to desktop/Cargo.lock misses the rust-cache entry, and the desktop's tests then
+    # build cold (17 min, #2024) on top of the workspace checks.
+    timeout-minutes: 45
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
