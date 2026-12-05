@@ -555,7 +555,7 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
 /// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
 /// theirs, #1457).
 pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
-    body_with(d, s.android.as_ref())
+    body_with(d, s.scan.android.as_ref())
 }
 
 /// Device `d`'s body by the rule `device_finish` checks colors by ([`body::for_listed`], #1515):

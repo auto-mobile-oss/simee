@@ -307,18 +307,9 @@ pub struct State {
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
-    /// Lists devices off the UI thread.
-    scanner: Option<scan::Scanner>,
-    /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
-    android: Option<sim_android::Device>,
-    android_for: Option<String>,
-    /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
-    resolve_pending: bool,
-    /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected
-    /// once a scan lists it unless something else is selected first.
-    pending_device: Option<String>,
-    /// The next scan should (re)connect the selected device.
-    connect_pending: bool,
+    /// The device scanner, the selected AVD it resolved, and the selection and connection
+    /// waiting on its next scan ([`scan::Main`]).
+    scan: scan::Main,
     /// The device a Tools/pane status line (a failed read, a command's error) is about, and its
     /// words: dropped once that device stops or another is selected (#1504).
     status_device: Option<(String, String)>,
@@ -527,7 +518,7 @@ impl State {
 
     /// Asks the scanner for a scan now; `poll` applies it when it arrives.
     fn rescan(&self) {
-        if let Some(sc) = &self.scanner {
+        if let Some(sc) = &self.scan.scanner {
             sc.ask(self.selected.as_deref());
         }
     }
@@ -552,7 +543,7 @@ impl State {
         if let Some(e) = scan.error {
             self.status = Some(e);
         }
-        if std::mem::take(&mut self.resolve_pending) {
+        if std::mem::take(&mut self.scan.resolve_pending) {
             // The refresh asked for this scan.
             self.window_busy = None;
             // A query that matches nothing (a device outside the scope, say) selects nothing.
@@ -560,36 +551,36 @@ impl State {
                 match scope::resolve_selection(&self.devices, &scan.running, &q) {
                     Ok(udid) => {
                         self.selected = Some(udid);
-                        self.pending_device = None;
+                        self.scan.pending_device = None;
                     }
                     Err(_) if q == "booted" => {
                         self.selected = None;
-                        self.pending_device = None;
+                        self.scan.pending_device = None;
                     }
                     Err(why) => {
                         self.selected = None;
                         self.status = Some(scope::not_found(&q, &why));
-                        self.pending_device = Some(q);
+                        self.scan.pending_device = Some(q);
                     }
                 }
             }
             changed = true;
         } else if self.selected.is_none()
-            && let Some(q) = self.pending_device.clone()
+            && let Some(q) = self.scan.pending_device.clone()
             && let Ok(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
         {
-            self.pending_device = None;
+            self.scan.pending_device = None;
             // The "waiting for it" status ([`scope::not_found`]) is answered.
             if self.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
                 self.status = None;
             }
             self.selected = Some(udid);
-            self.connect_pending = true;
+            self.scan.connect_pending = true;
             changed = true;
         }
         if scan.selected.is_some() && scan.selected == self.selected {
-            self.android_for = scan.selected;
-            self.android = match scan.android {
+            self.scan.android_for = scan.selected;
+            self.scan.android = match scan.android {
                 Some(Ok(d)) => Some(d),
                 Some(Err(e)) => {
                     self.status = Some(e);
@@ -607,7 +598,7 @@ impl State {
         // A stop that never reported back (its job couldn't be sent) leaves nothing to restore to.
         let stopping = &self.stopping;
         self.stopped_paused.retain(|p| stopping.contains(&p.screen.udid));
-        if changed || self.connect_pending {
+        if changed || self.scan.connect_pending {
             self.connect();
         }
         changed
@@ -647,7 +638,7 @@ impl State {
     }
 
     fn connect(&mut self) {
-        self.connect_pending = false;
+        self.scan.connect_pending = false;
         let Some(info) = self.selected_info().cloned() else { return };
         // Its own window has its connection.
         if self.popouts.is_open(&info.udid) {
@@ -697,9 +688,9 @@ impl State {
                 }
                 // The AVD is resolved on the scanner thread (it reads its config): wait for a
                 // scan of this one, unless the last one already failed to resolve it.
-                let Some(device) = self.android.clone().filter(|d| d.info.udid == info.udid) else {
-                    if self.android_for.as_deref() != Some(info.udid.as_str()) {
-                        self.connect_pending = true;
+                let Some(device) = self.scan.android.clone().filter(|d| d.info.udid == info.udid) else {
+                    if self.scan.android_for.as_deref() != Some(info.udid.as_str()) {
+                        self.scan.connect_pending = true;
                         self.rescan();
                     }
                     return;
@@ -865,13 +856,8 @@ fn init() -> State {
         recorded_finds: events::Finds::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
-        scanner: None,
-        android: None,
-        android_for: None,
-        resolve_pending: false,
+        scan: scan::Main::default(),
         status_device: None,
-        pending_device: None,
-        connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
         links: Default::default(),
@@ -1772,7 +1758,7 @@ fn setup(s: &mut State, waker: Waker) {
     }
     if let Some(w) = s.waker.clone() {
         match scan::Scanner::start(Duration::from_secs(2), w) {
-            Ok(sc) => s.scanner = Some(sc),
+            Ok(sc) => s.scan.scanner = Some(sc),
             Err(e) => s.status = Some(format!("device scanner: {e}")),
         }
     }
@@ -2063,9 +2049,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         match action {
             Action::Refresh => {
-                s.resolve_pending = true;
-                s.connect_pending = true;
-                if s.scanner.is_some() {
+                s.scan.resolve_pending = true;
+                s.scan.connect_pending = true;
+                if s.scan.scanner.is_some() {
                     s.window_busy = Some("Refreshing…");
                 }
                 s.rescan();
@@ -2080,9 +2066,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 // another pane still shows it ([`split_view`]).
                 split_view::before_select(s, &udid);
                 s.selected = Some(udid);
-                s.pending_device = None;
+                s.scan.pending_device = None;
 
-                if let Some(sc) = &s.scanner {
+                if let Some(sc) = &s.scan.scanner {
                     sc.follow(s.selected.as_deref());
                 }
                 s.connect();
@@ -2307,11 +2293,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         // What a menu's pick says when it worked; a deleted device leaves the list.
         device_menu::finished(s, &done);
-        s.connect_pending = true;
+        s.scan.connect_pending = true;
         s.rescan();
         changed = true;
     }
-    if let Some(scan) = s.scanner.as_ref().and_then(scan::Scanner::take) {
+    if let Some(scan) = s.scan.scanner.as_ref().and_then(scan::Scanner::take) {
         changed |= s.apply_scan(scan);
     }
     // Fit the window to the device once its screen size is known.
@@ -6043,14 +6029,14 @@ mod tests {
         demo(&mut s);
         s.offline = false;
         s.selected = Some("booted".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         let mut devices = s.devices.clone();
         for d in &mut devices {
             d.state = if d.udid == "pixel_fold" { DeviceState::Booted } else { DeviceState::Shutdown };
         }
         assert!(s.apply_scan(scan::Scan { devices: devices.clone(), ..scan::Scan::default() }));
         assert_eq!(s.selected.as_deref(), Some("pixel_fold"));
-        assert!(s.connect_pending, "waits for a scan that resolves the AVD");
+        assert!(s.scan.connect_pending, "waits for a scan that resolves the AVD");
         let failed = scan::Scan {
             devices: devices.clone(),
             selected: Some("pixel_fold".into()),
@@ -6059,7 +6045,7 @@ mod tests {
         };
         s.apply_scan(failed);
         assert_eq!(s.status.as_deref(), Some("pixel_fold: config unreadable"));
-        assert!(!s.connect_pending && s.screen.is_none(), "no retry loop for an AVD that can't resolve");
+        assert!(!s.scan.connect_pending && s.screen.is_none(), "no retry loop for an AVD that can't resolve");
         assert!(!s.apply_scan(scan::Scan { devices, ..scan::Scan::default() }), "same list: nothing changed");
     }
 
@@ -6074,17 +6060,17 @@ mod tests {
         let all = s.devices.clone();
         let without: Vec<DeviceInfo> = all.iter().filter(|d| d.udid != "pixel_fold").cloned().collect();
         s.selected = Some("pixel_fold".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
         assert_eq!(s.selected, None, "pixel_fold isn't listed, and a booted device isn't selected instead");
         s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
         assert_eq!(s.selected, None, "still waiting");
         s.apply_scan(scan::Scan { devices: all.clone(), ..scan::Scan::default() });
         assert_eq!(s.selected.as_deref(), Some("pixel_fold"), "selected once listed");
-        assert!(s.connect_pending);
+        assert!(s.scan.connect_pending);
         // Picking another device first ends the wait.
         s.selected = Some("pixel_fold".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         s.apply_scan(scan::Scan { devices: without.clone(), ..scan::Scan::default() });
         s.selected = Some("A1".into());
         s.apply_scan(scan::Scan { devices: all, ..scan::Scan::default() });
@@ -6101,11 +6087,11 @@ mod tests {
         let devices = s.devices.clone();
         let running = vec![("pixel_9".to_owned(), "emulator-5780".to_owned())];
         s.selected = Some("emulator-5780".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         s.apply_scan(scan::Scan { devices: devices.clone(), running: running.clone(), ..scan::Scan::default() });
         assert_eq!(s.selected.as_deref(), Some("pixel_9"));
         s.selected = Some("emulator-5999".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         s.apply_scan(scan::Scan { devices, running, ..scan::Scan::default() });
         assert_eq!(s.selected, None);
         let status = s.status.as_deref().expect("a status");
@@ -6123,7 +6109,7 @@ mod tests {
         let running = vec![("pixel_9".to_owned(), "emulator-5780".to_owned())];
         for (query, expected) in [("a1", "A1"), ("iPhone 17", "A1"), ("pixel_9", "pixel_9"), ("emulator-5780", "pixel_9")] {
             s.selected = Some(query.into());
-            s.resolve_pending = true;
+            s.scan.resolve_pending = true;
             s.apply_scan(scan::Scan { devices: devices.clone(), running: running.clone(), ..scan::Scan::default() });
             assert_eq!(s.selected.as_deref(), Some(expected), "{query}");
         }
@@ -6131,7 +6117,7 @@ mod tests {
             demo(s);
             s.offline = false;
             s.selected = Some("Pixel_Nope".into());
-            s.resolve_pending = true;
+            s.scan.resolve_pending = true;
         });
         rt.state.apply_scan(scan::Scan { devices, running, ..scan::Scan::default() });
         rt.frame(0.0);
@@ -6150,12 +6136,12 @@ mod tests {
         assert!(devices.iter().any(|d| d.state == DeviceState::Booted), "the demo has a booted device to fall back to");
         for (query, expected) in [("no-such-device", None), ("iPhone 17", Some("A1")), ("pixel_9", Some("pixel_9"))] {
             s.selected = Some(query.into());
-            s.resolve_pending = true;
+            s.scan.resolve_pending = true;
             s.apply_scan(scan::Scan { devices: devices.clone(), ..scan::Scan::default() });
             assert_eq!(s.selected.as_deref(), expected, "{query}");
         }
         s.selected = Some("no-such-device".into());
-        s.resolve_pending = true;
+        s.scan.resolve_pending = true;
         s.apply_scan(scan::Scan { devices, ..scan::Scan::default() });
         assert!(s.selected_info().is_none(), "the empty stage");
     }
