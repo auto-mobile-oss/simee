@@ -503,18 +503,25 @@ dependencies (#1768). The rules:
 - One job saves each `shared-key`, and only on main (`save-if`). Every other job that reads the key
   sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
   the `kvm` leg saves.
-- rust-cache's key ends in a hash of the lockfile and manifests, so a dependency change adds a
-  new entry beside the old one. Two entries per key right after a lockfile change is expected;
-  GitHub drops the old one when it has gone 7 days unused or at the cap. Jobs that set different
+- rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
+  dependency or toolchain change adds a new entry beside the old one. Main's `cache-usage` job
+  deletes the older ones (`scripts/ci/cache-prune.sh`, #1977): per prefix (the key without its
+  two hashes, on main's ref) it keeps the newest entry. Jobs that set different
   `CARGO_*`/`RUST*` variables or toolchains hash to different keys even under one `shared-key`
   (rust-cache's "Cache Configuration" log group lists what it hashed), so set per-step `env`, not
   job `env`, for anything that only one job needs.
 - A restore-only job (`save-if: false`) restores the saved entry only when its environment
   hashes the same; give it the same job-level `CARGO_*` and `RUST*` variables as the saver.
 - `cache-bin: false` where `taiki-e/install-action` provides the binaries.
-- The `cache-usage` job of `ci.yml` runs `scripts/ci/cache-usage.sh` on main: it prints the usage
-  and the largest entries, warns past 8 GB and fails past 9.5 GB. Run it by hand with
-  `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`.
+- A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
+  build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop. Add an
+  entry only with room under 8 GB for it beside the others.
+- The `cache-usage` job of `ci.yml` runs on main's pushes, with `actions: write` (the only job
+  that has it): `scripts/ci/cache-prune.sh`, then `scripts/ci/cache-usage.sh`, which prints the
+  usage and the largest entries, warns past 8 GB and fails past 9.5 GB. Run them by hand with
+  `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`; give
+  `cache-prune.sh` a saved `gh api 'repos/kaeawc/simee/actions/caches?per_page=100'` answer to see
+  what it would delete without deleting.
 
 ## Self-hosted macOS runners
 
