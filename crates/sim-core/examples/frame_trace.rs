@@ -1,14 +1,35 @@
 //! Joins frame trace files (`SIMEE_FRAME_TRACE`, one per process) by frame number and prints each
 //! stage's percentiles, its share of the end-to-end time and the frames that missed 16.7 ms.
+//! A desktop file names the device of each client lane; `--lane N` keeps one of them.
 //!
-//!     cargo run -p simee-core --example frame_trace -- /tmp/ft-emu-123.jsonl /tmp/ft-desktop-456.jsonl
+//!     cargo run -p simee-core --example frame_trace -- [--lane N] /tmp/ft-emu-123.jsonl /tmp/ft-desktop-456.jsonl
 
-use simee_core::frame_trace::{analyze, check_one_run, parse};
+use simee_core::frame_trace::{analyze, check_one_run, parse, select_lane};
+
+const USAGE: &str = "usage: frame_trace [--lane N] <trace.jsonl>...\n  --lane N  keep one client lane of the desktop's file (the report names each lane's device)";
 
 fn main() {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let mut paths = Vec::new();
+    let mut lane: Option<u16> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
+            "--lane" => match args.next().and_then(|n| n.parse::<u16>().ok()).filter(|&n| n != 0) {
+                Some(n) => lane = Some(n),
+                None => {
+                    eprintln!("frame_trace: --lane takes a lane number, 1 or more\n{USAGE}");
+                    std::process::exit(2);
+                }
+            },
+            _ => paths.push(a),
+        }
+    }
     if paths.is_empty() {
-        eprintln!("usage: frame_trace <trace.jsonl>...");
+        eprintln!("{USAGE}");
         std::process::exit(2);
     }
     let mut traces = Vec::new();
@@ -24,6 +45,9 @@ fn main() {
     if let Err(e) = check_one_run(&traces) {
         eprintln!("frame_trace: {e}");
         std::process::exit(1);
+    }
+    if let Some(lane) = lane {
+        traces = select_lane(traces, lane);
     }
     print!("{}", analyze(&traces).to_text());
 }

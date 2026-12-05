@@ -1211,6 +1211,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   other's frames, and rarely a stage can land on the other's lane, so keep a trace to seven
   connections (reconnects count) per desktop process.
 
+  The desktop also names each lane: when a connection takes its lane it writes
+  `{"lane_name":N,"device":"<udid>"}` (`frame_trace::name_lane`, the device's AVD name or serial)
+  into its file, and the report prints a `lane N: <device>` line for each. Files from before this
+  have no such lines and parse as before. `--lane N` keeps one lane of the desktop's file (through
+  `Trace::only_lane`; `emu`'s own stream lanes are left whole) and the report then names only that
+  device:
+
+  ```bash
+  cargo run --release -p simee-core --example frame_trace -- --lane 2 /tmp/ft-emu-*.jsonl /tmp/ft-desktop-*.jsonl
+  ```
+
   The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
   share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the
   end-to-end distribution, and for each stage the frames that reached it more than 16.7 ms after
