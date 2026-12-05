@@ -24,6 +24,8 @@ pub const VIEW_TOOL: &str = "device_view";
 pub const LONG_RUNNING: &[&str] = &[
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
     "type",
+    // Dumps the app's native heap and reads it back: seconds, up to timeout_s.
+    "mem_alloc_sites",
     "boot",
     "boot_many",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.

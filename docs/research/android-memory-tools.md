@@ -381,6 +381,19 @@ addresses; use mem_leaks with stacks`, and keep it iOS-only. Revisit only if a d
 `record_allocs` in one process, with a pointer in each). This is the only call of the four where
 the research answer is "no equivalent that is reliable", which is what #415 asked us to say plainly.
 
+**Checked on a device (API 35 `google_apis`, 2026-12-04, #699).** `backtrace` and `record_allocs=1000000`
+run together in one process, writing a 20.8 MB `record_allocs.txt` (pointers and sizes) and a
+`backtrace_heap.<pid>.txt` (`Allocation records: 11353`; `z`, `sz`, `num`, `bt` per record, then the maps).
+They can't be joined by address: the dump has no pointers, and replaying the malloc/free lines gives the
+live pointers by size, which names one stack only where a size has one site (4096 had 39). So `mem_history`
+stays iOS-only. The fallback is shipped as `mem_alloc_sites` (`am dumpheap -n`, which writes the same
+dump through a file descriptor the activity manager opens, so the app needs no writable path):
+`sim_core::androidmem::native_heap` parses it, folds records by stack and decodes each pc through the
+maps. Frames carry image and file offset, not function names: the dump has none and the host has
+no symbols for an app's libraries. Not yet exercised against a device from this change (the parser's
+fixture is built from the documented format and the check above); the e2e against #697's leak fixture
+asserting the 4096 x 50 site is still to run.
+
 ### Not in `mem_*`
 
 - Perfetto/heapprofd recording (profiles, flamegraphs): #167's trace method, with heapprofd as one

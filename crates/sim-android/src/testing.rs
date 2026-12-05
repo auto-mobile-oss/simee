@@ -1458,7 +1458,7 @@ shell)
     "cat /data/local/tmp/simee-media-mute") cat "$here/media-mute" 2>/dev/null || { echo "cat: /data/local/tmp/simee-media-mute: No such file or directory" >&2; exit 1; };;
     "rm -f /data/local/tmp/simee-media-mute") rm -f "$here/media-mute";;
     # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
-    # the script, `hprof.sample` as its content) and its removal.
+    # the script, `hprof.sample` as its content; `-n`: `nativeheap.sample`) and its removal.
     "f=/proc/"*) proc_memory "$2";;
     # The same read as the app's uid (#1815): `notdebuggable` beside the script makes run-as refuse.
     "run-as "*" sh -c 'f=/proc/"*)
@@ -1471,6 +1471,7 @@ shell)
     "am dumpheap "*)
       set -- $2; shift 2
       [ "$1" = -g ] && shift
+      native=0; [ "$1" = -n ] && { native=1; shift; }
       # What Android 10 and later print for a refusal (BasicShellCommandHandler): a blank line, the
       # header and the exception; ART's own failure is `HEAP DUMP FAILED`. Both exit -1 (255).
       if [ "$1" = 4400 ]; then
@@ -1479,6 +1480,12 @@ shell)
       fi
       if [ "$1" = 4500 ]; then echo "HEAP DUMP FAILED on process com.google.android.gms.persistent." >&2; exit 255; fi
       mkdir -p "$d/device$(dirname "$2")"
+      if [ $native = 1 ]; then
+        # `-n`: malloc_debug's text dump, `nativeheap.sample` beside the script (an empty file without it:
+        # the process has no malloc_debug).
+        if [ -e "$d/nativeheap.sample" ]; then cp "$d/nativeheap.sample" "$d/device$2"; else : > "$d/device$2"; fi
+        exit 0
+      fi
       if [ -e "$d/hprof.sample" ] && [ -e "$d/slowdump" ]; then
         # Android 9 and older: the command returns at once and the file is written afterwards.
         half=$(( $(wc -c < "$d/hprof.sample") / 2 ))
@@ -1494,6 +1501,7 @@ shell)
       f=${2#*stat -c %s }; f=${f%%)*}
       if [ -e "$d/device$f" ]; then eval "$(printf '%s' "$2" | sed "s#/data/local/tmp#$d/device/data/local/tmp#g; s#stat -c %s#wc -c <#")"
       else echo "stat: '$f': No such file or directory" >&2; exit 1; fi;;
+    "cat /data/local/tmp/simee-"*".txt") cat "$d/device${2#cat }";;
     "rm -f /data/local/tmp/simee-"*) rm -f "$d/device${2#rm -f }";;
     # The audio methods: VolumeCtrl through `cmd media_session` (API 30 on) or the `media` tool.
     "cmd media_session volume "*)

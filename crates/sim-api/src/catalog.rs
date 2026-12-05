@@ -68,7 +68,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // `mem_heap` on Android freezes the app for a moment while ART writes the dump and keeps it as a
         // record of simee's own (the perf store's, retention-capped): it observes the app and changes
         // nothing on the device, as `mem_leaks`' scan, which stops its threads for a moment, doesn't.
-        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" => Read,
+        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" => Read,
         // Observes an app over a window and keeps it as a record of simee's own, as `mem_heap` does.
         // The inspector's agent is a debugger attached to the app for the window (its breakpoints
         // cleared at the end, its file left in the app's code cache for the next one); the trace
@@ -376,7 +376,7 @@ pub fn group(method: &str) -> Option<Group> {
         "locale" => Settings,
         "add_media" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.

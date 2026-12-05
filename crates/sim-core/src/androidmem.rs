@@ -6,6 +6,7 @@
 
 pub mod malloc_debug;
 pub mod meminfo;
+pub mod native_heap;
 pub mod smaps;
 pub mod smaps_access;
 pub mod unreachable;
