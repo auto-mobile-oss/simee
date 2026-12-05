@@ -36,13 +36,16 @@ cat >"$fakes/cp" <<'F'
 shift
 exec /bin/cp "$@"
 F
-# `cargo metadata`: the package names of the workspace in the current directory, from its `members` file.
+# `cargo metadata`: the packages of the workspace in the current directory, from its `members` file:
+# a name alone is a path package (`"source":null`), `name registry` one from a registry.
 cat >"$fakes/cargo" <<'F'
 #!/bin/sh
 printf '{"packages":['
 sep=
-while read -r n; do
-  printf '%s{"name":"%s"}' "$sep" "$n"
+while read -r n kind; do
+  src=null
+  [ -z "$kind" ] || src='"registry+x"'
+  printf '%s{"name":"%s","source":%s}' "$sep" "$n" "$src"
   sep=,
 done <members
 printf ']}'
@@ -55,7 +58,7 @@ main="$work/main checkout"
 mkdir -p "$main/desktop"
 git -C "$main" init -q -b main
 printf 'sim-core\nsimee\n' >"$main/members"
-printf 'simee-desktop\n' >"$main/desktop/members"
+printf 'simee-desktop\nsim-core\nserde registry\n' >"$main/desktop/members"
 git -C "$main" add -A
 git -C "$main" commit -qm init
 
@@ -98,6 +101,9 @@ check "keeps a crate whose name only starts with a member's" "$(is exists "$wt/t
 check "leaves incremental out" "$(is gone "$wt/target/debug/incremental")"
 check "seeds desktop/ and strips its member" "$(is exists "$wt/desktop/target/debug/.fingerprint/serde-$hash")"
 check "strips desktop's member" "$(is gone "$wt/desktop/target/debug/.fingerprint/simee-desktop-$hash")"
+check "strips desktop's path dependency fingerprint" "$(is gone "$wt/desktop/target/debug/.fingerprint/sim-core-$hash")"
+check "strips desktop's path dependency build output" "$(is gone "$wt/desktop/target/debug/build/sim-core-$hash")"
+check "keeps desktop's registry crate" "$(is exists "$wt/desktop/target/debug/.fingerprint/serde-$hash")"
 check "the donor is untouched" "$(is exists "$main/target/debug/.fingerprint/sim-core-$hash")"
 check "says it seeded" "$(is grep -q 'seeded from' <<<"$out")"
 

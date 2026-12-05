@@ -399,8 +399,9 @@ scripts/worktree-init.sh ../wt --dry-run          # say what would be cloned
 
 For the root workspace and for `desktop/`, it clones the donor's `target/debug/{deps,build,.fingerprint}`
 with `cp -c` (APFS clonefile: no extra disk until a file changes; `incremental/` is left out), then
-removes every workspace member's `.fingerprint/<name>-<hash>` and `build/<name>-<hash>` (names from
-`cargo metadata --no-deps --offline`). The strip is required: cargo trusts mtimes for path crates, so
+removes the `.fingerprint/<name>-<hash>` and `build/<name>-<hash>` of every package built from the
+checkout, members and path dependencies alike (`desktop/` has one member and path-depends on the
+root's crates; names from `cargo metadata --offline`, the packages with no `source`). The strip is required: cargo trusts mtimes for path crates, so
 a cloned member fingerprint newer than the new checkout's sources reports `Fresh` and skips a real
 edit. Registry and git dependencies stay Fresh, so only the workspace's own crates rebuild.
 

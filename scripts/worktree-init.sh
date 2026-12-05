@@ -8,7 +8,7 @@
 #
 # For the root workspace and for desktop/ (its own workspace), the donor's
 # target/debug/{deps,build,.fingerprint} are cloned with `cp -c` (clonefile: no disk until a file
-# changes; `incremental/` is left out). The workspace members' fingerprints and build-script
+# changes; `incremental/` is left out). The fingerprints of the workspace's own packages (members and path dependencies) and build-script
 # outputs are then removed: cargo trusts mtimes for path crates, so a cloned member fingerprint
 # newer than the new checkout's sources would report Fresh and skip a real edit. Registry and git
 # dependencies stay Fresh, which is the saving.
@@ -76,12 +76,15 @@ if [[ $(uname -s) != Darwin ]]; then
   exit 0
 fi
 
-# A workspace's member package names, one per line; empty (and a failure) if cargo can't say.
+# The names of every package built from this checkout, one per line: the members and the path
+# dependencies (desktop/'s workspace has one member and path-depends on the root's crates), which
+# are the packages whose `source` is null. Empty if cargo can't say.
 members() {
-  (cd "$1" && cargo metadata --no-deps --offline --format-version 1 2>/dev/null) |
+  (cd "$1" && cargo metadata --offline --format-version 1 2>/dev/null) |
     python3 -I -c 'import json,sys
 for p in json.load(sys.stdin)["packages"]:
-    print(p["name"])'
+    if p.get("source") is None:
+        print(p["name"])' 2>/dev/null
 }
 
 # Remove the units of package $2 under debug dir $1: `.fingerprint/<name>-<16 hex>` and
