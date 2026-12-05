@@ -84,6 +84,12 @@ pub(crate) trait Device: Send + 'static {
     fn wait(&mut self, timeout: Duration) -> io::Result<bool>;
     /// `DQBUF`; `Ok(None)` when no buffer is ready (`EAGAIN`).
     fn dequeue(&mut self) -> io::Result<Option<Dequeued>>;
+    /// Called first on the capture thread, which then calls every method below it on this
+    /// thread: where a host puts its per-thread setup (Windows joins the thread to COM). A failure
+    /// ends the capture.
+    fn enter_thread(&mut self) -> io::Result<()> {
+        Ok(())
+    }
     /// The first `len` bytes of mapped buffer `index`.
     fn data(&self, index: u32, len: usize) -> &[u8];
 }
@@ -273,42 +279,47 @@ impl Stream {
 /// out, requeue it; until told to stop or the device fails.
 fn capture<D: Device>(mut device: D, name: &str, shared: &Shared) {
     let mut seq = 0u64;
-    let failure = 'run: loop {
-        if shared.stop.load(Ordering::Acquire) {
-            break None;
+    let failure = 'run: {
+        if let Err(e) = device.enter_thread() {
+            break 'run Some(classify(&e, "starting the capture thread", name));
         }
-        match device.wait(SLICE) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(e) => break Some(classify(&e, "poll", name)),
-        }
-        let mut newest: Option<Dequeued> = None;
         loop {
-            match device.dequeue() {
-                Ok(None) => break,
-                Ok(Some(buf)) if buf.damaged || buf.used == 0 => {
-                    if let Err(e) = device.queue(buf.index) {
-                        break 'run Some(classify(&e, "VIDIOC_QBUF", name));
-                    }
-                }
-                Ok(Some(buf)) => {
-                    if let Some(older) = newest.replace(buf)
-                        && let Err(e) = device.queue(older.index)
-                    {
-                        break 'run Some(classify(&e, "VIDIOC_QBUF", name));
-                    }
-                }
-                Err(e) => break 'run Some(classify(&e, "VIDIOC_DQBUF", name)),
+            if shared.stop.load(Ordering::Acquire) {
+                break None;
             }
+            match device.wait(SLICE) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => break Some(classify(&e, "poll", name)),
+            }
+            let mut newest: Option<Dequeued> = None;
+            loop {
+                match device.dequeue() {
+                    Ok(None) => break,
+                    Ok(Some(buf)) if buf.damaged || buf.used == 0 => {
+                        if let Err(e) = device.queue(buf.index) {
+                            break 'run Some(classify(&e, "VIDIOC_QBUF", name));
+                        }
+                    }
+                    Ok(Some(buf)) => {
+                        if let Some(older) = newest.replace(buf)
+                            && let Err(e) = device.queue(older.index)
+                        {
+                            break 'run Some(classify(&e, "VIDIOC_QBUF", name));
+                        }
+                    }
+                    Err(e) => break 'run Some(classify(&e, "VIDIOC_DQBUF", name)),
+                }
+            }
+            let Some(buf) = newest else { continue };
+            let bytes: Arc<[u8]> = device.data(buf.index, buf.used).into();
+            if let Err(e) = device.queue(buf.index) {
+                break Some(classify(&e, "VIDIOC_QBUF", name));
+            }
+            seq += 1;
+            lock(&shared.state).raw = Some(Raw { seq, bytes, at: Instant::now() });
+            shared.arrived.notify_all();
         }
-        let Some(buf) = newest else { continue };
-        let bytes: Arc<[u8]> = device.data(buf.index, buf.used).into();
-        if let Err(e) = device.queue(buf.index) {
-            break Some(classify(&e, "VIDIOC_QBUF", name));
-        }
-        seq += 1;
-        lock(&shared.state).raw = Some(Raw { seq, bytes, at: Instant::now() });
-        shared.arrived.notify_all();
     };
     let _ = device.stream_off();
     drop(device);

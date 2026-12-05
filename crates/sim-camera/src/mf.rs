@@ -23,8 +23,6 @@ pub(crate) struct Native {
     pub fourcc: u32,
     pub width: u32,
     pub height: u32,
-    /// `MF_MT_DEFAULT_STRIDE` when the type states a positive one: bytes per row of the Y plane.
-    pub stride: Option<u32>,
     /// The highest rate this type runs at, and the lowest (the same for a fixed rate).
     pub fastest: Interval,
     pub slowest: Interval,
@@ -53,18 +51,9 @@ fn interval(rate: u64) -> Option<Interval> {
 }
 
 impl Native {
-    /// A type from its attributes: the subtype's first field, `MF_MT_FRAME_SIZE`, the stride
-    /// (`MF_MT_DEFAULT_STRIDE`, an `i32` stored as a `u32`: negative means bottom-up and is
-    /// ignored), and the packed rates (`MF_MT_FRAME_RATE`, and its `_RANGE_MIN` and `_RANGE_MAX`
+    /// A type from its attributes: the subtype's first field, `MF_MT_FRAME_SIZE`, and the packed rates (`MF_MT_FRAME_RATE`, and its `_RANGE_MIN` and `_RANGE_MAX`
     /// when the camera states a range). `None` without a size.
-    pub(crate) fn new(
-        subtype: u32,
-        size: u64,
-        stride: Option<u32>,
-        rate: Option<u64>,
-        min: Option<u64>,
-        max: Option<u64>,
-    ) -> Option<Native> {
+    pub(crate) fn new(subtype: u32, size: u64, rate: Option<u64>, min: Option<u64>, max: Option<u64>) -> Option<Native> {
         let (width, height) = unpack(size);
         if width == 0 || height == 0 {
             return None;
@@ -78,21 +67,19 @@ impl Native {
             fourcc: normalize_subtype(subtype),
             width,
             height,
-            stride: stride.filter(|&s| (s as i32) > 0),
             fastest: fastest.or(slowest).unwrap_or(stand_in),
             slowest: slowest.or(fastest).unwrap_or(stand_in),
         })
     }
 
-    /// Bytes per row of the Y plane (or of the packed rows) of a frame of this type: the stride it
-    /// states if that holds a row, else the tightest row. 0 for Motion JPEG, which has none.
+    /// Bytes per row of the Y plane (or of the packed rows) of a frame as `read_frame` leaves it:
+    /// unpadded, whatever the camera's own pitch. 0 for Motion JPEG, which has none.
     pub(crate) fn row_bytes(&self) -> u32 {
-        let tight = match self.fourcc {
+        match self.fourcc {
             convert::YUYV => self.width * 2,
             convert::NV12 | convert::YU12 => self.width,
-            _ => return 0,
-        };
-        self.stride.filter(|&s| s >= tight).unwrap_or(tight)
+            _ => 0,
+        }
     }
 
     fn rates(&self) -> Rates {
@@ -110,6 +97,46 @@ impl Native {
             0.0
         }
     }
+}
+
+/// Rows of one plane of a frame: how many, how many bytes of each are picture, and the plane's
+/// pitch as a fraction of the frame's (I420's chroma pitch is half the luma's): `(rows, bytes, pitch / divisor)`.
+fn planes(fourcc: u32, width: usize, height: usize) -> Vec<(usize, usize, usize)> {
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    match fourcc {
+        convert::YUYV => vec![(height, width * 2, 1)],
+        convert::NV12 => vec![(height, width, 1), (ch, cw * 2, 1)],
+        convert::YU12 => vec![(height, width, 1), (ch, cw, 2), (ch, cw, 2)],
+        _ => Vec::new(),
+    }
+}
+
+/// Bytes a buffer with rows `pitch` apart must hold for a `width`x`height` frame of `fourcc`.
+pub(crate) fn pitched_len(fourcc: u32, width: usize, height: usize, pitch: usize) -> usize {
+    planes(fourcc, width, height).iter().map(|&(rows, _, div)| rows * (pitch / div)).sum()
+}
+
+/// A frame whose rows are `pitch` bytes apart (what `IMF2DBuffer::Lock2D` reports) as the unpadded
+/// frame `convert` reads at `Native::row_bytes`. `None` when `src` is shorter than the pitch
+/// implies, the pitch can't hold a row, or `fourcc` has no rows.
+pub(crate) fn unpad(src: &[u8], pitch: usize, fourcc: u32, width: usize, height: usize) -> Option<Vec<u8>> {
+    let planes = planes(fourcc, width, height);
+    if planes.is_empty() || src.len() < pitched_len(fourcc, width, height, pitch) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(planes.iter().map(|&(rows, bytes, _)| rows * bytes).sum());
+    let mut at = 0;
+    for (rows, bytes, div) in planes {
+        let row = pitch / div;
+        if row < bytes {
+            return None;
+        }
+        for r in 0..rows {
+            out.extend_from_slice(&src[at + r * row..at + r * row + bytes]);
+        }
+        at += rows * row;
+    }
+    Some(out)
 }
 
 /// The types as `stream` offers them: one mode each, with the rates it runs at.
@@ -174,18 +201,18 @@ mod host {
     };
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Media::MediaFoundation::{
-        IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSourceReader, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
-        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        IMF2DBuffer, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaSource, IMFMediaType, IMFSourceReader,
+        MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
         MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED,
-        MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_RATE_RANGE_MAX,
-        MF_MT_FRAME_RATE_RANGE_MIN, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE, MF_VERSION, MFCreateAttributes, MFCreateDeviceSource,
-        MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFSTARTUP_LITE, MFStartup,
+        MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_MT_FRAME_RATE, MF_MT_FRAME_RATE_RANGE_MAX, MF_MT_FRAME_RATE_RANGE_MIN, MF_MT_FRAME_SIZE,
+        MF_MT_SUBTYPE, MF_VERSION, MFCreateAttributes, MFCreateDeviceSource, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources,
+        MFSTARTUP_LITE, MFStartup,
     };
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
-    use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
+    use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
-    use super::{Native, formats, offers, pick, transport};
+    use super::{Native, formats, offers, pick, pitched_len, transport, unpad};
     use crate::catalog::{HostCamera, classify_windows};
     use crate::error::{Error, Result};
     use crate::frame::{CameraFrame, FrameSpec, Tick};
@@ -208,10 +235,16 @@ mod host {
     /// A Media Foundation object moved to the capture thread.
     struct Com<T>(T);
 
-    // SAFETY: the objects wrapped here (source reader, media source, media types) are free-threaded
-    // MTA objects; each is used by one thread at a time (the capture thread), except `Shutdown`,
-    // which Media Foundation allows from any thread to end a blocked read.
-    unsafe impl<T> Send for Com<T> {}
+    // SAFETY: the source reader, the media source and the media types are free-threaded Media
+    // Foundation objects (they run in the MTA and may be called from any thread); each is used by
+    // one thread at a time (the capture thread), except `Shutdown`, which Media Foundation allows
+    // from any thread to end a blocked read. Nothing else is wrapped: a new type needs its own
+    // line, and its own reading of the documentation.
+    unsafe impl Send for Com<IMFSourceReader> {}
+    // SAFETY: as for the source reader.
+    unsafe impl Send for Com<IMFMediaSource> {}
+    // SAFETY: as for the source reader.
+    unsafe impl Send for Com<IMFMediaType> {}
 
     fn fail(what: &str, e: &windows::core::Error) -> Error {
         Error::Capture(format!("{what}: {e}"))
@@ -232,17 +265,32 @@ mod host {
         }
     }
 
-    /// Joins this thread to the MTA (once per thread; a thread already in another apartment keeps
-    /// it, which Media Foundation tolerates) and starts Media Foundation (once per process).
-    fn start() -> Result<()> {
+    /// This thread's COM apartment, from `CoInitializeEx`: balanced by `CoUninitialize` when the
+    /// thread ends, but only if this call initialized it (`S_OK` or `S_FALSE`; a thread already in
+    /// another apartment, `RPC_E_CHANGED_MODE`, keeps it and owes nothing).
+    struct Apartment(bool);
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: balances this thread's one successful `CoInitializeEx`; the thread's
+                // Media Foundation objects are released before its thread-local storage is.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// Joins the calling thread to the MTA (once per thread, left at the thread's end) and starts
+    /// Media Foundation (once per process). Every thread that calls Media Foundation, including the
+    /// capture thread (`Device::enter_thread`), calls this first.
+    pub(super) fn start() -> Result<()> {
         thread_local! {
-            static COM: () = {
-                // SAFETY: plain apartment initialization on this thread; the result (S_FALSE or
-                // RPC_E_CHANGED_MODE when already initialized) needs no action.
-                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            static COM: Apartment = {
+                // SAFETY: plain apartment initialization on this thread.
+                Apartment(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
             };
         }
-        COM.with(|()| ());
+        COM.with(|_| ());
         static MF: OnceLock<std::result::Result<(), String>> = OnceLock::new();
         // SAFETY: MFStartup has no preconditions; the lite startup skips the sockets and work
         // queue setup a capture doesn't use. It is never undone: the process uses Media Foundation
@@ -287,13 +335,10 @@ mod host {
             let attr = |key| unsafe { ty.GetUINT64(key) }.ok();
             // SAFETY: as above.
             let subtype = unsafe { ty.GetGUID(&MF_MT_SUBTYPE) }.map(|g| g.data1);
-            // SAFETY: as above.
-            let stride = unsafe { ty.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.ok();
             let native = subtype.ok().and_then(|sub| {
                 Native::new(
                     sub,
                     attr(&MF_MT_FRAME_SIZE)?,
-                    stride,
                     attr(&MF_MT_FRAME_RATE),
                     attr(&MF_MT_FRAME_RATE_RANGE_MIN),
                     attr(&MF_MT_FRAME_RATE_RANGE_MAX),
@@ -304,7 +349,6 @@ mod host {
                 fourcc: 0,
                 width: 0,
                 height: 0,
-                stride: None,
                 fastest: Interval { num: 1, den: 30 },
                 slowest: Interval { num: 1, den: 30 },
             }));
@@ -336,18 +380,45 @@ mod host {
         formats(&types.into_iter().filter(|t| t.width > 0).collect::<Vec<_>>())
     }
 
+    /// The array `MFEnumDeviceSources` returns: its activation objects not yet taken are released
+    /// and the array freed when this goes, so an early return leaks neither.
+    struct Activates {
+        ptr: *mut Option<IMFActivate>,
+        count: u32,
+    }
+
+    impl Activates {
+        fn take(&mut self, i: usize) -> Option<IMFActivate> {
+            if self.ptr.is_null() || i >= self.count as usize {
+                return None;
+            }
+            // SAFETY: `i < count`, inside the array; `take` leaves None where the object was.
+            unsafe { (*self.ptr.add(i)).take() }
+        }
+    }
+
+    impl Drop for Activates {
+        fn drop(&mut self) {
+            for i in 0..self.count as usize {
+                drop(self.take(i));
+            }
+            if !self.ptr.is_null() {
+                // SAFETY: the array came from MFEnumDeviceSources, which allocates it with CoTaskMemAlloc.
+                unsafe { CoTaskMemFree(Some(self.ptr as *const c_void)) };
+            }
+        }
+    }
+
     pub(crate) fn cameras() -> Result<Vec<HostCamera>> {
         start()?;
         let attrs = video_attributes().map_err(|e| fail("creating the device query", &e))?;
-        let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
-        let mut count = 0u32;
+        let mut list = Activates { ptr: std::ptr::null_mut(), count: 0 };
         // SAFETY: valid out parameters; on success `list` holds `count` activation objects in a
-        // CoTaskMemAlloc'd array, which is freed below once each element is taken out.
-        unsafe { MFEnumDeviceSources(&attrs, &mut list, &mut count) }.map_err(|e| fail("MFEnumDeviceSources", &e))?;
+        // CoTaskMemAlloc'd array, which `Activates` releases and frees on every path out.
+        unsafe { MFEnumDeviceSources(&attrs, &mut list.ptr, &mut list.count) }.map_err(|e| fail("MFEnumDeviceSources", &e))?;
         let mut cameras = Vec::new();
-        for i in 0..count as usize {
-            // SAFETY: `i < count`, inside the array; `take` leaves None for the array's free.
-            let Some(activate) = (unsafe { (*list.add(i)).take() }) else { continue };
+        for i in 0..list.count as usize {
+            let Some(activate) = list.take(i) else { continue };
             let attrs: IMFAttributes = windows::core::Interface::cast(&activate).map_err(|e| fail("IMFActivate", &e))?;
             let (Some(link), name) = (
                 string(&attrs, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK),
@@ -368,10 +439,6 @@ mod host {
                 model: None,
                 path: Some(link),
             });
-        }
-        if !list.is_null() {
-            // SAFETY: the array came from MFEnumDeviceSources, which allocates it with CoTaskMemAlloc.
-            unsafe { CoTaskMemFree(Some(list as *const c_void)) };
         }
         Ok(cameras)
     }
@@ -399,6 +466,10 @@ mod host {
     }
 
     impl Device for Reader {
+        fn enter_thread(&mut self) -> io::Result<()> {
+            start().map_err(|e| io::Error::other(e.to_string()))
+        }
+
         fn offers(&mut self, _want: FrameSpec) -> io::Result<Vec<Offer>> {
             Ok(offers(&self.infos.iter().copied().filter(|t| t.width > 0).collect::<Vec<_>>()))
         }
@@ -452,17 +523,12 @@ mod host {
                 return Err(Cause::Gone(format!("the source reader reported flags {flags:#x}")).error());
             }
             let Some(sample) = sample else { return Ok(false) };
-            // SAFETY: the buffer is locked for the copy and unlocked after it; `Lock` gives a
-            // pointer valid for `len` bytes until `Unlock`.
-            unsafe {
-                let buffer = sample.ConvertToContiguousBuffer().map_err(|e| io_error("ConvertToContiguousBuffer", &e))?;
-                let (mut data, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
-                buffer.Lock(&mut data, None, Some(&mut len)).map_err(|e| io_error("Lock", &e))?;
-                self.frame.clear();
-                if !data.is_null() {
-                    self.frame.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
-                }
-                let _ = buffer.Unlock();
+            // SAFETY: a live sample; the contiguous buffer it returns is owned by this scope.
+            let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| io_error("ConvertToContiguousBuffer", &e))?;
+            let t = self.infos[self.current];
+            self.frame.clear();
+            if !read_2d(&buffer, &t, &mut self.frame) {
+                read_flat(&buffer, &mut self.frame)?;
             }
             self.ready = !self.frame.is_empty();
             Ok(self.ready)
@@ -475,6 +541,46 @@ mod host {
         fn data(&self, _index: u32, len: usize) -> &[u8] {
             &self.frame[..len.min(self.frame.len())]
         }
+    }
+
+    /// Copies a frame out of `buffer` through `IMF2DBuffer::Lock2D`, which states the pitch the
+    /// rows are really `pitch` bytes apart at, and unpads it; `false` when the buffer isn't 2D, the
+    /// pitch is negative (bottom-up) or the buffer is shorter than the pitch implies.
+    fn read_2d(buffer: &IMFMediaBuffer, t: &Native, out: &mut Vec<u8>) -> bool {
+        let Ok(two_d) = buffer.cast::<IMF2DBuffer>() else { return false };
+        let (mut data, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
+        // SAFETY: valid out parameters on a live buffer; on success `data` is the first row.
+        if unsafe { two_d.Lock2D(&mut data, &mut pitch) }.is_err() {
+            return false;
+        }
+        let (w, h) = (t.width as usize, t.height as usize);
+        // SAFETY: the buffer stays locked until `Unlock2D` below; `GetContiguousLength` is the
+        // size of the whole picture at this pitch, which bounds the slice.
+        let copied = unsafe {
+            let len = two_d.GetContiguousLength().unwrap_or(0) as usize;
+            usize::try_from(pitch).ok().filter(|_| !data.is_null()).and_then(|pitch| {
+                let need = pitched_len(t.fourcc, w, h, pitch);
+                (len >= need).then(|| unpad(std::slice::from_raw_parts(data, need), pitch, t.fourcc, w, h)).flatten()
+            })
+        };
+        // SAFETY: balances the successful `Lock2D`.
+        let _ = unsafe { two_d.Unlock2D() };
+        copied.map(|frame| *out = frame).is_some()
+    }
+
+    /// Copies a frame out of `buffer` through `Lock`: the rows unpadded (`width` times the pixel
+    /// size apart), which is all a buffer without a 2D interface holds, and a compressed frame.
+    fn read_flat(buffer: &IMFMediaBuffer, out: &mut Vec<u8>) -> io::Result<()> {
+        let (mut data, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
+        // SAFETY: `Lock` gives a pointer valid for `len` bytes until `Unlock`.
+        unsafe {
+            buffer.Lock(&mut data, None, Some(&mut len)).map_err(|e| io_error("Lock", &e))?;
+            if !data.is_null() {
+                out.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
+            }
+            let _ = buffer.Unlock();
+        }
+        Ok(())
     }
 
     /// A camera capturing: `stream`'s loop over a [`Reader`].
@@ -680,7 +786,7 @@ mod tests {
     }
 
     fn native(subtype: u32, w: u32, h: u32, fps: u32) -> Native {
-        Native::new(subtype, size(w, h), None, rate(fps, 1), None, None).unwrap_or_else(|| panic!("no type"))
+        Native::new(subtype, size(w, h), rate(fps, 1), None, None).unwrap_or_else(|| panic!("no type"))
     }
 
     #[test]
@@ -700,27 +806,23 @@ mod tests {
     }
 
     #[test]
-    fn a_type_states_its_size_stride_and_rates() {
-        let t = Native::new(NV12, size(1280, 720), Some(1280), rate(30, 1), rate(5, 1), rate(60, 1)).unwrap_or_else(|| panic!("no type"));
-        assert_eq!((t.fourcc, t.width, t.height, t.stride), (convert::NV12, 1280, 720, Some(1280)));
+    fn a_type_states_its_size_and_rates() {
+        let t = Native::new(NV12, size(1280, 720), rate(30, 1), rate(5, 1), rate(60, 1)).unwrap_or_else(|| panic!("no type"));
+        assert_eq!((t.fourcc, t.width, t.height), (convert::NV12, 1280, 720));
         assert_eq!((t.fastest.fps(), t.slowest.fps()), (60.0, 5.0));
         let fixed = native(YUY2, 640, 480, 30);
         assert_eq!((fixed.fastest, fixed.slowest), (Interval { num: 1, den: 30 }, Interval { num: 1, den: 30 }));
-        let ntsc = Native::new(NV12, size(640, 480), None, rate(30000, 1001), None, None).unwrap_or_else(|| panic!("no type"));
+        let ntsc = Native::new(NV12, size(640, 480), rate(30000, 1001), None, None).unwrap_or_else(|| panic!("no type"));
         assert_eq!(ntsc.fastest, Interval { num: 1001, den: 30000 });
-        assert!(Native::new(NV12, size(0, 480), None, None, None, None).is_none(), "no size, no type");
-        let unrated = Native::new(NV12, size(640, 480), None, None, None, None).unwrap_or_else(|| panic!("no type"));
+        assert!(Native::new(NV12, size(0, 480), None, None, None).is_none(), "no size, no type");
+        let unrated = Native::new(NV12, size(640, 480), None, None, None).unwrap_or_else(|| panic!("no type"));
         assert_eq!(unrated.fastest.fps(), 30.0, "a type with no rate ranks as 30 fps");
     }
 
     #[test]
-    fn a_negative_stride_is_ignored_and_a_short_one_is_widened() {
-        let neg = Native::new(NV12, size(640, 480), Some((-640i32) as u32), rate(30, 1), None, None).unwrap_or_else(|| panic!("no type"));
-        assert_eq!((neg.stride, neg.row_bytes()), (None, 640));
-        let padded = Native::new(NV12, size(640, 480), Some(704), rate(30, 1), None, None).unwrap_or_else(|| panic!("no type"));
-        assert_eq!(padded.row_bytes(), 704);
-        let short = Native::new(YUY2, size(640, 480), Some(640), rate(30, 1), None, None).unwrap_or_else(|| panic!("no type"));
-        assert_eq!(short.row_bytes(), 1280, "YUY2 rows are two bytes a pixel");
+    fn rows_are_unpadded_whatever_the_cameras_pitch() {
+        assert_eq!(native(NV12, 640, 480, 30).row_bytes(), 640);
+        assert_eq!(native(YUY2, 640, 480, 30).row_bytes(), 1280, "YUY2 rows are two bytes a pixel");
         assert_eq!(native(MJPG, 640, 480, 30).row_bytes(), 0, "Motion JPEG has no rows");
     }
 
@@ -734,7 +836,7 @@ mod tests {
         assert_eq!(pick(&types, convert::YUYV, 1280, 720, at(30)), Some(3));
         assert_eq!(pick(&types, convert::MJPG, 1280, 720, None), None);
         let ranged = [
-            Native::new(NV12, size(640, 480), None, None, rate(5, 1), rate(60, 1)).unwrap_or_else(|| panic!("no type")),
+            Native::new(NV12, size(640, 480), None, rate(5, 1), rate(60, 1)).unwrap_or_else(|| panic!("no type")),
             native(NV12, 640, 480, 30),
         ];
         assert_eq!(pick(&ranged, convert::NV12, 640, 480, at(24)), Some(0), "inside the range is distance 0; the first of equals");
@@ -759,24 +861,39 @@ mod tests {
         assert_eq!(transport(r"\\?\nohash"), None);
     }
 
-    /// A planar frame from a Media Foundation NV12 type converts through the shared code at the
-    /// stride the type states.
+    /// A padded 2D buffer (rows 8 bytes apart for a 4-pixel-wide picture) comes out unpadded, and
+    /// converts through the shared code.
     #[test]
-    fn a_frame_in_a_types_layout_converts() {
-        let t = Native::new(NV12, size(4, 2), Some(8), rate(30, 1), None, None).unwrap_or_else(|| panic!("no type"));
-        let stride = t.row_bytes() as usize;
-        assert_eq!(stride, 8);
-        // Two rows of Y, one row of U,V pairs, each row padded to the stride; gray at 4:2:0.
-        let mut data = vec![0u8; stride * 3];
+    fn a_padded_nv12_buffer_is_unpadded_and_converts() {
+        let t = native(NV12, 4, 2, 30);
+        let pitch = 8;
+        assert_eq!(pitched_len(convert::NV12, 4, 2, pitch), pitch * 3);
+        let mut data = vec![0xEEu8; pitch * 3];
         for row in 0..2 {
-            data[row * stride..row * stride + 4].fill(126);
+            data[row * pitch..row * pitch + 4].fill(126);
         }
-        data[2 * stride..2 * stride + 4].fill(128);
-        let (w, h, px) = convert::to_pixels(convert::Pixel::Nv12, t.width, t.height, stride, &data).unwrap_or_else(|e| panic!("{e}"));
+        data[2 * pitch..2 * pitch + 4].fill(128);
+        let tight = unpad(&data, pitch, convert::NV12, 4, 2).unwrap_or_else(|| panic!("unpad"));
+        assert_eq!(tight, [126, 126, 126, 126, 126, 126, 126, 126, 128, 128, 128, 128]);
+        let (w, h, px) =
+            convert::to_pixels(convert::Pixel::Nv12, t.width, t.height, t.row_bytes() as usize, &tight).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((w, h), (4, 2));
         let crate::frame::Pixels::Yuv(yuv) = px else { panic!("NV12 stays planar") };
         let bgra = yuv.bgra();
         assert_eq!(bgra.len(), 4 * 2 * 4);
         assert!(bgra.chunks(4).all(|p| p[3] == 255 && p[0].abs_diff(p[2]) < 4), "gray, opaque");
+    }
+
+    #[test]
+    fn other_layouts_unpad_plane_by_plane() {
+        // YUY2: 2 pixels wide, 2 rows, rows 6 bytes apart (4 of picture).
+        let yuy2 = [1, 2, 3, 4, 9, 9, 5, 6, 7, 8, 9, 9];
+        assert_eq!(unpad(&yuy2, 6, convert::YUYV, 2, 2), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        // I420: 4x2, luma pitch 6, chroma pitch 3 (half), one chroma row per plane.
+        let i420 = [1, 1, 1, 1, 0, 0, 2, 2, 2, 2, 0, 0, 3, 3, 0, 4, 4, 0];
+        assert_eq!(unpad(&i420, 6, convert::YU12, 4, 2), Some(vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4]));
+        assert_eq!(unpad(&yuy2[..8], 6, convert::YUYV, 2, 2), None, "short buffer");
+        assert_eq!(unpad(&yuy2, 3, convert::YUYV, 2, 2), None, "a pitch that can't hold a row");
+        assert_eq!(unpad(&yuy2, 6, convert::MJPG, 2, 2), None, "compressed frames have no rows");
     }
 }
