@@ -355,7 +355,15 @@ enum Turn {
     Upright,
 }
 
+/// The next stream's frame trace lane (1 up; 0 is the process's shared stages): streams of one
+/// emulator stamp the same frame numbers, and each keeps its own times.
+fn next_trace_lane() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed).max(1)
+}
+
 fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &AtomicBool, dir: &Path) {
+    let lane = next_trace_lane();
     let mut sent = 0u64;
     // The `hello` width the last frame went out for: a client that asks for another size of a
     // screen that isn't drawing gets the newest frame again at that size.
@@ -394,13 +402,13 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
         if mw == 0 || (n == sent && mw == sent_mw) {
             continue;
         }
-        frame_trace::mark(n, Stage::Woken);
+        frame_trace::mark_lane(lane, n, Stage::Woken);
         let interval = wants.interval();
         if let Some(left) = tat.and_then(|t| t.checked_sub(interval / 2)).and_then(|t| t.checked_duration_since(Instant::now())) {
             std::thread::sleep(left);
         }
         let n = display.frames().max(n);
-        frame_trace::mark(n, Stage::Paced);
+        frame_trace::mark_lane(lane, n, Stage::Paced);
         let started = Instant::now();
         let turn = if wants.rotates.load(Ordering::Relaxed) { Turn::Panel } else { Turn::Upright };
         let frame = if let Some(surface) = surface_frame(display, wants, mw, turn) {
@@ -421,7 +429,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
             continue;
         };
         sent_mw = mw;
-        frame_trace::mark(frame.header().frame, Stage::RingWrite);
+        frame_trace::mark_lane(lane, frame.header().frame, Stage::RingWrite);
         let captured = started.elapsed();
         // Read after the frame: a turn counts the frame again once it's set, so a frame taken
         // before a turn is followed by one that carries it.
@@ -458,7 +466,7 @@ fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &Atomi
         if result.is_err() {
             break;
         }
-        frame_trace::mark(frame.header().frame, Stage::Sent);
+        frame_trace::mark_lane(lane, frame.header().frame, Stage::Sent);
         if tell.is_some() {
             told = Some(rotation);
         }

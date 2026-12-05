@@ -98,7 +98,7 @@ impl Stage {
 }
 
 struct Slot {
-    /// The frame number the stage times belong to; 0 for none.
+    /// The key (lane and frame number, see [`key`]) the stage times belong to; 0 for none.
     frame: AtomicU64,
     at: [AtomicU64; STAGES],
 }
@@ -106,8 +106,18 @@ struct Slot {
 /// One frame's stage times, 0 for a stage not reached (or not seen by this process).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// Who stamped it: 0 for the process's shared stages, else one stream or client of several
+    /// that stamp the same frame numbers (see [`FrameTrace::mark_lane`]).
+    pub lane: u16,
     pub frame: u64,
     pub at: [u64; STAGES],
+}
+
+const LANE_SHIFT: u32 = 48;
+
+/// A slot's key: the lane above the frame number (frames never reach 2^48).
+fn key(lane: u16, frame: u64) -> u64 {
+    (u64::from(lane) << LANE_SHIFT) | (frame & ((1 << LANE_SHIFT) - 1))
 }
 
 /// A ring of the last [`CAPACITY`] frames' stage times.
@@ -131,10 +141,26 @@ impl FrameTrace {
     /// [`FrameTrace::mark`] with a time the caller already read.
     #[inline]
     pub fn mark_at(&self, frame: u64, stage: Stage, ns: u64) {
+        self.mark_lane_at(0, frame, stage, ns);
+    }
+
+    /// [`FrameTrace::mark`] for one of several streams (or clients) that stamp the same frame
+    /// numbers: each lane keeps its own times, so the last to stamp doesn't overwrite the rest.
+    /// Lane 0 is the shared one.
+    #[inline]
+    pub fn mark_lane(&self, lane: u16, frame: u64, stage: Stage) {
+        self.mark_lane_at(lane, frame, stage, (self.clock)());
+    }
+
+    /// [`FrameTrace::mark_lane`] with a time the caller already read.
+    #[inline]
+    pub fn mark_lane_at(&self, lane: u16, frame: u64, stage: Stage, ns: u64) {
         if frame == 0 {
             return;
         }
-        let slot = &self.slots[frame as usize & (CAPACITY - 1)];
+        let frame = key(lane, frame);
+        // Lanes spread over the ring, so streams on the same frame don't evict each other.
+        let slot = &self.slots[(frame as usize).wrapping_add(usize::from(lane) * 509) & (CAPACITY - 1)];
         if slot.frame.load(Ordering::Relaxed) != frame {
             // A new frame takes the slot of the one CAPACITY before it. Cleared before the new
             // number lands, so a reader that sees the number sees no older times.
@@ -160,10 +186,14 @@ impl FrameTrace {
                 }
                 let at = std::array::from_fn(|i| s.at[i].load(Ordering::Relaxed));
                 fence(Ordering::Acquire);
-                (s.frame.load(Ordering::Relaxed) == frame).then_some(Record { frame, at })
+                (s.frame.load(Ordering::Relaxed) == frame).then_some(Record {
+                    lane: (frame >> LANE_SHIFT) as u16,
+                    frame: frame & ((1 << LANE_SHIFT) - 1),
+                    at,
+                })
             })
             .collect();
-        out.sort_by_key(|r| r.frame);
+        out.sort_by_key(|r| (r.frame, r.lane));
         out
     }
 
@@ -179,6 +209,9 @@ pub fn to_jsonl(process: &str, pid: u32, records: &[Record]) -> String {
     let mut out = format!("{{\"simee_frame_trace\":{VERSION},\"process\":{},\"pid\":{pid}}}\n", serde_json::Value::from(process));
     for r in records {
         let _ = write!(out, "{{\"frame\":{}", r.frame);
+        if r.lane != 0 {
+            let _ = write!(out, ",\"lane\":{}", r.lane);
+        }
         for (s, &ns) in ALL.iter().zip(&r.at) {
             if ns != 0 {
                 let _ = write!(out, ",\"{}\":{ns}", s.name());
@@ -204,6 +237,14 @@ pub fn get() -> Option<&'static FrameTrace> {
 /// Whether the process's trace is on.
 pub fn enabled() -> bool {
     TRACE.get().is_some()
+}
+
+/// [`mark`] on `lane` (see [`FrameTrace::mark_lane`]).
+#[inline]
+pub fn mark_lane(lane: u16, frame: u64, stage: Stage) {
+    if let Some(t) = TRACE.get() {
+        t.mark_lane(lane, frame, stage);
+    }
 }
 
 /// Stamps `stage` of `frame` in the process's trace: one load and a branch when it is off.
@@ -261,6 +302,7 @@ pub fn keep_written(trace: &'static FrameTrace, process: &'static str, pid: u32,
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Trace {
     pub process: String,
+    pub pid: u32,
     pub records: Vec<Record>,
 }
 
@@ -274,14 +316,16 @@ pub fn parse(text: &str) -> Result<Trace, String> {
         None => return Err("not a frame trace".into()),
     }
     let process = head.get("process").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let pid = head.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let mut records = Vec::new();
     for (n, line) in lines.enumerate() {
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", n + 2))?;
         let frame = v.get("frame").and_then(|f| f.as_u64()).ok_or_else(|| format!("line {}: no frame", n + 2))?;
         let at = std::array::from_fn(|i| v.get(ALL[i].name()).and_then(|t| t.as_u64()).unwrap_or(0));
-        records.push(Record { frame, at });
+        let lane = v.get("lane").and_then(|l| l.as_u64()).unwrap_or(0) as u16;
+        records.push(Record { lane, frame, at });
     }
-    Ok(Trace { process, records })
+    Ok(Trace { process, pid, records })
 }
 
 /// Percentiles of a set of nanosecond values.
@@ -336,18 +380,51 @@ pub struct Report {
     pub end_to_end: Option<Dist>,
 }
 
+/// Refuses traces that are not one run: two files of the same process (an `emu` from an earlier
+/// run among the glob's matches) would join frames of different boots by number.
+pub fn check_one_run(traces: &[Trace]) -> Result<(), String> {
+    let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
+    for t in traces {
+        if let Some(&pid) = seen.get(t.process.as_str()) {
+            return Err(format!("two `{}` traces (pids {pid} and {}): pass one file per process, from the same run", t.process, t.pid));
+        }
+        seen.insert(&t.process, t.pid);
+    }
+    Ok(())
+}
+
 /// Joins traces by frame number and measures each stage. A frame's stages are walked in order:
 /// the time between two that it reached one after the other is an interval (a stage a frame
 /// skipped, like a readback another reader already did, widens the interval over it). Times that
-/// go backwards (a stage another process stamped on a different clock) are left out.
+/// go backwards (a stage another process stamped on a different clock) are left out, and so is a
+/// stage that more than one lane stamped for a frame (two streams sending it): which of them the
+/// other process's stages follow can't be told, and a wrong pairing reads as a negative time.
 pub fn analyze(traces: &[Trace]) -> Report {
     let mut joined: BTreeMap<u64, [u64; STAGES]> = BTreeMap::new();
-    for r in traces.iter().flat_map(|t| &t.records) {
-        let at = joined.entry(r.frame).or_insert([0; STAGES]);
-        for (a, &b) in at.iter_mut().zip(&r.at) {
-            if b != 0 {
-                *a = b;
+    let mut claimed: BTreeMap<u64, [Option<(usize, u16)>; STAGES]> = BTreeMap::new();
+    for (ti, t) in traces.iter().enumerate() {
+        for r in &t.records {
+            let at = joined.entry(r.frame).or_insert([0; STAGES]);
+            let by = claimed.entry(r.frame).or_insert([None; STAGES]);
+            for (i, &b) in r.at.iter().enumerate() {
+                if b == 0 {
+                    continue;
+                }
+                match by[i] {
+                    Some(source) if source != (ti, r.lane) => at[i] = u64::MAX,
+                    _ => {
+                        by[i] = Some((ti, r.lane));
+                        if at[i] != u64::MAX {
+                            at[i] = b;
+                        }
+                    }
+                }
             }
+        }
+    }
+    for at in joined.values_mut() {
+        for a in at.iter_mut().filter(|a| **a == u64::MAX) {
+            *a = 0;
         }
     }
     let mut spans: BTreeMap<(Stage, Stage), Vec<u64>> = BTreeMap::new();
@@ -551,13 +628,14 @@ mod tests {
         for (s, ns) in stages {
             at[*s as usize] = *ns;
         }
-        Record { frame, at }
+        Record { lane: 0, frame, at }
     }
 
     #[test]
     fn analysis_joins_the_two_processes_and_measures_each_interval() {
         let ms = 1_000_000;
         let emu = Trace {
+            pid: 1,
             process: "emu".into(),
             records: (1..=10)
                 .map(|f| {
@@ -567,6 +645,7 @@ mod tests {
         };
         // Frame 10's client side is slow: 20 ms from sent to recv.
         let desktop = Trace {
+            pid: 2,
             process: "desktop".into(),
             records: (1..=10)
                 .map(|f| {
@@ -604,6 +683,7 @@ mod tests {
         assert_eq!((r.frames, r.end_to_end, r.intervals.len()), (0, None, 0));
         // One stage, and a clock that went backwards: neither is a measurement.
         let t = Trace {
+            pid: 0,
             process: String::new(),
             records: vec![
                 rec(1, &[(Stage::Post, 5)]),
@@ -615,8 +695,50 @@ mod tests {
         assert_eq!(r.frames, 1);
         assert_eq!(r.end_to_end.map(|d| d.max), Some(1));
         // A frame that skipped a stage widens the interval over it.
-        let t = Trace { process: String::new(), records: vec![rec(1, &[(Stage::Post, 1), (Stage::Recv, 11)])] };
+        let t = Trace { pid: 0, process: String::new(), records: vec![rec(1, &[(Stage::Post, 1), (Stage::Recv, 11)])] };
         assert_eq!(analyze(&[t]).intervals[0].to, Stage::Recv);
+    }
+
+    #[test]
+    fn lanes_keep_their_own_stamps_for_one_frame_number() {
+        let t = FrameTrace::new(zero);
+        t.mark_lane_at(1, 5, Stage::Sent, 100);
+        t.mark_lane_at(2, 5, Stage::Sent, 900);
+        t.mark_lane_at(1, 5, Stage::Woken, 50);
+        let s = t.snapshot();
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].lane, s[0].at[Stage::Sent as usize], s[0].at[Stage::Woken as usize]), (1, 100, 50));
+        assert_eq!((s[1].lane, s[1].at[Stage::Sent as usize]), (2, 900));
+        let back = parse(&t.to_jsonl("emu", 1)).expect("parses");
+        assert_eq!(back.records, s, "lanes survive the file");
+    }
+
+    #[test]
+    fn a_stage_two_streams_stamped_is_left_out_not_mixed() {
+        let ms = 1_000_000;
+        let emu = Trace {
+            pid: 1,
+            process: "emu".into(),
+            records: vec![
+                rec(1, &[(Stage::Post, 10 * ms)]),
+                Record { lane: 1, ..rec(1, &[(Stage::Sent, 12 * ms)]) },
+                // The second stream sent it later than the client received it from the first.
+                Record { lane: 2, ..rec(1, &[(Stage::Sent, 40 * ms)]) },
+            ],
+        };
+        let desktop = Trace { pid: 2, process: "desktop".into(), records: vec![rec(1, &[(Stage::Recv, 13 * ms)])] };
+        let r = analyze(&[emu, desktop]);
+        assert!(r.intervals.iter().all(|i| i.to != Stage::Sent && i.from != Stage::Sent), "{:?}", r.intervals);
+        assert_eq!(r.frames, 1);
+        assert_eq!(r.end_to_end.map(|d| d.max), Some(3 * ms), "post to recv still measures");
+    }
+
+    #[test]
+    fn two_runs_of_a_process_are_refused() {
+        let run = |process: &str, pid| Trace { pid, process: process.into(), records: vec![] };
+        assert_eq!(check_one_run(&[run("emu", 1), run("desktop", 2)]), Ok(()));
+        let e = check_one_run(&[run("emu", 1), run("desktop", 2), run("emu", 3)]).expect_err("two emu traces");
+        assert!(e.contains("two `emu` traces") && e.contains('1') && e.contains('3'), "{e}");
     }
 
     #[test]

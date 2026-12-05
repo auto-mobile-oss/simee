@@ -1193,8 +1193,16 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   SIMEE_FRAME_TRACE=/tmp/ft emu -avd <name> &            # or: simee start <avd> with it exported
   SIMEE_FRAME_TRACE=/tmp/ft simee-desktop                # same prefix, the same boot
   # ... scroll something for 10 s, then stop both (the files are current to a second)
-  cargo run --release -p simee-core --example frame_trace -- /tmp/ft-emu-*.jsonl /tmp/ft-desktop-*.jsonl
+  cargo run --release -p simee-core --example frame_trace -- $(ls -t /tmp/ft-emu-*.jsonl | head -1) $(ls -t /tmp/ft-desktop-*.jsonl | head -1)
   ```
+
+  Name one file per process, from the same run: frame numbers restart each boot, so the report
+  refuses two `emu` files (or two `desktop` ones) rather than joining frames of different runs.
+  Each `display.sock` stream stamps `woken` to `sent` on its own lane (a `lane` field in the
+  file), so a second client (a recording, a WHIP publisher) doesn't overwrite the desktop's
+  times; a stage that more than one stream stamped for a frame is left out of that frame's
+  report, since the desktop's stages can't be matched to one of them. The desktop's own stamps
+  are keyed by frame number alone, so trace one device at a time.
 
   The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
   share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the

@@ -28,3 +28,34 @@ fn a_frame_is_stamped_posted_then_read() {
     store.present(1, 1, 4, 67, &[1, 2, 3, 4]);
     assert!(trace.snapshot().iter().any(|r| r.frame == 2 && r.at[Stage::Post as usize] != 0));
 }
+
+/// A reader that sees frame `n` counted finds its `post` stamp: the stamp comes before the frame
+/// is visible, so a stream thread's later stamps are never ahead of it.
+#[test]
+fn a_counted_frame_already_has_its_post_stamp() {
+    let trace = frame_trace::enable(|| NOW.fetch_add(1, Ordering::Relaxed));
+    let store = std::sync::Arc::new(FrameStore::default());
+    let writer = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3000 {
+                store.present(1, 1, 4, 67, &[1, 2, 3, 4]);
+            }
+        })
+    };
+    let mut checked = 0;
+    while !writer.is_finished() {
+        let n = store.frames();
+        if n == 0 {
+            continue;
+        }
+        let r = trace.snapshot().into_iter().find(|r| r.frame == n);
+        // Evicted by a newer frame already is fine; a present frame without its post is not.
+        if let Some(r) = r {
+            assert!(r.at[Stage::Post as usize] != 0, "frame {n} was counted before its post stamp: {r:?}");
+            checked += 1;
+        }
+    }
+    writer.join().expect("writer");
+    assert!(checked > 0);
+}

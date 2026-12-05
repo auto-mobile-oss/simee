@@ -678,8 +678,10 @@ impl FrameStore {
         (s.width, s.height, s.stride, s.format, s.posted) = (width, height, stride, format, posted);
         s.frames += 1;
         let frame = s.frames;
+        // Before a reader can claim the slot: its stamps must come after this one.
+        frame_trace::mark(frame, Stage::Post);
         drop(s);
-        self.stamp(frame);
+        lock(&self.monitor).record(frames::now_ns());
         self.posted.notify_all();
         self.release_if_idle();
     }

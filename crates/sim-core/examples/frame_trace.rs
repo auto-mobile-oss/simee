@@ -3,7 +3,7 @@
 //!
 //!     cargo run -p simee-core --example frame_trace -- /tmp/ft-emu-123.jsonl /tmp/ft-desktop-456.jsonl
 
-use simee_core::frame_trace::{analyze, parse};
+use simee_core::frame_trace::{analyze, check_one_run, parse};
 
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
@@ -20,6 +20,10 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if let Err(e) = check_one_run(&traces) {
+        eprintln!("frame_trace: {e}");
+        std::process::exit(1);
     }
     print!("{}", analyze(&traces).to_text());
 }
