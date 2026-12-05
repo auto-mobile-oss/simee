@@ -25,6 +25,7 @@ unset SIMEE_LOW_DISK CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_BUILD_JOBS
 export SIMEE_LOW_DISK_CPUS=4 SIMEE_LOW_DISK_MEM_KB=3984588 # 3.8 GiB
 
 GB=1048576
+export SIMEE_LOW_DISK_OS=Linux
 SIMEE_LOW_DISK_FREE_KB=$((40 * GB)) "$tool" active
 check "plenty of disk: mode off" "$(is test $? -eq 1)"
 SIMEE_LOW_DISK_FREE_KB=$((9 * GB)) "$tool" active
@@ -36,6 +37,11 @@ check "SIMEE_LOW_DISK=1 forces the mode" "$(is test $? -eq 0)"
 SIMEE_LOW_DISK=0 SIMEE_LOW_DISK_FREE_KB=$((1 * GB)) "$tool" active
 check "SIMEE_LOW_DISK=0 turns it off" "$(is test $? -eq 1)"
 
+SIMEE_LOW_DISK_OS=Darwin SIMEE_LOW_DISK_FREE_KB=$((9 * GB)) "$tool" active
+check "a Mac is not switched on by low disk" "$(is test $? -eq 1)"
+SIMEE_LOW_DISK_OS=Darwin SIMEE_LOW_DISK=1 "$tool" active
+check "a Mac can opt in" "$(is test $? -eq 0)"
+
 out=$(SIMEE_LOW_DISK=1 "$tool" env)
 check "env sets incremental off" "$(is grep -qx 'export CARGO_INCREMENTAL=0' <<<"$out")"
 check "env drops debuginfo" "$(is grep -qx 'export CARGO_PROFILE_DEV_DEBUG=0' <<<"$out")"
@@ -44,6 +50,8 @@ out=$(SIMEE_LOW_DISK=1 SIMEE_LOW_DISK_MEM_KB=262144 "$tool" env)
 check "tiny RAM still gets 1 job" "$(is grep -qx 'export CARGO_BUILD_JOBS=1' <<<"$out")"
 out=$(SIMEE_LOW_DISK=1 SIMEE_LOW_DISK_MEM_KB=$((64 * GB)) "$tool" env)
 check "jobs never exceed the CPU count" "$(is grep -qx 'export CARGO_BUILD_JOBS=4' <<<"$out")"
+out=$(SIMEE_LOW_DISK=1 SIMEE_LOW_DISK_MEM_KB='' "$tool" env)
+check "unknown RAM leaves the jobs unset" "$(is test "$(grep -c CARGO_BUILD_JOBS <<<"$out")" -eq 0)"
 out=$(SIMEE_LOW_DISK=1 CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=1 "$tool" env)
 check "a variable the caller set is kept" "$(is test "$(grep -c 'CARGO_BUILD_JOBS\|CARGO_INCREMENTAL' <<<"$out")" -eq 0)"
 out=$(SIMEE_LOW_DISK=0 "$tool" env)

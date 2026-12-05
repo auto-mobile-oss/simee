@@ -14,7 +14,8 @@
 #   - then warms the cargo caches for the root workspace, desktop/ and website/
 #   - for 10 GB, 3.8 GiB VMs (#1769): zip, unzip, ffmpeg, jq 1.7 or later, cargo-xwin with the Windows
 #     std target, the wasm target and Chrome for Testing (scripts/chrome-fetch.sh), then a warm
-#     build under scripts/low-disk.sh's settings and a self-check that lists every required tool.
+#     build of the root workspace under scripts/low-disk.sh's settings (desktop/ and website/ only get
+#     `cargo fetch`: their builds don't fit a 10 GB disk next to it) and a self-check that lists every required tool.
 #     Capture a Hive snapshot from the result and workers start with the toolchain and warm
 #     dependencies (docs/development.md "Cloud and Hive workers"). SIMEE_SETUP_WARM=0 skips the warm build.
 # It does not install Android SDK images or emulators: cloud containers have no KVM, so device work
@@ -182,13 +183,13 @@ export RUSTUP_HOME="${RUSTUP_HOME:-@RUSTUP_HOME@}" CARGO_HOME="${CARGO_HOME:-@CA
 export PATH="$CARGO_HOME/bin:$HOME/.venvs/simee-lint/bin:$HOME/.local/bin:$PATH"
 # Small container: scripts/low-disk.sh sets incremental off, no debuginfo and a job count that
 # fits the RAM when the disk is short; nextest threads follow the CPUs.
-[ -x scripts/low-disk.sh ] && eval "$(scripts/low-disk.sh env)"
+[ -x @REPO@/scripts/low-disk.sh ] && eval "$(@REPO@/scripts/low-disk.sh env)"
 export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$(nproc)}"
 # wgpu picks the software Vulkan driver; no display server.
 export WGPU_BACKEND=vulkan
 # <<< simee env <<<
 EOF
-  sed -i "s|@RUSTUP_HOME@|$RUSTUP_HOME|; s|@CARGO_HOME@|$CARGO_HOME|" "$HOME/.bashrc"
+  sed -i "s|@RUSTUP_HOME@|$RUSTUP_HOME|; s|@CARGO_HOME@|$CARGO_HOME|; s|@REPO@|$REPO|g" "$HOME/.bashrc"
 fi
 
 step "warm the cargo caches"

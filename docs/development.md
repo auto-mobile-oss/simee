@@ -389,11 +389,12 @@ Hive and Claude cloud workers run on 4-vCPU x86_64 VMs with 3.8 GiB of RAM and a
 (#1769). `scripts/check.sh` builds the host, a cross clippy target, wasm32, Windows and `desktop/` in
 one `target/`, which does not fit without care.
 
-**Low-disk mode** (`scripts/low-disk.sh`). It applies when `SIMEE_LOW_DISK=1`, or when the target
-dir's filesystem has less free disk than `SIMEE_LOW_DISK_THRESHOLD_GB` (default 15, a default the
-owner may change); `SIMEE_LOW_DISK=0` turns it off. It sets `CARGO_INCREMENTAL=0`,
+**Low-disk mode** (`scripts/low-disk.sh`). It applies when `SIMEE_LOW_DISK=1`, or, on Linux only,
+when the target dir's filesystem has less free disk than `SIMEE_LOW_DISK_THRESHOLD_GB` (default 15, a
+default the owner may change); `SIMEE_LOW_DISK=0` turns it off. On a Mac the mode is opt-in with
+`SIMEE_LOW_DISK=1`, since it deletes incremental output and drops debuginfo (forcing rebuilds). It sets `CARGO_INCREMENTAL=0`,
 `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_BUILD_JOBS` (one job per 1.5 GiB of RAM, so 2 on 3.8 GiB, at
-most the CPU count), each only when you haven't set it.
+most the CPU count; unset when the RAM is unknown), each only when you haven't set it.
 
 ```bash
 scripts/low-disk.sh run -- scripts/check.sh      # the mode, incremental dirs deleted first, free disk printed at both ends
@@ -413,10 +414,11 @@ wall time of `SIMEE_LOW_DISK=1 scripts/check.sh` on a 10 GB VM, with and without
 pinned toolchain under `/workspaces/.simee-toolchain` (the only path that survives a VM sleep), the
 wasm, Windows and macOS std targets, nextest, `cargo-xwin`, the linters, jq 1.7 or later, zip, unzip,
 ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the workspace and
-`cargo nextest run --no-run` under the low-disk mode and prints a self-check listing each required
+`cargo nextest run --no-run` of the root workspace under the low-disk mode (`desktop/` and
+`website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
 tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build. The owner captures a Hive
 snapshot from the result (`hive_create_snapshot`) and makes it the default, so a worker starts with
-a toolchain and warm dependencies.
+a toolchain, the root workspace's warm dependencies and the other workspaces' sources.
 
 ## Recovering a corrupted target dir
 

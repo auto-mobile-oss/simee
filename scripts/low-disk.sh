@@ -9,12 +9,14 @@
 #   scripts/low-disk.sh preflight [NEED_GB]                    # stop early when disk is short
 #
 # The mode applies when SIMEE_LOW_DISK=1, or when the target dir's filesystem has less free disk than
-# SIMEE_LOW_DISK_THRESHOLD_GB (default 15); SIMEE_LOW_DISK=0 turns it off. It sets
+# SIMEE_LOW_DISK_THRESHOLD_GB (default 15), on Linux only: on any other host (a Mac) the mode is
+# opt-in with SIMEE_LOW_DISK=1, since it deletes incremental output and drops debuginfo.
+# SIMEE_LOW_DISK=0 turns it off. It sets
 # CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_DEBUG=0 and CARGO_BUILD_JOBS (one job per 1.5 GiB of RAM,
-# at most the CPU count), each only when you haven't set it. `run` deletes target/*/incremental
+# at most the CPU count; left unset when the RAM is unknown), each only when you haven't set it. `run` deletes target/*/incremental
 # and target/<triple>/*/incremental before the command, prints the free disk before and after, and
 # with --record writes the peak disk use to target/.simee-disk-need, which `preflight` reads when
-# given no NEED_GB. Test overrides: SIMEE_LOW_DISK_FREE_KB, SIMEE_LOW_DISK_MEM_KB, SIMEE_LOW_DISK_CPUS.
+# given no NEED_GB. Test overrides: SIMEE_LOW_DISK_FREE_KB, SIMEE_LOW_DISK_MEM_KB, SIMEE_LOW_DISK_CPUS, SIMEE_LOW_DISK_OS.
 set -uo pipefail
 
 target=${CARGO_TARGET_DIR:-target}
@@ -36,15 +38,17 @@ free_kb() {
 }
 
 mem_kb() {
-  if [[ -n ${SIMEE_LOW_DISK_MEM_KB:-} ]]; then
+  if [[ -n ${SIMEE_LOW_DISK_MEM_KB+set} ]]; then
     echo "$SIMEE_LOW_DISK_MEM_KB"
-  else
-    awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null
+  elif [[ -r /proc/meminfo ]]; then
+    awk '/^MemTotal:/ { print $2 }' /proc/meminfo
+  elif bytes=$(sysctl -n hw.memsize 2>/dev/null) && [[ -n $bytes ]]; then
+    echo $((bytes / 1024))
   fi
 }
 
 cpus() {
-  echo "${SIMEE_LOW_DISK_CPUS:-$(nproc 2>/dev/null || echo 1)}"
+  echo "${SIMEE_LOW_DISK_CPUS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)}"
 }
 
 gb() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
@@ -56,6 +60,8 @@ active() {
     *) ;;
   esac
   local free threshold
+  # Automatic mode is for Linux VMs; a Mac opts in with SIMEE_LOW_DISK=1.
+  [[ ${SIMEE_LOW_DISK_OS:-$(uname -s)} == Linux ]] || return 1
   free=$(free_kb)
   [[ -n $free ]] || return 1
   threshold=${SIMEE_LOW_DISK_THRESHOLD_GB:-15}
@@ -67,10 +73,7 @@ jobs_for() {
   local mem n
   mem=$(mem_kb)
   n=$(cpus)
-  if [[ -z $mem ]]; then
-    echo "$n"
-    return
-  fi
+  [[ -n $mem ]] || return 0
   local j=$((mem * 2 / 3145728))
   ((j < 1)) && j=1
   ((j > n)) && j=$n
@@ -81,7 +84,9 @@ jobs_for() {
 settings() {
   [[ -n ${CARGO_INCREMENTAL:-} ]] || echo "CARGO_INCREMENTAL=0"
   [[ -n ${CARGO_PROFILE_DEV_DEBUG:-} ]] || echo "CARGO_PROFILE_DEV_DEBUG=0"
-  [[ -n ${CARGO_BUILD_JOBS:-} ]] || echo "CARGO_BUILD_JOBS=$(jobs_for)"
+  local j
+  [[ -n ${CARGO_BUILD_JOBS:-} ]] || { j=$(jobs_for) && [[ -n $j ]] && echo "CARGO_BUILD_JOBS=$j"; }
+  return 0
 }
 
 prune() {
@@ -136,7 +141,7 @@ case $cmd in
       while IFS= read -r kv; do
         [[ -n $kv ]] && export "${kv?}"
       done < <(settings)
-      echo "low-disk: on (CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG=$CARGO_PROFILE_DEV_DEBUG CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS)"
+      echo "low-disk: on (CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG=$CARGO_PROFILE_DEV_DEBUG CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset})"
       prune
     else
       echo "low-disk: off"
