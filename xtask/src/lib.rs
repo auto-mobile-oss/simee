@@ -670,7 +670,10 @@ mod tests {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        assert_eq!(run, ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "crate maps", "tests"]);
+        assert_eq!(
+            run,
+            ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "crate maps", "tests"]
+        );
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "bash and shellcheck not both installed"));
         assert!(
             steps.iter().any(
