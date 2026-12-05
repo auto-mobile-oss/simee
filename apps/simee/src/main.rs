@@ -2053,7 +2053,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 check_shot_reply(&ask, &reply)?;
                 // Viewers and agents go by the extension: say when the bytes disagree with it (#801).
                 let written = if ask.jpeg { Format::Jpeg } else { Format::Png };
-                if let Some(note) = sim_core::screenshot::extension_note(std::path::Path::new(&path), written) {
+                let raw = format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("raw"));
+                let note = if raw {
+                    Some(format!("writing raw RGBA rows to {path} (`pixel_format` rgba8, `stride` width * 4), not an image file"))
+                } else {
+                    sim_core::screenshot::extension_note(std::path::Path::new(&path), written)
+                };
+                if let Some(note) = note {
                     writeln!(err, "simee: {note}")?;
                 }
             }
