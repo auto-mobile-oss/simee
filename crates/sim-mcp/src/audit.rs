@@ -145,7 +145,10 @@ fn path_in(audit_dir: Option<std::ffi::OsString>, state_dir: impl FnOnce() -> Op
         ));
     }
     audit_dir.or_else(state_dir).map(|d| d.join(FILE)).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME, SIMEE_STATE_DIR or SIMEE_MCP_AUDIT_DIR, or pass --audit-log")
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state directory: set HOME (LOCALAPPDATA on Windows), SIMEE_STATE_DIR or SIMEE_MCP_AUDIT_DIR, or pass --audit-log",
+        )
     })
 }
 

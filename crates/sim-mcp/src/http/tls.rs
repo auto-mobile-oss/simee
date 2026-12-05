@@ -128,7 +128,10 @@ mod real {
                     let dir = match dir {
                         Some(dir) => dir.clone(),
                         None => state_dir().ok_or_else(|| {
-                            io::Error::new(io::ErrorKind::NotFound, "no state directory for the certificate: set HOME or SIMEE_STATE_DIR")
+                            io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "no state directory for the certificate: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR",
+                            )
                         })?,
                     };
                     certificate = dir.join(CERTIFICATE_FILE);

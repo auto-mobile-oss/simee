@@ -35,7 +35,9 @@ const UNLOCKED_PASSES: usize = 3;
 
 /// Where ledgers live: `<simee state>/parked`.
 pub(crate) fn default_dir() -> Result<PathBuf, String> {
-    crate::state_dir().map(|d| d.join(PARKED_DIR)).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
+    crate::state_dir()
+        .map(|d| d.join(PARKED_DIR))
+        .ok_or_else(|| "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())
 }
 
 /// The ledgers in one directory.

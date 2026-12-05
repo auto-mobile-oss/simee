@@ -23,7 +23,7 @@ pub fn is_method(method: &str) -> bool {
 /// counts at most this many.
 const HEADROOM_PROBE: usize = 64;
 
-pub(crate) const NO_STATE: &str = "no state directory for the farm: set HOME or SIMEE_STATE_DIR";
+pub(crate) const NO_STATE: &str = "no state directory for the farm: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR";
 
 /// Where the farm's state is: `<state dir>/farm`; `None` without a state directory (no queue,
 /// no ceiling). Tests name their own directory, or have none.

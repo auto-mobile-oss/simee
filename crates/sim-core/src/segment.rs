@@ -41,9 +41,18 @@ pub const MAX_NAME: usize = 32;
 /// Where segments live unless told otherwise: a directory only this user can reach, so the relay's
 /// trust in whoever can write there (`emu_vmm::net::segment`) holds without a check to fail.
 /// `$XDG_RUNTIME_DIR/simee/seg` (the session's own `0700` directory on Linux), else
-/// `~/.simee/run/seg`; `None` when neither names an absolute path. `var` reads the environment.
+/// `~/.simee/run/seg`; `None` when neither names an absolute path. On Windows it is
+/// `%LOCALAPPDATA%\simee\run\seg` (the per-user profile's own ACL; `HOME` isn't consulted).
+/// `var` reads the environment.
 pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    default_root_for(var, cfg!(windows))
+}
+
+fn default_root_for(var: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
     let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
+    if windows {
+        return absolute("LOCALAPPDATA").map(|d| Path::new(&d).join("simee").join("run").join("seg"));
+    }
     absolute("XDG_RUNTIME_DIR")
         .map(|d| Path::new(&d).join("simee").join("seg"))
         .or_else(|| absolute("HOME").map(|h| Path::new(&h).join(".simee").join("run").join("seg")))
@@ -285,6 +294,17 @@ mod tests {
 
     fn base() -> PathBuf {
         PathBuf::from("/tmp/simee/seg")
+    }
+
+    #[test]
+    fn windows_segments_live_under_local_app_data() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_string())
+        };
+        let host = if cfg!(windows) { "C:\\Users\\u\\AppData\\Local" } else { "/l" };
+        let got = default_root_for(move |k| (k == "LOCALAPPDATA").then(|| host.to_string()).or_else(|| env(&[("HOME", "/h")])(k)), true);
+        assert_eq!(got, Some(Path::new(host).join("simee").join("run").join("seg")));
+        assert_eq!(default_root_for(env(&[("HOME", "/h")]), true), None, "HOME is not consulted");
     }
 
     #[cfg(unix)]

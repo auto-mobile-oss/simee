@@ -147,8 +147,9 @@ pub use sim_camera::device::DeviceKind;
 pub const PASSIVE: &str = "_passive";
 
 /// simee's state directory: the folder [`use_state_dir`] gave this process, else
-/// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS and
-/// `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices' ledgers live
+/// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS,
+/// `%LOCALAPPDATA%\simee` on Windows and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`)
+/// elsewhere. Parked devices' ledgers live
 /// here (`parked/`), saved finishes and environments, and the MCP server's token, certificate and
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {

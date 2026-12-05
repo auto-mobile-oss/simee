@@ -280,7 +280,8 @@ pub fn update_hint() -> Option<String> {
 
 /// The state directory the policy and pins live in.
 fn state_dir() -> Result<PathBuf, String> {
-    crate::state_dir().ok_or_else(|| "no state directory for the tooling policy: set HOME or SIMEE_STATE_DIR".to_owned())
+    crate::state_dir()
+        .ok_or_else(|| "no state directory for the tooling policy: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())
 }
 
 /// What `tooling_inventory` scans on this host now, and what to say about the registry.

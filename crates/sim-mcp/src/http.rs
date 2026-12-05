@@ -190,16 +190,19 @@ pub enum Tls {
 }
 
 /// simee's state directory: [`sim_api::state_dir`] (`$SIMEE_STATE_DIR`, else
-/// `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` elsewhere).
+/// `~/Library/Application Support/simee` on macOS, `%LOCALAPPDATA%\simee` on Windows and `$XDG_STATE_HOME/simee` elsewhere).
 pub fn state_dir() -> Option<PathBuf> {
     sim_api::state_dir()
 }
 
 /// The token file used when given none.
 pub fn default_token_file() -> io::Result<PathBuf> {
-    state_dir()
-        .map(|d| d.join(TOKEN_FILE))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME or SIMEE_STATE_DIR, or pass --token-file"))
+    state_dir().map(|d| d.join(TOKEN_FILE)).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR, or pass --token-file",
+        )
+    })
 }
 
 /// Serves until the process ends.
