@@ -599,6 +599,13 @@ pub struct Window {
     /// The size the last fit asked for, held to the display ([`fit_in_room`]); none when it kept
     /// the window's size.
     resized_to: Option<(f32, f32)>,
+    /// The content size, in points, last asked of the system: the size the window opened at (its
+    /// saved frame's, or its fit), then each resize. A window at it is where this app put it, not
+    /// where Snap did ([`Window::held`]).
+    asked_size: Option<(f32, f32)>,
+    /// A fit was skipped while the system held the window (maximized, full screen, snapped): it
+    /// runs once the window is let go (#2025).
+    refit_held: bool,
     titled: bool,
     /// The screen element's size in points.
     screen_view: (f32, f32),
@@ -745,13 +752,17 @@ impl Window {
     }
 
     /// Whether the system holds this window at its size ([`windows::held`]: maximized, full
-    /// screen, or snapped on Windows) at a size other than the one its last fit asked for, which
-    /// a fitted window that happens to fill a zone of its work area has.
+    /// screen, or snapped on Windows). Snapped is read from the frame alone (it fills a zone of
+    /// its work area), which a window this app sized can also do: a fit, or a saved frame
+    /// reopened, of a tall phone at the full height of a 1.25x 1080p work area reads as a third
+    /// or a quarter. So a window still at the size last asked of the system ([`Window::asked_size`]) is
+    /// where this app put it, and is taken for snapped only once the system changes its size.
+    /// (A window snapped to a zone of exactly that size is missed: the next fit takes it out.)
     fn held(&self, placement: Option<&rune::WindowPlacement>) -> bool {
         placement.is_some_and(|p| {
             let now = p.logical_content_size();
-            let fitted = self.resized_to.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
-            windows::held(p, crate::shortcut_label::host()) && !(fitted && !p.maximized && !p.full_screen)
+            let ours = self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
+            windows::held(p, crate::shortcut_label::host()) && (p.maximized || p.full_screen || !ours)
         })
     }
 
@@ -1333,16 +1344,17 @@ fn open_window(
     };
     w.synced_tree = Some(w.split.tree.clone());
     // A frame saved on a display that's gone opens on one that's there; a drop opens under the
-    // pointer, its title bar there.
-    // A drop by a screen's edge or on the taskbar opens the window whole inside the work area.
-    let displays = if s.offline { Vec::new() } else { rune::displays() };
+    // pointer, its title bar there, and wholly inside the work area (by a screen's edge or on the
+    // taskbar).
+    let displays = displays(s);
     let reopened = frame.map(|f| placed(f, &displays));
     w.placed = reopened.map(|(position, _)| position).or(at.map(|at| windows::open_under(at, fitted, &displays)));
+    let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
+    w.asked_size = Some(size);
     // Tests drive the window themselves: they can't open native ones.
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
         // Keyed by count too: the window's last native window may still be closing this turn.
         let native_key = format!("{key}-{n}");
         let position = w.placed;
@@ -1351,6 +1363,27 @@ fn open_window(
             o.window = Some(window);
         }
     }
+}
+
+/// The displays a new window is placed on: none offline (tests name their own through
+/// `set_test_displays`).
+fn displays(s: &State) -> Vec<rune::Display> {
+    #[cfg(test)]
+    if let Some(d) = TEST_DISPLAYS.with(|cell| cell.borrow().clone()) {
+        return d;
+    }
+    if s.offline { Vec::new() } else { rune::displays() }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DISPLAYS: std::cell::RefCell<Option<Vec<rune::Display>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The displays new pop-outs are placed on in this test thread; none for the offline default.
+#[cfg(test)]
+fn set_test_displays(displays: Option<Vec<rune::Display>>) {
+    TEST_DISPLAYS.with(|cell| *cell.borrow_mut() = displays);
 }
 
 /// Moves the selected device's connection into a new pop-out window. False when there's none to
@@ -3067,14 +3100,18 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             let to = fit_in_room((now.0.max(SPLIT_SIZE.0), now.1.max(SPLIT_SIZE.1 * 0.8)), None, room);
             if !w.held(placement.as_ref()) && ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0) {
                 w.resized_to = Some(to);
+                w.asked_size = Some(to);
                 tx.resize_window(to);
             }
         } else {
             w.sized_for = None;
         }
     }
+    // A fit skipped while the system held the window runs once it lets the window go (#2025):
+    // restored from maximized or full screen, or out of a Snap zone.
+    let released = w.refit_held && !split && !w.held(w.placement().as_ref());
     if let Some(size) = w.device.as_ref().map(Popped::screen_size).filter(|_| !split)
-        && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open))
+        && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open) || released)
     {
         // Resizes keep the device's shape (#850), which a turn or a fold changes, with a minimum
         // that agrees with it and a watch's cap (#849), applied before the resize below in the
@@ -3087,8 +3124,9 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         let placement = w.placement();
         let room = placement.as_ref().and_then(crate::room_on_display);
         // Maximized, full screen or snapped (Windows' Snap, #2025): a refit would take the
-        // window out of it, so it keeps the size the system gave it.
-        let to = if w.sized_for.is_some() && w.held(placement.as_ref()) {
+        // window out of it, so it keeps the size the system gave it until it is let go.
+        w.refit_held = w.sized_for.is_some() && w.held(placement.as_ref());
+        let to = if w.refit_held {
             None
         } else if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
             Some(fit_panel(size, open))
@@ -3101,6 +3139,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         };
         w.resized_to = to.map(|to| within(fit_in_room(to, w.aspect, room), w.min_size, w.max_size));
         if let Some(to) = w.resized_to {
+            w.asked_size = Some(to);
             tx.resize_window(to);
         }
         w.sized_for = Some(size);
@@ -3911,6 +3950,116 @@ mod tests {
             assert_eq!(win.state.resized_to.is_none(), kept, "{host:?}: after the sidebar shows");
             crate::panes::set_test_placement(None, (2880, 1800));
         }
+    }
+
+    /// #2025: a fitted pop-out whose frame happens to fill a zone of its work area (here the left
+    /// half) is where its fit put it, not snapped: a turn refits it on Windows too.
+    #[test]
+    fn a_fitted_pop_out_that_fills_a_zone_is_not_taken_for_snapped() {
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut main = main_window(two_running);
+        crate::panes::set_test_placement(None, (4000, 4000));
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.frame(1.0 / 60.0);
+        let to = win.state.resized_to.expect("its first fit");
+        // At its fit, the left half of a work area twice as wide.
+        let px = ((to.0 * 2.0).round() as u32, (to.1 * 2.0).round() as u32);
+        crate::panes::set_test_placement_in(Some(to), (4000, 4000), Some(((0, 0), (px.0 * 2, px.1))));
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.resized_to.is_some(), "refitted after a turn, not held");
+        crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #2025: a pop-out reopened at its saved frame, which fills a zone of its work area, is where
+    /// this app put it, not snapped: a turn refits it on Windows.
+    #[test]
+    fn a_pop_out_reopened_at_its_frame_is_not_taken_for_snapped() {
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut main = main_window(two_running);
+        let saved = fit(popped("A1").screen_size());
+        let frame = WindowFrame { x: 0, y: 0, width: saved.0, height: saved.1 };
+        main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
+        main.frame(1.0 / 60.0);
+        act(&mut main, Action::PopOut("A1".into()));
+        assert!(main.state.popouts.unopened[0].keep_size, "opened at its saved frame");
+        // At that frame, the left half of its work area (within Snap's borders).
+        let px = ((saved.0 * 2.0).round() as u32, (saved.1 * 2.0).round() as u32);
+        crate::panes::set_test_placement_in(Some(saved), (4000, 4000), Some(((0, 0), (px.0 * 2 + 6, px.1 + 6))));
+        let mut win = take_window(&mut main, "A1");
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.resized_to, None, "its first fit keeps its saved size");
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.resized_to.is_some(), "refitted after a turn, not held");
+        crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #2025: a fit skipped while Snap held the window runs once Snap lets it go: turned while
+    /// snapped, the window refits when it is dragged out of the zone.
+    #[test]
+    fn a_pop_out_let_go_by_snap_refits_for_a_turn_it_missed() {
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut main = main_window(two_running);
+        crate::panes::set_test_placement(None, (2880, 1800));
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.frame(1.0 / 60.0);
+        let fitted = win.state.resized_to.expect("its first fit");
+        // Snapped to the left half of a 1440 by 800 point work area, then turned.
+        crate::panes::set_test_placement_in(Some((720.0, 800.0)), (2880, 1800), Some(((0, 0), (2880, 1600))));
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.resized_to, None, "held while snapped");
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.resized_to, None, "still held");
+        // Out of the zone, back at its frame from before: the turn's fit runs.
+        crate::panes::set_test_placement_in(Some(fitted), (2880, 1800), Some(((0, 0), (2880, 1600))));
+        win.frame(1.0 / 60.0);
+        let to = win.state.resized_to.expect("refitted once let go");
+        assert!(to.0 > to.1, "to the turned device's shape: {to:?}");
+        crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #2025: a pop-out snapped on Windows keeps Snap's size as it splits into two panes; on macOS
+    /// it grows to room for them as ever.
+    #[test]
+    fn a_snapped_pop_out_keeps_snap_s_size_as_it_splits_on_windows() {
+        use crate::host_terms::Host;
+        for (host, kept) in [(Host::Windows, true), (Host::Macos, false)] {
+            let _h = crate::shortcut_label::as_host(host);
+            let mut main = main_window(three_running);
+            crate::panes::set_test_placement(None, (2880, 1800));
+            act(&mut main, Action::PopOut("A1".into()));
+            let mut win = take_key(&mut main, "popout-1");
+            both(&mut main, &mut win);
+            crate::panes::set_test_placement_in(Some((720.0, 800.0)), (2880, 1800), Some(((0, 0), (2880, 1600))));
+            win.state.resized_to = None;
+            main.update(|s, _| move_from_main(s, Source::Device("D4".into()), Some("popout-1".into()), None, None));
+            both(&mut main, &mut win);
+            assert!(win.state.split_mode(), "{host:?}: two panes");
+            assert_eq!(win.state.resized_to.is_none(), kept, "{host:?}: {:?}", win.state.resized_to);
+            crate::panes::set_test_placement(None, (2880, 1800));
+        }
+    }
+
+    /// #2025: a device dropped by a screen's corner opens its window wholly on the display, not
+    /// past its edges with its title bar under the pointer.
+    #[test]
+    fn a_device_dropped_by_a_screen_s_corner_opens_inside_the_work_area() {
+        let mut main = main_window(two_running);
+        set_test_displays(Some(vec![display((0, 0), (2880, 1800), true)]));
+        main.update(|s, _| move_from_main(s, Source::Device("A1".into()), None, None, Some((2870, 1790))));
+        set_test_displays(None);
+        let w = main.state.popouts.unopened.iter().find(|w| w.udid() == Some("A1")).expect("a new window");
+        let (x, y) = w.placed.expect("placed under the drop");
+        let size = w.asked_size.expect("its size");
+        assert!(x >= 0 && y >= 0, "({x}, {y})");
+        assert!(x + (size.0 * 2.0) as i32 <= 2880 && y + (size.1 * 2.0) as i32 <= 1800, "({x}, {y}) at {size:?}: wholly on the display");
     }
 
     /// #1053: a pop-out has its own record button and ring dot over its stage, for its own device,

@@ -326,9 +326,20 @@ pub fn capture(o: &Observed) -> Option<Saved> {
 
 /// Whether the window system holds a window where it is, so the app shouldn't resize it (a
 /// device's turn, a sidebar shown): maximized, full screen, or, where `snaps` (Windows' Snap),
-/// filling a zone of its work area ([`snap_zone`]). A resize would take it out of that state.
+/// filling a zone of its work area ([`snap_zone`]) or its full height at any width (Windows'
+/// vertical maximize: a double-click on the top edge, or Win+Shift+Up). A resize would take it
+/// out of that state.
 pub fn held(o: &Observed, snaps: bool) -> bool {
-    o.maximized || o.full_screen || (snaps && o.work.is_some_and(|w| snap_zone(o.content, w).is_some()))
+    o.maximized || o.full_screen || (snaps && o.work.is_some_and(|w| snap_zone(o.content, w).is_some() || fills_height(o.content, w)))
+}
+
+/// Whether `frame` spans `work`'s full height, top to bottom, at any width, within 8 pixels or 1%
+/// of it ([`snap_zone`]'s tolerance). Not a zone: a restore can't put a window back at it.
+fn fills_height(frame: Rect, work: Rect) -> bool {
+    let tolerance = (f64::from(work.height) / 100.0).max(8.0);
+    work.height > 0
+        && (f64::from(frame.y) - f64::from(work.y)).abs() <= tolerance
+        && (f64::from(frame.height) - f64::from(work.height)).abs() <= tolerance
 }
 
 /// How far into a new window, in points, the pointer that opened it is: on its title bar.
@@ -339,7 +350,9 @@ const DROP_GRAB: (f64, f64) = (80.0, 10.0);
 /// wholly inside that monitor's work area, so a drop by a screen's edge or on the taskbar opens
 /// no window off-screen or under the taskbar. A window larger than the work area keeps its
 /// top-left corner in it. With no monitors to check (a headless run), the title bar under the
-/// pointer at 2x.
+/// pointer at 2x. On macOS with displays of mixed scales, the physical rects the desktop builds
+/// its monitors from can overlap, so the monitor picked (and so the work area) can be the wrong
+/// one near where they meet; that waits on Rune reporting logical rects.
 pub fn open_at(at: (i32, i32), size: (f32, f32), monitors: &[Monitor]) -> (i32, i32) {
     let point = (i64::from(at.0), i64::from(at.1));
     let under = monitors.iter().find(|m| m.bounds.contains(point)).or_else(|| {
@@ -607,6 +620,12 @@ mod tests {
         assert!(!held(&half, false));
         // No work area known: nothing to be snapped to.
         assert!(!held(&Observed { work: None, ..half }, true));
+        // Vertically maximized: the work area's full height at a width no zone has.
+        let tall = Observed { position: (500, 74), content: Rect::new(500, 74, 900, 1890), ..base };
+        assert_eq!(snap_zone(tall.content, l.work), None, "no zone to restore it to");
+        assert!(held(&tall, true));
+        assert!(!held(&tall, false));
+        assert!(!held(&Observed { content: Rect::new(500, 200, 900, 1700), ..tall }, true), "short of the work area's top");
     }
 
     #[test]
