@@ -657,6 +657,8 @@ pub struct Window {
     /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
     #[cfg(target_os = "macos")]
     app: Option<rune::AppHandle<Window>>,
+    /// The host whose window frame a scene draws (`windows-popout`, #2017); `None` is this build's.
+    pub frame: Option<crate::host_terms::Host>,
 }
 
 impl crate::logs::LogHost for Window {
@@ -1321,12 +1323,13 @@ fn open_window(
     w.synced_tree = Some(w.split.tree.clone());
     // A frame saved on a display that's gone opens on one that's there; a drop opens under the
     // pointer, its title bar there.
-    w.placed = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() })).or(at.map(|(x, y)| (x - 160, y - 20)));
+    let reopened = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() }));
+    w.placed = reopened.map(|(position, _)| position).or(at.map(|(x, y)| (x - 160, y - 20)));
     // Tests drive the window themselves: they can't open native ones.
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = frame.map_or(fitted, |f| within((f.width, f.height), w.min_size, w.max_size));
+        let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
         // Keyed by count too: the window's last native window may still be closing this turn.
         let native_key = format!("{key}-{n}");
         let position = w.placed;
@@ -1454,30 +1457,11 @@ pub fn drop_outside_main(s: &mut State, source: Source, at: (i32, i32)) {
     }
 }
 
-/// Where a window saved at `frame` opens: there while its title bar is on one of `displays`
-/// (as the main window's restore checks), else moved onto the display nearest it (the primary
-/// one breaks a tie), whole where it fits. With no displays to check (a headless run), where it
-/// was.
-fn placed(frame: WindowFrame, displays: &[rune::Display]) -> (i32, i32) {
-    let at = (frame.x, frame.y);
-    if displays.is_empty() || displays.iter().any(|d| crate::panes::in_title_bar(at, d)) {
-        return at;
-    }
-    let distance = |d: &rune::Display| {
-        let gap = |v: i32, lo: i32, len: u32| {
-            let (v, lo) = (i64::from(v), i64::from(lo));
-            (lo - v).max(v - (lo + i64::from(len))).max(0)
-        };
-        gap(at.0, d.position.0, d.size.0) + gap(at.1, d.position.1, d.size.1)
-    };
-    let Some(d) = displays.iter().min_by_key(|d| (distance(d), !d.primary)) else { return at };
-    // The frame's size is in points; the display, like the position, in physical pixels.
-    let size = |points: f32| (f64::from(points) * d.scale) as i64;
-    let clamp = |v: i32, lo: i32, len: u32, size: i64| {
-        let hi = (i64::from(lo) + i64::from(len) - size).max(i64::from(lo));
-        i64::from(v).clamp(i64::from(lo), hi) as i32
-    };
-    (clamp(at.0, d.position.0, d.size.0, size(frame.width)), clamp(at.1, d.position.1, d.size.1, size(frame.height)))
+/// Where a window saved at `frame` opens, and its size in points: [`windows::reopen`]'s place and
+/// size, capped to the work area. With no displays to check (a headless run), where it was.
+fn placed(frame: WindowFrame, displays: &[rune::Display]) -> ((i32, i32), (f32, f32)) {
+    let r = windows::reopen(frame, displays);
+    (r.position, r.size)
 }
 
 /// The pop-out window's spec: its own state, view, hooks and 3D compositor, at
@@ -2061,6 +2045,21 @@ pub fn vision_scene(w: &mut Window) {
     w.device = crate::split_view::side_device(&s, "G7", (1366, 1024), Shape::Rectangle, [60, 60, 120]);
 }
 
+/// `windows-popout` (#2017, docs/design/desktop-windows.md): the demo's Pixel popped out alone,
+/// under Windows' frame: no traffic-light inset, the toolbar ending before the caption buttons
+/// (drawn as stand-ins off Windows), the band's blank part moving the window.
+pub fn windows_scene(w: &mut Window) {
+    let mut s = crate::init();
+    crate::demo(&mut s);
+    s.devices.iter_mut().filter(|d| d.udid == "pixel_9").for_each(|d| d.state = DeviceState::Booted);
+    w.devices = s.devices.clone();
+    w.key = windows::popout_key(1);
+    w.split.listed = true;
+    w.split.tree = Tree::new(Some("pixel_9".into()));
+    w.device = crate::split_view::side_device(&s, "pixel_9", (360, 800), Shape::Rounded, [40, 120, 60]);
+    w.frame = Some(crate::host_terms::Host::Windows);
+}
+
 /// `popout-split-drop`: a pane of the pop-out dragged over its other pane's left edge.
 pub fn split_drop_scene(w: &mut Window) {
     split_window(w);
@@ -2072,11 +2071,12 @@ pub fn split_drop_scene(w: &mut Window) {
 /// A pop-out scene: its name and what it sets up.
 type PopScene = (&'static str, fn(&mut Window));
 
-pub static SCENES: [PopScene; 4] = [
+pub static SCENES: [PopScene; 5] = [
     ("popout-split", split_scene),
     ("popout-split-3", split_3_scene),
     ("popout-split-drop", split_drop_scene),
     ("popout-vision", vision_scene),
+    ("windows-popout", windows_scene),
 ];
 
 /// Whether `args` name one of [`SCENES`].
@@ -2426,6 +2426,8 @@ impl Bar {
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     // Its 3D panes hold their environments' motion still under reduced motion (#1383).
     w.split.envs.note_reduced_motion(cx.is_reduced_motion());
+    // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.
+    crate::window_frame::begin_frame(w.frame, cx.chrome_insets());
     let t = tok::theme(true);
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let split = w.split_mode();
@@ -2446,8 +2448,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     // frame too), less its leading padding: the last button may take the trailing inset, as it
     // does at a phone's fitted width ([`MIN_W`]). Windows' caption buttons take the band's right
     // end (#2017): the bar ends before them, and its room leaves them out.
-    let caption = cx.chrome_insets().trailing.max(0.0);
-    let pad = cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET;
+    let caption = crate::window_frame::trailing();
+    let pad = crate::window_frame::leading(cx.titlebar_inset()).max(0.0) + crate::panes::TOGGLE_INSET;
     let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad - caption));
     let mut bar = crate::panes::drag_band(
         row()
@@ -2508,6 +2510,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
         .children(crate::split_view::menu(w, t))
         .children(crate::split_view::ghost(w, t))
+        // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
+        .children(crate::window_frame::stand_in_caption(t.text))
 }
 
 /// One of a pop-out's panes (#1459): its title over its device's screen (flat, or in 3D under its
@@ -2922,7 +2926,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     if !w.titled
         && let Some(d) = &w.device
     {
-        tx.set_title(format!("{} · {}", d.info.name, d.info.label()));
+        tx.set_title(windows::popout_title(&d.info.name, &d.info.label()));
         w.titled = true;
     }
     if let Some((button, due)) = w.held
@@ -3593,6 +3597,31 @@ mod tests {
         }
     }
 
+    /// #2017: `windows-popout` draws Windows' band on any build, as a Mac's headless run reports
+    /// its frame (the traffic lights' inset, no caption buttons): the title at the edge, every
+    /// band button before the caption buttons, the stand-ins at the top-right off Windows, and
+    /// the band's blank part moving the window.
+    #[test]
+    fn the_windows_popout_scene_draws_the_windows_band() {
+        use crate::host_terms::Host;
+        let mut w = Window::default();
+        windows_scene(&mut w);
+        let size = (900.0, 800.0);
+        let mut win = Runtime::new(w, view, size, Env::new(true, 2.0));
+        win.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        settle_window(&mut win);
+        let rect = |win: &Runtime<Window>, k: &str| {
+            win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
+        };
+        let title = rect(&win, "popout-title");
+        assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
+        if crate::host_terms::HOST != Host::Windows {
+            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H]);
+        }
+        let _w = crate::shortcut_label::as_host(Host::Windows);
+        crate::window_frame::assert_band_on(&mut win, Host::Windows, size.0, "popout-controls");
+    }
+
     /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
     /// that don't fit go to an overflow menu (…) at the end instead of past the window's edge;
     /// pop back in stays longest, the dimmed 3D toggle leaves first, and a pick
@@ -3712,6 +3741,22 @@ mod tests {
         assert_eq!(min.0, band_min_w(crate::host_terms::Host::Windows));
         assert!(min.0 > MIN_H * shape.0 / shape.1 && min.1 > MIN_H, "{min:?}");
         assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
+    }
+
+    /// #2055: a portrait phone's lock on macOS (420 by 848) has a minimum width above the title
+    /// band's floor, so the floor never resizes a macOS pop-out: a 1-point change to the band's
+    /// constants would otherwise start to.
+    // The lock's shape carries the build's `TITLE_H` (48 on Windows builds), so the macOS numbers
+    // only hold where the band is macOS' 40 pt.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_macos_band_floor_never_applies_to_a_phones_lock() {
+        let shape = aspect_for((1080, 2400), false).expect("a shape");
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Macos);
+        let floor = band_min_w(crate::host_terms::Host::Macos);
+        let min = min_size_for(Some(shape));
+        assert_eq!(min.1, MIN_H, "the minimum is MIN_H tall on the lock's shape, not floored: {min:?}");
+        assert!(min.0 > floor, "the minimum width {} is above macOS' band floor {floor}", min.0);
     }
 
     /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
@@ -4206,18 +4251,22 @@ mod tests {
         let monitor = display((3024, 0), (3840, 2160), false);
         let frame = |x, y| WindowFrame { x, y, width: 500.0, height: 980.0 };
         // On the laptop, and on the monitor while it's plugged in.
-        assert_eq!(placed(frame(100, 60), std::slice::from_ref(&laptop)), (100, 60));
-        assert_eq!(placed(frame(4000, 60), &[laptop.clone(), monitor.clone()]), (4000, 60));
+        assert_eq!(placed(frame(100, 60), std::slice::from_ref(&laptop)).0, (100, 60));
+        assert_eq!(placed(frame(4000, 60), &[laptop.clone(), monitor.clone()]).0, (4000, 60));
         // The monitor unplugged: right of the laptop, left of it, below it.
         for (x, y) in [(4000, 60), (-800, 60), (100, 5000)] {
-            let (px, py) = placed(frame(x, y), std::slice::from_ref(&laptop));
+            let ((px, py), size) = placed(frame(x, y), std::slice::from_ref(&laptop));
+            assert_eq!(size, (500.0, 980.0), "it fits: its saved size");
             assert!((0..=3024 - 1000).contains(&px) && (0..=1964 - 1960).contains(&py), "({x}, {y}) opens at ({px}, {py})");
         }
         // The laptop's lid shut, a monitor left of where the window was: on the monitor.
-        let (px, _) = placed(frame(100, 60), &[display((-3840, 0), (3840, 2160), true)]);
+        let ((px, _), _) = placed(frame(100, 60), &[display((-3840, 0), (3840, 2160), true)]);
         assert!((-3840..=-1000).contains(&px), "{px}");
         // No displays to check against (a headless run): where it was.
-        assert_eq!(placed(frame(-800, 60), &[]), (-800, 60));
+        assert_eq!(placed(frame(-800, 60), &[]).0, (-800, 60));
+        // Taller than the only display at its scale: no taller than it, whole on it.
+        let tall = WindowFrame { x: 4000, y: 60, width: 500.0, height: 1200.0 };
+        assert_eq!(placed(tall, std::slice::from_ref(&laptop)), ((3024 - 1000, 0), (500.0, 982.0)));
     }
 
     /// An iOS pop-out whose device stopped elsewhere (the CLI, a script) says so and lets go of

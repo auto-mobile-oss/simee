@@ -537,13 +537,37 @@ fn the_request_detail_stays_inside_a_narrow_window() {
     use crate::window_frame::title_h_on;
     let windows_band = title_h_on(crate::host_terms::Host::Windows) - crate::panes::TITLE_H;
     for window_h in [crate::panes::MIN_WINDOW.1, crate::panes::MIN_WINDOW.1 - windows_band] {
-        let rt = runtime(narrow_scene, (1000.0, window_h));
+        let mut rt = runtime(narrow_scene, (1000.0, window_h));
         let table = info(&rt, "requests-scroll").expect("the table").rect;
         assert!(table[3] >= 4.0 * 22.0 - 0.5, "{window_h}: the table has rows: {table:?}");
         let detail = info(&rt, "request-detail").expect("the detail").rect;
         let column = info(&rt, "requests").expect("the requests column").rect;
         assert!(detail[1] + detail[3] <= window_h + 0.5, "{window_h}: the detail is in the window: {detail:?}");
         assert!(detail[1] + detail[3] <= column[1] + column[3] + 0.5, "{window_h}: the detail is in its column: {detail:?} {column:?}");
+        // Some of the body shows below the tabs, at the top or once scrolled: tabs taller than
+        // what the detail leaves must not stay pinned over it (#2055).
+        let (x, y) = (detail[0] + detail[2] / 2.0, detail[1] + detail[3] / 2.0);
+        for _ in 0..8 {
+            let shown = |rt: &Runtime<State>| {
+                let detail = info(rt, "request-detail")?.rect;
+                let tabs = info(rt, "detail-tabs")?.rect;
+                let url = info(rt, "detail-url")?.rect;
+                let (top, bottom) = ((tabs[1] + tabs[3]).max(detail[1]), detail[1] + detail[3]);
+                (url[1] + url[3] > top + 4.0 && url[1] < bottom - 4.0).then_some(())
+            };
+            if shown(&rt).is_some() {
+                break;
+            }
+            rt.wheel(x, y, -40.0);
+            settle(&mut rt);
+        }
+        let tabs = info(&rt, "detail-tabs").expect("the tabs").rect;
+        let url = info(&rt, "detail-url").expect("the URL").rect;
+        let detail = info(&rt, "request-detail").expect("the detail").rect;
+        assert!(
+            url[1] + url[3] > (tabs[1] + tabs[3]).max(detail[1]) + 4.0 && url[1] < detail[1] + detail[3] - 4.0,
+            "{window_h}: the URL shows under the tabs inside the detail: {url:?} {tabs:?} {detail:?}"
+        );
     }
 }
 

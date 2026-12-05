@@ -23,6 +23,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // pointer rests on an element (rune#1037), not by the host's own.
     let host = HostLook::of(s, cx);
     host_look::begin_frame(host);
+    // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.
+    crate::window_frame::begin_frame(s.settings_ui.frame, cx.chrome_insets());
     cx.help_look(HelpLook::system(host.dark).delay(TOOLTIP_DELAY));
     let t = host.theme();
     // The mark's clock: none under the system's reduced motion, so every mark rests.
@@ -38,7 +40,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let tools = Toolbar::of(s, room);
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
-    let leading = cx.titlebar_inset();
+    let leading = crate::window_frame::leading(cx.titlebar_inset());
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), on_layer(&host, t, stage(s, &tools, t, clock, leading, stage_w)));
@@ -67,6 +69,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The window's own fill is the material's to show under Mica (or the base, or the contrast
     // theme's ground).
     let root = if host.windows() { root.fill(host.window_fill()) } else { root };
+    // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
+    let root = root.children(crate::window_frame::stand_in_caption(t.text));
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
