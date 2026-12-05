@@ -6,6 +6,8 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - `network` links (#427): `link {devices, kind: "network", ports?}` joins 2 to 16 devices of

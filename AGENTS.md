@@ -175,8 +175,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - BGRA→RGBA conversion,
   - `Frame` and PNG encoding,
   - `mark/` (the simee mark: the cut, its light, colors and motion states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
-  - `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path)
-  - and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
+  - `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, simee's own pin (#866, `tooling_xcode`), the selection and installed apps, ties to the non-beta then the smaller path)
+  - and `xcode_host.rs` (its filesystem probe, once per process, and the pin file `<state dir>/xcode-pin` read on every call, from `state_dir.rs`, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
   - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`),
   - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows),
   - `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047),
@@ -210,6 +210,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `choreographer.rs` (Android frames from a Perfetto trace's `Choreographer#doFrame` slices, no `trace_processor_shell`: the emulator emits no FrameTimeline; counts over the refresh budget, percentiles, the worst; #668),
   - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app),
   - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames),
+  - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`),
   - `wav.rs` (a captured WAV read back: its level and strongest tone),
   - `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`),
   - `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets; docs/research/vm-profiler.md),

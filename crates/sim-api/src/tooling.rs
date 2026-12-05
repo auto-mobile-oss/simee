@@ -33,6 +33,7 @@ pub mod cleanup_ios;
 pub mod policy;
 pub mod registry;
 pub mod setup;
+pub mod xcode;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -55,6 +56,7 @@ pub const METHODS: &[&str] = &[
     "tooling_cleanup",
     "tooling_setup_plan",
     "tooling_setup",
+    "tooling_xcode",
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
@@ -153,6 +155,10 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let state = state_dir()?;
             let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
             if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) }
+        }
+        "tooling_xcode" => {
+            let (developer_dir, unpin) = xcode::options(p)?;
+            xcode::xcode(&state_dir()?, developer_dir, unpin)
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
@@ -313,6 +319,11 @@ pub fn pin_loosens(p: &Value) -> bool {
 /// Whether a `tooling_pin` call changes anything: it names an `item`.
 pub fn pin_sets(p: &Value) -> bool {
     str_param(p, "item").is_some()
+}
+
+/// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins.
+pub fn xcode_sets(p: &Value) -> bool {
+    xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin)
 }
 
 /// `tooling_pin`'s `item` and `unpin`.

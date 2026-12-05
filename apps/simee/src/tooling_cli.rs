@@ -32,6 +32,12 @@ pub enum ToolingCmd {
     /// Hold an installed package back from updates and cleanup (a system image's id,
     /// `platform-tools`, `simee-renderer`); `--unpin` releases it; with no item, lists the pins.
     Pin(PinArgs),
+    /// Which Xcode simee uses, and simee's own pin for it (macOS). With no path it prints the pin,
+    /// the Xcode in use and why, and the installed Xcodes. A path (an Xcode app or its
+    /// `Contents/Developer`) pins it: simee and every process it starts use that Xcode through
+    /// `DEVELOPER_DIR`, with no `sudo` and no change to `xcode-select`. An explicit `DEVELOPER_DIR`
+    /// still wins. `--unpin` releases the pin.
+    Xcode(XcodeArgs),
     /// Download and unpack the newest revision of installed packages that have an update (see
     /// `check`), beside the SDK: the installed package isn't touched. Goes through the policy's
     /// download class: `ask` prompts (`--yes` answers it), a pin or `never` refuses, and it refuses
@@ -234,6 +240,18 @@ pub struct PinArgs {
     pub json: bool,
 }
 
+/// `simee tooling xcode`'s arguments.
+#[derive(clap::Args)]
+pub struct XcodeArgs {
+    /// The Xcode app (`/Applications/Xcode-26.6.app`) or its `Contents/Developer` to pin.
+    pub path: Option<String>,
+    /// Release the pin.
+    #[arg(long, conflicts_with = "path")]
+    pub unpin: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Asks a person a yes/no question; `None` when nobody can be asked (stdin isn't a terminal).
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
 
@@ -292,6 +310,14 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                     (None, _) => {}
                 }
                 print_pins(&r["pins"], out)?;
+            }
+        }
+        ToolingCmd::Xcode(XcodeArgs { path, unpin, json }) => {
+            let r = call("tooling_xcode", json!({"developer_dir": path, "unpin": unpin}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_xcode(&r, path.is_some() || unpin, out)?;
             }
         }
         ToolingCmd::Stage(StageArgs { items, channel, yes, json }) => {
@@ -801,6 +827,41 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+fn print_xcode(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
+    if changed_asked {
+        let verb = if r["pin"].is_object() { "pinned" } else { "unpinned" };
+        let what = if r["changed"] == true { verb.to_owned() } else { format!("already {verb}; nothing changed") };
+        writeln!(out, "{what}")?;
+    }
+    match r["pin"]["dir"].as_str() {
+        Some(dir) => {
+            let state = match (r["pin"]["exists"] == true, r["pin"]["simulator_kit"] == true) {
+                (false, _) => " (missing: passed over)",
+                (true, false) => " (no SimulatorKit: passed over)",
+                _ => "",
+            };
+            writeln!(out, "pin     {dir}{state}")?;
+        }
+        None => writeln!(out, "pin     none")?,
+    }
+    match r["in_use"]["dir"].as_str() {
+        Some(dir) => writeln!(out, "in use  {dir} ({})", text(&r["in_use"]["source"]))?,
+        None => writeln!(out, "in use  none: {}", text(&r["in_use"]["error"]))?,
+    }
+    if let Some(reason) = r["in_use"]["reason"].as_str() {
+        writeln!(out, "why     {reason}")?;
+    }
+    for x in r["installed"].as_array().into_iter().flatten() {
+        let version = x["version"].as_str().unwrap_or("?");
+        let kit = if x["simulator_kit"] == true { "" } else { "  (no SimulatorKit)" };
+        writeln!(out, "        {version:<8} {}{kit}", text(&x["dir"]))?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
 fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
     let pins: Vec<String> = pins.as_array().into_iter().flatten().map(text).collect();
     if pins.is_empty() {
@@ -1172,6 +1233,27 @@ mod tests {
         assert_eq!(calls, [("tooling_pin".to_owned(), json!({"item": "platform-tools", "unpin": false}))]);
         let (out, _) = printed(ToolingCmd::Pin(PinArgs { item: None, unpin: false, yes: false, json: false }), json!({"pins": []}));
         assert_eq!(out, "no pins\n");
+    }
+
+    #[test]
+    fn xcode_prints_the_pin_what_is_in_use_and_what_is_installed() {
+        let reply = json!({
+            "pin": {"dir": "/A/Xcode-26.6.app/Contents/Developer", "exists": true, "simulator_kit": true, "version": "26.6.0"},
+            "in_use": {"dir": "/A/Xcode-26.6.app/Contents/Developer", "source": "simee pin", "reason": "simee pin names it"},
+            "installed": [{"dir": "/A/Xcode-26.6.app/Contents/Developer", "version": "26.6.0", "simulator_kit": true}],
+            "changed": true,
+        });
+        let cmd = ToolingCmd::Xcode(XcodeArgs { path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
+        let (out, calls) = printed(cmd, reply);
+        assert_eq!(
+            out,
+            "pinned\npin     /A/Xcode-26.6.app/Contents/Developer\nin use  /A/Xcode-26.6.app/Contents/Developer (simee pin)\n\
+             why     simee pin names it\n        26.6.0   /A/Xcode-26.6.app/Contents/Developer\n"
+        );
+        assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"developer_dir": "/A/Xcode-26.6.app", "unpin": false}))]);
+        let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
+        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
+        assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
     }
 
     #[test]

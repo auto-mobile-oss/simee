@@ -189,6 +189,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed runtime. Nothing is bundled: every command is the user's own tool",
     ),
     (
+        "tooling_xcode",
+        "developer_dir?, unpin?",
+        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only): with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+    ),
+    (
         "tooling_setup",
         "platform?(ios), xcode?, runtimes?, select?, plan_token",
         "Run a reviewed guided-setup plan (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
@@ -909,6 +914,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    (
+        "startup_time",
+        "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set?",
+        "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, \
+         `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
+         `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
+         presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up \
+         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's first content: the last \
+         change of the main screen before it held still for `settle_ms` (a launch screen held longer than that reads as the content, \
+         so raise it for an app that works that long), with `os_transition_median_ms`, the system's launch animation (the first change \
+         of the screen, about 150 ms whatever the app does), beside it; cold terminates first, warm and hot both front a backgrounded \
+         app (Home first), as iOS has one backgrounded state. Launches, terminates and presses Home on the device; the method is in \
+         [benchmarks.md](benchmarks.md#methods-app-start-timing)",
+    ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
     ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
@@ -1441,12 +1460,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_inspect",
-        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"); iOS: set?",
+        "device, on, body_limit?(bytes, default 1048576); Android: trust?(\"manual\"|\"image\"); iOS: set?",
         "Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its \
          system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store \
          image, is refused unless trust: \"manual\", which leaves the CA in Download for the person to install from \
          Settings and says how in trust_note; trust: \"manual\" on an image with a root shell is refused: simee installs \
-         the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes \
+         the CA itself, omit trust). On an AVD simee's emu runs, an image without root takes the CA through emu's \
+         system image instead (no su, at every boot until off, #713; trust: \"image\" asks for it on any image): the \
+         answer says reboot_required, and dm-verity is off while it is declared; off withdraws it, effective at the \
+         next boot. Pinned hosts pass through. Off closes decrypted connections and removes \
          the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and \
          its proxy setting, from any simee process (after one that crashed too); after trust: \"manual\" it removes \
          only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays \
@@ -1995,6 +2017,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "uninstall",
     "launch",
     "terminate",
+    "startup_time",
     "apps",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",

@@ -2,7 +2,8 @@
 # Source this: sets DEVELOPER_DIR when the selected Xcode can't build for the simulator (no
 # `xcode-select -s` yet, a dangling selection after renaming Xcode.app, or only the Command Line
 # Tools) and an installed Xcode can. Same order as simee itself (sim_core::xcode): an explicit
-# DEVELOPER_DIR wins, then the selection if it works, then the newest /Applications or
+# DEVELOPER_DIR wins, then simee's own pin (`simee tooling xcode <path>`, the file `xcode-pin` in
+# simee's state directory) if it still has SimulatorKit, then the selection if it works, then the newest /Applications or
 # ~/Applications Xcode*.app that has SimulatorKit (equal versions: not a beta app, then the
 # lexically smaller path, as in sim_core::xcode). Changes nothing system-wide.
 
@@ -33,9 +34,39 @@ _simee_xcode_better() {
   [ "$a" \< "$b" ]
 }
 
+# Does developer directory $1 have SimulatorKit (Xcode 27 keeps it in the app's SharedFrameworks)?
+_simee_xcode_has_kit() {
+  [ -e "${1%/Contents/Developer}/Contents/SharedFrameworks/SimulatorKit.framework/SimulatorKit" ] ||
+    [ -e "$1/Library/PrivateFrameworks/SimulatorKit.framework/SimulatorKit" ]
+}
+
+# simee's pinned developer directory (sim_core::xcode_host::read_pin): the first line of
+# `<state dir>/xcode-pin`, trailing slashes dropped; prints nothing when there is none.
+_simee_xcode_pin() {
+  local dir pin=""
+  if [ -n "${SIMEE_STATE_DIR:-}" ]; then
+    dir=$SIMEE_STATE_DIR
+  elif [ -n "${HOME:-}" ]; then
+    dir="$HOME/Library/Application Support/simee"
+  else
+    return 0
+  fi
+  [ -r "$dir/xcode-pin" ] || return 0
+  IFS= read -r pin <"$dir/xcode-pin" || true
+  while [ "${pin%/}" != "$pin" ]; do pin=${pin%/}; done
+  printf '%s' "$pin"
+}
+
 simee_xcode_env() {
   [ -z "${DEVELOPER_DIR:-}" ] || return 0
   [ "$(uname -s)" = Darwin ] || return 0
+  local pin
+  pin=$(_simee_xcode_pin)
+  if [ -n "$pin" ] && _simee_xcode_has_kit "$pin"; then
+    export DEVELOPER_DIR="$pin"
+    echo "xcode-env: using $pin (simee's Xcode pin)" >&2
+    return 0
+  fi
   local sel
   sel=$(/usr/bin/xcode-select -p 2>/dev/null || true)
   if [ -n "$sel" ] && {
