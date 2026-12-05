@@ -1202,13 +1202,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   file), so a second client (a recording, a WHIP publisher) doesn't overwrite the desktop's
   times; a stage that more than one stream stamped for a frame is left out of that frame's
   report, since the desktop's stages can't be matched to one of them. The desktop does the same
-  on its side: each device's display connection takes a lane when it reads its first frame
-  (`frame_trace::client_lane`, 1 up in connection order) and stamps `recv` to `shown` on it, so
+  on its side: each device's display connection takes a lane when it connects
+  (`frame_trace::client_lane`, 1 up in connection order; a reconnect takes a new one) and stamps `recv` to `shown` on it, so
   two devices' frames with one number keep separate times. Joined whole, a desktop file with two
   devices leaves out the stages both stamped for a frame number; `Trace::only_lane` keeps one
   device's lane to join with its `emu` file. Past seven lanes in one process the lane numbers
-  keep counting but the rings are shared (lane 8 with lane 1): stamps are never mixed, but
-  clients sharing a ring evict each other's frames, so trace at most seven devices at once.
+  keep counting but the rings are shared (lane 8 with lane 1): clients sharing a ring evict each
+  other's frames, and rarely a stage can land on the other's lane, so keep a trace to seven
+  connections (reconnects count) per desktop process.
 
   The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
   share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the

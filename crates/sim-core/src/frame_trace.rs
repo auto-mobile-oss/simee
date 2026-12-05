@@ -266,9 +266,9 @@ pub fn mark(frame: u64, stage: Stage) {
 /// numbers overlap (each emulator counts from 1).
 ///
 /// Past the seventh lane the numbers keep counting and the rings are shared: lane 8 stamps into
-/// lane 1's ring, under its own key. A stage is never put down to the wrong client (the report
-/// would rather drop it than mix it), but clients that share a ring evict each other's frames, so
-/// a trace with more than seven clients at once keeps fewer frames of each. After `u16::MAX`
+/// lane 1's ring, under its own key. Clients that share a ring evict each other's frames, and two
+/// threads racing on one slot can rarely put a stage down to the other's lane, so a trace with
+/// more than seven lanes in a process (lanes are never reused) keeps fewer, less certain frames. After `u16::MAX`
 /// lanes the count starts again at 1 (never 0, the shared lane).
 #[derive(Debug)]
 pub struct Lanes(AtomicU16);
