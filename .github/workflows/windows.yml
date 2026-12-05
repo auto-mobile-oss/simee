@@ -48,6 +48,18 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/rust-toolchain
+      # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
+      # is about 2.4x slower. windows-latest doesn't ship it.
+      - name: Install nasm
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: nasm version
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\NASM;$env:PATH"
+          nasm -v
       # Saved by main and restored by pull requests, like ci.yml's entries. The entry holds the
       # dependencies' dev-profile builds, about 220 MB; with it the workspace build below takes
       # 41 s instead of 104 s.
