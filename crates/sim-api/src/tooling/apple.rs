@@ -3,8 +3,10 @@
 //! list devices -j` in every known device set, `xcodes list|runtimes` for the check) and hands
 //! their output to `sim_core::apple_tooling`, which does the parsing and judging (tested on every
 //! host from fixtures). macOS only: elsewhere both answer that Apple's tools need macOS. They change
-//! nothing (`delete_runtime`, for `tooling_cleanup`, is the one change). A device set that doesn't
-//! exist isn't listed: simctl would create it.
+//! nothing, but for `delete_runtime` (`tooling_cleanup`), which checks every known device set for a
+//! booted device on the runtime itself, right before simctl runs (simctl would shut one down), and
+//! `change_exec`, which runs `tooling_stage`/`tooling_apply`'s runtime commands (#867). A device
+//! set that doesn't exist isn't listed: simctl would create it.
 
 #[cfg(not(target_os = "macos"))]
 use serde_json::Value;
@@ -32,6 +34,12 @@ pub fn delete_runtime(_image_id: &str) -> Result<(), String> {
     Err(NOT_HERE.to_owned())
 }
 
+/// Runs one runtime stage or apply command (`xcodebuild`/`simctl` through `xcrun`, #867).
+#[cfg(not(target_os = "macos"))]
+pub fn change_exec(_id: &str, _argv: &[String]) -> super::setup::Exec {
+    super::setup::Exec::Failed { status: "not run".into(), tail: NOT_HERE.into() }
+}
+
 /// What guided setup (`tooling_setup_plan`, #1357) reads of this host.
 #[cfg(not(target_os = "macos"))]
 pub fn setup_probe() -> Result<sim_core::apple_setup::Probe, String> {
@@ -45,7 +53,7 @@ pub fn setup_exec(_step: &sim_core::apple_setup::Step) -> super::setup::Exec {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{check, delete_runtime, inventory, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, inventory, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -95,12 +103,33 @@ mod mac {
     }
 
     /// Deletes one runtime disk image. `image_id` is a UUID from the inventory, checked here too:
-    /// it becomes an argument of `simctl`.
+    /// it becomes an argument of `simctl`. Right before the call the runtimes and every known
+    /// device set are listed again, and a booted device on the runtime (or a set that can't be
+    /// listed) refuses: `simctl runtime delete` would shut those devices down (#867).
     pub fn delete_runtime(image_id: &str) -> Result<(), String> {
         if image_id.is_empty() || !image_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(format!("'{image_id}' isn't a runtime image identifier"));
         }
+        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o))?;
+        let sets: Vec<(String, Result<Vec<at::SimDevice>, String>)> =
+            device_sets().into_iter().filter(|s| s.exists).map(|s| (s.path, s.devices)).collect();
+        if let Some(why) = at::stage::delete_blocked(image_id, &runtimes, &sets) {
+            return Err(why);
+        }
         simctl(&[], &["runtime", "delete", image_id]).map(|_| ())
+    }
+
+    /// Runs one runtime stage or apply command line (`xcodebuild ...` or `simctl ...`) through
+    /// `xcrun` with simee's developer directory, in its own process group, until it ends or the
+    /// call is canceled (`setup::run_command`).
+    pub fn change_exec(id: &str, argv: &[String]) -> super::super::setup::Exec {
+        use super::super::setup::{CANCEL_GRACE, Exec, run_command};
+        if let Err(e) = xcode_host::developer_dir() {
+            return Exec::Failed { status: "not run".into(), tail: e };
+        }
+        let mut cmd = xcode_host::xcrun();
+        cmd.args(argv).env("NO_COLOR", "1");
+        run_command(cmd, id, &crate::progress::call_canceled, CANCEL_GRACE)
     }
 
     pub fn check(offline: bool) -> Result<Value, String> {

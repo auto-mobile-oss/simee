@@ -26,6 +26,7 @@
 //! account for.** It must never act on an `in_use: false` taken earlier.
 
 pub mod apple;
+pub mod apple_change;
 pub mod change;
 pub mod check;
 pub mod cleanup;
@@ -97,6 +98,14 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
         }
+        "tooling_stage" if apple_change::is_ios(p) => {
+            let o = apple_change::stage_options(p)?;
+            apple_change::stage(&apple_view(&state_dir()?), &o)
+        }
+        "tooling_apply" if apple_change::is_ios(p) => {
+            let o = apple_change::apply_options(p)?;
+            apple_change::apply(&apple_view(&state_dir()?), &o)
+        }
         "tooling_stage" => {
             let o = change::stage_options(p)?;
             let (view, sdk, inv) = changing(s)?;
@@ -161,6 +170,22 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             xcode::xcode(&state_dir()?, developer_dir, unpin)
         }
         _ => Err(format!("unknown tooling method {method}")),
+    }
+}
+
+/// What a `tooling_stage` or `tooling_apply` with `platform: ios` reads and runs on this host.
+fn apple_view(state: &Path) -> apple_change::AppleChangeView<'_> {
+    apple_change::AppleChangeView {
+        state,
+        inventory: Box::new(|sized| {
+            apple::inventory(Some("sim_runtime"), if sized { Sizes::Kinds(&["sim_runtime"]) } else { Sizes::None })
+        }),
+        run: &apple::change_exec,
+        free: &change::free_bytes,
+        store: Path::new(apple_change::RUNTIME_STORE),
+        minute: change::local_minute(),
+        poll: std::time::Duration::from_secs(2),
+        arm64: cfg!(target_arch = "aarch64"),
     }
 }
 

@@ -15,6 +15,9 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The host's tools (#865): files and simctl in subprocesses, never the service.
     "tooling_inventory",
     "tooling_check",
+    // Runtime stage and apply (#867): xcodebuild and simctl in subprocesses.
+    "tooling_stage",
+    "tooling_apply",
     "tooling_cleanup",
     // Disk use and its cleanup (#1495): every device set the inventory lists at once, so no
     // set param; links are read per set through `links`, a run removes through `delete` and

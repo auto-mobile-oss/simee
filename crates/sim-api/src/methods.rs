@@ -75,7 +75,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android), items?, channel?(stable|beta|dev|canary), confirm?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -83,11 +83,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks \
          room (the archive, its unpacked copy and a margin). A complete stage is reused and a partial download resumes. Per item \
          `status`: `staged`, `needs_confirmation`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
-         fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named",
+         fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
+         simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
+         each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \
+         (retried with `-architectureVariant arm64` on Apple silicon; xcodebuild's own error when both fail), through the same \
+         policy and a disk check; nothing is installed. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
     ),
     (
         "tooling_apply",
-        "platform?(android), items?, when?(now|idle), wait_secs?, confirm?",
+        "platform?(android|ios), items?, when?(now|idle), wait_secs?, confirm?, prewarm?",
         "Switch staged Android packages in (#862): the installed copy becomes the package's one rollback copy (kept until the next \
          good apply or 7 days), the stage moves into place, and the switch is recorded in `<state dir>/tooling/history.jsonl`. \
          Never a downgrade: a stage not newer than the installed revision is skipped (`tooling_rollback` restores the rollback \
@@ -96,7 +100,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          refused as `busy`, naming the devices; `when: idle` waits instead, up to `wait_secs` (default 3600, at most a day), for \
          the last of them to stop. A target nothing can be said about (platform-tools) isn't `idle`. `items` defaults to every \
          staged package; naming `simee-renderer` fetches and switches the renderer in one step (it has no staged form), \
-         through both the `download` and `apply` classes. Results carry what the switch means for AVDs and goldens",
+         through both the `download` and `apply` classes. Results carry what the switch means for AVDs and goldens. iOS (macOS, \
+         #867): adds staged runtimes with `simctl runtime add <dmg> --move` through the `apply` class, refused as `busy` (or waited \
+         for with `when: idle`) while a booted device uses a runtime of the same OS and version (any of that OS when the version \
+         isn't known); the runtimes installed stay, so there is no rollback copy (`tooling_cleanup` removes one). `prewarm: true` \
+         then builds the new runtime's dyld shared cache (`simctl runtime dyld_shared_cache update`)",
     ),
     (
         "tooling_rollback",
@@ -1912,6 +1920,9 @@ const ALL_PLATFORMS: &[&str] = &[
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
     "tooling_check",
+    // Stage and apply what the check found: Android's packages (#862), Apple's runtimes (#867).
+    "tooling_stage",
+    "tooling_apply",
     // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
     "tooling_cleanup",
     // Disk use and its cleanup, across both platforms (#1495).
@@ -2137,9 +2148,7 @@ const ANDROID_ONLY: &[&str] = &[
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
     "tooling_pin",
-    // Stage, apply and roll back what the check found (#862).
-    "tooling_stage",
-    "tooling_apply",
+    // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
 ];
 

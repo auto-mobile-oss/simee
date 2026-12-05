@@ -267,6 +267,11 @@ Xcode and runtimes split cleanly into stage and apply with the tools Apple ships
 | Select | `simctl runtime match set <sdk> <build>` for a given build | see below |
 | Rollback | keep the old runtime until cleanup; `match set ... --default` | keep the old Xcode; point simee back at it |
 
+Built for runtimes (#867): `tooling_stage`/`tooling_apply` with `platform: ios` stage into
+`<state dir>/apple-staged/<os>-<build>/` and add with `runtime add --move` (`crates/sim-api/src/tooling/apple_change.rs`,
+the decisions in `crates/sim-core/src/apple_tooling/stage.rs`); the xcodes fallback, `match set` and a real
+download on a Mac are still open. Xcode stays terminal-only.
+
 Notes:
 
 - **Apple ID.** Xcode downloads require Apple ID sign-in. xcodes prompts for it, takes
