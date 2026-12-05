@@ -324,8 +324,13 @@ mod tests {
         // new tap starts; a debug line never lands in the binary stream.
         assert!(HELPER_SOURCE.contains("hostTime: inputTime.pointee.mHostTime, rate: rate)"));
         let rebuilt = HELPER_SOURCE.find("capture.rebuilt = true").expect("rebuilt");
-        let restart = HELPER_SOURCE.find("if let next = start(Array(now))").expect("restart");
+        let restart = HELPER_SOURCE.find("guard let next = start(Array(now)) else { continue }").expect("restart");
         assert!(rebuilt < restart, "the flag is set before the new tap starts");
+        // A failed rebuild is retried on the next tick: the clients count as handled only once a
+        // tap over them runs, and a stopped tap is rebuilt even when the clients didn't change.
+        let handled = HELPER_SOURCE.find("        current = now\n        live = true").expect("current after start");
+        assert!(restart < handled, "current is updated only after the new tap started");
+        assert!(HELPER_SOURCE.contains("guard !now.isEmpty, now != current || !live else { continue }"));
         assert!(HELPER_SOURCE.contains("FileHandle.standardError.write(Data(\"{\\\"retap\\\""));
     }
 
