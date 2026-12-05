@@ -197,8 +197,8 @@ pairing.
 
 | Need | Status in emu | Work |
 | --- | --- | --- |
-| The `ai-glasses` image boots | not booted; offline check of its fstab, modules, input names and touchpad done ([form-factors.md](../form-factors.md)) | boot it (follow-up 2) |
-| The canary phone image boots | not tried; 16 KB pages | boot it; see whether emu's guest RAM and the kernel's page size need anything (follow-up 2) |
+| The `ai-glasses` image boots | boots (2026-12-01, #435/#1455, #1519): it advertises, bonds with a phone and shows the phone's projected clock; offline fstab, modules, input names and touchpad checks in [form-factors.md](../form-factors.md). What broke was the GPU and codec path, fixed in #1476, #1506 and #1535 | done: [android.md "Device check (#435, #1455)"](../android.md#device-check-435-1455) |
+| The canary phone image boots | boots (`android-canary-20261104` `google_apis_ps16k`, 2026-12-01, #1519), on one link with `ai-glasses` 36, no tombstones; emu needed no change for 16 KB pages | done: [android.md "Device check (#435, #1455)"](../android.md#device-check-435-1455) |
 | Bluetooth between the two | a controller with no peers (`crates/emu-vmm/src/bt/`) | #435's netsimd bridge |
 | A stable Bluetooth address per device | `address_for` today | the saved address the link design asks for (device-links open question 14) |
 | The association without taps | stock needs taps on the phone | AOSP's companion device shell (`cmd companiondevice`, which has an `associate` subcommand for tests) may make it without UI [inferred: to check on the image, follow-up 3] |
@@ -234,8 +234,8 @@ and across the two only forwarded ports work.
 
 1. **The link record** (#427): `headset-phone` over the host network for iOS and `net-forward`
    for Android XR headsets. No new transport, and it gives the desktop (#428) the pair to draw.
-2. **Boot the glasses image and the canary phone image on emu** (follow-up 2): needed before
-   any glasses pairing, and cheap to learn early.
+2. **Boot the glasses image and the canary phone image on emu** (follow-up 2, #536): done, both
+   boot and pair ([android.md "Device check (#435, #1455)"](../android.md#device-check-435-1455)). Needed before any glasses pairing.
 3. **Glasses pairing over Bluetooth** (follow-ups 3 and 4), after #435.
 4. **`net-segment`** (follow-up 5), when a user needs discovery between Android devices; it
    serves every `network` link, not only headsets.
@@ -252,6 +252,8 @@ netsimd's cost per device go under "Not yet measured" in `docs/benchmarks.md` wi
    pairing code, or capture `adb forward --list` and netsim's devices during a stock pairing.
 2. **Does emu need anything for 16 KB page images?** The guest kernel picks its page size; emu's
    guest RAM is mapped in host pages (16 KB on Apple silicon), so likely not, but untested.
+   **Answered (#536):** no. The canary `google_apis_ps16k` phone booted on emu with no change to
+   the RAM mapping or the kernel command line ([android.md "Device check (#435, #1455)"](../android.md#device-check-435-1455)).
 3. **Is there one role name for headsets and glasses?** Default: both are `headset`, as the
    `vision` form factor covers both; the desktop can draw glasses differently from the image tag.
 4. **iOS link check**: is a Bonjour round trip in `link_status` worth its cost, or is a
