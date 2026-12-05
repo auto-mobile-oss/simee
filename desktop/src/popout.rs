@@ -1473,8 +1473,9 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         ..AppSpec::new("simee", size, Window::default, view)
     };
     // The main window's seamless frame (#607): content to the top edge, the traffic lights in
-    // the toolbar's top area, which moves the window from its empty parts.
-    let app = rune::App::new(spec).chrome(crate::panes::CHROME).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
+    // the toolbar's top area, which moves the window from its empty parts; on Windows that area
+    // is the title band, Rune's caption buttons at its right (#2017).
+    let app = crate::window_frame::apply(rune::App::new(spec)).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
     // Its 3D panes, each its own scene (#1459).
     #[cfg(not(feature = "hot"))]
     let app = app.compositor(crate::scene::Scene::default());
@@ -2074,7 +2075,7 @@ pub fn run_scene(args: Vec<String>) {
         on_key: Some(window_key),
         ..AppSpec::new("simee", SPLIT_SIZE, Window::default, view)
     };
-    rune::App::new(spec).chrome(crate::panes::CHROME).args(args).compositor(crate::scene::Scene::default()).run();
+    crate::window_frame::apply(rune::App::new(spec)).args(args).compositor(crate::scene::Scene::default()).run();
 }
 
 /// What a pop-out's 3D toggle says: the view is the main window's (#304, #591).
@@ -2424,9 +2425,11 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     };
     // The buttons' room is what the layout gave the bar, read back in the same commit (the first
     // frame too), less its leading padding: the last button may take the trailing inset, as it
-    // does at a phone's fitted width ([`MIN_W`]).
+    // does at a phone's fitted width ([`MIN_W`]). Windows' caption buttons take the band's right
+    // end (#2017): the bar ends before them, and its room leaves them out.
+    let caption = cx.chrome_insets().trailing.max(0.0);
     let pad = cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET;
-    let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad));
+    let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad - caption));
     let mut bar = crate::panes::drag_band(
         row()
             .key("popout-controls")
@@ -2434,10 +2437,10 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
             .h(crate::panes::TITLE_H)
             .min_h(crate::panes::TITLE_H)
             .pl(pad)
-            .pr(crate::panes::TOGGLE_INSET)
+            .pr(crate::panes::TOGGLE_INSET + caption)
             .gap(8.0)
             .center_y()
-            .on_layout(move |w: &mut Window, r: [f32; 4]| w.bar_room = Some(r[2].floor() - pad)),
+            .on_layout(move |w: &mut Window, r: [f32; 4]| w.bar_room = Some(r[2].floor() - pad - caption)),
     );
     bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
     bar = bar.children(tools.buttons(w, t));
@@ -3538,6 +3541,36 @@ mod tests {
     fn settle_window(win: &mut Runtime<Window>) {
         for _ in 0..5 {
             win.frame(0.5);
+        }
+    }
+
+    /// #2017: a pop-out's frame per host. macOS: the title just past the traffic lights and the
+    /// toolbar to the window's right edge. Windows: no traffic-light inset, the toolbar ending
+    /// before the caption buttons' 138 pt, and the band's blank part moving the window.
+    #[test]
+    fn a_pop_out_band_keeps_clear_of_each_hosts_window_controls() {
+        use crate::host_terms::Host;
+        for h in [Host::Macos, Host::Windows] {
+            let _h = crate::shortcut_label::as_host(h);
+            let mut main = main_window(two_running);
+            act(&mut main, Action::PopOut("A1".into()));
+            let mut win = take_window(&mut main, "A1");
+            win.set_titlebar_inset(crate::window_frame::leading_on(h));
+            win.set_chrome_insets(crate::window_frame::insets_on(h));
+            let size = (900.0, 800.0);
+            win.set_viewport(size, 2.0);
+            settle_window(&mut win);
+            let all = win.elements();
+            let title = all.iter().find(|e| e.key.as_deref() == Some("popout-title")).expect("the title").rect;
+            let lead = crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET;
+            assert!((title[0] - lead).abs() < 0.5, "{h:?}: the title starts at {lead}: {title:?}");
+            let end = size.0 - crate::window_frame::trailing_on(h) - crate::panes::TOGGLE_INSET;
+            let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H).collect();
+            assert!(!buttons.is_empty(), "{h:?}: the toolbar is in the band");
+            for b in &buttons {
+                assert!(b.rect[0] + b.rect[2] <= end + 0.5, "{h:?}: {:?} ends past {end}: {:?}", b.key, b.rect);
+            }
+            crate::panes::assert_top_area_moves_window(&mut win, "popout-controls");
         }
     }
 

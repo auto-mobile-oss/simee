@@ -120,6 +120,7 @@ mod tools;
 mod type_ramp;
 mod view;
 mod vision_nav;
+mod window_frame;
 mod windows;
 mod work;
 
@@ -3231,11 +3232,11 @@ fn main() {
         }
         let opened_at = panes::open_at(&mut spec, &store);
         // With the view off the compositor draws Rune's default frame.
-        let app = rune::App::new(spec)
-            // Every column runs to the window's top edge under the transparent titlebar, with the
-            // traffic lights centered in the columns' top areas; only those areas' empty parts move
-            // the window, so the toggles and toolbar in them take presses (#588, #607).
-            .chrome(panes::CHROME)
+        // Every column runs to the window's top edge under the transparent titlebar, with the
+        // traffic lights centered in the columns' top areas; only those areas' empty parts move
+        // the window, so the toggles and toolbar in them take presses (#588, #607). On Windows
+        // the top areas are the title band, Rune's caption buttons at its right (#2017).
+        let app = window_frame::apply(rune::App::new(spec))
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
             .on_focus(on_focus)

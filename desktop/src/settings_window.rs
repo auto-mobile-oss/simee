@@ -918,17 +918,50 @@ impl Host for Window {
 }
 
 fn spec(w: Window) -> rune::WindowSpec<Window> {
+    let h = crate::host_terms::HOST;
+    let size = window_size(h);
     let spec = AppSpec::<Window> {
         setup: Some(setup_window),
         poll: Some(poll_window),
         on_key: Some(window_key),
-        min_size: Some(SIZE),
-        ..AppSpec::new(TITLE, SIZE, Window::default, window_view)
+        min_size: Some(size),
+        ..AppSpec::new(TITLE, size, Window::default, window_view)
     };
     // Mica behind the pages on Windows 11 (#2019), as the main window has it.
     let app = rune::App::new(spec).on_close(on_window_close).window_backdrop(crate::host_look::backdrop());
-    let options = rune::WindowOptions { min_size: Some(SIZE), max_size: Some(SIZE), ..rune::WindowOptions::default() };
+    // Windows: Rune's titlebar over the window's own band (#2017); macOS and Linux keep the
+    // native title bar.
+    let app = match crate::window_frame::titlebar_on(h) {
+        Some(titlebar) => app.titlebar(titlebar),
+        None => app,
+    };
+    let options = rune::WindowOptions { min_size: Some(size), max_size: Some(size), ..rune::WindowOptions::default() };
     rune::WindowSpec::from_app("settings", app).state(w).options(crate::host_look::options(Some(options)).unwrap_or_default())
+}
+
+/// The native window's size on `h`: [`SIZE`] for the pages, and on Windows the title band above
+/// them ([`window_band`]), which takes the native title bar's place inside the window.
+pub(crate) fn window_size(h: crate::host_terms::Host) -> (f32, f32) {
+    let band = if crate::window_frame::titlebar_on(h).is_some() { crate::panes::TITLE_H } else { 0.0 };
+    (SIZE.0, SIZE.1 + band)
+}
+
+/// The native window's title band on Windows (#2017, docs/design/desktop-windows.md "Window
+/// frame"): the title "Settings" at its left, no menu bar, as Windows' Settings app; its blank
+/// part moves the window, and it ends before Rune's caption buttons (`caption` points). macOS
+/// and Linux keep the native title bar, so none.
+fn window_band(caption: f32, t: Theme) -> Option<El> {
+    crate::window_frame::titlebar_on(crate::window_frame::host())?;
+    let band = row()
+        .key("settings-window-band")
+        .w_full()
+        .h(crate::panes::TITLE_H)
+        .min_h(crate::panes::TITLE_H)
+        .pl(16.0)
+        .pr(caption.max(0.0))
+        .center_y()
+        .child(text(TITLE).key("settings-window-title").font(type_ramp::label()).color(t.text));
+    Some(crate::panes::drag_band(band))
 }
 
 fn setup_window(w: &mut Window, waker: Waker) {
@@ -997,6 +1030,7 @@ fn window_view(w: &Window, cx: &mut Cx<Window>) -> El {
         .w_full()
         .h_full()
         .fill(if host.windows() { host.window_fill() } else { t.bg })
+        .children(window_band(cx.chrome_insets().trailing, t))
         .child(content::<Window>(&w.model, t))
         .children(w.model.confirm.as_ref().map(|(tool, _)| crate::palette::sheet::<Window>(tool, w.model.facts.dark, t)))
 }
