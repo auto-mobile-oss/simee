@@ -17,6 +17,10 @@
 //!   are: a frame whose title bar is out of it, or that was moved, is put wholly inside it;
 //! - maximized or snapped as it was: a snapped frame fills the same zone of the new work area.
 //!
+//! A frame saved before #2025 (no monitor recorded) keeps #288's rule, so pop-outs saved then
+//! reopen where they did: kept as it was while a point on its title bar ([`LEGACY_GRAB`] pixels
+//! in) is inside any monitor's bounds, work area or not.
+//!
 //! Pure geometry, no window system: the desktop turns its displays into [`Monitor`]s.
 
 use serde::{Deserialize, Serialize};
@@ -177,6 +181,9 @@ pub struct Restored {
 /// How far into a frame, in points, the place that drags it is: on its title bar.
 const GRAB: (f64, f64) = (40.0, 5.0);
 
+/// #288's title-bar point, in pixels from a frame's top-left, for frames that know no monitor.
+const LEGACY_GRAB: (i64, i64) = (80, 10);
+
 /// Puts `saved` back onto `monitors` (the module's rules).
 pub fn restore(saved: &Saved, monitors: &[Monitor]) -> Restored {
     let size = (positive(saved.size.0), positive(saved.size.1));
@@ -190,6 +197,11 @@ pub fn restore(saved: &Saved, monitors: &[Monitor]) -> Restored {
         };
     };
     let scale = m.scale();
+    // A frame from before #2025 whose title bar is on a monitor stays exactly as it was (#288).
+    let legacy = (i64::from(saved.position.0) + LEGACY_GRAB.0, i64::from(saved.position.1) + LEGACY_GRAB.1);
+    if saved.monitor.is_none() && !matches!(saved.state, State::Snapped { .. }) && monitors.iter().any(|m| m.bounds.contains(legacy)) {
+        return Restored { position: saved.position, size, scale, state: saved.state, found };
+    }
     let old_scale = saved.scale.and_then(sane_scale).unwrap_or(scale);
     // Its place: the same offset from its monitor's corner, in points, when the monitor it was on
     // is known and it moves off where it was; else where it was.
@@ -245,18 +257,22 @@ fn pick(saved: &Saved, size: (f32, f32), monitors: &[Monitor]) -> Option<(Monito
             return Some((*m, Found::Moved));
         }
     }
-    let frame = |m: &Monitor| {
-        let scale = saved.scale.and_then(sane_scale).unwrap_or_else(|| m.scale());
-        let px = |points: f32| (f64::from(points) * scale).round().min(f64::from(u32::MAX)) as u32;
-        Rect { x: saved.position.0, y: saved.position.1, width: px(size.0), height: px(size.1) }
-    };
-    let best = monitors.iter().map(|m| (m, m.bounds.overlap(&frame(m)))).max_by_key(|&(m, area)| (area, m.primary));
+    // The frame in pixels, one rect measured against every monitor. Its scale when saved; for a
+    // frame that knows none, that of the monitor under its top-left (the primary's, else 1), so a
+    // frame straddling monitors of two scales isn't counted larger on the denser one.
+    let scale = saved.scale.and_then(sane_scale).unwrap_or_else(|| {
+        let at = (i64::from(saved.position.0), i64::from(saved.position.1));
+        monitors.iter().find(|m| m.bounds.contains(at)).or_else(|| monitors.iter().find(|m| m.primary)).map_or(1.0, Monitor::scale)
+    });
+    let px = |points: f32| (f64::from(points) * scale).round().min(f64::from(u32::MAX)) as u32;
+    let frame = Rect { x: saved.position.0, y: saved.position.1, width: px(size.0), height: px(size.1) };
+    let best = monitors.iter().map(|m| (m, m.bounds.overlap(&frame))).max_by_key(|&(m, area)| (area, m.primary));
     if let Some((m, area)) = best
         && area > 0
     {
         return Some((*m, Found::Overlap));
     }
-    let nearest = monitors.iter().min_by_key(|m| (m.bounds.distance(&frame(m)), !m.primary)).copied().unwrap_or(first);
+    let nearest = monitors.iter().min_by_key(|m| (m.bounds.distance(&frame), !m.primary)).copied().unwrap_or(first);
     Some((nearest, Found::Nearest))
 }
 
@@ -422,15 +438,46 @@ mod tests {
         ] {
             let m = Monitor { bounds, work, scale: 1.0, primary: true };
             // At the top-left corner, under a top or left taskbar's edge.
-            let r = restore(&Saved::frame((0, 0), (800.0, 600.0)), &[m]);
+            let r = restore(&saved_on(&m, (0, 0), (800.0, 600.0), State::Normal), &[m]);
             assert!(work.contains((i64::from(r.position.0) + 40, i64::from(r.position.1) + 5)), "{edge}: {r:?}");
             // A window as large as the monitor: no larger than the work area, inside it.
-            let r = restore(&Saved::frame((0, 0), (1920.0, 1080.0)), &[m]);
+            let r = restore(&saved_on(&m, (0, 0), (1920.0, 1080.0), State::Normal), &[m]);
             assert_eq!((r.position, r.size), ((work.x, work.y), (work.width as f32, work.height as f32)), "{edge}");
         }
         // A window left hanging past the bottom edge with its title bar in reach stays put.
         let m = Monitor { bounds, work: Rect::new(0, 0, 1920, 1032), scale: 1.0, primary: true };
-        assert_eq!(restore(&Saved::frame((100, 600), (800.0, 600.0)), &[m]).position, (100, 600));
+        assert_eq!(restore(&saved_on(&m, (100, 600), (800.0, 600.0), State::Normal), &[m]).position, (100, 600));
+    }
+
+    /// Frames saved before #2025 reopen where #288 put them: their title bar on any monitor's
+    /// bounds keeps them, though a Dock or another monitor's work area would not.
+    #[test]
+    fn old_frames_keep_the_old_title_bar_rule() {
+        // A left Dock, a window at its edge: kept under the Dock, as before.
+        let m = Monitor { bounds: Rect::new(0, 0, 1920, 1080), work: Rect::new(80, 25, 1840, 1055), scale: 1.0, primary: true };
+        let r = restore(&Saved::frame((0, 30), (800.0, 600.0)), &[m]);
+        assert_eq!((r.position, r.size), ((0, 30), (800.0, 600.0)));
+        // Its title bar on display A, most of it on display B: kept, not moved onto B's work area.
+        let a = Monitor { bounds: Rect::new(0, 0, 1920, 1080), work: Rect::new(0, 25, 1920, 1055), scale: 1.0, primary: true };
+        let b = Monitor { bounds: Rect::new(1920, 0, 1920, 1080), work: Rect::new(1920, 25, 1920, 1055), scale: 1.0, primary: false };
+        let r = restore(&Saved::frame((1800, 5), (1000.0, 600.0)), &[a, b]);
+        assert_eq!((r.position, r.found), ((1800, 5), Found::Overlap));
+        assert_eq!(r.scale, 1.0);
+        // A frame with its monitor recorded follows the new rule: moved out from under the Dock.
+        let r = restore(&saved_on(&m, (0, 30), (800.0, 600.0), State::Normal), &[m]);
+        assert_eq!(r.position, (80, 30));
+    }
+
+    /// A frame with no scale straddling a 1x and a 2x monitor is measured at one scale, so the
+    /// monitor holding most of it wins, not the denser one.
+    #[test]
+    fn an_old_frame_across_two_scales_picks_the_monitor_holding_most_of_it() {
+        let one = Monitor { bounds: Rect::new(0, 0, 1920, 1080), work: Rect::new(0, 0, 1920, 1080), scale: 1.0, primary: true };
+        let two = Monitor { bounds: Rect::new(1920, 0, 3024, 1964), work: Rect::new(1920, 0, 3024, 1964), scale: 2.0, primary: false };
+        // 600 pt wide from x 1500: 420 px on the 1x monitor, 180 on the 2x (per-monitor scales
+        // would count 780 px there).
+        let r = restore(&Saved::frame((1500, 100), (600.0, 400.0)), &[one, two]);
+        assert_eq!((r.found, r.scale), (Found::Overlap, 1.0));
     }
 
     #[test]

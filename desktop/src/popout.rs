@@ -1303,12 +1303,13 @@ fn open_window(
     w.synced_tree = Some(w.split.tree.clone());
     // A frame saved on a display that's gone opens on one that's there; a drop opens under the
     // pointer, its title bar there.
-    w.placed = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() })).or(at.map(|(x, y)| (x - 160, y - 20)));
+    let reopened = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() }));
+    w.placed = reopened.map(|(position, _)| position).or(at.map(|(x, y)| (x - 160, y - 20)));
     // Tests drive the window themselves: they can't open native ones.
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = frame.map_or(fitted, |f| within((f.width, f.height), w.min_size, w.max_size));
+        let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
         // Keyed by count too: the window's last native window may still be closing this turn.
         let native_key = format!("{key}-{n}");
         let position = w.placed;
@@ -1436,12 +1437,11 @@ pub fn drop_outside_main(s: &mut State, source: Source, at: (i32, i32)) {
     }
 }
 
-/// Where a window saved at `frame` opens: there while its title bar is on one of `displays`
-/// (as the main window's restore checks), else moved onto the display nearest it (the primary
-/// one breaks a tie), whole where it fits. With no displays to check (a headless run), where it
-/// was.
-fn placed(frame: WindowFrame, displays: &[rune::Display]) -> (i32, i32) {
-    windows::reopen(frame, displays).position
+/// Where a window saved at `frame` opens, and its size in points: [`windows::reopen`]'s place and
+/// size, capped to the work area. With no displays to check (a headless run), where it was.
+fn placed(frame: WindowFrame, displays: &[rune::Display]) -> ((i32, i32), (f32, f32)) {
+    let r = windows::reopen(frame, displays);
+    (r.position, r.size)
 }
 
 /// The pop-out window's spec: its own state, view, hooks and 3D compositor, at
@@ -4116,18 +4116,22 @@ mod tests {
         let monitor = display((3024, 0), (3840, 2160), false);
         let frame = |x, y| WindowFrame { x, y, width: 500.0, height: 980.0 };
         // On the laptop, and on the monitor while it's plugged in.
-        assert_eq!(placed(frame(100, 60), std::slice::from_ref(&laptop)), (100, 60));
-        assert_eq!(placed(frame(4000, 60), &[laptop.clone(), monitor.clone()]), (4000, 60));
+        assert_eq!(placed(frame(100, 60), std::slice::from_ref(&laptop)).0, (100, 60));
+        assert_eq!(placed(frame(4000, 60), &[laptop.clone(), monitor.clone()]).0, (4000, 60));
         // The monitor unplugged: right of the laptop, left of it, below it.
         for (x, y) in [(4000, 60), (-800, 60), (100, 5000)] {
-            let (px, py) = placed(frame(x, y), std::slice::from_ref(&laptop));
+            let ((px, py), size) = placed(frame(x, y), std::slice::from_ref(&laptop));
+            assert_eq!(size, (500.0, 980.0), "it fits: its saved size");
             assert!((0..=3024 - 1000).contains(&px) && (0..=1964 - 1960).contains(&py), "({x}, {y}) opens at ({px}, {py})");
         }
         // The laptop's lid shut, a monitor left of where the window was: on the monitor.
-        let (px, _) = placed(frame(100, 60), &[display((-3840, 0), (3840, 2160), true)]);
+        let ((px, _), _) = placed(frame(100, 60), &[display((-3840, 0), (3840, 2160), true)]);
         assert!((-3840..=-1000).contains(&px), "{px}");
         // No displays to check against (a headless run): where it was.
-        assert_eq!(placed(frame(-800, 60), &[]), (-800, 60));
+        assert_eq!(placed(frame(-800, 60), &[]).0, (-800, 60));
+        // Taller than the only display at its scale: no taller than it, whole on it.
+        let tall = WindowFrame { x: 4000, y: 60, width: 500.0, height: 1200.0 };
+        assert_eq!(placed(tall, std::slice::from_ref(&laptop)), ((3024 - 1000, 0), (500.0, 982.0)));
     }
 
     /// An iOS pop-out whose device stopped elsewhere (the CLI, a script) says so and lets go of
