@@ -532,13 +532,19 @@ fn the_request_detail_stays_inside_a_narrow_window() {
     }
     assert!(!info(&rt, "detail-url").expect("the URL").text_cut, "the URL is whole, wrapped");
     // At the minimum window's height the detail gives way: the table keeps its header and rows,
-    // and the detail stays inside the window.
-    let window_h = crate::panes::MIN_WINDOW.1;
-    let rt = runtime(narrow_scene, (1000.0, window_h));
-    let table = info(&rt, "requests-scroll").expect("the table").rect;
-    assert!(table[3] >= 4.0 * 22.0 - 0.5, "the table has rows: {table:?}");
-    let detail = info(&rt, "request-detail").expect("the detail").rect;
-    assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
+    // and the detail stays inside the window and its column. Windows' title band is taller, which
+    // leaves what a window that much shorter leaves under this build's.
+    use crate::window_frame::title_h_on;
+    let windows_band = title_h_on(crate::host_terms::Host::Windows) - crate::panes::TITLE_H;
+    for window_h in [crate::panes::MIN_WINDOW.1, crate::panes::MIN_WINDOW.1 - windows_band] {
+        let rt = runtime(narrow_scene, (1000.0, window_h));
+        let table = info(&rt, "requests-scroll").expect("the table").rect;
+        assert!(table[3] >= 4.0 * 22.0 - 0.5, "{window_h}: the table has rows: {table:?}");
+        let detail = info(&rt, "request-detail").expect("the detail").rect;
+        let column = info(&rt, "requests").expect("the requests column").rect;
+        assert!(detail[1] + detail[3] <= window_h + 0.5, "{window_h}: the detail is in the window: {detail:?}");
+        assert!(detail[1] + detail[3] <= column[1] + column[3] + 0.5, "{window_h}: the detail is in its column: {detail:?} {column:?}");
+    }
 }
 
 /// The Certificates pane is the device's half: simee's CA itself is the host's, so its line links
