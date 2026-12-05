@@ -27,7 +27,7 @@
 
 #define PROTOCOL "1"
 
-// AGGraphStartTracing(graph, flags): a NULL graph is every graph of the process; flag 1 enables.
+// AGGraphStartTracing(graph, flags): a NULL graph is every graph of the process; the flags are the trace level (1 enables).
 typedef void (*start_fn)(void *graph, uint32_t flags);
 // AGGraphStopTracing(graph): ends the trace and closes its file.
 typedef void (*stop_fn)(void *graph);
@@ -55,13 +55,17 @@ static const char *run(const char *command) {
     start_fn start = (start_fn)dlsym(RTLD_DEFAULT, "AGGraphStartTracing");
     stop_fn stop = (stop_fn)dlsym(RTLD_DEFAULT, "AGGraphStopTracing");
     if (!start || !stop) return "error: AttributeGraph is not loaded in this process (not a SwiftUI app)";
-    if (strcmp(command, "start") == 0) {
+    // `start` or `start <level>`: AttributeGraph's trace level (1 updates, 3 also writes and
+    // invalidations, which `ui_updates` reads for skips and causes).
+    if (strncmp(command, "start", 5) == 0 && (command[5] == 0 || command[5] == ' ')) {
         if (g_tracing) return "error: already tracing";
+        long level = command[5] ? strtol(command + 6, NULL, 10) : 1;
+        if (level < 1 || level > 7) return "error: level must be 1 to 7";
         char prefix[PATH_MAX];
         path_for(prefix, sizeof prefix, "");
         // AttributeGraph names its file <AG_TRACE_FILE>-NNNN.ag-trace.
         setenv("AG_TRACE_FILE", prefix, 1);
-        start(NULL, 1);
+        start(NULL, (uint32_t)level);
         g_tracing = 1;
         return "ok";
     }

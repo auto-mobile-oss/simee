@@ -83,19 +83,31 @@ pub fn android(android: &sim_android::Android, d: &sim_android::Device, method: 
         "frame_stats" => {
             let package = str_param(p, "bundle_id");
             let key = (d.info.udid.clone(), package.map(str::to_owned));
-            let stats = cached(key, || d.adb(android)?.app_frame_stats(package))?;
-            app_stats_json(&d.info.udid, &stats.0, stats.1)
+            if p.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+                // A reset changes what the next read says: read fresh, and drop what was shared.
+                let stats = d.adb(android)?.app_frame_stats(package, true);
+                lock(stats_cache()).retain(|(udid, _), _| *udid != d.info.udid);
+                return app_stats_json(&d.info.udid, &stats?, Duration::ZERO, true);
+            }
+            let stats = cached(key, || d.adb(android)?.app_frame_stats(package, false))?;
+            app_stats_json(&d.info.udid, &stats.0, stats.1, false)
         }
         other => Err(format!("`{other}` isn't a frames method")),
     }
 }
 
-fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration) -> Result<Value, String> {
+fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration, reset: bool) -> Result<Value, String> {
     let mut v = serde_json::to_value(s).map_err(|e| e.to_string())?;
     if let Value::Object(o) = &mut v {
         o.insert("device".into(), json!(device));
         o.insert("platform".into(), json!(Platform::Android));
-        o.insert("source".into(), json!("dumpsys gfxinfo (since the app's stats were last reset)"));
+        let source = if reset {
+            "dumpsys gfxinfo (since the app's stats were last reset); reset afterwards, the next read starts from zero"
+        } else {
+            "dumpsys gfxinfo (since the app's stats were last reset)"
+        };
+        o.insert("source".into(), json!(source));
+        o.insert("reset".into(), json!(reset));
         o.insert("age_ms".into(), json!(age.as_millis() as u64));
     }
     Ok(v)
@@ -517,8 +529,12 @@ mod tests {
         // The failure is kept for the TTL too: no second read.
         let again = cached(("dev-ttl".into(), None), || panic!("a failed read ran again within the TTL")).expect_err("cached failure");
         assert_eq!(again, e);
-        let v = app_stats_json("dev-ttl", &first, Duration::from_millis(1200)).expect("json");
+        let v = app_stats_json("dev-ttl", &first, Duration::from_millis(1200), false).expect("json");
         assert_eq!((v["age_ms"].as_u64(), v["platform"].as_str()), (Some(1200), Some("android")));
+        assert_eq!(v["reset"], json!(false));
+        let v = app_stats_json("dev-ttl", &first, Duration::ZERO, true).expect("json");
+        assert_eq!(v["reset"], json!(true));
+        assert!(v["source"].as_str().expect("source").contains("reset afterwards"));
     }
 
     #[test]

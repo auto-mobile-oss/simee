@@ -207,7 +207,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{form_factor: string, platform: string, supported: boolean, sub_platform?: string|null, label?: string,
             inputs?: [{input: string, label: string}], profile?: @profile, reason?: string}]",
     ),
-    ("devices", "[{...@device_fields, links?: [object], parked?: boolean, parked_since?: string|null}]"),
+    (
+        "devices",
+        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null}]",
+    ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
         "tooling_inventory",
@@ -461,8 +464,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "frame_stats",
-        "{device: string, platform: string, source: string, age_ms: number, package: string, total_frames: number, janky_frames: number, \
-            janky_pct: number, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
+        "{device: string, platform: string, source: string, reset: boolean, age_ms: number, package: string, total_frames: number, janky_frames: number, \
+            janky_pct: number|null, p50_ms: number|null, p90_ms: number|null, p95_ms: number|null, p99_ms: number|null, missed_vsync: number, \
             high_input_latency: number, slow_ui_thread: number, slow_bitmap_uploads: number, slow_draw_commands: number, \
             deadline_missed: number}",
     ),

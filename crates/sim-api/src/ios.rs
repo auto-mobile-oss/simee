@@ -19,7 +19,7 @@ use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
-use sim_core::rotation::Rotation;
+use sim_core::rotation::{Epoch, Rotation};
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
@@ -619,6 +619,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     let top = ui_trace::top(p)?;
     let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
+    let level = ui_trace::level(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
@@ -636,7 +637,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
             let called = wall_ms();
             let (summary, raw) =
-                ui_trace::measure(&control, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
+                ui_trace::measure_at(&control, level, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
             let mut result = ui_trace::trace_result(&app, &summary, top);
             ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), raw, &mut result);
             Ok(result)
@@ -1025,7 +1026,8 @@ struct Input {
 struct Screens {
     main: Display,
     inner: Option<Display>,
-    /// Each one's framebuffer size once read (main, inner), with the [`TURNS`] it was read at.
+    /// Each one's framebuffer size once read (main, inner), with the [`Epoch`] it was read at: our own rotations and the
+    /// interface orientation, which a rotation by another process (the desktop, Simulator.app) moves.
     /// Reading it fetches the surface through a remote proxy (~0.15 ms, most of a `screen` call);
     /// a port keeps its surface's size for the boot (rotating turns the picture, not the surface:
     /// 1206x2622 in all four orientations on an iPhone 17 Pro, iOS 27.2), and these displays are
@@ -1043,8 +1045,8 @@ struct Screens {
 type ShotKey = (usize, &'static str, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
-/// A framebuffer size (width, height) and the [`TURNS`] it was read at.
-type SizeAt = (u64, (u32, u32));
+/// A framebuffer size (width, height) and the [`Epoch`] it was read at.
+type SizeAt = (Epoch, (u32, u32));
 
 /// Rotations and folds this process has sent, on any device: a framebuffer size read before one
 /// is read again.
@@ -1056,6 +1058,9 @@ static TURNS: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug)]
 struct Touched {
     raw: (u32, u32),
+    /// The interface orientation the screen showed when this was read: with the rotations this
+    /// process sent, what the pointer's kept position was made under.
+    ui: Option<Orientation>,
     id: Option<u32>,
     turn: Rotation,
 }
@@ -1104,17 +1109,22 @@ impl Screens {
     }
 
     /// The framebuffer size of `display`, one of these: read once, then kept until a rotation or
-    /// fold ([`TURNS`]). A display with no surface yet is an error, and nothing is kept.
+    /// fold ([`TURNS`]) or a change of interface orientation, whoever made it. A display with no surface yet is an error, and nothing is kept.
     fn size(&self, display: &Display) -> Result<(u32, u32), String> {
+        self.size_under(display, display.ui_orientation())
+    }
+
+    /// [`Screens::size`] with the interface orientation `ui` the caller just read.
+    fn size_under(&self, display: &Display, ui: Option<Orientation>) -> Result<(u32, u32), String> {
         let slot = &self.sizes[usize::from(!std::ptr::eq(display, &self.main))];
-        let turns = TURNS.load(Ordering::Acquire);
+        let epoch = Epoch::new(TURNS.load(Ordering::Acquire), ui);
         if let Some((at, size)) = slot.get()
-            && at == turns
+            && at == epoch
         {
             return Ok(size);
         }
         let size = display.size().map_err(err)?;
-        slot.set(Some((turns, size)));
+        slot.set(Some((epoch, size)));
         Ok(size)
     }
 
@@ -1324,8 +1334,9 @@ impl Input {
                 || Screens::open(device),
                 |s| {
                     let (display, id) = s.pick(which)?;
-                    let raw = s.size(display)?;
-                    Ok(Touched { raw, id, turn: upright_turn(device, display, raw) })
+                    let ui = display.ui_orientation();
+                    let raw = s.size_under(display, ui)?;
+                    Ok(Touched { raw, ui, id, turn: upright_turn_under(device, raw, ui) })
                 },
             )?),
             None => None,
@@ -1538,8 +1549,12 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
 /// `Device::orientation`), so call it off a UI thread, with a `device` and `display` the calling
 /// thread opened itself (service objects stay on the thread that made them).
 pub fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+    upright_turn_under(device, raw, display.ui_orientation())
+}
+
+/// [`upright_turn`] given the screen's interface orientation `screen`, already read.
+fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientation>) -> Rotation {
     let info = device.info();
-    let screen = display.ui_orientation();
     if let Some(ui) = screen {
         remember_interface(&info.udid, ui);
     }
@@ -2537,11 +2552,16 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
-    let from = input.pointer.start(boot, turns);
+    let kept = input.pointer;
     let result = input.run(udid, true, |hid, screen| {
+        let screen = screen.ok_or("no screen size")?;
+        // Where the pointer is known to be, under the interface orientation the screen shows now:
+        // a rotation made by another process (the desktop, Simulator.app) homes it too.
+        let epoch = Epoch::new(turns, screen.ui);
+        let from = kept.start(boot, epoch);
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
-        let screen = screen.ok_or("no screen size")?.size();
+        let screen = screen.size();
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -2580,7 +2600,7 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
             let late = glide(Some(to), end, buttons | mask)? || late;
             sleep(pointer::INTERVAL * 3);
             hid.pointer_button(button, false, buttons).map_err(err)?;
-            return Ok((left(end, buttons), known(end, late)));
+            return Ok((left(end, buttons), known(end, late), from.is_none(), epoch));
         }
         match action {
             PointerAction::Move => {}
@@ -2600,10 +2620,10 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
                 hid.pointer_button(button, false, buttons).map_err(err)?;
             }
         }
-        Ok((left(to, buttons), known(to, late)))
+        Ok((left(to, buttons), known(to, late), from.is_none(), epoch))
     });
     match result {
-        Ok((next, at)) => input.pointer.set(boot, next, at, from.is_none(), turns),
+        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch),
         Err(e) => {
             input.pointer.failed(boot, held, drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down));
             return Err(e);
@@ -4347,6 +4367,22 @@ impl LogSource for DeviceLog<'_> {
     }
 }
 
+/// A phone's `displays` for `devices` ([`sim_core::framebuffer::phone_displays`]): its main screen
+/// when booted and the CarPlay screen, on once attached (the external port has a surface). `None`
+/// for a device CarPlay can't attach to.
+pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Option<Value> {
+    let plan = sim_core::carplay::device_plan(info).ok()?;
+    let plan_size = (plan.width, plan.height);
+    let (mut main, mut car) = (None, None);
+    if info.state == DeviceState::Booted
+        && let Ok(device) = s.ctx().and_then(|c| c.device(&info.udid).map_err(err))
+    {
+        main = device.display().and_then(|d| d.size()).ok().map(|size| (size, device.device_type().ok().map(|t| t.screen_scale)));
+        car = device.external_display().and_then(|d| d.size()).ok();
+    }
+    serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -4538,7 +4574,7 @@ mod tests {
         ];
         for (o, size, corner) in cases {
             let turn = ios_upright(iphone, phone, raw, Some(o), || o);
-            let screen = super::Touched { raw, id: None, turn };
+            let screen = super::Touched { raw, ui: None, id: None, turn };
             assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
             assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
             // The panel's own pixels, whatever the orientation.
@@ -4551,7 +4587,7 @@ mod tests {
         }
         // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
         // on the panel it is near the left edge, low down.
-        let landscape = super::Touched { raw, id: None, turn: Rotation::Deg90 };
+        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90 };
         let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
         assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
         assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
@@ -4559,7 +4595,7 @@ mod tests {
         let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
         let inner = sim_core::duo::INNER_PX;
         let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
-        let screen = super::Touched { raw: inner, id: Some(2), turn };
+        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn };
         assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
         assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }
@@ -5645,7 +5681,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 74);
+        assert_eq!(slim.disabled.len(), 80);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -5898,7 +5934,7 @@ mod tests {
     }
 
     /// `boot {profile: "slim"}` as it was when the profile became a table (#199): the same 74
-    /// labels in the same order, each written disabled before the boot. A change to the profile
+    /// labels in the same order, then the six the 2026-12-04 research added, each written disabled before the boot. A change to the profile
     /// changes this pin on purpose, with its evidence in the table.
     const SLIM_AT_199: &str = "com.apple.PosterBoard com.apple.chronod com.apple.assistantd com.apple.assistant_cdmd \
         com.apple.siriactionsd com.apple.siriinferenced com.apple.siriknowledged com.apple.sirittsd com.apple.siri.context.service \
@@ -5914,7 +5950,9 @@ mod tests {
         com.apple.brook.brookcompaniond com.apple.findmy.findmylocated com.apple.triald com.apple.mlhostd com.apple.jetpackassetd \
         com.apple.replicatord com.apple.diagnosticextensionsd com.apple.linkd com.apple.nanotimekitcompaniond com.apple.nanoprefsyncd.2 \
         com.apple.dataaccess.dataaccessd com.apple.Safari.passwordbreachd com.apple.activitysharingd com.apple.activityawardsd \
-        com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification";
+        com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification \
+        com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
+        com.apple.ScreenTimeSettingsAgent";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -5925,7 +5963,7 @@ mod tests {
         // What the boot of a shut-down device hands CoreSimulator (no earlier overrides): each disabled.
         let missing = std::env::temp_dir().join(format!("simee-no-such-{}/disabled.plist", std::process::id()));
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 74);
+        assert_eq!(jobs.len(), 80);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -6011,29 +6049,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!(r, Applied { changed: 74, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (74, 74, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 74);
+        assert_eq!(r, Applied { changed: 80, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (80, 80, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 80);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (74, 74, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (80, 80, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 74, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (74, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 80, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (80, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (73, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (79, vec!["com.apple.linkd".to_owned()]));
     }
 
     /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).

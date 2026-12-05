@@ -229,6 +229,17 @@ impl Toolbar {
                     why: None,
                 });
             }
+        } else if let Some(d) = s.selected_info() {
+            // Share stays on the toolbar of a device that isn't showing a screen, dimmed with the
+            // reason, so a press is never dropped without a word (#1731).
+            let (label, why) = crate::share::toolbar(s, &d.udid);
+            tools.push(Tool {
+                key: crate::share::BUTTON_KEY.into(),
+                glyph: &icons::EXPORT,
+                label,
+                action: Action::Share(crate::share::Op::Toggle),
+                why,
+            });
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
         if crate::scene::active(s).is_some() {

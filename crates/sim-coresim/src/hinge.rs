@@ -12,6 +12,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -43,6 +44,9 @@ pub struct HingeRelay {
     written: mpsc::Receiver<std::io::Result<()>>,
     /// The program's answer for each line it read (closed when it has exited).
     answers: mpsc::Receiver<std::io::Result<String>>,
+    /// Lines written whose answer hasn't been read: a program that took a line and hung in
+    /// dispatch leaves one, and must not outlive the relay.
+    unanswered: AtomicUsize,
 }
 
 impl HingeRelay {
@@ -59,6 +63,12 @@ impl HingeRelay {
         }
         let path = program.to_str().ok_or_else(|| Error::Invalid(format!("{}: not UTF-8", program.display())))?;
         let (pid, input, output) = device.exec_piped(path, &[], &[])?;
+        Self::from_parts(pid, input, output)
+    }
+
+    /// The relay around an already started program: its pid and its stdin and stdout. The seam
+    /// `start` goes through, so a test drives a fake program the same way.
+    fn from_parts(pid: i32, input: impl Write + Send + 'static, output: impl std::io::Read + Send + 'static) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         // The first line says whether the program is ready; each later one answers a line it was
         // written ("ok" or "error: ..."). All are read, wanted or not, so the program never blocks
@@ -102,7 +112,7 @@ impl HingeRelay {
         if let Err(e) = writer {
             return unready(format!("thread: {e}"));
         }
-        Ok(Self { pid, lines: Some(lines), written, answers: rx })
+        Ok(Self { pid, lines: Some(lines), written, answers: rx, unanswered: AtomicUsize::new(0) })
     }
 
     /// Moves the hinge to `angle` degrees (rounded, and clamped to closed..flat); returns the
@@ -110,6 +120,10 @@ impl HingeRelay {
     pub fn set(&self, angle: f64) -> Result<u32> {
         let degrees = hinge_relay::degrees(angle).map_err(Error::Invalid)?;
         let line = hinge_relay::line(f64::from(degrees)).map_err(Error::Invalid)?;
+        self.take_late_answers();
+        if self.unanswered.load(Ordering::Acquire) > 0 {
+            return Err(Error::Service { op: "hinge", message: "the relay program stopped: it hasn't answered an earlier angle".into() });
+        }
         let stopped = |why: String| Error::Service { op: "hinge", message: format!("the relay program stopped: {why}") };
         let lines = self.lines.as_ref().ok_or_else(|| stopped("ended".into()))?;
         lines.try_send(line).map_err(|e| match e {
@@ -125,13 +139,30 @@ impl HingeRelay {
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(stopped("its input is closed".into())),
         }
+        self.unanswered.fetch_add(1, Ordering::AcqRel);
         // Answered once its event is dispatched: a caller that exits right after (an in-process
         // CLI command) never takes the program down before the angle has gone.
-        match self.answers.recv_timeout(WRITE_WITHIN) {
+        let answer = self.answers.recv_timeout(WRITE_WITHIN);
+        if !matches!(answer, Err(mpsc::RecvTimeoutError::Timeout)) {
+            self.unanswered.store(0, Ordering::Release);
+        }
+        match answer {
             Ok(Ok(line)) => answered(&line).map(|()| degrees),
             Ok(Err(e)) => Err(stopped(format!("reading it: {e}"))),
             Err(mpsc::RecvTimeoutError::Timeout) => Err(stopped(format!("an angle wasn't answered in {}s", WRITE_WITHIN.as_secs()))),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(stopped("it exited".into())),
+        }
+    }
+
+    /// One line's answer has arrived.
+    fn settle_one(&self) {
+        self.unanswered.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).ok();
+    }
+
+    /// Reads the answers that arrived after their `set` gave up: each settles a line.
+    fn take_late_answers(&self) {
+        while self.answers.try_recv().is_ok() {
+            self.settle_one();
         }
     }
 
@@ -150,17 +181,40 @@ fn answered(line: &str) -> Result<()> {
 }
 
 impl Drop for HingeRelay {
-    /// Closes the program's stdin once its last line is written, so it exits at EOF. A writer
-    /// still blocked after `END_WITHIN` means the program isn't reading (and is alive: a gone
-    /// program would have failed the write), so it is killed.
+    /// Closes the program's stdin once its last line is written, so it exits at EOF. A program
+    /// with a line it never answered is killed at once (it is stuck, and would keep its virtual
+    /// HID service and dispatch a stale angle if it woke); otherwise it gets `END_WITHIN` to end
+    /// the writer and close its output, and is killed if it doesn't
+    /// ([`hinge_relay::drop_action`]).
     fn drop(&mut self) {
         drop(self.lines.take());
         let deadline = std::time::Instant::now() + END_WITHIN;
+        let (mut writer_ended, mut answers_closed) = (false, false);
         loop {
-            match self.written.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
+            if !writer_ended {
+                match self.written.recv_timeout(Duration::from_millis(10)) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => writer_ended = true,
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            loop {
+                match self.answers.try_recv() {
+                    Ok(_) => self.settle_one(),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        answers_closed = true;
+                        break;
+                    }
+                }
+            }
+            let unanswered = self.unanswered.load(Ordering::Acquire) > 0;
+            let waited = std::time::Instant::now() >= deadline;
+            match hinge_relay::drop_action(unanswered, writer_ended, answers_closed, waited) {
+                hinge_relay::DropAction::Done => return,
+                hinge_relay::DropAction::Wait => {}
+                hinge_relay::DropAction::Kill => break,
             }
         }
         crate::procs::signal(self.pid, libc::SIGKILL).ok();
@@ -232,5 +286,46 @@ mod tests {
         }
         assert_eq!(relay.set(500.0).expect("clamped"), 180);
         assert_eq!(relay.set(-3.0).expect("clamped"), 0);
+    }
+
+    /// A fake relay program: `script` run by `sh`, with its stdin and stdout piped.
+    fn fake(script: &str) -> (std::process::Child, HingeRelay) {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("sh");
+        let (input, output) = (child.stdin.take().expect("stdin"), child.stdout.take().expect("stdout"));
+        let relay = HingeRelay::from_parts(i32::try_from(child.id()).expect("pid"), input, output).expect("ready");
+        (child, relay)
+    }
+
+    #[test]
+    fn a_relay_that_never_answers_is_killed_on_drop() {
+        let (mut child, relay) = fake("echo ready; read l; sleep 600");
+        assert!(relay.set(90.0).is_err(), "no answer");
+        let start = std::time::Instant::now();
+        drop(relay);
+        let status = child.wait().expect("wait");
+        assert!(start.elapsed() < Duration::from_secs(3), "killed promptly");
+        assert!(!status.success(), "killed, not exited");
+        assert!(status.code().is_none(), "by a signal");
+    }
+
+    #[test]
+    fn a_relay_that_answers_exits_at_eof_unkilled() {
+        let (mut child, relay) = fake("echo ready; while read l; do echo ok; done");
+        assert_eq!(relay.set(90.0).expect("set"), 90);
+        assert_eq!(relay.set(10.0).expect("set"), 10);
+        drop(relay);
+        assert_eq!(child.wait().expect("wait").code(), Some(0), "exited at EOF");
+    }
+
+    #[test]
+    fn a_late_answer_settles_its_line_not_the_next() {
+        let (mut child, relay) = fake("echo ready; read a; sleep 2.5; echo ok; read b; echo ok; read c");
+        assert!(relay.set(90.0).is_err());
+        assert!(relay.set(80.0).is_err(), "refused while an angle is unanswered");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(relay.set(70.0).expect("answered"), 70);
+        drop(relay);
+        child.wait().expect("wait");
     }
 }

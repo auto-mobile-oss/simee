@@ -88,7 +88,8 @@ speedup.
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
    has. Wait for the device to settle (`simee settle`).
-2. The CarPlay dashboard renders on iOS 26.5 once `carplay on` calls
+2. Verified on iOS 26.5 (23F77, iPhone 17, Xcode 27.2, simee 4279b39a, 2026-12-04, kaeawc/simee#440): `carplay on`, an 800×480 screenshot of the dashboard (1x pixels), a tap that opened Settings, and `off`/`on` twice. `devices` lists the screen under its phone as `displays`.
+   The CarPlay dashboard renders on iOS 26.5 once `carplay on` calls
    `-[SimDevice enableCarPlay:error:]`, which starts CarPlayApp; before that call was added the
    car display stayed black ([form-factors.md](form-factors.md#known-gaps), #831).
 3. iOS 27 runtimes render CarPlay through a workaround for an Apple bug: TVOut's 720×480 mode

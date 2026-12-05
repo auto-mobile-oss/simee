@@ -21,6 +21,16 @@
 //! One update of such a node is one evaluation of `V.body`: on the sample app the counts equal the
 //! app's own, view by view (the research note has the table).
 //!
+//! Traced at level 3 (`AG_TRACE=3`, [`LEVEL_DETAIL`]) the file also has what a body's inputs did,
+//! read as the owner's defaults say (docs/research/swiftui-updates.md): `44` adds an indirect
+//! attribute (`5` the node it reads), which just before a `39` is the child's link to its parent;
+//! `49` writes a node's input (`3` the node, `4` the input, `5` is 1 when the value changed) and
+//! `41` invalidates a node by observation (`4` is 1). A **skip** is a parent evaluation that wrote
+//! no new input for a child that already existed: SwiftUI keeps no count of its own. A **cause**
+//! is a class: `@self` (a write inside the parent's evaluation), an external input (a write outside
+//! any body; the trace has the attribute's id, not the property's name) or observation. Both are
+//! `None` or empty at level 1, which has no such events.
+//!
 //! Type names carry no module, so two types with one name (the app's `RootView` and SwiftUI's
 //! own) are one row.
 
@@ -35,7 +45,17 @@ const BEGIN_SUBGRAPH_UPDATE: u64 = 3;
 const END_SUBGRAPH_UPDATE: u64 = 4;
 const BEGIN_NODE_UPDATE: u64 = 7;
 const END_NODE_UPDATE: u64 = 8;
+const OBSERVATION_INVALIDATED: u64 = 41;
+const INDIRECT_ADDED: u64 = 44;
+const INPUT_WRITTEN: u64 = 49;
 const NODE_ADDED: u64 = 39;
+
+/// The `AGGraphStartTracing` level (and `AG_TRACE` value) the skip and cause events need.
+pub const LEVEL_DETAIL: u32 = 3;
+/// The causes of one view that are listed.
+const MAX_CAUSES: usize = 8;
+/// Nodes with a cause pending (a body that never ran again): past this, the oldest are dropped.
+const MAX_PENDING: usize = 1 << 16;
 
 /// One view (or view modifier) type's body evaluations.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +68,9 @@ pub struct View {
     pub total_ms: f64,
     /// How many graph nodes (instances of the view) the updates were spread over (0: not known).
     pub instances: u32,
+    /// Parent evaluations that left an instance's input unchanged (`None`: the trace has no level
+    /// 3 events).
+    pub skips: Option<u64>,
     /// What set the updates off, most frequent first, where the source reports it (an Instruments
     /// export does; a trace file does not).
     pub causes: Vec<String>,
@@ -79,6 +102,8 @@ pub struct Summary {
     pub updates: u64,
     /// Time in outermost body evaluations in the window.
     pub update_ms: f64,
+    /// Skips in the window over every view (`None`: not traced at level 3).
+    pub skips: Option<u64>,
     /// Most updates first, then by name.
     pub views: Vec<View>,
     /// One entry per pass, in order.
@@ -223,6 +248,7 @@ struct Event {
     kind: u64,
     t_s: Option<f64>,
     a3: u64,
+    a4: u64,
     a5: u64,
 }
 
@@ -233,6 +259,7 @@ fn event(payload: &[u8]) -> Event {
             (1, Field::Varint(v)) => e.kind = v,
             (2, Field::Double(v)) => e.t_s = Some(v),
             (3, Field::Varint(v)) => e.a3 = v,
+            (4, Field::Varint(v)) => e.a4 = v,
             (5, Field::Varint(v)) => e.a5 = v,
             _ => {}
         }
@@ -314,6 +341,22 @@ struct Open {
     body: Option<u64>,
     /// The update began inside the window.
     counted: bool,
+    /// Event number at its start: a child added after it is the evaluation's own.
+    seq: u64,
+    /// Nodes this evaluation wrote a new input for.
+    written: HashSet<u64>,
+}
+
+/// What set a body node off.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Cause {
+    /// A parent's evaluation wrote its input (`@self`): the parent's body type.
+    Parent(u64),
+    /// An input written outside any body: the attribute.
+    External(u64),
+    Observation,
+    /// Its first evaluation, with nothing before it.
+    Initial,
 }
 
 #[derive(Default)]
@@ -321,12 +364,21 @@ struct Totals {
     updates: u64,
     seconds: f64,
     nodes: HashSet<u64>,
+    skips: u64,
+    causes: HashMap<Cause, u64>,
 }
 
 /// Reads a trace and sums the body evaluations that began inside `window` (`[from, to]` on the
 /// trace's clock, seconds; `None`: the whole file). The file may still be growing: reading stops
 /// at its last complete record.
-pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> io::Result<Summary> {
+pub fn summarize<R: Read + Seek>(reader: R, window: Option<(f64, f64)>) -> io::Result<Summary> {
+    summarize_at(reader, window, 1)
+}
+
+/// [`summarize`] for a trace taken at `level`: from [`LEVEL_DETAIL`] on, skips and causes are
+/// answered (0 and none for a window in which nothing happened), by the level asked for and not by
+/// the events seen, so an idle window isn't taken for a trace that couldn't tell.
+pub fn summarize_at<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>, level: u32) -> io::Result<Summary> {
     let Names { bodies, earlier } = names(&mut reader)?;
     reader.seek(SeekFrom::Start(0))?;
     let inside = |t: f64| window.is_none_or(|(from, to)| t >= from && t <= to);
@@ -340,6 +392,17 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
     let mut pass: Option<Pass> = None;
     let mut by_type: HashMap<u64, Totals> = HashMap::new();
     let mut clock = 0f64;
+    // Level 3: links, writes and causes.
+    let detailed = level >= LEVEL_DETAIL;
+    let mut seq = 0u64;
+    let mut previous: (u64, u64) = (0, 0);
+    let mut born: HashMap<u64, u64> = HashMap::new();
+    let mut parent_of: HashMap<u64, u64> = HashMap::new();
+    let mut children_of: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut pending: HashMap<u64, Vec<Cause>> = HashMap::new();
+    let mut evaluated: HashSet<u64> = HashSet::new();
+    let body_of_node =
+        |types: &HashMap<u64, u64>, node: u64| types.get(&node).or_else(|| earlier.get(&node)).copied().filter(|t| bodies.contains_key(t));
 
     while let Some(number) = records.next()? {
         if number != 1 {
@@ -347,6 +410,8 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
         }
         let e = event(&records.payload);
         summary.events += 1;
+        seq += 1;
+        let before = std::mem::replace(&mut previous, (e.kind, e.a5));
         if let Some(t) = e.t_s {
             summary.first_s.get_or_insert(t);
             summary.last_s = Some(t);
@@ -355,6 +420,47 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
         match e.kind {
             NODE_ADDED => {
                 node_type.insert(e.a3, e.a5);
+                // An id is reused: the old node's links and pending causes are gone with it.
+                if let Some(old) = parent_of.remove(&e.a3)
+                    && let Some(siblings) = children_of.get_mut(&old)
+                {
+                    siblings.retain(|c| *c != e.a3);
+                }
+                for child in children_of.remove(&e.a3).into_iter().flatten() {
+                    parent_of.remove(&child);
+                }
+                pending.remove(&e.a3);
+                evaluated.remove(&e.a3);
+                born.insert(e.a3, seq);
+                // A child's parent is the node of the indirect attribute made just before it.
+                if before.0 == INDIRECT_ADDED && bodies.contains_key(&e.a5) {
+                    parent_of.insert(e.a3, before.1);
+                    children_of.entry(before.1).or_default().push(e.a3);
+                }
+            }
+            INPUT_WRITTEN if e.a5 == 1 => {
+                let Some(body) = body_of_node(&node_type, e.a3) else {
+                    if let Some(parent) = open.iter_mut().rev().find(|o| o.body.is_some() && o.node != e.a3) {
+                        parent.written.insert(e.a3);
+                    }
+                    continue;
+                };
+                let cause = match open.iter_mut().rev().find(|o| o.body.is_some() && o.node != e.a3) {
+                    Some(parent) => {
+                        parent.written.insert(e.a3);
+                        Cause::Parent(parent.body.unwrap_or(body))
+                    }
+                    None => Cause::External(e.a4),
+                };
+                if pending.len() >= MAX_PENDING {
+                    pending.clear();
+                }
+                pending.entry(e.a3).or_default().push(cause);
+            }
+            OBSERVATION_INVALIDATED if e.a4 == 1 => {
+                if body_of_node(&node_type, e.a3).is_some() {
+                    pending.entry(e.a3).or_default().push(Cause::Observation);
+                }
             }
             BEGIN_SUBGRAPH_UPDATE => {
                 if subgraph_depth == 0 {
@@ -371,9 +477,25 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
                 }
             }
             BEGIN_NODE_UPDATE => {
-                let body = node_type.get(&e.a3).or_else(|| earlier.get(&e.a3)).copied().filter(|t| bodies.contains_key(t));
+                let body = body_of_node(&node_type, e.a3);
                 open_bodies += usize::from(body.is_some());
-                open.push(Open { node: e.a3, began_s: clock, body, counted: body.is_some() && inside(clock) });
+                let counted = body.is_some() && inside(clock);
+                if let Some(body) = body {
+                    let mut causes = pending.remove(&e.a3).unwrap_or_default();
+                    if causes.is_empty() && born.contains_key(&e.a3) && !evaluated.contains(&e.a3) {
+                        causes.push(Cause::Initial);
+                    }
+                    evaluated.insert(e.a3);
+                    if counted {
+                        causes.sort_by_key(|c| format!("{c:?}"));
+                        causes.dedup();
+                        let totals = by_type.entry(body).or_default();
+                        for cause in causes {
+                            *totals.causes.entry(cause).or_default() += 1;
+                        }
+                    }
+                }
+                open.push(Open { node: e.a3, began_s: clock, body, counted, seq, written: HashSet::new() });
             }
             END_NODE_UPDATE => {
                 // Updates end in the order they began on one thread; a search from the top keeps
@@ -384,6 +506,15 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
                 open_bodies -= 1;
                 if !done.counted {
                     continue;
+                }
+                // Children that were there when it began and got no new input were skipped.
+                for child in children_of.get(&done.node).into_iter().flatten() {
+                    if born.get(child).is_some_and(|b| *b < done.seq)
+                        && !done.written.contains(child)
+                        && let Some(kind) = body_of_node(&node_type, *child)
+                    {
+                        by_type.entry(kind).or_default().skips += 1;
+                    }
                 }
                 let seconds = (clock - done.began_s).max(0.0);
                 let totals = by_type.entry(body).or_default();
@@ -413,15 +544,41 @@ pub fn summarize<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>) -> i
 
     // `StaticBody` and `DynamicBody` nodes of one view are one row.
     let mut by_name: HashMap<&str, View> = HashMap::new();
+    let mut causes: HashMap<&str, HashMap<String, u64>> = HashMap::new();
     for (id, totals) in &by_type {
         let Some(name) = bodies.get(id) else { continue };
-        let view =
-            by_name.entry(name).or_insert_with(|| View { name: name.clone(), updates: 0, total_ms: 0.0, instances: 0, causes: Vec::new() });
+        let view = by_name.entry(name).or_insert_with(|| View {
+            name: name.clone(),
+            updates: 0,
+            total_ms: 0.0,
+            instances: 0,
+            skips: detailed.then_some(0),
+            causes: Vec::new(),
+        });
         view.updates += totals.updates;
         view.total_ms += totals.seconds * 1000.0;
         view.instances += u32::try_from(totals.nodes.len()).unwrap_or(u32::MAX);
+        if let Some(skips) = view.skips.as_mut() {
+            *skips += totals.skips;
+        }
+        for (cause, n) in totals.causes.iter().filter(|_| detailed) {
+            let label = match cause {
+                Cause::Parent(parent) => format!("@self (parent {})", bodies.get(parent).map_or("?", String::as_str)),
+                Cause::External(input) => format!("external input #{input}"),
+                Cause::Observation => "observation".to_owned(),
+                Cause::Initial => "initial evaluation".to_owned(),
+            };
+            *causes.entry(name).or_default().entry(label).or_default() += n;
+        }
     }
-    summary.views = by_name.into_values().collect();
+    summary.skips = detailed.then(|| by_name.values().filter_map(|v| v.skips).sum());
+    for (name, view) in &mut by_name {
+        let mut list: Vec<(String, u64)> = causes.remove(name).into_iter().flatten().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        view.causes = list.into_iter().take(MAX_CAUSES).map(|(c, _)| c).collect();
+    }
+    // A view that only had its evaluations skipped has a row too.
+    summary.views = by_name.into_values().filter(|v| v.updates > 0 || v.skips.unwrap_or(0) > 0).collect();
     summary.views.sort_by(|a, b| b.updates.cmp(&a.updates).then_with(|| a.name.cmp(&b.name)));
     Ok(summary)
 }
@@ -545,6 +702,104 @@ mod tests {
         assert_eq!(s.timeline.len(), 2);
         assert!(approx(s.timeline[0].t_s, 10.0) && s.timeline[0].updates == 2 && approx(s.timeline[0].update_ms, 4.0));
         assert!(approx(s.timeline[1].t_s, 10.02) && s.timeline[1].updates == 1 && approx(s.timeline[1].update_ms, 0.5));
+    }
+
+    /// A level 3 trace: `Root` (node 100) evaluates four times and owns `Child` (200). The first
+    /// evaluation makes the child and writes its input; the second writes it again; the third and
+    /// fourth leave it alone, and an observation re-runs it between them. Roots are re-run by an
+    /// external input written outside any body.
+    fn detailed() -> Vec<u8> {
+        let mut t = Vec::new();
+        let (node, input) = (|n| (3, n), |n| (4, n));
+        let changed = (5, 1);
+        ev(&mut t, 1, Some(10.0), &[]);
+        ev(&mut t, NODE_ADDED, None, &[node(100), (5, 1)]);
+        let mut at = 10.0;
+        let mut tick = |t: &mut Vec<u8>, writes_child: bool, observed: bool, trigger: bool| {
+            if trigger {
+                ev(t, INPUT_WRITTEN, None, &[node(100), input(9112), changed]);
+            }
+            ev(t, BEGIN_SUBGRAPH_UPDATE, Some(at), &[(3, 5), (4, 1)]);
+            ev(t, BEGIN_NODE_UPDATE, Some(at + 0.001), &[node(100)]);
+            if !trigger {
+                // The first evaluation makes the child.
+                ev(t, INDIRECT_ADDED, None, &[node(300), (5, 100)]);
+                ev(t, NODE_ADDED, None, &[node(200), (5, 2)]);
+            }
+            if writes_child {
+                ev(t, INPUT_WRITTEN, None, &[node(200), input(7), changed]);
+            }
+            // A write that changed nothing is no write.
+            ev(t, INPUT_WRITTEN, None, &[node(200), input(8), (5, 0)]);
+            ev(t, END_NODE_UPDATE, Some(at + 0.002), &[node(100), input(1)]);
+            if writes_child || observed {
+                ev(t, BEGIN_NODE_UPDATE, Some(at + 0.002), &[node(200)]);
+                ev(t, END_NODE_UPDATE, Some(at + 0.003), &[node(200)]);
+            }
+            ev(t, END_SUBGRAPH_UPDATE, Some(at + 0.004), &[(3, 5)]);
+            at += 0.1;
+        };
+        tick(&mut t, true, false, false);
+        tick(&mut t, true, false, true);
+        tick(&mut t, false, false, true);
+        ev(&mut t, OBSERVATION_INVALIDATED, None, &[node(200), input(1)]);
+        tick(&mut t, false, true, true);
+        ty(&mut t, 1, "StaticBody<ViewBodyAccessor<Root>, MainThreadFlags>");
+        ty(&mut t, 2, "StaticBody<ViewBodyAccessor<Child>, MainThreadFlags>");
+        t
+    }
+
+    #[test]
+    fn a_level_3_trace_counts_skips_and_names_causes() {
+        let s = summarize_at(Cursor::new(detailed()), None, 3).expect("summary");
+        let view = |name: &str| s.views.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("{name}: {:?}", s.views));
+        let (root, child) = (view("Root"), view("Child"));
+        assert_eq!((root.updates, root.skips), (4, Some(0)));
+        // The first evaluation made the child, so it can't have skipped it; the third and fourth
+        // left it alone.
+        assert_eq!((child.updates, child.skips), (3, Some(2)));
+        assert_eq!(s.skips, Some(2));
+        assert_eq!(child.causes, ["@self (parent Root)", "observation"]);
+        assert_eq!(root.causes, ["external input #9112", "initial evaluation"]);
+        // A window leaves out the parent evaluations that began before it.
+        let late = summarize_at(Cursor::new(detailed()), Some((10.25, 11.0)), 3).expect("summary");
+        assert_eq!((late.skips, late.views.iter().find(|v| v.name == "Child").map(|v| v.skips)), (Some(1), Some(Some(1))));
+    }
+
+    #[test]
+    fn an_idle_level_3_window_has_zero_skips_not_none() {
+        let s = summarize_at(Cursor::new(small()), None, 3).expect("summary");
+        assert_eq!(s.skips, Some(0));
+        assert!(s.views.iter().all(|v| v.skips == Some(0)));
+        let none = summarize_at(Cursor::new(small()), Some((20.0, 21.0)), 3).expect("summary");
+        assert_eq!((none.skips, none.views.len()), (Some(0), 0));
+        assert_eq!(summarize_at(Cursor::new(small()), None, 1).expect("summary").skips, None);
+        assert_eq!(summarize(Cursor::new(Vec::new()), None).expect("empty"), Summary::default());
+    }
+
+    #[test]
+    fn a_view_that_was_only_skipped_has_a_row_and_a_level_1_trace_has_no_skips() {
+        let mut t = Vec::new();
+        ev(&mut t, NODE_ADDED, None, &[(3, 100), (5, 1)]);
+        ev(&mut t, INDIRECT_ADDED, None, &[(3, 9), (5, 100)]);
+        ev(&mut t, NODE_ADDED, None, &[(3, 200), (5, 2)]);
+        for at in [1.0, 2.0] {
+            ev(&mut t, BEGIN_NODE_UPDATE, Some(at), &[(3, 100)]);
+            ev(&mut t, END_NODE_UPDATE, Some(at + 0.001), &[(3, 100)]);
+        }
+        ty(&mut t, 1, "StaticBody<ViewBodyAccessor<Root>, MainThreadFlags>");
+        ty(&mut t, 2, "StaticBody<ViewBodyAccessor<Quiet>, MainThreadFlags>");
+        let level1 = summarize(Cursor::new(t.clone()), None).expect("summary");
+        assert_eq!((level1.skips, level1.views.len(), level1.views[0].skips), (None, 1, None));
+        assert!(level1.views[0].causes.is_empty());
+        // The same evaluations traced at level 3 (a write nobody read, to make it so).
+        let mut t3 = Vec::new();
+        ev(&mut t3, INPUT_WRITTEN, None, &[(3, 7), (4, 1), (5, 1)]);
+        t3.extend_from_slice(&t);
+        let s = summarize_at(Cursor::new(t3), None, 3).expect("summary");
+        let quiet = s.views.iter().find(|v| v.name == "Quiet").expect("a row for what was skipped");
+        assert_eq!((quiet.updates, quiet.skips, quiet.instances), (0, Some(2), 0));
+        assert_eq!(s.skips, Some(2));
     }
 
     #[test]

@@ -601,15 +601,18 @@ impl Registry {
     /// Ends hold `h` because its app went away: it leaves the list at once. Returns whether it did
     /// (not when something else decided it first).
     fn drop_gone(&self, h: &Hold, why: &'static str) -> bool {
+        // The record is held across the verdict: finishing wakes the relay, which may take the
+        // hold off the list before this returns, and a `release` that then finds no hold must
+        // find why (not "released, or timed out").
+        let mut gone = self.gone.lock().unwrap_or_else(|p| p.into_inner());
         if !h.finish(Verdict::Gone(why)) {
             return false;
         }
-        if let Ok(mut g) = self.gone.lock() {
-            if g.len() >= MAX_GONE {
-                g.pop_front();
-            }
-            g.push_back((h.id.clone(), why));
+        if gone.len() >= MAX_GONE {
+            gone.pop_front();
         }
+        gone.push_back((h.id.clone(), why));
+        drop(gone);
         self.close(h);
         true
     }
@@ -1005,6 +1008,37 @@ mod tests {
         assert!(late.poll().expect("ended").note.contains("closed the connection"));
         assert!(r.release(&late.id, None).expect_err("gone").contains("closed the connection"));
         assert!(r.release(&kept.id, None).is_ok());
+    }
+
+    /// A relay woken by the verdict takes the hold off the list and a caller releases it, all
+    /// before `drop_gone` returns: the release still says the app went away (the HTTP/2 close
+    /// tests flaked on it).
+    #[test]
+    fn a_release_racing_the_drop_of_a_gone_hold_still_says_the_app_went_away() {
+        let r = Arc::new(Registry::default());
+        r.set(bp(json!([{"id": "b"}])));
+        let h = r.open(&pause(Stage::Request, 60_000)).expect("room");
+        let (reg, held) = (r.clone(), h.clone());
+        let seen = Arc::new(Mutex::new(None));
+        let out = seen.clone();
+        h.on_release(Box::new(move || {
+            reg.close(&held);
+            let reg = reg.clone();
+            let id = held.id.clone();
+            let out = out.clone();
+            // A caller on another thread: it waits for the record, which is made under a lock.
+            std::thread::spawn(move || *out.lock().unwrap_or_else(|p| p.into_inner()) = Some(reg.release(&id, None).expect_err("gone")));
+        }));
+        assert!(r.drop_gone(&h, CLOSED));
+        let until = Instant::now() + Duration::from_secs(10);
+        let err = loop {
+            if let Some(e) = seen.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                break e;
+            }
+            assert!(Instant::now() < until, "the release never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(err.contains("the app went away") && err.contains("closed the connection"), "{err}");
     }
 
     #[test]
