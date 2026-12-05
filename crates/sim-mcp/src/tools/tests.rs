@@ -74,7 +74,7 @@ fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
 fn admission() -> Value {
     json!({"verdict": "admit", "reasons": ["1 more iOS phone device would take memory used from 30% to 33%"],
         "predicted": {"subject": "1 more iOS phone device", "devices": 1, "admissible": 1, "costs": [{"platform": "ios", "count": 1}],
-        "boot_cpu_pct": 280.0, "idle_cpu_pct": 10.0, "boot_memory_bytes": 2176000000u64, "idle_memory_bytes": 2176000000u64,
+        "boot_cpu_pct": 280.0, "idle_cpu_pct": 10.0, "boot_memory_bytes": 3500000000u64, "idle_memory_bytes": 2900000000u64,
         "memory_used_pct": {"now": 30.0, "after": 33.0}, "memory_available_bytes": null, "load": {"now": 1.0, "after": 3.8, "limit": 24.0}}})
 }
 
