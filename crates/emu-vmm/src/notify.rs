@@ -14,7 +14,7 @@
 use std::io::{self, Read, Write};
 
 #[cfg(unix)]
-use std::os::unix::net::UnixStream as Stream;
+use sim_core::net::UnixStream as Stream;
 
 #[cfg(windows)]
 use std::net::TcpStream as Stream;

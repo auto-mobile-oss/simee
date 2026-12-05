@@ -25,8 +25,11 @@ pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
     rustix::net::sockopt::set_tcp_nodelay(&fd, true)?;
     let done = match rustix::net::connect(&fd, &addr) {
         Ok(()) => true,
-        // A non-blocking connect that hasn't finished: EINPROGRESS, WSAEWOULDBLOCK on Windows.
-        Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::WOULDBLOCK) => false,
+        Err(rustix::io::Errno::INPROGRESS) => false,
+        // WinSock's answer for a connect that hasn't finished (WSAEWOULDBLOCK). Not on unix:
+        // there EAGAIN from a TCP connect means no ephemeral port was free, a real failure.
+        #[cfg(windows)]
+        Err(rustix::io::Errno::WOULDBLOCK) => false,
         Err(e) => return Err(e.into()),
     };
     Ok((TcpStream::from(fd), done))
