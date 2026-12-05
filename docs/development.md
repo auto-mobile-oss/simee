@@ -102,6 +102,67 @@ It builds nothing (seconds warm; it needs the registry and the Rune git checkout
 command there). On a failure they print a `fix:` line: run `cargo update --workspace --manifest-path
 desktop/Cargo.toml` (or any cargo build there) and commit the lock.
 
+## Developing on Windows
+
+Setup for a contributor who works on a Windows 11 machine. Each step ends with the command that
+checks it. CI's `windows` and `desktop-windows` jobs run on `windows-latest`, which has Visual
+Studio, Git and Rust preinstalled; a clean machine needs them installed.
+
+1. **Rust.** Install [rustup](https://rustup.rs) with the default host `x86_64-pc-windows-msvc`.
+   `rust-toolchain.toml` pins the toolchain and cargo installs it on first use.
+   Check: `rustc -vV` prints `host: x86_64-pc-windows-msvc`.
+2. **Visual Studio 2022 Build Tools** with the "Desktop development with C++" workload and a
+   Windows 11 SDK. The C dependencies (aws-lc, blake3's C, and others) build with `cl.exe`.
+   Check: from a new terminal, `cargo build -p simee-core` finishes without a linker or `cl.exe` error.
+3. **Git for Windows**, with `git config --global core.autocrlf false` so checked-out scripts and
+   fixtures keep their LF line endings. Check: `git config core.autocrlf` prints `false`.
+4. **Long paths**, for the deep `target\` and Rune checkout paths:
+   `git config --global core.longpaths true`, and in an elevated PowerShell
+   `New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`.
+5. **Optional:** `cargo install cargo-nextest --locked` (`cargo xtask check` uses it when present).
+
+Build and check:
+
+```powershell
+cargo build                          # the workspace (Android devices only; the Windows section below)
+cargo xtask check --quick            # linters that are installed, fmt, clippy, tests; --all for every step
+cd desktop; cargo test               # the desktop's own workspace
+cargo install --path apps/simee      # simee on your PATH
+```
+
+Run:
+
+```powershell
+simee serve                          # the API, on the named pipe \\.\pipe\simee-<sid>
+simee mcp                            # the MCP server over stdio
+cd desktop; cargo run                # the window in debug (debug = "line-tables-only")
+cd desktop; cargo run --release      # and in release
+cargo xtask desktop-app --open       # package the release window and start it
+emu -avd <name>                      # once the x86_64 Windows backend boots (#247); today it lists and creates AVDs
+```
+
+`SIMEE_STATE_DIR` points the state at a scratch folder (the default is `%LOCALAPPDATA%\simee`) and
+`SIMEE_DESKTOP_SETTINGS` points the desktop at a scratch settings file, so a test profile never
+touches your own.
+
+`cargo xtask desktop-app [--open]` is the Windows counterpart of `scripts/desktop-app.sh`: it builds
+the release window in `desktop\target\app` (its own target directory, so a `--features tooling`
+build in `desktop\target\release` survives), puts `simee-desktop.exe` and a `README.txt` in
+`desktop\target\app\release\simee-desktop-windows\` and prints that folder. The icon is part of
+the executable once the Windows resources land ([#2011](https://github.com/kaeawc/simee/issues/2011)).
+On macOS the same command runs `scripts/desktop-app.sh`; on Linux it says nothing packages the
+desktop there yet.
+
+Debugging: open `target\debug\simee-desktop.exe` (or any crate's test binary) in Visual Studio or
+WinDbg; the dev profile keeps line tables, and `CARGO_PROFILE_DEV_DEBUG=full cargo build` gives
+full PDBs. `RUST_BACKTRACE=1` for panics. The desktop's dev overlays (grid, ruler, magnifier,
+color picker) and HUD work as on every host, and `SIMEE_FRAME_TRACE=<prefix>` keeps the frame trace ([android.md](android.md)). PIX or RenderDoc capture a DX12 frame of the window and
+its 3D view, and Accessibility Insights reads its UI Automation tree.
+
+Not yet verified on a clean Windows 11 machine: the steps above follow what CI's Windows jobs run,
+but no one has walked them end to end, and the PIX or RenderDoc capture is untried. Record the date
+and Windows build here when someone does ([#2012](https://github.com/kaeawc/simee/issues/2012)).
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
