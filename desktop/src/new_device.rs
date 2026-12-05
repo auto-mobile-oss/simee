@@ -306,11 +306,16 @@ pub struct NewDevice {
     /// A click just focused the name field on a suggested name: the caret the click puts down
     /// selects the whole name instead (#660).
     select_on_click: bool,
+    /// Whether this host can run iOS devices (#2016). Where it can't, the window is Android's
+    /// alone: no platform switch, no iOS tile, no iOS-first default.
+    ios: bool,
 }
 
 impl Default for NewDevice {
     fn default() -> Self {
-        Self::with_call(sim_api::call_method)
+        let mut n = Self::with_call(sim_api::call_method);
+        n.ios = crate::host_terms::HOST == crate::host_terms::Host::Macos;
+        n
     }
 }
 
@@ -325,6 +330,7 @@ impl NewDevice {
             form: None,
             name: TextEdit::new(""),
             select_on_click: false,
+            ios: true,
         }
     }
 
@@ -344,8 +350,8 @@ impl NewDevice {
 }
 
 /// The platform a new window starts on: iOS where the host has the simulator service.
-fn first_platform() -> Platform {
-    if cfg!(target_os = "macos") { Platform::Ios } else { Platform::Android }
+fn first_platform(ios: bool) -> Platform {
+    if ios { Platform::Ios } else { Platform::Android }
 }
 
 /// The New device button: opens the window and lists the first platform's catalog.
@@ -353,13 +359,13 @@ pub fn open(s: &mut State) {
     if s.new_device.form.is_some() {
         return;
     }
-    let mut form = Form::new(first_platform(), s.new_device.kind_of);
+    let mut form = Form::new(first_platform(s.new_device.ios), s.new_device.kind_of);
     if s.new_device.creating.is_some() {
         form.error = Some(STILL_CREATING.into());
     }
     s.new_device.form = Some(form);
     s.new_device.name = TextEdit::new("");
-    load(s, first_platform());
+    load(s, first_platform(s.new_device.ios));
 }
 
 /// Cancel, Escape or a press outside: closes the window. A create already sent still lands, and
@@ -372,8 +378,9 @@ pub fn cancel(s: &mut State) {
 /// stays when the platform offers it.
 pub fn set_platform(s: &mut State, platform: Platform) {
     let kind_of = s.new_device.kind_of;
+    let ios = s.new_device.ios;
     let Some(form) = &mut s.new_device.form else { return };
-    if form.platform == platform || form.busy == Some(CREATING) {
+    if (platform == Platform::Ios && !ios) || form.platform == platform || form.busy == Some(CREATING) {
         return;
     }
     let keep = kind_of(platform, form.form_factor).is_ok();
@@ -886,15 +893,18 @@ fn tile(form: &Form, ff: FormFactor, enabled: bool, t: Theme) -> El {
     tile
 }
 
-fn kind_step(form: &Form, enabled: bool, t: Theme) -> El {
+fn kind_step(form: &Form, ios: bool, enabled: bool, t: Theme) -> El {
     let android = form.platform == Platform::Android;
-    let platforms = row()
-        .key("new-device-platform")
-        .role("radiogroup")
-        .label("Platform")
-        .gap(4.0)
-        .child(segment("new-device-ios", "iOS", !android, Platform::Ios, enabled, t))
-        .child(segment("new-device-android", "Android", android, Platform::Android, enabled, t));
+    // Hidden, not disabled, where the host has no iOS: one platform is no choice (#2016).
+    let platforms = ios.then(|| {
+        row()
+            .key("new-device-platform")
+            .role("radiogroup")
+            .label("Platform")
+            .gap(4.0)
+            .child(segment("new-device-ios", "iOS", !android, Platform::Ios, enabled, t))
+            .child(segment("new-device-android", "Android", android, Platform::Android, enabled, t))
+    });
     let mut tiles = col().key("new-device-tiles").role("radiogroup").label("Form factor").gap(8.0);
     for chunk in FormFactor::ALL.chunks(TILES_PER_ROW) {
         let mut line = row().gap(8.0);
@@ -903,7 +913,11 @@ fn kind_step(form: &Form, enabled: bool, t: Theme) -> El {
         }
         tiles = tiles.child(line);
     }
-    col().w_full().gap(12.0).child(platforms).child(tiles)
+    let mut out = col().w_full().gap(12.0);
+    if let Some(p) = platforms {
+        out = out.child(p);
+    }
+    out.child(tiles)
 }
 
 /// A step's list of choices: one row each, the chosen one checked.
@@ -1085,7 +1099,7 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     let creating = form.busy == Some(CREATING);
     let ready = form.busy.is_none();
     let body = match form.step {
-        Step::Kind => kind_step(form, !creating, t),
+        Step::Kind => kind_step(form, s.new_device.ios, !creating, t),
         Step::Type => type_step(form, t),
         Step::Runtime => runtime_step(form, t),
         Step::Options => options_step(s, form, t),
@@ -1337,6 +1351,37 @@ mod tests {
     }
     fn no_27_1(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         without(method, p, "iOS-27-2")
+    }
+
+    /// #2016: as a Windows host would draw it, the window is Android's alone: no platform
+    /// switch, no iOS segment, and nothing on screen names iOS or Apple.
+    #[test]
+    fn windows_host_shows_no_ios_control() {
+        let mut rt = runtime(fake_call);
+        rt.update(|s, _| s.new_device.ios = false);
+        press(&mut rt, "new-device-button");
+        assert_eq!(form(&rt).platform, Platform::Android, "no iOS-first default");
+        for step in 0..4 {
+            for e in rt.elements() {
+                // The window's own elements; the device list behind it lists the demo's iPhones.
+                let key = e.key.clone().unwrap_or_default();
+                if !key.starts_with("new-device") {
+                    continue;
+                }
+                assert!(!key.contains("ios") && key != "new-device-platform", "step {step}: {key}");
+                for w in [e.text.as_deref(), e.label.as_deref()].into_iter().flatten() {
+                    for banned in ["iOS", "iPhone", "iPad", "Xcode", "Apple", "watchOS", "tvOS"] {
+                        assert!(!w.contains(banned), "step {step}: {w:?} says {banned}");
+                    }
+                }
+            }
+            if step < 3 {
+                rt.update(|s, _| next(s));
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        rt.update(|s, _| set_platform(s, Platform::Ios));
+        assert_eq!(form(&rt).platform, Platform::Android, "iOS can't be switched to");
     }
 
     /// The owner's rule: the iPhone Duo enables iOS Foldable when its type exists and an iOS 27.1+
