@@ -24,8 +24,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Pose;
+use super::{Coating, MotionKind, Pose, Preset, Weather};
 use crate::form_factor::FormFactor;
+
+pub const PRESET: Preset = Preset {
+    name: "jogging",
+    label: "Jogging",
+    summary: "Running on a wooded trail while glancing at a phone in the hand or a watch on the wrist: a bob and sway at the running cadence, the wrist's turn for a glance, sun and shade from the trees, and the trail blurred by the motion behind a sharp screen.",
+    time_of_day: 9.5,
+    weather: Weather::Clear,
+    coating: Coating::Glossy,
+    lamps: &[],
+    motion: MotionKind::Jog,
+};
 
 /// Steps a minute when the settings don't say.
 pub const DEFAULT_CADENCE: f32 = 170.0;

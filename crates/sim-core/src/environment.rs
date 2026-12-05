@@ -28,9 +28,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::form_factor::FormFactor;
 
-pub mod jog;
-pub use jog::{Gait, Hold};
+// One module per environment preset: its `PRESET`, and what only it needs (#1766).
 pub mod city;
+pub mod daylight;
+pub mod forest;
+pub mod highway;
+pub mod jog;
+pub mod sunlight;
+pub use forest::{Canopy, FOREST_CANOPY, SCREEN_DIFFUSE, STEP_HZ, SUN_DIAMETER, canopy};
+pub use highway::{CABIN_AMBIENT, CABIN_FILL, Drive, HIGHWAY_HEADING, WINDOW_TRANSMISSION, cabin_open, head_unit_brightness};
+pub use jog::{Gait, Hold};
 
 /// The environment a device has when none is named, and what `environment` with no name resets to.
 pub const OFF: &str = "off";
@@ -221,65 +228,9 @@ pub enum MotionKind {
     Jog,
 }
 
-/// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others
-/// (`night_city`, #1380, is [`city`]'s).
-pub const PRESETS: &[Preset] = &[
-    Preset {
-        name: "daylight",
-        label: "Daylight",
-        summary: "Outdoors under an open sky: the sun, the sky's gradient and the ground, with the hand's slow sway.",
-        time_of_day: 15.0,
-        weather: Weather::Clear,
-        coating: Coating::Glossy,
-        lamps: &[],
-        motion: MotionKind::Hand,
-    },
-    Preset {
-        name: "sunlight",
-        label: "Direct sunlight",
-        summary: "Bright outdoor sun on the glass: a sun to sweep through the day, cloud cover, the device's tilt to it, and the contrast the screen keeps under the glare.",
-        time_of_day: 14.5,
-        weather: Weather::Clear,
-        coating: Coating::Glossy,
-        lamps: &[],
-        motion: MotionKind::Held,
-    },
-    Preset {
-        name: "forest",
-        label: "Forest hike",
-        summary: "A trail under a leaf canopy: green light, the sun through gaps in the leaves as bright patches drifting over the screen, and a walking hand's sway.",
-        time_of_day: 13.0,
-        weather: Weather::Clear,
-        coating: Coating::Glossy,
-        lamps: &[],
-        motion: MotionKind::Walk,
-    },
-    Preset {
-        name: "highway",
-        label: "Highway drive",
-        summary: "Inside a car on a highway, for a head unit or a phone in a mount: the sun through the windshield sweeping across the glass as the road curves, the road's vibration, the dash's ambient light and oncoming headlights at night, rain and wipers on the windshield.",
-        time_of_day: 16.5,
-        weather: Weather::Clear,
-        coating: Coating::Glossy,
-        lamps: &[CABIN_AMBIENT],
-        motion: MotionKind::Vehicle,
-    },
-    city::PRESET,
-    Preset {
-        name: "jogging",
-        label: "Jogging",
-        summary: "Running on a wooded trail while glancing at a phone in the hand or a watch on the wrist: a bob and sway at the running cadence, the wrist's turn for a glance, sun and shade from the trees, and the trail blurred by the motion behind a sharp screen.",
-        time_of_day: 9.5,
-        weather: Weather::Clear,
-        coating: Coating::Glossy,
-        lamps: &[],
-        motion: MotionKind::Jog,
-    },
-];
-
-/// A car's ambient light strip, up and behind the driver (the headliner's and doors' lighting): what
-/// the glass of a head unit mirrors at night. Scaled by [`Resolved::night`], so it is out by day.
-pub const CABIN_AMBIENT: Lamp = Lamp { direction: [0.0, 0.62, 0.78], kelvin: 4_200.0, nits: 12.0, radius: 0.3 };
+/// Every environment the system knows, one line per preset module (each module's `PRESET`). The
+/// starter is `daylight`; #1379-#1383 add the others. The order is the catalog's.
+pub const PRESETS: &[Preset] = &[daylight::PRESET, sunlight::PRESET, forest::PRESET, highway::PRESET, city::PRESET, jog::PRESET];
 
 pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
@@ -773,12 +724,6 @@ impl Resolved {
         now.contrast_in(self.motion.pose(seconds), self.sun_share(seconds))
     }
 
-    /// A car's cabin as the glass mirrors it, cd/m²: its dark trim, lit by what comes in through the
-    /// windows (a twentieth of the sky's light; the shader's `highway_cabin`).
-    pub fn cabin_interior(&self) -> [f32; 3] {
-        [0, 1, 2].map(|i| CABIN_FILL * 0.5 * (self.zenith[i] + self.horizon[i]))
-    }
-
     /// Turns the user to face `heading` degrees: the sun's azimuth moves by it.
     pub fn face(&mut self, heading: f32) {
         self.sun_azimuth = sun_azimuth(self.time_of_day) + heading;
@@ -860,164 +805,6 @@ pub fn sun_glare_nits(sun_lux: f32, fresnel: f32, angle: f32, roughness: f32) ->
 /// The ratio of the white to the black the eye sees once `reflected` cd/m² lie over both.
 pub fn contrast_ratio(white: f32, black: f32, reflected: f32) -> f32 {
     (white + reflected) / (black + reflected)
-}
-
-// Forest (#1381): a canopy over a trail. Under leaves the sky the glass mirrors is mostly them, lit
-// green from above, and the sun reaches the device only through gaps: each gap is a pinhole that
-// projects an image of the sun's disk, about the gap's height / 108 across (the disk is 0.53°;
-// Smith et al. 1989, "Penumbral effects on sunlight penetration in plant communities"), so a canopy
-// 12 m up throws sunflecks about 11 cm across, the size of a phone. Where one lands the sun both
-// glints in the glass and lights the screen's surface, whose diffuse reflection (ρE/π, ρ about 1%
-// for a phone's front stack) lifts the blacks as a bright patch; the shader draws the gaps as an
-// animated projected pattern that the walk and the wind move across the screen.
-
-/// A phone's front stack's diffuse reflectance (specular excluded): what of the light landing on
-/// the screen comes back as a veil, ρE/π cd/m² under E lux.
-pub const SCREEN_DIFFUSE: f32 = 0.01;
-/// Steps a second at a hiker's walking cadence (about 110 a minute).
-pub const STEP_HZ: f32 = 1.8;
-/// The sun's disk's angular diameter, radians: a pinhole's sunfleck is its height times this.
-pub const SUN_DIAMETER: f32 = 0.0093;
-
-/// Leaves over the device.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Canopy {
-    /// The share of the sky the leaves hide, 0..1: the rest are gaps, and the share of the screen in a sunfleck.
-    pub cover: f32,
-    /// How high the leaves are over the device, meters: sets a sunfleck's size.
-    pub height_m: f32,
-    /// The color of light through and off sunlit leaves (linear, brightest channel 1).
-    pub leaf: [f32; 3],
-    /// What the leaves under a clear sun shine with, as a share of the sun's illuminance on the
-    /// ground over π: the leaves' transmittance and reflectance, averaged with their shaded ones.
-    pub glow: f32,
-    /// How fast the flecks drift with the wind, m/s.
-    pub wind: f32,
-    /// The walk's pace, m/s: the canopy's pattern sweeps down the screen at it.
-    pub walk: f32,
-}
-
-/// A temperate broadleaf canopy over a trail at a hiking pace: 12% of the sky open (a closed
-/// canopy's sky view, as hemispherical photographs measure it, is 5-20%) and about 4 km/h.
-pub const FOREST_CANOPY: Canopy = Canopy { cover: 0.88, height_m: 12.0, leaf: [0.42, 1.0, 0.30], glow: 0.015, wind: 0.08, walk: 1.1 };
-
-/// The canopy an environment walks under, if any.
-pub fn canopy(name: &str) -> Option<Canopy> {
-    name.eq_ignore_ascii_case("forest").then_some(FOREST_CANOPY)
-}
-
-impl Canopy {
-    /// A sunfleck's diameter on the screen, meters.
-    pub fn fleck_m(&self) -> f32 {
-        self.height_m * SUN_DIAMETER
-    }
-}
-
-impl Resolved {
-    /// Puts `c` overhead: the sky becomes mostly leaves, lit by the sun from above, the horizon
-    /// the trunks and understory in their shade, the ground a dim forest floor (its sunflecks
-    /// averaged in). The sun's own light is kept: it is what lands in a gap.
-    pub fn under(&mut self, c: Canopy) {
-        let gap = 1.0 - c.cover;
-        let on_ground = self.sun_lux * self.sun_elevation.max(0.0).to_radians().sin();
-        let leaves = c.glow * on_ground / std::f32::consts::PI + 0.08 * luma(self.zenith);
-        let shade = 0.3 * leaves + gap * luma(self.horizon) * 0.3;
-        let floor = 0.12 * (gap * on_ground + std::f32::consts::PI * leaves) / std::f32::consts::PI;
-        let trunk = [0.55, 0.8, 0.4];
-        for i in 0..3 {
-            self.zenith[i] = c.cover * leaves * c.leaf[i] + gap * self.zenith[i];
-            self.horizon[i] = shade * trunk[i];
-            self.ground[i] = floor * [0.6, 0.75, 0.45][i];
-        }
-        self.canopy = Some(c);
-    }
-
-    /// The light a sunfleck adds to the screen's surface at `pose`, cd/m²: the sun's illuminance
-    /// on the glass, ρE/π. Zero without a canopy (elsewhere the sun is everywhere or nowhere).
-    pub fn fleck_nits(&self, pose: Pose) -> f32 {
-        if self.canopy.is_none() {
-            return 0.0;
-        }
-        let m = pose.matrix();
-        let n = [m[0][2], m[1][2], m[2][2]];
-        let lit = self.sun_lux * dot(n, self.sun_dir).max(0.0);
-        SCREEN_DIFFUSE * lit / std::f32::consts::PI * self.glare_scale()
-    }
-
-    /// The screen's contrast ratio in shade and in a sunfleck at `pose`: in shade the glass
-    /// mirrors the leaves and the screen's surface takes their light; in a fleck the sun's glint
-    /// and its diffuse veil join them. `None` without a canopy.
-    pub fn dapple_contrast(&self, pose: Pose) -> Option<(f32, f32)> {
-        self.canopy?;
-        let (sky, sun) = self.reflected_split(pose, 1.0);
-        // The shade's own veil: the leaves and the sky through the gaps, ρ·πL/π.
-        let ambient = SCREEN_DIFFUSE * luma(self.zenith) * self.glare_scale();
-        let white = self.screen_nits * self.screen_scale(pose.roll);
-        let black = white / NATIVE_CONTRAST;
-        let shade = contrast_ratio(white, black, sky + ambient);
-        let fleck = contrast_ratio(white, black, sky + ambient + sun + self.fleck_nits(pose));
-        Some((shade, fleck))
-    }
-}
-
-/// The heading a car on the highway drives at by default, degrees: an afternoon sun over the
-/// driver's shoulder, where the glass mirrors it as the road curves.
-pub const HIGHWAY_HEADING: f32 = 60.0;
-/// The share of the sky's light a car's cabin returns (dark trim, lit through its windows).
-pub const CABIN_FILL: f32 = 0.05;
-
-/// The share of the light outside a car's windows that comes through them: the windshield passes
-/// 70-80% and rear privacy glass 20-35%, so the windows the glass of a mounted device mirrors (the
-/// side and rear ones) pass about half.
-pub const WINDOW_TRANSMISSION: f32 = 0.5;
-
-/// The share of the world the glass of a device mounted in a car mirrors through the windows, in
-/// world direction `d`: the band between the belt line and the roof, through tinted glass (the
-/// rest is the cabin). The shader's `hw_cabin_open` is the same function.
-pub fn cabin_open(d: [f32; 3]) -> f32 {
-    WINDOW_TRANSMISSION * smoothstep(-0.10, -0.02, d[1]) * (1.0 - smoothstep(0.42, 0.52, d[1]))
-}
-
-/// A head unit's brightness by how dark it is: day mode, and the dim night mode cars switch to
-/// with the headlights (#1382: "the display at night brightness").
-pub fn head_unit_brightness(night: f32) -> f32 {
-    let (day, dark) = (0.55, 0.12);
-    day + (dark - day) * night.clamp(0.0, 1.0)
-}
-
-/// The road a car drives (#1382): its speed, how it curves and the rain on its windshield. Its
-/// curves are sinusoids of the heading, so a snapshot at a time is reproducible, and they turn the
-/// sun across the glass (`Resolved::sun_dir_at`) as the road bends in the windshield.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Drive {
-    /// m/s.
-    pub speed: f32,
-    /// The heading's swings: (degrees, Hz, phase).
-    pub bends: [(f32, f32, f32); 2],
-    /// 0..1: rain on the windshield (the wipers run while there is some).
-    pub rain: f32,
-}
-
-impl Drive {
-    /// 30 m/s (108 km/h, 67 mph) along long sweeping curves: a few hundred meters of radius at the
-    /// tightest, as an interstate's design speed allows.
-    pub const HIGHWAY: Drive = Drive { speed: 30.0, bends: [(14.0, 0.035, 0.0), (5.0, 0.083, 1.9)], rain: 0.0 };
-
-    /// The car's heading `seconds` in, degrees from where it started.
-    pub fn heading_at(&self, seconds: f32) -> f32 {
-        self.bends.iter().map(|(deg, hz, ph)| deg * (std::f32::consts::TAU * hz * seconds + ph).sin()).sum()
-    }
-
-    /// The road's curvature under the car `seconds` in, 1/m (positive bends right): the heading's
-    /// rate over the speed.
-    pub fn curvature_at(&self, seconds: f32) -> f32 {
-        let rate: f32 = self
-            .bends
-            .iter()
-            .map(|(deg, hz, ph)| deg.to_radians() * std::f32::consts::TAU * hz * (std::f32::consts::TAU * hz * seconds + ph).cos())
-            .sum();
-        rate / self.speed.max(1.0)
-    }
 }
 
 /// A device's pose: small rotations about its axes, degrees.
