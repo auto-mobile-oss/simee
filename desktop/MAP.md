@@ -15,7 +15,7 @@ Rune app, one window for both platforms:
 - `device.rs` (the live iOS device facade; a stub where there's no simulator service, so the window builds and tests on Linux)
 - `events.rs` (the playing recording's rows, #1056: the Events pane (`PaneId::Events`) and the Logs and Network panes in playback, read through `recording_events` with the search as `q`, the session's cursor lighting a row in each, click and ↑/↓ to seek, Follow and its chip, a flow's detail; scenes `playback-events`, `playback-logs`, `playback-network`)
 - `host_terms.rs` (what each host calls things, #2016: the file manager, quit, the trash, settings, one table per host the labels read from; the reveal command per host and the camera privacy page; a test fails on Finder, Quit, Trash or Preferences in a Windows string)
-- `icons.rs` (SVG icons)
+- `icons.rs` (SVG icons: the app's own 24-pt stroke set, and the Fluent UI System Icons the Windows look draws in their place through Rune's icon swap, #2020; one `fluent!` table maps each name to its file in `assets/icons/fluent/`, with the MIT license beside them; tests fail for an icon with no Fluent entry and for an SVG no entry uses)
 - `ios.rs` (live iOS device, capture thread; macOS)
 - `keys.rs` (host keys → HID)
 - `layouts.rs` (prototype window layouts for many devices behind `SIMEE_LAYOUT=rail|grid|tabs|placed`, #281; `docs/design/desktop-layouts.md`)
@@ -42,4 +42,5 @@ Rune app, one window for both platforms:
 - `timeline.rs` (the playing recording's timeline under the transport, #1066: the lanes over `sim_core::timeline::lanes`, hover, click to seek, drag to select, wheel zoom, hidden lanes in `registry.rs`' prefs, `perf_record_open` on an attachment; the `PlaybackSession` holds it beside its cursor, which it reaches through `Hooks`; scenes `timeline`, `timeline-light`)
 - `tooling_pane.rs` (the Tooling pane, #868, a page of the left pane's bottom group, never an inspector tab (#1349), one section a platform: the Android SDK's inventory, updates with stage/apply progress and Cancel, and the cleanup plan with a check box per candidate; Xcodes, simulator runtimes, SDK mismatches and the simulator cleanup plan, #1371; its own worker, the `tooling_*` methods, every change through the confirmation sheet; scenes `pane-tooling`, `tooling-running`, `tooling-confirm`, `tooling-apple`, `tooling-apple-confirm`)
 - `tools.rs` (the Tools pane: iOS's controls and the method table as `Tool`s, in sections you collapse, move, hide and pin from)
+- `type_ramp.rs` (the Windows look's type, #2020: Segoe UI Variable and Cascadia Mono by family, Selawik from `assets/fonts/selawik/` for scenes in test and `tooling` builds only, the Fluent ramp as `body()`, `label()`, `title()` and `mono_caption()`, and `apply`, which sets the spec's fonts and installs the icon set for the look `SIMEE_LOOK` or the host picks; the Settings window uses the ramp, the other files still read `type_`)
 - `view.rs`

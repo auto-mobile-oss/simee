@@ -37,14 +37,14 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::{self, Theme, radius};
 use rune::{AppSpec, Color, Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, Waker, col, el, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 
 use crate::layouts::Layout;
 use crate::settings::Settings;
-use crate::{State, icons};
+use crate::{State, icons, type_ramp};
 
 /// The window's content size: the macOS settings window's usual width, tall enough for the longest
 /// page; it doesn't resize (the guidelines dim zoom: a page fits the window).
@@ -1001,7 +1001,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
         .w_full()
         .h(crate::panes::TITLE_H)
         .center()
-        .child(text(m.page.title()).key("settings-title").font(type_::TITLE).color(t.text));
+        .child(text(m.page.title()).key("settings-title").font(type_ramp::title()).color(t.text));
     let frame = col()
         .key("settings-frame")
         .role("dialog")
@@ -1077,7 +1077,7 @@ fn toolbar<W: Host>(m: &Model, t: Theme) -> El {
             .hover_fill(t.hover)
             .on_press(edit::<W>(move |m| m.go(p)))
             .child(rune::icon(p.icon(), 18.0).color(if on { tok::accent(0, true) } else { t.text }))
-            .child(text(p.name()).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
+            .child(text(p.name()).font(type_ramp::label()).color(if on { t.text } else { t.text_secondary }))
     });
     row().key("settings-toolbar").role("tablist").label(TITLE).focus_group().w_full().py(8.0).gap(4.0).center().children(buttons)
 }
@@ -1088,16 +1088,16 @@ fn group(key: &str, label: &str, controls: Vec<El>, t: Theme) -> El {
         .key(format!("settings-group-{key}"))
         .w_full()
         .gap(16.0)
-        .child(text(label.to_owned()).font(type_::BODY).color(t.text).w(150.0).padding(4.0))
+        .child(text(label.to_owned()).font(type_ramp::body()).color(t.text).w(150.0).padding(4.0))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(8.0).children(controls))
 }
 
 fn note(key: &str, line: impl Into<String>, t: Theme) -> El {
-    text(line.into()).key(format!("settings-{key}")).font(type_::LABEL).color(t.text_secondary).wrap()
+    text(line.into()).key(format!("settings-{key}")).font(type_ramp::label()).color(t.text_secondary).wrap()
 }
 
 fn error(key: &str, line: &str) -> El {
-    text(line.to_owned()).key(format!("settings-{key}")).font(type_::LABEL).color(tok::accent(2, true)).wrap()
+    text(line.to_owned()).key(format!("settings-{key}")).font(type_ramp::label()).color(tok::accent(2, true)).wrap()
 }
 
 fn button<W: Host>(key: &str, label: &str, enabled: bool, t: Theme, on: impl Fn(&mut Model) + 'static) -> El {
@@ -1111,7 +1111,7 @@ fn button<W: Host>(key: &str, label: &str, enabled: bool, t: Theme, on: impl Fn(
         .center_y()
         .radius(radius::SM)
         .fill(t.control_off)
-        .child(text(label.to_owned()).font(type_::LABEL).color(if enabled { t.text } else { t.text_secondary }));
+        .child(text(label.to_owned()).font(type_ramp::label()).color(if enabled { t.text } else { t.text_secondary }));
     if enabled { b.on_press(edit::<W>(on)) } else { b }
 }
 
@@ -1128,7 +1128,7 @@ fn segment<W: Host>(key: String, label: &str, on: bool, enabled: bool, t: Theme,
         .center_y()
         .radius(radius::SM)
         .fill(if on { tok::accent(0, true) } else { t.control_off })
-        .child(text(label.to_owned()).font(type_::LABEL).color(if enabled || on { t.text } else { t.text_secondary }));
+        .child(text(label.to_owned()).font(type_ramp::label()).color(if enabled || on { t.text } else { t.text_secondary }));
     if enabled { s.on_press(edit::<W>(press)) } else { s }
 }
 
@@ -1142,7 +1142,7 @@ fn field<W: Host>(
     at: fn(&mut Model) -> &mut TextEdit,
     save: fn(&mut Model),
 ) -> El {
-    rune::text_input(value, type_::BODY)
+    rune::text_input(value, type_ramp::body())
         .key(format!("settings-{key}"))
         .label(label.to_owned())
         .single_line()
@@ -1332,7 +1332,7 @@ fn tooling<W: Host>(m: &Model, t: Theme) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(rune::icon(&icons::PIN, 13.0).color(t.text_secondary))
-                .child(text(id.clone()).font(type_::MONO_CAPTION).color(t.text).grow(1.0))
+                .child(text(id.clone()).font(type_ramp::mono_caption()).color(t.text).grow(1.0))
                 .child(button::<W>(&format!("unpin-{id}"), "Unpin", !busy, t, move |m| m.policy.pin(&item, true)))
         })
         .collect();
@@ -1410,11 +1410,11 @@ fn network<W: Host>(m: &Model, t: Theme) -> El {
             vec![
                 text(c["label"].as_str().unwrap_or("simee inspection CA").to_owned())
                     .key("settings-ca-name")
-                    .font(type_::BODY)
+                    .font(type_ramp::body())
                     .color(t.text),
                 text(format!("SHA-256 {}", fingerprint(c["sha256"].as_str().unwrap_or_default())))
                     .key("settings-ca-sha256")
-                    .font(type_::MONO_CAPTION)
+                    .font(type_ramp::mono_caption())
                     .color(t.text_secondary)
                     .wrap(),
                 if c["expired"] == true {
@@ -1451,7 +1451,7 @@ fn network<W: Host>(m: &Model, t: Theme) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(text(format!("{device} ({name})")).key(format!("settings-{key}")).font(type_::BODY).color(t.text))
+                .child(text(format!("{device} ({name})")).key(format!("settings-{key}")).font(type_ramp::body()).color(t.text))
                 .child(note(&format!("{key}-state"), device_state(d), t))
         })
         .collect();
@@ -1478,7 +1478,7 @@ fn api(m: &Model, t: Theme) -> El {
         (None, None) => ("Off", "This window isn't serving the simee API.".to_owned()),
     };
     let api = vec![
-        text(state.to_owned()).key("settings-api-state").font(type_::TITLE).color(if f.socket.is_some() {
+        text(state.to_owned()).key("settings-api-state").font(type_ramp::title()).color(if f.socket.is_some() {
             tok::accent(4, true)
         } else {
             t.text_secondary

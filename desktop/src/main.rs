@@ -111,6 +111,7 @@ mod thumbs;
 mod timeline;
 mod tooling_pane;
 mod tools;
+mod type_ramp;
 mod view;
 mod vision_nav;
 mod windows;
@@ -3206,6 +3207,8 @@ fn main() {
         min_size: Some(panes::MIN_WINDOW),
         ..AppSpec::new("simee", (1340.0, 870.0), init_startup, admission::view)
     };
+    // The Windows look's fonts and icons (#2020); the macOS look changes nothing.
+    type_ramp::apply(&mut spec);
     // Live Rust editing runs the spec its own way, without the visibility hook.
     #[cfg(feature = "hot")]
     rune::run(spec);
