@@ -9,6 +9,9 @@
 //!   of the Tools pane. iOS's controls and Android's tools are in them alike.
 //! - **Tools** ([`crate::tools::Tool`]): what the sections list, from providers that take the
 //!   device's [`Context`]: the hand-built controls and the API's method table.
+//! - **View slots** ([`ViewSlot`], [`VIEWS`], #1765): the window's places a pane or overlay draws
+//!   into (the left pane's bottom group, over and under the stage, over the window), so placing
+//!   one is a row here and not an edit to [`crate::view`]'s `view()` or `stage()`.
 //!
 //! What the user changed (section order, collapsed and hidden sections, the pinned tools) is
 //! [`Prefs`], in the settings file, shared by both platforms. A section the platform doesn't have
@@ -227,6 +230,89 @@ impl Registry {
         let tools = self.tools(ctx);
         prefs.favorites.iter().filter_map(|id| tools.iter().find(|t| &t.id == id && t.runnable()).cloned()).collect()
     }
+}
+
+// ----- view slots -------------------------------------------------------------------------------
+
+/// Where in the window a [`VIEWS`] entry's elements go (#1765). `view()` and `stage()`
+/// ([`crate::view`]) place each slot's entries in table order, so a pane or overlay that sits in
+/// one of these places is a row here, not an edit to the window's layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSlot {
+    /// The left pane's bottom group, under the device list (#602).
+    SidebarBottom,
+    /// Over the stage's device box, in screen space: HUDs, the record bar, pickers, readouts.
+    StageOverlay,
+    /// Lines under the stage's device box: why a pane is gone, the scripted note, the status.
+    StageNote,
+    /// Menus over the window, after the toolbar's … menu and before the sidebar tab bar's.
+    WindowMenu,
+    /// Over the whole window, last to first beneath: menus, sheets, the palette, Settings.
+    WindowOverlay,
+}
+
+/// What a [`VIEWS`] entry is drawn with besides the [`State`].
+#[derive(Clone, Copy, Debug)]
+pub struct ViewCx {
+    pub t: rune::tok::Theme,
+    /// The stage shows the live device, not an opened recording (#1054).
+    pub live: bool,
+    /// The stage's width as the last layout gave it.
+    pub stage_w: Option<f32>,
+}
+
+/// One entry of [`VIEWS`]: the elements it draws now, none when it has nothing to show.
+pub type ViewFn = fn(&State, &ViewCx) -> Vec<rune::El>;
+
+/// The window's slotted panes and overlays, each slot's entries in drawing order (later is on top).
+#[rustfmt::skip]
+pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
+    (ViewSlot::SidebarBottom, |s, c| vec![crate::view::resources_entry(s, c.t)]),
+    (ViewSlot::SidebarBottom, |s, c| crate::view::page_entries(s, c.t)),
+    (ViewSlot::SidebarBottom, |s, c| vec![crate::view::settings_entry(s, c.t)]),
+    (ViewSlot::SidebarBottom, |s, c| vec![crate::view::api_status(s, c.t)]),
+    (ViewSlot::StageOverlay, |s, c| crate::split_view::stage_highlight(s, c.t).into_iter().collect()),
+    // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
+    (ViewSlot::StageOverlay, |s, c| (!s.media && c.live).then(|| crate::hud::main_overlay(s)).flatten().into_iter().collect()),
+    // The record button and the ring dot (#1053), over the bottom center.
+    (ViewSlot::StageOverlay, |s, c| c.live.then(|| crate::record::main_overlay(s, c.stage_w)).flatten().into_iter().collect()),
+    // The Share control's plate (#266), above the record bar while a stream is out.
+    (ViewSlot::StageOverlay, |s, c| c.live.then(|| crate::share::main_overlay(s, c.stage_w)).flatten().into_iter().collect()),
+    // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
+    (ViewSlot::StageOverlay, |s, c| (!s.media && c.live).then(|| crate::scene::hinge_controls(s)).flatten().into_iter().collect()),
+    // The environment's frame-time HUD (#1378), over the bottom-left corner.
+    (ViewSlot::StageOverlay, |s, c| (!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, c.stage_w)).flatten().into_iter().collect()),
+    // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
+    (ViewSlot::StageOverlay, |s, _| crate::look::overlay(s).into_iter().collect()),
+    // The dev overlays' readout (#190), over the opposite corner.
+    (ViewSlot::StageOverlay, |s, _| crate::overlays::readout(s).into_iter().collect()),
+    (ViewSlot::StageNote, |s, c| crate::view::narrow_note(s, c.t).into_iter().collect()),
+    (ViewSlot::StageNote, |s, c| crate::view::scripted_note(s, c.t).into_iter().collect()),
+    (ViewSlot::StageNote, |s, c| crate::view::status_line(s, c.t).into_iter().collect()),
+    // The Link control's picker of phones or glasses (#1451).
+    (ViewSlot::WindowMenu, |s, c| crate::link_control::picker(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::list::sort_menu(s, c.t).into_iter().collect()),
+    // The device's actions menu (#608), and the confirmation an erase or delete asks first.
+    (ViewSlot::WindowOverlay, |s, c| crate::device_menu::rename_error(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::device_menu::menu(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::device_menu::sheet(s, c.t).into_iter().collect()),
+    // The New device sheet (#602) over the window, and the list a picker opened over it.
+    (ViewSlot::WindowOverlay, |s, c| crate::new_device::sheet(s, c.t)),
+    // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
+    (ViewSlot::WindowOverlay, |s, c| crate::split_view::menu(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::split_view::ghost(s, c.t).into_iter().collect()),
+    // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
+    // question, over everything.
+    (ViewSlot::WindowOverlay, |s, c| crate::tools::customize(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::palette::overlay(s, c.t)),
+    (ViewSlot::WindowOverlay, |s, c| crate::record::quit_sheet(s, c.t).into_iter().collect()),
+    // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
+    (ViewSlot::WindowOverlay, |s, c| crate::settings_window::overlay(s, c.t).into_iter().collect()),
+];
+
+/// Every element `slot`'s [`VIEWS`] entries draw now, in table order.
+pub fn views(slot: ViewSlot, s: &State, cx: &ViewCx) -> Vec<rune::El> {
+    VIEWS.iter().filter(|(at, _)| *at == slot).flat_map(|(_, f)| f(s, cx)).collect()
 }
 
 // ----- what the user changed --------------------------------------------------------------------
@@ -485,6 +571,17 @@ mod tests {
 
     fn ids(v: &[SectionId]) -> Vec<&str> {
         v.to_vec()
+    }
+
+    #[test]
+    fn every_view_slot_has_its_entries_together() {
+        use ViewSlot::*;
+        let slots: Vec<ViewSlot> = VIEWS.iter().map(|(at, _)| *at).collect();
+        for slot in [SidebarBottom, StageOverlay, StageNote, WindowMenu, WindowOverlay] {
+            let first = slots.iter().position(|s| *s == slot).unwrap_or_else(|| panic!("{slot:?} has no entry"));
+            let last = slots.iter().rposition(|s| *s == slot).expect("found above");
+            assert!(slots[first..=last].iter().all(|s| *s == slot), "{slot:?}'s rows are one run, so its order reads top to bottom");
+        }
     }
 
     #[test]
