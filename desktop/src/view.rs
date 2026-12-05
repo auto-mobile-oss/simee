@@ -75,6 +75,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // Windows' menu bar's open menu (#2018).
+    let root = root.children(crate::menubar::dropdown(s, t));
     let cx_views = ViewCx { t, live: s.player.shown().is_none(), stage_w };
     let root = root.children(views(ViewSlot::WindowMenu, s, &cx_views));
     // The sidebar tab bar's … menu.

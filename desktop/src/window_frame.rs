@@ -343,6 +343,9 @@ mod tests {
         };
         let list = rect(&rt, "sidebar-toggle");
         assert!((list[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {list:?}");
+        // #2018: the menu bar's titles in the band, clear of the caption buttons.
+        let file = rect(&rt, "menubar-title-file");
+        assert!(file[1] + file[3] <= crate::panes::TITLE_H && file[0] + file[2] < size.0 - 138.0, "File in the band: {file:?}");
         if crate::host_terms::HOST != Host::Windows {
             let caption = rect(&rt, "caption-stand-in");
             assert_eq!(caption, [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H], "at the top-right corner");
