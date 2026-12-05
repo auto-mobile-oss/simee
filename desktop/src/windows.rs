@@ -12,12 +12,14 @@
 //!
 //! A saved window reopens on the monitors there are now through `sim_core::window_place`
 //! ([`reopen`], #2025): Rune's displays become its monitors here, the one place this module reads
-//! Rune. A pop-out's own title names its device ([`popout_title`]), which Alt+Tab and the taskbar
-//! show.
+//! Rune. A window opened by a drop goes wholly inside the work area under the pointer
+//! ([`open_under`]), and a maximized, full-screen or (on Windows) snapped window is one a pop-out's
+//! fit leaves at its size ([`held`]). A pop-out's own title names its device ([`popout_title`]),
+//! which Alt+Tab and the taskbar show.
 
 use std::collections::BTreeMap;
 
-use sim_core::window_place::{self, Monitor, Rect, Restored, Saved};
+use sim_core::window_place::{self, Monitor, Observed, Rect, Restored, Saved};
 
 use crate::settings::WindowFrame;
 use crate::split::{self, PaneId, Tree, Zone};
@@ -124,6 +126,35 @@ pub fn reopen(frame: WindowFrame, displays: &[rune::Display]) -> Restored {
     window_place::restore(&Saved::frame((frame.x, frame.y), (frame.width, frame.height)), &monitors(displays))
 }
 
+/// Where a new window of `size` points opens for a drop at desktop point `at`: its title bar under
+/// the pointer, wholly inside the work area of the display under it, else the nearest
+/// (`window_place::open_at`). With no displays (headless), its title bar under the pointer.
+pub fn open_under(at: (i32, i32), size: (f32, f32), displays: &[rune::Display]) -> (i32, i32) {
+    window_place::open_at(at, size, &monitors(displays))
+}
+
+/// Rune's report of where a window is, as `window_place` reads it.
+pub fn observed(p: &rune::WindowPlacement) -> Observed {
+    Observed {
+        position: p.position,
+        content: Rect::of((p.content_position, p.content_size)),
+        scale: p.scale,
+        maximized: p.maximized,
+        minimized: p.minimized,
+        full_screen: p.full_screen,
+        restore: p.restore.map(Rect::of),
+        monitor: p.display.map(Rect::of),
+        work: p.work_area.map(Rect::of),
+    }
+}
+
+/// Whether the system holds the window `p` reports where it is (`window_place::held`): maximized,
+/// full screen, or on Windows snapped to a zone of its work area (halves, quarters, Snap Layouts),
+/// so a pop-out's fit leaves its size alone rather than fighting Snap.
+pub fn held(p: &rune::WindowPlacement, host: crate::host_terms::Host) -> bool {
+    window_place::held(&observed(p), host == crate::host_terms::Host::Windows)
+}
+
 /// A pop-out's own title: its device's name and kind (`iPhone 17 · iOS 26.5`), which the taskbar,
 /// Alt+Tab and the Window menu show; the app's name before it has a device.
 pub fn popout_title(name: &str, label: &str) -> String {
@@ -213,6 +244,38 @@ mod tests {
         let r = reopen(frame, &[laptop]);
         assert_eq!((r.position, r.size, r.scale), ((3024 - 1600, 200), (800.0, 600.0), 2.0));
         assert_eq!(reopen(frame, &[]).position, (3500, 200), "headless: where it was");
+    }
+
+    #[test]
+    fn a_dropped_pane_s_window_opens_inside_the_work_area() {
+        let display = |position, size, scale, primary| rune::Display { id: None, name: None, position, size, scale, primary };
+        let monitor = display((0, 0), (1920, 1080), 1.0, true);
+        // A drop at the bottom-right corner: the window whole on the display, not past its edges.
+        assert_eq!(open_under((1915, 1075), (500.0, 400.0), std::slice::from_ref(&monitor)), (1920 - 500, 1080 - 400));
+        assert_eq!(open_under((1000, 500), (500.0, 400.0), &[monitor]), (920, 490), "title bar under the pointer");
+        assert_eq!(open_under((1000, 500), (500.0, 400.0), &[]), (840, 480), "headless: as before");
+    }
+
+    #[test]
+    fn a_snapped_window_is_held_on_windows_and_a_maximized_one_everywhere() {
+        use crate::host_terms::Host;
+        let placement = |content: ((i32, i32), (u32, u32)), maximized| rune::WindowPlacement {
+            position: content.0,
+            content_position: content.0,
+            content_size: content.1,
+            scale: 1.0,
+            maximized,
+            minimized: false,
+            full_screen: false,
+            restore: None,
+            display: Some(((0, 0), (1920, 1080))),
+            work_area: Some(((0, 0), (1920, 1032))),
+        };
+        let left_half = placement(((0, 0), (960, 1032)), false);
+        assert!(held(&left_half, Host::Windows));
+        assert!(!held(&left_half, Host::Macos), "Snap is Windows'");
+        assert!(!held(&placement(((100, 100), (500, 900)), false), Host::Windows), "floating");
+        assert!(held(&placement(((100, 100), (500, 900)), true), Host::Macos), "maximized");
     }
 
     #[test]

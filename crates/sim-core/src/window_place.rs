@@ -21,6 +21,10 @@
 //! reopen where they did: kept as it was while a point on its title bar (`LEGACY_GRAB` pixels
 //! in) is inside any monitor's bounds, work area or not.
 //!
+//! A new window opened by a drop goes wholly inside the work area under the pointer
+//! ([`open_at`]), and a window the system holds (maximized, full screen, snapped) is one the app
+//! leaves at its size ([`held`]).
+//!
 //! Pure geometry, no window system: the desktop turns its displays into [`Monitor`]s.
 
 use serde::{Deserialize, Serialize};
@@ -320,6 +324,42 @@ pub fn capture(o: &Observed) -> Option<Saved> {
     Some(saved(o.position, (o.content.width, o.content.height), state))
 }
 
+/// Whether the window system holds a window where it is, so the app shouldn't resize it (a
+/// device's turn, a sidebar shown): maximized, full screen, or, where `snaps` (Windows' Snap),
+/// filling a zone of its work area ([`snap_zone`]). A resize would take it out of that state.
+pub fn held(o: &Observed, snaps: bool) -> bool {
+    o.maximized || o.full_screen || (snaps && o.work.is_some_and(|w| snap_zone(o.content, w).is_some()))
+}
+
+/// How far into a new window, in points, the pointer that opened it is: on its title bar.
+const DROP_GRAB: (f64, f64) = (80.0, 10.0);
+
+/// Where a new window of `size` points opened by a drop at desktop point `at` goes: its title bar
+/// under the pointer, on the monitor under it (else the nearest; the primary breaks a tie), and
+/// wholly inside that monitor's work area, so a drop by a screen's edge or on the taskbar opens
+/// no window off-screen or under the taskbar. A window larger than the work area keeps its
+/// top-left corner in it. With no monitors to check (a headless run), the title bar under the
+/// pointer at 2x.
+pub fn open_at(at: (i32, i32), size: (f32, f32), monitors: &[Monitor]) -> (i32, i32) {
+    let point = (i64::from(at.0), i64::from(at.1));
+    let under = monitors.iter().find(|m| m.bounds.contains(point)).or_else(|| {
+        let spot = Rect::new(at.0, at.1, 1, 1);
+        monitors.iter().min_by_key(|m| (m.bounds.distance(&spot), !m.primary))
+    });
+    let Some(m) = under else {
+        return (at.0.saturating_sub((DROP_GRAB.0 * 2.0) as i32), at.1.saturating_sub((DROP_GRAB.1 * 2.0) as i32));
+    };
+    let scale = m.scale();
+    let px = |points: f32| (f64::from(positive(points)) * scale).round() as i64;
+    let start = (point.0 - (DROP_GRAB.0 * scale).round() as i64, point.1 - (DROP_GRAB.1 * scale).round() as i64);
+    let w = m.work;
+    let clamp = |v: i64, lo: i32, len: u32, size: i64| {
+        let hi = (i64::from(lo) + i64::from(len) - size).max(i64::from(lo));
+        v.clamp(i64::from(lo), hi) as i32
+    };
+    (clamp(start.0, w.x, w.width, px(size.0)), clamp(start.1, w.y, w.height, px(size.1)))
+}
+
 /// The fractions a snapped frame's size takes of its work area, and those its offset takes.
 const SIZES: [f32; 6] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0];
 const OFFSETS: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -545,6 +585,46 @@ mod tests {
         assert_eq!(capture(&Observed { minimized: true, ..base }), None);
         assert_eq!(capture(&Observed { full_screen: true, ..base }), None);
         assert_eq!(capture(&Observed { scale: 0.0, ..base }), None);
+    }
+
+    #[test]
+    fn maximized_full_screen_and_snapped_windows_are_held_where_they_are() {
+        let l = laptop();
+        let base = Observed {
+            position: (200, 300),
+            content: Rect::new(200, 300, 1600, 1200),
+            scale: 2.0,
+            monitor: Some(l.bounds),
+            work: Some(l.work),
+            ..Observed::default()
+        };
+        assert!(!held(&base, true), "a floating window");
+        assert!(held(&Observed { maximized: true, ..base }, false));
+        assert!(held(&Observed { full_screen: true, ..base }, false));
+        // Snapped to the work area's left half: held where Snap is, not elsewhere.
+        let half = Observed { position: (0, 74), content: Rect::new(0, 74, 1512, 1890), ..base };
+        assert!(held(&half, true));
+        assert!(!held(&half, false));
+        // No work area known: nothing to be snapped to.
+        assert!(!held(&Observed { work: None, ..half }, true));
+    }
+
+    #[test]
+    fn a_window_opened_by_a_drop_is_whole_inside_the_work_area() {
+        // A 1.5x monitor, its taskbar along the bottom (2088 px of 2160 usable), right of the laptop.
+        let (l, m) = (laptop(), monitor_at(3024, 0));
+        // In the middle of the monitor: its title bar under the pointer (80, 10 points in).
+        assert_eq!(open_at((5000, 1000), (500.0, 400.0), &[l, m]), (5000 - 120, 1000 - 15));
+        // On the taskbar at the bottom-right corner: above the taskbar, left of the edge.
+        assert_eq!(open_at((3024 + 3830, 2150), (500.0, 400.0), &[l, m]), (3024 + 3840 - 750, 2088 - 600));
+        // Under the laptop's menu bar at its top-left: below it.
+        assert_eq!(open_at((5, 5), (500.0, 400.0), &[l, m]), (0, 74));
+        // Off every monitor (a drop past the right edge): onto the nearest, whole.
+        assert_eq!(open_at((9000, 500), (500.0, 400.0), &[l, m]), (3024 + 3840 - 750, 500 - 15));
+        // Larger than the work area: its top-left corner in it.
+        assert_eq!(open_at((5000, 1000), (4000.0, 3000.0), &[l, m]), (3024, 0));
+        // No monitors (headless): the title bar under the pointer at 2x.
+        assert_eq!(open_at((1000, 500), (500.0, 400.0), &[]), (840, 480));
     }
 
     #[test]

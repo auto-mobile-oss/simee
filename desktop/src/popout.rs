@@ -744,6 +744,17 @@ impl Window {
         self.device.as_ref().map(|d| d.info.udid.as_str())
     }
 
+    /// Whether the system holds this window at its size ([`windows::held`]: maximized, full
+    /// screen, or snapped on Windows) at a size other than the one its last fit asked for, which
+    /// a fitted window that happens to fill a zone of its work area has.
+    fn held(&self, placement: Option<&rune::WindowPlacement>) -> bool {
+        placement.is_some_and(|p| {
+            let now = p.logical_content_size();
+            let fitted = self.resized_to.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
+            windows::held(p, crate::shortcut_label::host()) && !(fitted && !p.maximized && !p.full_screen)
+        })
+    }
+
     /// Where this window is, from its native window (tests set one through
     /// `panes::set_test_placement`).
     fn placement(&self) -> Option<rune::WindowPlacement> {
@@ -1323,8 +1334,10 @@ fn open_window(
     w.synced_tree = Some(w.split.tree.clone());
     // A frame saved on a display that's gone opens on one that's there; a drop opens under the
     // pointer, its title bar there.
-    let reopened = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() }));
-    w.placed = reopened.map(|(position, _)| position).or(at.map(|(x, y)| (x - 160, y - 20)));
+    // A drop by a screen's edge or on the taskbar opens the window whole inside the work area.
+    let displays = if s.offline { Vec::new() } else { rune::displays() };
+    let reopened = frame.map(|f| placed(f, &displays));
+    w.placed = reopened.map(|(position, _)| position).or(at.map(|at| windows::open_under(at, fitted, &displays)));
     // Tests drive the window themselves: they can't open native ones.
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
@@ -3052,7 +3065,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             let room = placement.as_ref().and_then(crate::room_on_display);
             let now = placement.as_ref().map_or(SPLIT_SIZE, rune::WindowPlacement::logical_content_size);
             let to = fit_in_room((now.0.max(SPLIT_SIZE.0), now.1.max(SPLIT_SIZE.1 * 0.8)), None, room);
-            if (to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 {
+            if !w.held(placement.as_ref()) && ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0) {
                 w.resized_to = Some(to);
                 tx.resize_window(to);
             }
@@ -3073,7 +3086,11 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         tx.set_window_size_limits(Some(w.min_size), w.max_size);
         let placement = w.placement();
         let room = placement.as_ref().and_then(crate::room_on_display);
-        let to = if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
+        // Maximized, full screen or snapped (Windows' Snap, #2025): a refit would take the
+        // window out of it, so it keeps the size the system gave it.
+        let to = if w.sized_for.is_some() && w.held(placement.as_ref()) {
+            None
+        } else if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
             Some(fit_panel(size, open))
         } else {
             // Opened at its saved frame: kept, unless it is off the device's shape or its display.
@@ -3867,6 +3884,33 @@ mod tests {
         win.frame(1.0 / 60.0);
         assert_eq!(win.state.min_size, (MIN_W, MIN_H));
         crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #2025: a pop-out snapped by Windows' Snap (here the left half of the work area) keeps
+    /// Snap's size when its device turns or its sidebar shows, rather than refitting out of the
+    /// zone; on macOS, which has no Snap, the same frame is refitted as ever.
+    #[test]
+    fn a_snapped_pop_out_keeps_snap_s_size_on_windows() {
+        use crate::host_terms::Host;
+        for (host, kept) in [(Host::Windows, true), (Host::Macos, false)] {
+            let _h = crate::shortcut_label::as_host(host);
+            let mut main = main_window(two_running);
+            // 720 by 800 points at 2x: the left half of a 1440 by 800 point work area.
+            crate::panes::set_test_placement_in(Some((720.0, 800.0)), (2880, 1800), Some(((0, 0), (2880, 1600))));
+            act(&mut main, Action::PopOut("A1".into()));
+            let mut win = take_window(&mut main, "A1");
+            win.frame(1.0 / 60.0);
+            assert!(win.state.resized_to.is_some(), "{host:?}: its first fit");
+            let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+            win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+            win.frame(1.0 / 60.0);
+            assert_eq!(win.state.resized_to.is_none(), kept, "{host:?}: after a turn {:?}", win.state.resized_to);
+            assert!(win.state.aspect.is_some_and(|a| a.0 > a.1), "{host:?}: the lock still follows the turn");
+            win.update(|w, _| w.panel.open = true);
+            win.frame(1.0 / 60.0);
+            assert_eq!(win.state.resized_to.is_none(), kept, "{host:?}: after the sidebar shows");
+            crate::panes::set_test_placement(None, (2880, 1800));
+        }
     }
 
     /// #1053: a pop-out has its own record button and ring dot over its stage, for its own device,
