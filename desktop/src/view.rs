@@ -872,18 +872,15 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         tx.request_poll();
         return true;
     }
-    // ⌘V on an Android device types the host's clipboard text into its focused field (#1959).
+    // ⌘V on an Android device types the host's clipboard into its focused field (#1959).
     if s.screen.is_some() && crate::keys::is_paste(k) {
         tx.read_clipboard(|s: &mut State, content: &rune::ClipboardContent, tx: &mut Tx| {
-            let strokes = crate::keys::paste_strokes(content.text());
-            if !strokes.is_empty() {
-                s.inputs.push(Input::Key(crate::keys::KeyAction::Strokes(strokes)));
-                tx.request_poll();
-            }
+            crate::android_paste(s, content.text());
+            tx.request_poll();
         });
         return true;
     }
-    let action = crate::keys::map(k);
+    let action = if s.screen.is_some() { crate::keys::map_android(k) } else { crate::keys::map(k) };
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {
         s.inputs.push(Input::Key(action));
