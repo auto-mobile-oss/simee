@@ -40,6 +40,9 @@ use super::setup::Exec;
 use crate::params::{opt_bool, str_param};
 use crate::progress::{call_canceled, call_progress, call_step};
 
+/// What a runtime's dyld shared cache takes once built (measured at about 3 GB).
+const DYLD_CACHE_BYTES: u64 = 3_000_000_000;
+
 /// Where `simctl runtime add` puts runtimes: the volume whose free space an apply checks.
 pub const RUNTIME_STORE: &str = "/Library/Developer/CoreSimulator";
 
@@ -452,9 +455,10 @@ fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage, (n
         );
     }
     let what = format!(
-        "add the {} {} simulator runtime with `simctl runtime add --move` (the runtimes installed stay)",
+        "add the {} {} simulator runtime with `simctl runtime add --move` (the runtimes installed stay){}",
         item.download_name(),
-        item.build
+        item.build,
+        if o.prewarm { ", then build its dyld shared cache (about 3 GB more)" } else { "" }
     );
     let sw = Switch { id: &id, to: &item.build, timing: o.timing, confirm: o.confirm, what: &what };
     let version = s.version.as_deref();
@@ -467,7 +471,8 @@ fn apply_one(v: &AppleChangeView, rules: &Rules, o: &ApplyOptions, s: &Stage, (n
         Err(r) => return r,
     };
     // `--move` on the same volume takes nothing; elsewhere the image is copied.
-    let need = s.bytes.saturating_add(tooling_apply::MARGIN);
+    let cache = if o.prewarm { DYLD_CACHE_BYTES } else { 0 };
+    let need = s.bytes.saturating_add(tooling_apply::MARGIN).saturating_add(cache);
     if let Err(why) = tooling_apply::check_runtime_space((v.free)(v.store), need, "add", &id) {
         return result(&id, "refused", json!({"reason": why, "revision": item.build, "space_needed": need}));
     }

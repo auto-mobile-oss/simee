@@ -91,7 +91,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_apply",
-        "platform?(android|ios), items?, when?(now|idle), wait_secs?, confirm?, prewarm?",
+        "platform?(android|ios), items?, when?(now|idle), wait_secs?, confirm?, prewarm?(true)",
         "Switch staged Android packages in (#862): the installed copy becomes the package's one rollback copy (kept until the next \
          good apply or 7 days), the stage moves into place, and the switch is recorded in `<state dir>/tooling/history.jsonl`. \
          Never a downgrade: a stage not newer than the installed revision is skipped (`tooling_rollback` restores the rollback \
