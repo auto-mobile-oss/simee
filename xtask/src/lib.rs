@@ -5,6 +5,8 @@
 //! The steps are data ([`plan`]) and the decisions behind them are pure functions of the changed
 //! files, the host and the installed tools, so tests cover them without running cargo.
 
+pub mod desktop_app;
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,12 +20,14 @@ pub enum Failure {
 }
 
 pub fn usage() -> String {
-    "usage: cargo xtask check [--quick|--all]\n       cargo xtask docs\n  \
+    format!(
+        "usage: cargo xtask check [--quick|--all]\n       cargo xtask docs\n  \
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md from the method table"
-        .into()
+     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md from the method table\n{}",
+        desktop_app::USAGE
+    )
 }
 
 /// How much of the checks to run.
@@ -63,6 +67,9 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
 }
 
 pub fn run(args: &[String]) -> Result<(), Failure> {
+    if args.first().map(String::as_str) == Some("desktop-app") {
+        return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
+    }
     if args == ["docs"] {
         return regenerate_docs(&repo_root());
     }
