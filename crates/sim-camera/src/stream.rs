@@ -88,9 +88,53 @@ pub(crate) trait Device: Send + 'static {
     fn data(&self, index: u32, len: usize) -> &[u8];
 }
 
+/// How a host without errno values (Media Foundation's HRESULTs) says what went wrong: carried as
+/// the source of an `io::Error` ([`Cause::error`]) and read back by [`classify`].
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+pub(crate) enum Cause {
+    /// Another program has the camera.
+    Busy(String),
+    /// The camera or its privacy setting refused access.
+    Denied(String),
+    /// The camera was unplugged.
+    Gone(String),
+}
+
+#[cfg(any(windows, test))]
+impl Cause {
+    pub(crate) fn error(self) -> io::Error {
+        io::Error::other(self)
+    }
+}
+
+#[cfg(any(windows, test))]
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Cause::Busy(s) | Cause::Denied(s) | Cause::Gone(s)) = self;
+        f.write_str(s)
+    }
+}
+
+#[cfg(any(windows, test))]
+impl std::error::Error for Cause {}
+
 /// The crate's error for a failed device call: busy, permission, gone, or a capture failure that
 /// names the call.
 pub(crate) fn classify(err: &io::Error, what: &str, name: &str) -> Error {
+    #[cfg(any(windows, test))]
+    if let Some(cause) = err.get_ref().and_then(|e| e.downcast_ref::<Cause>()) {
+        return match cause {
+            Cause::Busy(d) => Error::Busy(format!("{name} is in use by another program ({what}: {d}); close it and try again")),
+            Cause::Denied(d) => Error::Permission {
+                status: Authorization::Denied,
+                fix: format!(
+                    "{name} can't be opened ({what}: {d}): turn on camera access for desktop apps in Settings > Privacy & security > Camera"
+                ),
+            },
+            Cause::Gone(d) => Error::Missing(format!("{name} was unplugged ({what}: {d})")),
+        };
+    }
     match err.raw_os_error() {
         Some(EBUSY) => Error::Busy(format!("{name} is in use by another program ({what}: {err}); close it and try again")),
         Some(EACCES | EPERM) => Error::Permission {
@@ -731,5 +775,13 @@ pub(crate) mod tests {
         assert!(matches!(e(EPERM), Error::Permission { status: Authorization::Denied, .. }));
         assert!(matches!(e(EBUSY), Error::Busy(m) if m.starts_with("/dev/video0")));
         assert!(matches!(e(5), Error::Capture(m) if m.starts_with("open on /dev/video0")));
+    }
+
+    #[test]
+    fn host_causes_classify_without_errnos() {
+        let c = |cause: Cause| classify(&cause.error(), "reading", "Cam");
+        assert!(matches!(c(Cause::Busy("preempted".into())), Error::Busy(m) if m.starts_with("Cam is in use")));
+        assert!(matches!(c(Cause::Denied("0x80070005".into())), Error::Permission { status: Authorization::Denied, .. }));
+        assert!(matches!(c(Cause::Gone("invalidated".into())), Error::Missing(m) if m.contains("unplugged")));
     }
 }

@@ -37,6 +37,22 @@ impl Authorization {
         }
     }
 
+    /// Maps what Windows records for camera access (Settings > Privacy & security > Camera). Each
+    /// of `consent` is a `Value` of a `CapabilityAccessManager\\ConsentStore\\webcam` key, read
+    /// machine-wide and per user, for apps in general and for desktop apps (`NonPackaged`): `Allow`,
+    /// `Deny`, or `None` when the key or value is missing (access is on until someone turns it
+    /// off). `policy` is the `LetAppsAccessCamera` group policy: 2 forces access off for apps,
+    /// which no setting overrides.
+    pub fn from_windows_consent(consent: &[Option<&str>], policy: Option<u32>) -> Authorization {
+        if policy == Some(2) {
+            Authorization::Restricted
+        } else if consent.iter().flatten().any(|v| v.eq_ignore_ascii_case("deny")) {
+            Authorization::Denied
+        } else {
+            Authorization::Authorized
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Authorization::Authorized => "authorized",
@@ -251,15 +267,45 @@ impl Authorizer for HostAuthorizer {
     }
 }
 
+/// The Windows Settings page that turns camera access on, for [`Action::OpenSettings`].
+pub const WINDOWS_CAMERA_SETTINGS_URI: &str = "ms-settings:privacy-webcam";
+
+/// What a status means on Windows: there is no prompt and no responsible app, only the Settings
+/// page ([`WINDOWS_CAMERA_SETTINGS_URI`]).
+pub fn advise_windows(status: Authorization) -> Advice {
+    let (fix, action) = match status {
+        Authorization::Denied => (
+            Some(
+                "Windows is blocking camera access. Open Settings > Privacy & security > Camera and turn on \"Camera access\" \
+                 and \"Let desktop apps access your camera\" (ms-settings:privacy-webcam), then try again",
+            ),
+            Action::OpenSettings,
+        ),
+        Authorization::Restricted => (
+            Some(
+                "camera access is turned off for apps by a group policy (LetAppsAccessCamera) or the device's administrator, \
+                 and can't be turned on from Settings; ask whoever manages this PC",
+            ),
+            Action::None,
+        ),
+        _ => (None, Action::None),
+    };
+    Advice { status, fix: fix.map(str::to_owned), action, responsible: None }
+}
+
 /// What `status` means for this process on this host: [`advise`] with the responsible app and
 /// whether this process can ask.
 pub fn host_advice(status: Authorization) -> Advice {
+    #[cfg(windows)]
+    {
+        advise_windows(status)
+    }
     #[cfg(target_os = "macos")]
     {
         let declares = crate::avf::bundle_declares(CAMERA_USAGE_KEY).unwrap_or(false);
         advise(status, responsible().as_ref(), declares)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         advise(status, None, false)
     }
@@ -299,13 +345,18 @@ fn host_responsible() -> Option<Responsible> {
     Some(Responsible { name, bundle_id, path: app.display().to_string(), is_self: pid == me, signing })
 }
 
-/// The host's camera permission (`authorizationStatusForMediaType:` on macOS; never prompts).
+/// The host's camera permission (`authorizationStatusForMediaType:` on macOS, the camera privacy
+/// settings on Windows; never prompts).
 pub fn status() -> Result<Authorization> {
     #[cfg(target_os = "macos")]
     {
         crate::avf::authorization_status()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Ok(crate::mf::authorization_status())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok(Authorization::NotRequired)
     }
@@ -318,7 +369,12 @@ pub fn request_access() -> Result<Authorization> {
     {
         crate::avf::request_access()
     }
-    #[cfg(not(target_os = "macos"))]
+    // Windows has no prompt for a desktop app: the status is all there is to report.
+    #[cfg(windows)]
+    {
+        status()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok(Authorization::NotRequired)
     }
@@ -467,6 +523,29 @@ pub(crate) mod tests {
         fn status(&self) -> Result<Authorization> {
             Ok(self.0)
         }
+    }
+
+    #[test]
+    fn windows_consent_maps_to_a_status() {
+        let map = |c: &[Option<&str>], p| Authorization::from_windows_consent(c, p);
+        assert_eq!(map(&[], None), Authorization::Authorized, "no keys: on by default");
+        assert_eq!(map(&[Some("Allow"), Some("Allow"), None], None), Authorization::Authorized);
+        assert_eq!(map(&[Some("Allow"), Some("Deny")], None), Authorization::Denied, "desktop apps off");
+        assert_eq!(map(&[Some("deny")], Some(0)), Authorization::Denied);
+        assert_eq!(map(&[Some("Allow")], Some(1)), Authorization::Authorized);
+        assert_eq!(map(&[Some("Allow")], Some(2)), Authorization::Restricted, "policy wins");
+        assert_eq!(map(&[Some("Deny")], Some(2)), Authorization::Restricted);
+    }
+
+    #[test]
+    fn windows_advice_points_at_the_settings_page() {
+        let denied = advise_windows(Authorization::Denied);
+        assert_eq!(denied.action, Action::OpenSettings);
+        assert!(denied.fix.as_deref().is_some_and(|f| f.contains(WINDOWS_CAMERA_SETTINGS_URI)));
+        let restricted = advise_windows(Authorization::Restricted);
+        assert_eq!((restricted.action, restricted.fix.is_some()), (Action::None, true));
+        let ok = advise_windows(Authorization::Authorized);
+        assert_eq!((ok.action, ok.fix), (Action::None, None));
     }
 
     #[test]

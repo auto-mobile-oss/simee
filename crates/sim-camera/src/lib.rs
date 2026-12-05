@@ -9,7 +9,8 @@
 //! - [`Source`] produces BGRA frames at a requested size; [`Hub`] runs one capture per source and
 //!   fans it out to every subscriber, stopping it when the last one goes. A webcam opens in the
 //!   mode nearest the request (size, then frame rate): AVFoundation on macOS, V4L2 streaming
-//!   (YUYV, NV12, I420 and Motion JPEG to BGRA) on Linux.
+//!   (YUYV, NV12, I420 and Motion JPEG to BGRA) on Linux, a Media Foundation source reader (the
+//!   same formats) on Windows.
 //! - [`hotplug`]: [`Hub::events`] streams cameras added and removed (host notifications, debounced)
 //!   and captures whose source went missing.
 //! - [`device`]: another simee device's live screen as a camera (`device:<udid or name>`,
@@ -39,7 +40,7 @@ mod avc;
 #[cfg(target_os = "macos")]
 mod avf;
 pub mod catalog;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 mod convert;
 pub mod device;
 pub mod draw;
@@ -52,6 +53,8 @@ mod hevc;
 pub mod hotplug;
 pub mod hub;
 pub mod id;
+#[cfg(any(windows, test))]
+mod mf;
 #[cfg(any(target_os = "linux", test))]
 mod movie;
 #[cfg(any(target_os = "linux", test))]
@@ -59,10 +62,10 @@ mod mp4;
 /// The feed's name from when only iOS read it.
 #[cfg(unix)]
 pub use feed as ios_feed;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod select;
 pub mod source;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 mod stream;
 pub mod synth;
 pub mod tcc;

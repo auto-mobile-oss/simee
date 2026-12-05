@@ -86,6 +86,10 @@ widestring = { version = "1", default-features = false, features = ["std"] }
 # whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
 # Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
 windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Media Foundation camera capture in `simee-camera`'s `mf.rs` (COM interfaces: device enumeration,
+# the source reader), the device-interface notification behind hot-plug, and the camera privacy
+# registry keys.
+windows = { version = "0.62", default-features = false, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }

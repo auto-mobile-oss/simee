@@ -1,5 +1,6 @@
 //! Hot-plug: the host says something changed (inotify on `/dev` for `video*` nodes on Linux,
-//! `AVCaptureDeviceWasConnected` / `WasDisconnected` on macOS), the signals are debounced (a USB
+//! `AVCaptureDeviceWasConnected` / `WasDisconnected` on macOS, a device interface notification on
+//! Windows), the signals are debounced (a USB
 //! camera adds two nodes, and udev changes their mode after creating them), then the cameras are
 //! listed again and the difference becomes [`Event`]s on the hub's event stream
 //! ([`crate::Hub::events`]).
@@ -61,7 +62,11 @@ impl HotPlug for HostHotPlug {
         {
             crate::v4l2::watch()
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            crate::mf::watch()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             Err(Error::Unsupported("camera hot-plug events aren't available on this host".into()))
         }
