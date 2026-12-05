@@ -83,7 +83,21 @@ const MARK: u32 = 152;
 
 /// What ⌘3 says where no compositor draws the scene (live Rust editing runs without one).
 pub const UNAVAILABLE: &str = "The 3D view needs the scene's compositor, which live Rust editing (the hot feature) runs without";
-/// What ⌘3 says once the view is on.
+/// What ⌘3 says once the view is on, in this host's keys: "⌘0 face on" on macOS, "Ctrl+0 face
+/// on" on Windows (#2015).
+pub fn on() -> String {
+    use crate::shortcut_label::{FACE_ON, FLIP, host, label, modifier_on};
+    let (shift, alt) = (modifier_on(host(), "shift"), modifier_on(host(), "alt"));
+    let views = ["mod+1", "mod+2", "mod+4", "mod+5"].map(label).join(" ");
+    let (face, flip, left, right) = (FACE_ON.label(), FLIP.label(), label("mod+["), label("mod+]"));
+    format!(
+        "3D view on: drag beside the device to orbit, {shift}-drag to pan, scroll or pinch to zoom; {face} face on, \
+         {views} 3/4, front, side, back, {flip} flip, {left} {right} turn; touches on its screen reach the device, {alt}-drag there to orbit"
+    )
+}
+
+/// [`on()`] as macOS says it, which tests that don't pick a host compare with.
+#[cfg(test)]
 pub const ON: &str = "3D view on: drag beside the device to orbit, ⇧-drag to pan, scroll or pinch to zoom; ⌘0 face on, \
                       ⌘1 ⌘2 ⌘4 ⌘5 3/4, front, side, back, ⌘F flip, ⌘[ ⌘] turn; touches on its screen reach the device, ⌥-drag there to orbit";
 /// The body row of an iPhone's CarPlay display (a car head unit, `sim_core::body`'s car rows):

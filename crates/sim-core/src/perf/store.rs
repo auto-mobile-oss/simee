@@ -110,6 +110,17 @@ fn forget(device_dir: &Path, path: &Path) {
 /// The variable that names the user's home: `HOME` on unix, `USERPROFILE` on Windows.
 const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// [`Store::default_root`] for a Windows host or another (an argument, so every host tests both).
+fn default_root_for(var: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
+    let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
+    let local = || windows.then(|| absolute("LOCALAPPDATA")).flatten().map(|d| Path::new(&d).join("simee").join("perf"));
+    absolute("SIMEE_PERF_DIR")
+        .map(PathBuf::from)
+        .or_else(|| absolute("SIMEE_STATE_DIR").map(|s| Path::new(&s).join("perf")))
+        .or_else(local)
+        .or_else(|| absolute(HOME).map(|h| Path::new(&h).join(".simee").join("perf")))
+}
+
 /// The store's root: `series/`, `records/` and `retention.json`, and the clock its writers prune by.
 #[derive(Clone)]
 pub struct Store {
@@ -293,15 +304,13 @@ impl Store {
     }
 
     /// `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf` (so one variable keeps the store and the
-    /// recordings under it out of the home directory; #1874), else `~/.simee/perf`
-    /// (`%USERPROFILE%\.simee\perf` on Windows); `None` when none names an absolute path.
+    /// recordings under it out of the home directory; #1874), else `~/.simee/perf`; `None` when
+    /// none names an absolute path. On Windows the last is `%LOCALAPPDATA%\simee\perf`, beside the
+    /// state directory (#2014: the store and its recordings are large and the machine's, so local,
+    /// not roaming), and `%USERPROFILE%\.simee\perf` only without `LOCALAPPDATA`.
     /// `var` reads the environment.
     pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-        let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
-        absolute("SIMEE_PERF_DIR")
-            .map(PathBuf::from)
-            .or_else(|| absolute("SIMEE_STATE_DIR").map(|s| Path::new(&s).join("perf")))
-            .or_else(|| absolute(HOME).map(|h| Path::new(&h).join(".simee").join("perf")))
+        default_root_for(var, cfg!(windows))
     }
 
     pub fn root(&self) -> &Path {
@@ -1420,5 +1429,30 @@ mod tests {
         assert_eq!(Store::default_root(env(rel)), Some(home.join(".simee").join("perf")), "a relative state dir is skipped");
         assert_eq!(Store::default_root(env(vec![(HOME, "relative".into())])), None);
         assert_eq!(Store::default_root(env(vec![])), None);
+    }
+
+    /// #2014: on Windows the store sits beside the state directory, under `%LOCALAPPDATA%`; the
+    /// two variables still move it, and the home directory is the last resort.
+    #[test]
+    fn the_default_root_on_windows() {
+        let local = std::env::temp_dir().join("local-l");
+        let home = std::env::temp_dir().join("home-w");
+        let state = std::env::temp_dir().join("state-w");
+        let perf = std::env::temp_dir().join("perf-w");
+        let [l, h, s, p] = [&local, &home, &state, &perf].map(|d| d.display().to_string());
+        let env = |pairs: Vec<(&'static str, String)>| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let win = |pairs| default_root_for(env(pairs), true);
+        assert_eq!(win(vec![("LOCALAPPDATA", l.clone()), (HOME, h.clone())]), Some(local.join("simee").join("perf")));
+        assert_eq!(
+            win(vec![("LOCALAPPDATA", l.clone()), ("SIMEE_STATE_DIR", s.clone())]),
+            Some(state.join("perf")),
+            "the state dir moves it"
+        );
+        assert_eq!(win(vec![("LOCALAPPDATA", l.clone()), ("SIMEE_STATE_DIR", s), ("SIMEE_PERF_DIR", p)]), Some(perf), "the perf dir wins");
+        assert_eq!(win(vec![(HOME, h.clone())]), Some(home.join(".simee").join("perf")), "no LOCALAPPDATA: the home");
+        assert_eq!(win(vec![("LOCALAPPDATA", "relative".into()), (HOME, h.clone())]), Some(home.join(".simee").join("perf")));
+        assert_eq!(win(vec![]), None);
+        // Elsewhere LOCALAPPDATA means nothing.
+        assert_eq!(default_root_for(env(vec![("LOCALAPPDATA", l), (HOME, h)]), false), Some(home.join(".simee").join("perf")));
     }
 }

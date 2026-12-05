@@ -1,6 +1,7 @@
-//! What each host calls things (#2016): the file manager, quitting, the trash, settings. One table
-//! per host; every user-visible label that names one of them reads from it, so a Windows build
-//! never says Finder or Quit.
+//! What each host calls things (#2016): the file manager, quitting, the trash. One table per host;
+//! every user-visible label that names one of them reads from it, so a Windows build never says
+//! Finder or Quit. The Settings window needs no entry: every host, macOS 13 on included, calls it
+//! Settings ([`crate::settings_window::TITLE`]), so no label says Preferences.
 
 use std::path::Path;
 
@@ -28,19 +29,18 @@ pub struct Terms {
     pub files: &'static str,
     /// The verb for leaving the app: Quit, Exit.
     pub quit: &'static str,
+    /// That verb mid-sentence: quitting, exiting.
+    pub quitting: &'static str,
     /// The place deleted files go: the Trash, the Recycle Bin.
     pub trash: &'static str,
-    /// The app's settings window: Preferences, Settings (read once the Settings window labels do).
-    #[allow(dead_code)]
-    pub settings: &'static str,
 }
 
 impl Host {
     pub const fn terms(self) -> Terms {
         match self {
-            Host::Macos => Terms { files: "Finder", quit: "Quit", trash: "the Trash", settings: "Preferences" },
-            Host::Windows => Terms { files: "File Explorer", quit: "Exit", trash: "the Recycle Bin", settings: "Settings" },
-            Host::Linux => Terms { files: "Files", quit: "Quit", trash: "the Trash", settings: "Preferences" },
+            Host::Macos => Terms { files: "Finder", quit: "Quit", quitting: "quitting", trash: "the Trash" },
+            Host::Windows => Terms { files: "File Explorer", quit: "Exit", quitting: "exiting", trash: "the Recycle Bin" },
+            Host::Linux => Terms { files: "Files", quit: "Quit", quitting: "quitting", trash: "the Trash" },
         }
     }
 
@@ -52,6 +52,12 @@ impl Host {
     /// "Reveal in Finder" and its kin, for the Storage rows.
     pub fn reveal_in_files(self) -> String {
         format!("Reveal in {}", self.terms().files)
+    }
+
+    /// The record sheet's question when the window closes with unsaved rings: "Save the ring before
+    /// quitting?", "Save the rings before exiting?".
+    pub fn save_before_quitting(self, rings: usize) -> String {
+        format!("Save the {} before {}?", if rings == 1 { "ring" } else { "rings" }, self.terms().quitting)
     }
 
     /// The command that shows `path` selected in the file manager, as program and arguments.
@@ -132,7 +138,10 @@ mod tests {
             format!("{} without saving", t.quit),
             format!("Save and {}", t.quit.to_lowercase()),
             format!("moved to {}", t.trash),
-            format!("{} …", t.settings),
+            format!("and {} drops it", t.quitting),
+            h.save_before_quitting(1),
+            h.save_before_quitting(2),
+            crate::settings_window::TITLE.into(),
             t.files.into(),
         ]
     }
@@ -146,6 +155,7 @@ mod tests {
         }
         assert_eq!(Host::Windows.show_in_files(), "Show in File Explorer");
         assert_eq!(Host::Windows.terms().quit, "Exit");
+        assert_eq!(Host::Windows.save_before_quitting(2), "Save the rings before exiting?");
     }
 
     #[test]
@@ -154,6 +164,8 @@ mod tests {
         assert_eq!(Host::Macos.reveal_in_files(), "Reveal in Finder");
         assert_eq!(Host::Macos.terms().quit, "Quit");
         assert_eq!(Host::Macos.terms().trash, "the Trash");
+        assert_eq!(Host::Macos.save_before_quitting(1), "Save the ring before quitting?");
+        assert_eq!(Host::Macos.save_before_quitting(3), "Save the rings before quitting?");
     }
 
     #[test]

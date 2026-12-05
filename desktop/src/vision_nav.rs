@@ -79,8 +79,16 @@ pub trait Host {
     fn status_mut(&mut self) -> &mut Option<String>;
 }
 
-/// What the status line says when the pointer comes over a headset's screen.
-pub const MOUSE_LOOK_HINT: &str = "Hold ⌘ and move the mouse to look around";
+/// What the status line says when the pointer comes over a headset's screen: "Hold ⌘" on macOS,
+/// "Hold Ctrl" on Windows (#2015).
+pub fn mouse_look_hint() -> String {
+    format!("Hold {} and move the mouse to look around", look_key())
+}
+
+/// The key that turns the head with the mouse, as this host names it: Rune's `cmd`, Ctrl off macOS.
+fn look_key() -> &'static str {
+    crate::shortcut_label::modifier_on(crate::shortcut_label::host(), "mod")
+}
 
 /// The device the head belongs to: a Vision Pro (its calls go to the API's `vision`), or the
 /// Android XR device on screen (its console's `xr`).
@@ -135,11 +143,21 @@ pub fn left(s: &mut impl Host) {
 /// has something to say already.
 pub fn entered(s: &mut impl Host) {
     if head_tracked(s) && s.status_mut().is_none() {
-        *s.status_mut() = Some(MOUSE_LOOK_HINT.into());
+        *s.status_mut() = Some(mouse_look_hint());
     }
 }
 
-/// What Look around says it does on the status line.
+/// What Look around says it does on the status line, in this host's keys.
+pub fn look_help() -> String {
+    format!(
+        "Look around: drag to turn, W A S D to walk, E and Q to rise and sink, the arrows to turn \
+         (those keys don't type while it's on), Esc to stop. Without it, hold {} and move the mouse to look",
+        look_key()
+    )
+}
+
+/// [`look_help()`] as macOS says it, which tests that don't pick a host compare with.
+#[cfg(test)]
 pub const LOOK_HELP: &str = "Look around: drag to turn, W A S D to walk, E and Q to rise and sink, the arrows to turn \
                              (those keys don't type while it's on), Esc to stop. Without it, hold ⌘ and move the mouse to look";
 
@@ -168,7 +186,7 @@ pub fn toggle(s: &mut impl Host) {
         return;
     }
     s.nav_mut().look_around ^= true;
-    *s.status_mut() = Some(if s.nav().look_around { LOOK_HELP.into() } else { "Look around off: a click pinches".into() });
+    *s.status_mut() = Some(if s.nav().look_around { look_help() } else { "Look around off: a click pinches".into() });
 }
 
 /// Turns or moves the head by `step` (a toolbar button).

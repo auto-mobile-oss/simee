@@ -2491,7 +2491,7 @@ fn toggle_view3d(s: &mut State) {
     if s.scene.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
         s.status = Some(scene::NO_BODY.clone());
     } else if s.scene.view3d.on {
-        s.status = Some(scene::ON.into());
+        s.status = Some(scene::on());
     }
 }
 
@@ -3585,7 +3585,7 @@ mod tests {
         assert!(vision_nav::head_tracked(s));
         s.status = None;
         vision_nav::entered(s);
-        assert_eq!(s.status.as_deref(), Some(vision_nav::MOUSE_LOOK_HINT));
+        assert_eq!(s.status, Some(vision_nav::mouse_look_hint()));
         assert!(vision_nav::command_move(s, (0.0, 500.0), true), "the anchor");
         // 100 moves of 1.366 px right: 9° right in all, in far fewer calls than moves.
         for i in 1..=100 {
