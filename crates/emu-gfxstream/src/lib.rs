@@ -1,10 +1,9 @@
 //! Runtime binding to gfxstream's `stream_renderer_*` C API (virtio-gpu 3D on the host).
 //!
-//! The Android SDK ships the renderer as `emulator/lib64/libgfxstream_backend.dylib` (macOS) or
-//! `.so` (Linux x86_64); it is `dlopen`ed here so simee needs no build-time dependency on it. The
-//! renderer is process-wide state, so there is at most one [`Renderer`] per process. Signatures
+//! The Android SDK ships the renderer as `emulator/lib64/libgfxstream_backend.dylib` (macOS),
+//! `.so` (Linux x86_64) or `.dll` (Windows x86_64); it is loaded at run time here so simee needs
+//! no build-time dependency on it. The renderer is process-wide state, so there is at most one [`Renderer`] per process. Signatures
 //! follow `docs/reference/gfxstream/virtio-gpu-gfxstream-renderer.h`.
-#![cfg(any(target_os = "macos", target_os = "linux"))]
 // `sym!` transmutes dlsym results to the type of the struct field it initializes.
 #![allow(clippy::missing_transmute_annotations)]
 
@@ -13,9 +12,13 @@
 mod channel;
 #[cfg(target_os = "linux")]
 mod elf;
+mod loader;
 #[cfg(target_os = "macos")]
 mod macho;
+// Read on Windows, tested everywhere (a PE parser needs no Windows host).
 pub mod metal;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pe;
 
 #[cfg(target_os = "macos")]
 pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
@@ -252,22 +255,6 @@ struct Api {
     resume: unsafe extern "C" fn() -> c_int,
 }
 
-fn dlerror() -> String {
-    // SAFETY: dlerror returns a thread-local C string or null.
-    unsafe {
-        let e = libc::dlerror();
-        if e.is_null() { "unknown error".into() } else { std::ffi::CStr::from_ptr(e).to_string_lossy().into_owned() }
-    }
-}
-
-fn dlopen(path: &Path, global: bool) -> Result<*mut c_void> {
-    let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| Error::Load(path.display().to_string(), e.to_string()))?;
-    let mode = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
-    // SAFETY: valid NUL-terminated path; the handle is intentionally never closed.
-    let h = unsafe { libc::dlopen(c.as_ptr(), mode) };
-    if h.is_null() { Err(Error::Load(path.display().to_string(), dlerror())) } else { Ok(h) }
-}
-
 macro_rules! sym {
     // A name chosen per platform (a `&'static str` constant without the NUL).
     ($h:expr, @$name:expr) => {{
@@ -276,7 +263,7 @@ macro_rules! sym {
         // SAFETY: NUL-terminated name; the transmute target matches the C++ member's prototype
         // (`this` first, Itanium ABI).
         unsafe {
-            let p = libc::dlsym($h, c.as_ptr());
+            let p = crate::loader::symbol($h, c.as_ptr());
             if p.is_null() {
                 return Err(Error::Symbol(name));
             }
@@ -287,7 +274,7 @@ macro_rules! sym {
         // SAFETY: the symbol name is a NUL-terminated literal; the transmute target matches the
         // C prototype in virtio-gpu-gfxstream-renderer.h.
         unsafe {
-            let p = libc::dlsym($h, concat!($name, "\0").as_ptr().cast());
+            let p = crate::loader::symbol($h, concat!($name, "\0").as_ptr().cast());
             if p.is_null() {
                 return Err(Error::Symbol($name));
             }
@@ -483,6 +470,8 @@ unsafe impl Sync for Renderer {}
 pub const BACKEND: &str = "libgfxstream_backend.dylib";
 #[cfg(target_os = "linux")]
 pub const BACKEND: &str = "libgfxstream_backend.so";
+#[cfg(windows)]
+pub const BACKEND: &str = "libgfxstream_backend.dll";
 
 /// Libraries in `lib64` the backend `dlopen`s by bare name at run time. dyld finds them through
 /// the executable's rpath (`@executable_path/lib64`, see [`link_beside_exe`]); glibc's `dlopen`
@@ -492,6 +481,8 @@ pub const BACKEND: &str = "libgfxstream_backend.so";
 /// those sonames, and ANGLE is the GLES emu gives the renderer on macOS too.
 #[cfg(target_os = "linux")]
 const DLOPENED: &[&str] = &["libshadertranslator.so", "gles_angle/libGLESv2.so", "gles_angle/libEGL.so"];
+#[cfg(windows)]
+const DLOPENED: &[&str] = &["libshadertranslator.dll", "gles_angle/libGLESv2.dll", "gles_angle/libEGL.dll"];
 #[cfg(target_os = "macos")]
 const DLOPENED: &[&str] = &[];
 
@@ -507,6 +498,10 @@ fn linked_names(path: &Path) -> Vec<String> {
     // (libc, libX11, ...) aren't and are left to the loader.
     #[cfg(target_os = "linux")]
     let names = elf::needed(path).unwrap_or_default();
+    // The import table's DLL names: the renderer's own are files in lib64, the system's
+    // (KERNEL32, d3d11, ...) aren't and are left to the loader.
+    #[cfg(windows)]
+    let names = pe::imports(path).unwrap_or_default();
     names
 }
 
@@ -516,7 +511,9 @@ fn linked_names(path: &Path) -> Vec<String> {
 /// names on Linux.
 pub fn bundled_deps(lib64: &Path, root: &str) -> Vec<PathBuf> {
     fn visit(lib64: &Path, name: &str, seen: &mut HashSet<String>, out: &mut Vec<PathBuf>) {
-        if !seen.insert(name.to_string()) {
+        // Windows file names are case-insensitive: an import's spelling needn't match the file's.
+        let key = if cfg!(windows) { name.to_ascii_lowercase() } else { name.to_string() };
+        if !seen.insert(key) {
             return;
         }
         let path = lib64.join(name);
@@ -554,10 +551,10 @@ impl Renderer {
     /// install name (dyld) or soname (glibc) and the executable needs no rpath to it.
     pub fn load(lib64: &Path) -> Result<Renderer> {
         for dep in preloads(lib64) {
-            dlopen(&dep, true)?;
+            loader::open(&dep, true)?;
         }
         let backend = lib64.join(BACKEND);
-        let h = dlopen(&backend, false)?;
+        let h = loader::open(&backend, false)?;
         Ok(Renderer {
             api: Api::load(h)?,
             handle: h,
@@ -790,6 +787,7 @@ impl Renderer {
     /// hands over the blob's own descriptor and keeps none (gfxstream's
     /// `VirtioGpuResource::ExportBlob` releases it), so a blob exports once: keep the fd for as
     /// long as the blob may be mapped again.
+    #[cfg(unix)]
     pub fn export_blob(&self, res: u32) -> Result<(std::os::fd::OwnedFd, u32)> {
         use std::os::fd::FromRawFd;
         let mut h = Handle::default();
@@ -802,6 +800,22 @@ impl Renderer {
         // SAFETY: the renderer releases the blob's descriptor to us (it keeps no copy), so this
         // is its only owner from here on.
         Ok((unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }, h.handle_type))
+    }
+
+    /// [`Renderer::export_blob`] on Windows: the blob's memory as a handle (the renderer hands
+    /// over its own, and keeps none).
+    #[cfg(windows)]
+    pub fn export_blob(&self, res: u32) -> Result<(std::os::windows::io::OwnedHandle, u32)> {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        let mut h = Handle::default();
+        // SAFETY: out-pointer references a live local.
+        ok("export_blob", unsafe { (self.api.export_blob)(res, &mut h) })?;
+        if h.os_handle == 0 || h.os_handle == -1 {
+            return Err(Error::Call("export_blob: no handle", -9));
+        }
+        // SAFETY: the renderer releases the blob's handle to us (it keeps no copy), so this is
+        // its only owner from here on.
+        Ok((unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(h.os_handle as isize as RawHandle) }, h.handle_type))
     }
 
     pub fn map_info(&self, res: u32) -> u32 {
@@ -985,23 +999,85 @@ pub fn driver_environment(emulator_dir: &Path, icd: Icd) -> Vec<(&'static str, O
     vars
 }
 
-/// Everything [`configure_environment`] sets for `icd`.
-fn environment(emulator_dir: &Path, icd: Icd) -> Vec<(&'static str, OsString)> {
-    let vk = emulator_dir.join("lib64/vulkan");
-    let loader = vk.join(if cfg!(target_os = "macos") { "libvulkan.dylib" } else { "libvulkan.so.1" });
+/// What [`configure_environment`] sets whatever the Vulkan driver: the launcher directory, the
+/// Vulkan loader ([`vulkan_loader`]) and the host GLES (ANGLE).
+fn host_environment(emulator_dir: &Path) -> Vec<(&'static str, OsString)> {
     let mut vars = vec![("ANDROID_EMULATOR_LAUNCHER_DIR", emulator_dir.as_os_str().to_owned())];
-    if loader.is_file() {
+    if let Some(loader) = vulkan_loader(emulator_dir) {
         vars.push(("ANDROID_EMU_VK_LOADER_PATH", loader.into_os_string()));
     }
-    vars.extend(driver_environment(emulator_dir, icd));
-    // Host GLES through ANGLE (Metal) instead of the deprecated desktop GL, which lacks GLSL ES 3.
+    // Host GLES through ANGLE instead of the deprecated desktop GL, which lacks GLSL ES 3.
     vars.push(("ANDROID_EGL_ON_EGL", "1".into()));
-    // ANGLE's default display on macOS is its CGL backend, whose context setup for a
-    // ColorBuffer's display surface hangs inside libGL (blocking that render thread and with it
-    // the guest's pipe reads). Metal is what the backend is meant to run on here.
-    if cfg!(target_os = "macos") {
-        vars.push(("ANGLE_DEFAULT_PLATFORM", "metal".into()));
+    if let Some(platform) = default_angle_platform() {
+        vars.push(("ANGLE_DEFAULT_PLATFORM", platform.into()));
     }
+    vars
+}
+
+/// The ANGLE backend the renderer's host GLES runs on. On macOS ANGLE's default display is its
+/// CGL backend, whose context setup for a ColorBuffer's display surface hangs inside libGL
+/// (blocking that render thread and with it the guest's pipe reads): Metal is what the backend
+/// is meant to run on. On Windows it is Direct3D 11, ANGLE's own default there, set so a stray
+/// `ANGLE_DEFAULT_PLATFORM` inherited from elsewhere isn't what decides. Elsewhere ANGLE's
+/// default (Vulkan, or SwiftShader's) stands.
+const fn default_angle_platform() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("metal")
+    } else if cfg!(windows) {
+        Some("d3d11")
+    } else {
+        None
+    }
+}
+
+/// The Vulkan loader's file name on this host.
+const VULKAN_LOADER: &str = if cfg!(target_os = "macos") {
+    "libvulkan.dylib"
+} else if cfg!(windows) {
+    "vulkan-1.dll"
+} else {
+    "libvulkan.so.1"
+};
+
+/// The Vulkan loader gfxstream loads: the renderer's own (`lib64/vulkan`, where the SDK ships
+/// one) else, on Windows, the system's `vulkan-1.dll`, which the host GPU's driver installs along
+/// with the registry entries the loader finds that driver by.
+pub fn vulkan_loader(emulator_dir: &Path) -> Option<PathBuf> {
+    let system = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32"));
+    vulkan_loader_in(emulator_dir, system.as_deref().filter(|_| cfg!(windows)))
+}
+
+fn vulkan_loader_in(emulator_dir: &Path, system_dir: Option<&Path>) -> Option<PathBuf> {
+    let bundled = emulator_dir.join("lib64/vulkan").join(VULKAN_LOADER);
+    [Some(bundled), system_dir.map(|d| d.join(VULKAN_LOADER))].into_iter().flatten().find(|p| p.is_file())
+}
+
+/// Whether the host has a Vulkan driver of its own to use: on Windows, a system `vulkan-1.dll`
+/// (installed with the GPU's driver, found by the loader through the registry). Without one the
+/// renderer falls back to the SwiftShader that ships beside it. The SDK's drivers are chosen with
+/// an [`Icd`] ([`configure_environment`]); the host GPU's isn't, so [`configure_host_environment`]
+/// sets no driver variables for it.
+pub fn host_gpu_driver_present() -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|root| cfg!(windows) && PathBuf::from(root).join("System32").join(VULKAN_LOADER).is_file())
+}
+
+/// Like [`configure_environment`] for the host GPU's own Vulkan driver (see
+/// [`host_gpu_driver_present`]): everything except the driver variables, so the loader finds the
+/// driver as any Vulkan program on the host does. Only variables that are unset are set.
+pub fn configure_host_environment(emulator_dir: &Path) {
+    for (k, v) in host_environment(emulator_dir) {
+        if std::env::var_os(k).is_none() {
+            // SAFETY: documented precondition: called while the process is single-threaded with
+            // respect to environment access.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+}
+
+/// Everything [`configure_environment`] sets for `icd`.
+fn environment(emulator_dir: &Path, icd: Icd) -> Vec<(&'static str, OsString)> {
+    let mut vars = host_environment(emulator_dir);
+    vars.extend(driver_environment(emulator_dir, icd));
     if icd == Icd::MoltenVk {
         // What gfxstream configures for MoltenVK: its compositor shaders fail to convert with
         // Metal argument buffers on.
@@ -1029,6 +1105,7 @@ pub fn prefer_angle_platform(platform: &str) {
 /// already there (a real directory, left alone); for a build in `target/` a symlink is created,
 /// or repointed when it leads to another renderer (an old revision, another SDK). Best effort:
 /// skipped if the directory isn't writable. Returns the link when it leads to `lib64`.
+#[cfg(unix)]
 pub fn link_beside_exe(lib64: &Path) -> Option<PathBuf> {
     let link = std::env::current_exe().ok()?.parent()?.join("lib64");
     match std::fs::read_link(&link) {
@@ -1132,7 +1209,9 @@ mod mangled {
     pub const SET_DMA_GET_HOST_ADDR: &str = "_ZN9gfxstream4host31set_gfxstream_dma_get_host_addrEPFPvyE";
     pub const SET_DMA_UNLOCK: &str = "_ZN9gfxstream4host24set_gfxstream_dma_unlockEPFvyE";
 }
-#[cfg(target_os = "linux")]
+// Windows exports the C++ members under MSVC's mangling, which this table doesn't have: the
+// lookups find nothing and `FrameBuffer` access reports it unavailable.
+#[cfg(not(target_os = "macos"))]
 mod mangled {
     pub const READ_COLOR_BUFFER: &str = "_ZN9gfxstream4host11FrameBuffer15readColorBufferEjiiiiNS0_15GfxstreamFormatEPvm";
     pub const SET_DMA_GET_HOST_ADDR: &str = "_ZN9gfxstream4host31set_gfxstream_dma_get_host_addrEPFPvmE";
@@ -1156,7 +1235,7 @@ const ON_LAST_REF: &str = "_ZN9gfxstream4host11FrameBuffer20onLastColorBufferRef
 
 impl FbApi {
     /// The symbols [`FbApi::load`] resolves.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const SYMBOLS: [&str; 5] = [GET_FB, GET_LAST_POSTED, FLUSH_FROM_VK, mangled::READ_COLOR_BUFFER, ON_LAST_REF];
 
     fn load(h: *mut c_void) -> Result<FbApi> {
@@ -1204,7 +1283,7 @@ impl Renderer {
     /// aborts there without GL). On Linux the exported `FrameBuffer::readColorBuffer` reads the
     /// Vulkan image when there is no GL (SDK 37.3, `renderer_caps -vulkan-only`: byte-exact).
     pub fn can_read_vulkan_directly(&self) -> bool {
-        self.can_read_last_posted() && (cfg!(target_os = "linux") || VkRead::symbols(self.handle, &self.backend).is_some())
+        self.can_read_last_posted() && (!cfg!(target_os = "macos") || VkRead::symbols(self.handle, &self.backend).is_some())
     }
 
     /// The renderer has a GL backend: [`Renderer::set_post_callback`] works only then.
@@ -1298,7 +1377,7 @@ impl Renderer {
             _ => {}
         }
         if !self.has_gl() {
-            if cfg!(target_os = "linux") {
+            if !cfg!(target_os = "macos") {
                 return Self::read_exported(&f, fb, cb, width, height, px);
             }
             return Err(Error::Call("read_last_posted_to: Vulkan readback (no GL backend)", 0));
@@ -1320,7 +1399,7 @@ impl Renderer {
         if fb.is_null() {
             return Err(Error::Call("FrameBuffer::getFB", 0));
         }
-        match (self.has_gl(), cfg!(target_os = "linux")) {
+        match (self.has_gl(), !cfg!(target_os = "macos")) {
             (true, _) => Self::read_through_gl(&f, fb, cb, width, height, px),
             (false, true) => Self::read_exported(&f, fb, cb, width, height, px),
             (false, false) => Err(Error::Call("read_color_buffer: no GL backend", 0)),
@@ -1433,7 +1512,7 @@ const READ_COLOR_BUFFER_VK: &str = "_ZN9gfxstream4host2vk11VkEmulation22readColo
 
 /// What [`VkRead::resolve`] finds in the loaded image before it needs a live FrameBuffer: the
 /// image's slide, `hasEmulationVk`'s live address, and `readColorBufferToBytes`'s file address.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct VkSymbols {
     slide: u64,
     has_vk_live: u64,
@@ -1443,7 +1522,7 @@ struct VkSymbols {
 impl VkRead {
     /// The direct readback's symbols, from the renderer file that's loaded. The SDK's Linux
     /// backend is stripped of its symbol table, so there it's never found.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn symbols(_handle: *mut c_void, _backend: &Path) -> Option<VkSymbols> {
         None
     }
@@ -1457,7 +1536,7 @@ impl VkRead {
         private_vk_member(handle, backend, READ_COLOR_BUFFER_VK)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn resolve(_handle: *mut c_void, _backend: &Path, _fb: *mut c_void) -> Option<VkRead> {
         None
     }
@@ -2056,6 +2135,8 @@ mod tests {
         };
         #[cfg(target_os = "linux")]
         let bytes = elf::tests::fake_so(deps);
+        #[cfg(windows)]
+        let bytes = pe::tests::fake_dll(deps);
         std::fs::write(dir.join(name), bytes).expect("write");
     }
 
@@ -2068,15 +2149,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emu-gfxstream-deps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else if cfg!(windows) {
+            "dll"
+        } else {
+            "so"
+        };
         let lib = |n: &str| format!("lib{n}.{ext}");
         // backend -> common -> {metrics -> abseil, abseil}; backend -> abseil; a cycle back to
         // common; system and missing libraries are skipped; unrelated files aren't loaded.
-        let system = if cfg!(target_os = "macos") { "/usr/lib/libc++.1.dylib" } else { "libc.so.6" };
+        let system = if cfg!(target_os = "macos") {
+            "/usr/lib/libc++.1.dylib"
+        } else if cfg!(windows) {
+            "KERNEL32.dll"
+        } else {
+            "libc.so.6"
+        };
         write_lib(&dir, BACKEND, &[&lib("common"), &lib("abseil"), system, &lib("missing")]);
         #[cfg(target_os = "macos")]
         write_lib(&dir, &lib("common"), &[&lib("metrics"), "@loader_path/libabseil.dylib"]);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         write_lib(&dir, &lib("common"), &[&lib("metrics"), &lib("abseil")]);
         write_lib(&dir, &lib("metrics"), &[&lib("abseil"), &lib("common")]);
         write_lib(&dir, &lib("abseil"), &[]);
@@ -2117,18 +2210,85 @@ mod tests {
 
     /// Libraries the backend opens by bare name come after its link-time dependencies, each after
     /// its own, with nothing loaded twice; a missing one is skipped.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn preloads_add_the_dlopened_libraries_after_the_backends_deps() {
         let dir = std::env::temp_dir().join(format!("emu-gfxstream-preloads-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        write_lib(&dir, BACKEND, &["libcommon.so", "libc.so.6"]);
-        write_lib(&dir, "libcommon.so", &[]);
-        assert_eq!(file_names(&preloads(&dir)), ["libcommon.so"], "no shader translator in lib64");
-        write_lib(&dir, "libshadertranslator.so", &["libcommon.so", "libglsl.so"]);
-        write_lib(&dir, "libglsl.so", &[]);
-        assert_eq!(file_names(&preloads(&dir)), ["libcommon.so", "libglsl.so", "libshadertranslator.so"]);
+        let ext = if cfg!(windows) { "dll" } else { "so" };
+        let lib = |n: &str| format!("lib{n}.{ext}");
+        let system = if cfg!(windows) { "KERNEL32.dll" } else { "libc.so.6" };
+        write_lib(&dir, BACKEND, &[&lib("common"), system]);
+        write_lib(&dir, &lib("common"), &[]);
+        assert_eq!(file_names(&preloads(&dir)), [lib("common")], "no shader translator in lib64");
+        write_lib(&dir, &lib("shadertranslator"), &[&lib("common"), &lib("glsl")]);
+        write_lib(&dir, &lib("glsl"), &[]);
+        assert_eq!(file_names(&preloads(&dir)), [lib("common"), lib("glsl"), lib("shadertranslator")]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An import spelled in another case than its file is the same library, loaded once.
+    #[cfg(windows)]
+    #[test]
+    fn imports_match_files_without_regard_to_case() {
+        let dir = std::env::temp_dir().join(format!("emu-gfxstream-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        write_lib(&dir, BACKEND, &["LIBCOMMON.DLL", "libcommon.dll", "libother.dll"]);
+        write_lib(&dir, "libcommon.dll", &[]);
+        write_lib(&dir, "libother.dll", &["LibCommon.dll"]);
+        assert_eq!(file_names(&bundled_deps(&dir, BACKEND)), ["libcommon.dll", "libother.dll"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_vulkan_loader_is_the_renderers_own_else_the_systems() {
+        let dir = std::env::temp_dir().join(format!("emu-gfxstream-vkloader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (emu, system) = (dir.join("emulator"), dir.join("System32"));
+        std::fs::create_dir_all(emu.join("lib64/vulkan")).expect("mkdir");
+        std::fs::create_dir_all(&system).expect("mkdir");
+        assert_eq!(vulkan_loader_in(&emu, Some(&system)), None, "neither exists");
+        std::fs::write(system.join(VULKAN_LOADER), b"").expect("write");
+        assert_eq!(vulkan_loader_in(&emu, Some(&system)), Some(system.join(VULKAN_LOADER)));
+        assert_eq!(vulkan_loader_in(&emu, None), None, "the system's is only looked at where given");
+        std::fs::write(emu.join("lib64/vulkan").join(VULKAN_LOADER), b"").expect("write");
+        assert_eq!(vulkan_loader_in(&emu, Some(&system)), Some(emu.join("lib64/vulkan").join(VULKAN_LOADER)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn angle_runs_on_the_hosts_native_api() {
+        let want = if cfg!(target_os = "macos") {
+            Some("metal")
+        } else if cfg!(windows) {
+            Some("d3d11")
+        } else {
+            None
+        };
+        assert_eq!(default_angle_platform(), want);
+        let vars = host_environment(Path::new("emulator"));
+        assert_eq!(
+            vars.iter().find(|(k, _)| *k == "ANGLE_DEFAULT_PLATFORM").map(|(_, v)| v.to_string_lossy().into_owned()),
+            want.map(str::to_string)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_loader_searches_only_safe_directories() {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR};
+        assert_eq!(loader::SEARCH_FLAGS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        // A DLL that isn't there is an error naming the file, not a crash or a search of PATH.
+        let err = loader::open(Path::new("no-such-dir\\nothing.dll"), false).expect_err("missing");
+        assert!(matches!(err, Error::Load(name, _) if name.contains("nothing.dll")));
+        // A system DLL loads by absolute path, and its exports resolve.
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let h = loader::open(&PathBuf::from(root).join("System32").join("kernel32.dll"), true).expect("kernel32");
+        // SAFETY: a live handle and a NUL-terminated export name.
+        assert!(!unsafe { loader::symbol(h, c"GetCurrentProcessId".as_ptr()) }.is_null());
+        // SAFETY: as above.
+        assert!(unsafe { loader::symbol(h, c"NoSuchExportEver".as_ptr()) }.is_null());
     }
 }

@@ -17,9 +17,14 @@ doctest = false
 
 [dependencies]
 emu-hvf.workspace = true
-libc.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 # The Metal present path's tests hand a surface to simee's own receiver (the wire format is
 # shared, not the code).
