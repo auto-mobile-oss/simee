@@ -961,7 +961,7 @@ enum Cmd {
     },
     /// Performance history: series by device, metric and time; records (traces, hangs, audits);
     /// how long they are kept; budgets, baselines and checks. The store is `~/.simee/perf` (or
-    /// `$SIMEE_PERF_DIR`).
+    /// `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`).
     Perf {
         #[command(subcommand)]
         command: perf_cli::PerfCmd,

@@ -292,12 +292,16 @@ impl Store {
         (self.clock)()
     }
 
-    /// `$SIMEE_PERF_DIR`, else `~/.simee/perf` (`%USERPROFILE%\.simee\perf` on Windows); `None` when
-    /// neither names an absolute path.
+    /// `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf` (so one variable keeps the store and the
+    /// recordings under it out of the home directory; #1874), else `~/.simee/perf`
+    /// (`%USERPROFILE%\.simee\perf` on Windows); `None` when none names an absolute path.
     /// `var` reads the environment.
     pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
-        absolute("SIMEE_PERF_DIR").map(PathBuf::from).or_else(|| absolute(HOME).map(|h| Path::new(&h).join(".simee").join("perf")))
+        absolute("SIMEE_PERF_DIR")
+            .map(PathBuf::from)
+            .or_else(|| absolute("SIMEE_STATE_DIR").map(|s| Path::new(&s).join("perf")))
+            .or_else(|| absolute(HOME).map(|h| Path::new(&h).join(".simee").join("perf")))
     }
 
     pub fn root(&self) -> &Path {
@@ -1401,7 +1405,19 @@ mod tests {
         let (h, p) = (home.display().to_string(), perf.display().to_string());
         let env = |pairs: Vec<(&'static str, String)>| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         assert_eq!(Store::default_root(env(vec![(HOME, h.clone())])), Some(home.join(".simee").join("perf")));
-        assert_eq!(Store::default_root(env(vec![(HOME, h.clone()), ("SIMEE_PERF_DIR", p)])), Some(perf));
+        assert_eq!(Store::default_root(env(vec![(HOME, h.clone()), ("SIMEE_PERF_DIR", p)])), Some(perf.clone()));
+        let state = std::env::temp_dir().join("state-s");
+        let s = state.display().to_string();
+        assert_eq!(
+            Store::default_root(env(vec![(HOME, h.clone()), ("SIMEE_STATE_DIR", s.clone())])),
+            Some(state.join("perf")),
+            "the state dir moves it"
+        );
+        let both = vec![(HOME, h.clone()), ("SIMEE_STATE_DIR", s.clone()), ("SIMEE_PERF_DIR", perf.display().to_string())];
+        assert_eq!(Store::default_root(env(both)), Some(perf.clone()), "the perf dir wins");
+        assert_eq!(Store::default_root(env(vec![("SIMEE_STATE_DIR", s)])), Some(state.join("perf")), "no HOME needed");
+        let rel = vec![(HOME, h), ("SIMEE_STATE_DIR", "relative".into())];
+        assert_eq!(Store::default_root(env(rel)), Some(home.join(".simee").join("perf")), "a relative state dir is skipped");
         assert_eq!(Store::default_root(env(vec![(HOME, "relative".into())])), None);
         assert_eq!(Store::default_root(env(vec![])), None);
     }
