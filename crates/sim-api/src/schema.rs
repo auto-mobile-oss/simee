@@ -202,6 +202,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hold_ms"
         | "duration_ms"
         | "timeout_s"
+        | "threshold_ms"
         | "settle_timeout_s"
         | "concurrency"
         | "first_port"
@@ -832,6 +833,7 @@ mod tests {
                 crate::ui_trace::window(p)
                     .and_then(|w| Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?))),
             ),
+            (Platform::Ios, "hang_watch") => text(crate::ios_hang::action(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.

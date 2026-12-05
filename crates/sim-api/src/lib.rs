@@ -63,6 +63,9 @@ mod ios;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
+// Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ios_hang;
 #[cfg(test)]
 mod ios_service;
 mod launchd_env;

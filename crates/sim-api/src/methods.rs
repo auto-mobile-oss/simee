@@ -1163,6 +1163,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the report as printed",
     ),
     (
+        "hang_watch",
+        "device, bundle_id | pid, action?(start), threshold_ms?(2000, at least 250), since?, set?",
+        "Watch a running app's main thread for stalls (iOS only). start reads the thread's scheduler state through libproc (a \
+         poll costs microseconds; every second, or twice per threshold under 2 s) and, once it has been running at 50% of a core or \
+         more for threshold_ms, captures its stack with the host's `sample`: one event {seq, kind: \"hang\", pid, stalled_ms, stack} \
+         per stall. status lists the events after `since` (a seq); stop ends the watch and answers its events. Finds CPU-bound \
+         stalls only: a thread blocked on a lock or I/O looks idle. Android: its ANRs are in crash_reports, with the blocking stack",
+    ),
+    (
         "mem_meminfo",
         "device, bundle_id | pid, raw?, details?(true), timeout_s?(120), save?",
         "A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and \
