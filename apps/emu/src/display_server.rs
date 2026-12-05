@@ -705,7 +705,8 @@ impl Ring {
                 other => break other.map(|f| (name, f))?,
             }
         };
-        // The mark first: a crash after the object exists leaves something to find it by.
+        // The mark next: a crash after the object exists leaves something to find it by (on macOS
+        // a crash between the two leaves the object until reboot).
         let mark = dir.join(format!("{}{}{SHM_MARK}", ring_prefix(), name.rsplit('-').next().unwrap_or("0")));
         let made = std::fs::OpenOptions::new()
             .write(true)
@@ -713,9 +714,11 @@ impl Ring {
             .truncate(true)
             .mode(0o600)
             .open(&mark)
-            // Sized and mapped, then touched through the mapping: macOS can't `pwrite` a shared
-            // memory object, only map it. Touching makes its pages resident before the first frame.
-            .and_then(|_| SharedMap::new(&file, layout.file_len() as usize))
+            // Reserved (a full `/dev/shm` is an error here, not a `SIGBUS` at the first touch),
+            // then mapped and touched through the mapping: macOS can't `pwrite` a shared memory
+            // object, only map it. Touching makes its pages resident before the first frame.
+            .and_then(|_| emu_hvf::shm::reserve(&file, layout.file_len()))
+            .and_then(|()| SharedMap::new(&file, layout.file_len() as usize))
             .map(|mut map| {
                 map.as_mut_slice().fill(0);
                 map
