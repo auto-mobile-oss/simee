@@ -39,6 +39,10 @@ extend-ignore-re = [
   "\"Authorise\"",
 ]
 
+[default.extend-identifiers]
+# AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
+labelled_by = "labelled_by"
+
 [default.extend-words]
 # passt, the project (and Debian/Fedora package) that ships pasta, the container network's uplink.
 passt = "passt"

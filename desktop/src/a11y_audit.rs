@@ -153,7 +153,7 @@ fn named_from_descendants(role: Role) -> bool {
     )
 }
 
-/// A node's own words as a labelling descendant gives them: a `Label`'s value, else its label.
+/// A node's own words as a labeling descendant gives them: a `Label`'s value, else its label.
 fn direct_words(n: &Node) -> &str {
     if n.role() == Role::Label { n.value() } else { n.label() }.unwrap_or_default()
 }
@@ -173,7 +173,7 @@ fn descendant_words(nodes: &HashMap<NodeId, &Node>, id: NodeId, out: &mut Vec<St
 }
 
 /// The name UI Automation reads for `id` (`accesskit_windows`' `name`): its label, a `Label`'s
-/// value, the labels it is labelled by, or for [`named_from_descendants`] roles the words under
+/// value, the labels that label it, or for [`named_from_descendants`] roles the words under
 /// it. A field's value is what the user typed, not its name, and a container's text isn't either.
 fn name_of(nodes: &HashMap<NodeId, &Node>, id: NodeId) -> String {
     let Some(n) = nodes.get(&id) else { return String::new() };
