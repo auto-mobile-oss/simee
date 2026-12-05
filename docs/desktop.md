@@ -432,6 +432,11 @@ process gives sim-api a private folder (`desktop/src/state_dir.rs`, #1565). Only
 or a test is ever made private; a desktop binary built by `cargo test` still uses the user's
 state directory when launched as a window.
 
+**Scripted windows (#251).** A window started with `--window-script` is driven by its script
+and looks like any live window, so it shows a note under the stage ("Scripted run
+(--window-script) …") saying it follows the script and real clicks or keys aren't expected to
+work. A normal window never shows it.
+
 **Scripting shortcuts headless (#1547).** A `--script` or `--window-script` key step names the key
 and holds modifiers with booleans: `{"type": "key", "name": "d", "cmd": true}` is ⌘D, and
 `{"type": "key", "name": "Right", "cmd": true, "alt": true}` is ⌘⌥→. `"cmd"` is the platform's

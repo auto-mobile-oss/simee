@@ -265,6 +265,9 @@ pub struct State {
     /// Whether the last scan came back with an error (a list that may be missing devices).
     pub scan_error: bool,
     pub status: Option<String>,
+    /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
+    /// expected to work and the stage says so ([`scripted_note`]).
+    pub scripted: bool,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
     pub socket: Option<String>,
@@ -843,6 +846,7 @@ fn init() -> State {
         mark_t: 0.0,
         mark_from: None,
         status: view3d_status,
+        scripted: is_scripted(std::env::args()),
         debug: debug::Debug::default(),
         socket: None,
         socket_error: None,
@@ -1698,6 +1702,15 @@ fn android_light_scene(s: &mut State) {
     android_scene(s);
     s.dark = false;
 }
+
+/// Whether `argv` runs a `--window-script` (#251): Rune drives that window from the script, so it
+/// looks live but isn't one to click.
+fn is_scripted(argv: impl IntoIterator<Item = String>) -> bool {
+    argv.into_iter().any(|a| a == "--window-script" || a.starts_with("--window-script="))
+}
+
+/// What a scripted window says on its stage, so nobody mistakes it for an interactive one.
+pub const SCRIPTED_NOTE: &str = "Scripted run (--window-script): this window follows its script; don't expect real clicks or keys to work.";
 
 fn headless() -> bool {
     std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video"))
