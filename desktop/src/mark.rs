@@ -61,9 +61,13 @@ pub fn mark(motion: Motion, t: Option<f32>, size: f32) -> El {
 }
 
 /// [`mark`] in a platform's tone where the state has none of its own.
+///
+/// Decoration to a screen reader (#2026): every mark stands beside words that say what it shows
+/// ("Booting…", the device's row, the empty stage's message), so a keyed mark isn't exposed as an
+/// unnamed image. A caller whose mark is the only sign of a state sets its own role and label.
 pub fn toned(motion: Motion, t: Option<f32>, tone: Option<Tone>, size: f32) -> El {
     let t = t.filter(|_| motion.moves()).unwrap_or(REST);
-    canvas(shape(motion, t, tone)).size(size, size)
+    canvas(shape(motion, t, tone)).size(size, size).role("none")
 }
 
 /// What a device in the list shows: resting when booted, turning while it starts or stops, smoke

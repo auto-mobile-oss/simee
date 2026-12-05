@@ -4,7 +4,7 @@
 
 Rune app, one window for both platforms:
 
-- `a11y_audit.rs` (test only, a module of `view.rs`; #2026: every headless scene's accessibility tree, main window and pop-outs, under the macOS and the Windows host, fails on an interactive element with no name, a toggle exposed as a plain button, and a list item or tab with no position; the findings in other lanes' files sit in its `ALLOWED` list with their TODOs)
+- `a11y_audit.rs` (test only, a module of `view.rs`; #2026: every headless scene's accessibility tree, main window and pop-outs, under the macOS and the Windows host, fails on an interactive element with no name as UI Automation reads it, a toggle exposed as a plain button, a list item or tab with no position, a switch or check box with no state, an unnamed image, a status that isn't a named live region, and a boot status that isn't live; the findings in other lanes' files sit in its `ALLOWED` list with their TODOs)
 - `android.rs` (live Android device: frames and input over `display.sock`)
 - `breakpoint_rules.rs` (the Network pane's breakpoint rules, #1866: the toggle beside the search and Break in a request's detail, the rules `network_paused` lists, a form over `network_breakpoints` (rules kept as JSON, the list checked as the proxy checks it), Save and Remove asking first; no compare-and-set in the API; scenes `network-breakpoints`, `network-breakpoints-edit`)
 - `breakpoints.rs` (the Network pane's paused requests, #709: what `network_paused` lists, Continue, Drop and a form whose edits become `network_release`'s `edit`; scene `network-paused`)

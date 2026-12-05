@@ -372,6 +372,8 @@ fn item_row(r: &Row, key: &str, on: bool, idle: bool, now: u64, t: Theme) -> El 
             .key(format!("disk-check-{key}"))
             .role("checkbox")
             .label(r.label().to_owned())
+            // Its state, or UI Automation has no Toggle pattern and reads no "checked" (#2026).
+            .checked(on)
             .child(switch(on, t))
             .on_press(move |s: &mut State| s.tooling.disk.toggle(&target))
     } else {

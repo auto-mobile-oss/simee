@@ -1076,7 +1076,11 @@ fn link_row<S: Host>(s: &Env, facing: Facing, t: Theme) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(preview(s, id.as_deref(), 72.0, 45.0, t).key(format!("camera-link-preview-{}", facing.id())))
+        .child(
+            preview(s, id.as_deref(), 72.0, 45.0, t)
+                .key(format!("camera-link-preview-{}", facing.id()))
+                .label(format!("{} camera preview", facing.label())),
+        )
         .child(info);
     if link.is_some_and(|l| l.state != "off") {
         r = r.child(icon_button(
@@ -1181,11 +1185,10 @@ pub fn used_line(m: &Model, id: &str, name_of: impl Fn(&str) -> String) -> Strin
 /// One source on the Camera sources page: its live thumbnail, its name, and which devices'
 /// cameras use it.
 fn page_tile(s: &Env, src: &Source, used: String, t: Theme) -> El {
-    let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t).key(thumb_key(&src.id)).help(if src.detail.is_empty() {
-        src.name.clone()
-    } else {
-        format!("{}: {}", src.name, src.detail)
-    });
+    let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
+        .key(thumb_key(&src.id))
+        .label(format!("{} preview", src.name))
+        .help(if src.detail.is_empty() { src.name.clone() } else { format!("{}: {}", src.name, src.detail) });
     let mut caption = row()
         .w_full()
         .h(20.0)
