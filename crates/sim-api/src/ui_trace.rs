@@ -105,7 +105,7 @@ fn uikit_limit(summary: &Summary, window_ms: f64) -> String {
     let lead = if summary.updates == 0 { "no SwiftUI view body ran in the window, and " } else { "" };
     let share = if window_ms > 0.0 {
         format!(
-            "SwiftUI's graph update passes took {:.1} ms of the {:.0} ms window ({:.1} %), wall time (the trace has no thread ids); \
+            "SwiftUI's graph took {:.1} ms of the {:.0} ms window ({:.1} %), wall time (the trace has no thread ids); \
              the rest is UIKit, Core Animation, the app's own code and idle time, which the trace doesn't tell apart",
             summary.graph_ms,
             window_ms,
