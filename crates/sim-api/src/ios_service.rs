@@ -29,6 +29,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "tooling_setup_plan",
     "tooling_xcode",
     "tooling_setup",
+    // Hold an iOS runtime build back, or a package: the lock file on the host (#863, #1980).
+    "tooling_pin",
     "admission_check",
     // The 3D view's scene: state of this process (#156).
     "scene_get",
