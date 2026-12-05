@@ -17,6 +17,29 @@ use crate::form_factor::FormFactor;
 use crate::gesture::ScreenEdge;
 use crate::hid::Orientation;
 
+/// What a cached screen property (a framebuffer size, where the iPad's pointer is) was read
+/// under: the caller's count of rotations it made itself, and the interface orientation the
+/// screen showed then. A rotation made by anyone else (the desktop, Simulator.app) moves the
+/// second, so a value kept under another epoch is stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Epoch {
+    pub turns: u64,
+    /// `None` where the screen doesn't say ([`crate::hid`]'s `Display::ui_orientation`).
+    pub ui: Option<Orientation>,
+}
+
+impl Epoch {
+    pub fn new(turns: u64, ui: Option<Orientation>) -> Self {
+        Self { turns, ui }
+    }
+}
+
+impl From<u64> for Epoch {
+    fn from(turns: u64) -> Self {
+        Self { turns, ui: None }
+    }
+}
+
 /// Quarter turns clockwise, from the device's natural orientation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Rotation {
@@ -704,5 +727,19 @@ mod tests {
         assert_eq!(Rotation::Deg90.touch_on_panel((0.0, 2006.0), Some(Bottom), raw), ((2006.0, 2852.0), Some(Right)));
         assert_eq!(Rotation::Deg90.touch_on_panel((2852.0, 0.0), None, raw), ((0.0, 0.0), None));
         assert_eq!(Rotation::Deg0.touch_on_panel((12.5, 7.25), Some(Top), raw), ((12.5, 7.25), Some(Top)), "unturned: as it is");
+    }
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::*;
+
+    #[test]
+    fn an_epoch_changes_with_our_turns_or_the_screens_orientation() {
+        let at = Epoch::new(3, Some(Orientation::Portrait));
+        assert_eq!(at, Epoch::new(3, Some(Orientation::Portrait)));
+        assert_ne!(at, Epoch::new(4, Some(Orientation::Portrait)), "a rotation this process sent");
+        assert_ne!(at, Epoch::new(3, Some(Orientation::LandscapeLeft)), "a rotation another process made");
+        assert_ne!(at, Epoch::from(3), "an orientation the screen stopped saying re-reads");
     }
 }

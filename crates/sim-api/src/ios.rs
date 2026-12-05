@@ -19,7 +19,7 @@ use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
-use sim_core::rotation::Rotation;
+use sim_core::rotation::{Epoch, Rotation};
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
@@ -1025,7 +1025,8 @@ struct Input {
 struct Screens {
     main: Display,
     inner: Option<Display>,
-    /// Each one's framebuffer size once read (main, inner), with the [`TURNS`] it was read at.
+    /// Each one's framebuffer size once read (main, inner), with the [`Epoch`] it was read at: our own rotations and the
+    /// interface orientation, which a rotation by another process (the desktop, Simulator.app) moves.
     /// Reading it fetches the surface through a remote proxy (~0.15 ms, most of a `screen` call);
     /// a port keeps its surface's size for the boot (rotating turns the picture, not the surface:
     /// 1206x2622 in all four orientations on an iPhone 17 Pro, iOS 27.2), and these displays are
@@ -1043,8 +1044,8 @@ struct Screens {
 type ShotKey = (usize, &'static str, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
-/// A framebuffer size (width, height) and the [`TURNS`] it was read at.
-type SizeAt = (u64, (u32, u32));
+/// A framebuffer size (width, height) and the [`Epoch`] it was read at.
+type SizeAt = (Epoch, (u32, u32));
 
 /// Rotations and folds this process has sent, on any device: a framebuffer size read before one
 /// is read again.
@@ -1056,6 +1057,9 @@ static TURNS: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug)]
 struct Touched {
     raw: (u32, u32),
+    /// The interface orientation the screen showed when this was read: with the rotations this
+    /// process sent, what the pointer's kept position was made under.
+    ui: Option<Orientation>,
     id: Option<u32>,
     turn: Rotation,
 }
@@ -1104,17 +1108,22 @@ impl Screens {
     }
 
     /// The framebuffer size of `display`, one of these: read once, then kept until a rotation or
-    /// fold ([`TURNS`]). A display with no surface yet is an error, and nothing is kept.
+    /// fold ([`TURNS`]) or a change of interface orientation, whoever made it. A display with no surface yet is an error, and nothing is kept.
     fn size(&self, display: &Display) -> Result<(u32, u32), String> {
+        self.size_under(display, display.ui_orientation())
+    }
+
+    /// [`Screens::size`] with the interface orientation `ui` the caller just read.
+    fn size_under(&self, display: &Display, ui: Option<Orientation>) -> Result<(u32, u32), String> {
         let slot = &self.sizes[usize::from(!std::ptr::eq(display, &self.main))];
-        let turns = TURNS.load(Ordering::Acquire);
+        let epoch = Epoch::new(TURNS.load(Ordering::Acquire), ui);
         if let Some((at, size)) = slot.get()
-            && at == turns
+            && at == epoch
         {
             return Ok(size);
         }
         let size = display.size().map_err(err)?;
-        slot.set(Some((turns, size)));
+        slot.set(Some((epoch, size)));
         Ok(size)
     }
 
@@ -1324,8 +1333,9 @@ impl Input {
                 || Screens::open(device),
                 |s| {
                     let (display, id) = s.pick(which)?;
-                    let raw = s.size(display)?;
-                    Ok(Touched { raw, id, turn: upright_turn(device, display, raw) })
+                    let ui = display.ui_orientation();
+                    let raw = s.size_under(display, ui)?;
+                    Ok(Touched { raw, ui, id, turn: upright_turn_under(device, raw, ui) })
                 },
             )?),
             None => None,
@@ -1538,8 +1548,12 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
 /// `Device::orientation`), so call it off a UI thread, with a `device` and `display` the calling
 /// thread opened itself (service objects stay on the thread that made them).
 pub fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+    upright_turn_under(device, raw, display.ui_orientation())
+}
+
+/// [`upright_turn`] given the screen's interface orientation `screen`, already read.
+fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientation>) -> Rotation {
     let info = device.info();
-    let screen = display.ui_orientation();
     if let Some(ui) = screen {
         remember_interface(&info.udid, ui);
     }
@@ -2537,11 +2551,16 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
-    let from = input.pointer.start(boot, turns);
+    let kept = input.pointer;
     let result = input.run(udid, true, |hid, screen| {
+        let screen = screen.ok_or("no screen size")?;
+        // Where the pointer is known to be, under the interface orientation the screen shows now:
+        // a rotation made by another process (the desktop, Simulator.app) homes it too.
+        let epoch = Epoch::new(turns, screen.ui);
+        let from = kept.start(boot, epoch);
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
-        let screen = screen.ok_or("no screen size")?.size();
+        let screen = screen.size();
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -2580,7 +2599,7 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
             let late = glide(Some(to), end, buttons | mask)? || late;
             sleep(pointer::INTERVAL * 3);
             hid.pointer_button(button, false, buttons).map_err(err)?;
-            return Ok((left(end, buttons), known(end, late)));
+            return Ok((left(end, buttons), known(end, late), from.is_none(), epoch));
         }
         match action {
             PointerAction::Move => {}
@@ -2600,10 +2619,10 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
                 hid.pointer_button(button, false, buttons).map_err(err)?;
             }
         }
-        Ok((left(to, buttons), known(to, late)))
+        Ok((left(to, buttons), known(to, late), from.is_none(), epoch))
     });
     match result {
-        Ok((next, at)) => input.pointer.set(boot, next, at, from.is_none(), turns),
+        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch),
         Err(e) => {
             input.pointer.failed(boot, held, drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down));
             return Err(e);
@@ -4538,7 +4557,7 @@ mod tests {
         ];
         for (o, size, corner) in cases {
             let turn = ios_upright(iphone, phone, raw, Some(o), || o);
-            let screen = super::Touched { raw, id: None, turn };
+            let screen = super::Touched { raw, ui: None, id: None, turn };
             assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
             assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
             // The panel's own pixels, whatever the orientation.
@@ -4551,7 +4570,7 @@ mod tests {
         }
         // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
         // on the panel it is near the left edge, low down.
-        let landscape = super::Touched { raw, id: None, turn: Rotation::Deg90 };
+        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90 };
         let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
         assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
         assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
@@ -4559,7 +4578,7 @@ mod tests {
         let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
         let inner = sim_core::duo::INNER_PX;
         let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
-        let screen = super::Touched { raw: inner, id: Some(2), turn };
+        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn };
         assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
         assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }

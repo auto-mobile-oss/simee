@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use crate::geometry::{Point, Size};
 use crate::reuse::BootKey;
+use crate::rotation::Epoch;
 
 /// The longest step, in points, sent in one report: a homing push's length, which iPadOS also
 /// takes one to one (placement with 120 pt steps matched 10 pt ones on iOS 27.2, in a twelfth of
@@ -119,12 +120,12 @@ pub struct HeldPointer {
 }
 
 /// Where the last call left the pointer: the point, how many calls have moved it since it was
-/// homed, and the count of rotations the caller had seen ([`HeldPointer::start`]'s `turns`).
+/// homed, and the [`Epoch`] the caller saw ([`HeldPointer::start`]'s).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Place {
     at: Point,
     moves: u32,
-    turns: u64,
+    epoch: Epoch,
 }
 
 impl HeldPointer {
@@ -136,26 +137,27 @@ impl HeldPointer {
 
     /// Where a call in `boot` moves the pointer from, or `None` to home it first: where a held
     /// button keeps it (a drag never homes), else where the last call in this boot left it,
-    /// unless a call failed since, the device turned (`turns`, the caller's count of rotations and
-    /// folds, changed: the screen's axes did), or [`REHOME_EVERY`] calls have moved it since it
+    /// unless a call failed since, the device turned (the caller's [`Epoch`]: its count of rotations and
+    /// folds, or the interface orientation, changed: the screen's axes did), or [`REHOME_EVERY`] calls have moved it since it
     /// was last homed.
-    pub fn start(&self, boot: Option<BootKey>, turns: u64) -> Option<Point> {
+    pub fn start(&self, boot: Option<BootKey>, epoch: impl Into<Epoch>) -> Option<Point> {
         if let Held::Down { at, .. } = self.get(boot) {
             return Some(at);
         }
         let place = self.place.filter(|_| boot.is_some() && boot == self.boot)?;
-        (place.turns == turns && place.moves < REHOME_EVERY).then_some(place.at)
+        (place.epoch == epoch.into() && place.moves < REHOME_EVERY).then_some(place.at)
     }
 
     /// Records what a call left held in `boot` and where it left the pointer (`at`; `None` when
     /// that isn't known for sure, so the next call homes: [`lands_at`], a stalled run), having
-    /// homed it first (`homed`) or moved on from [`HeldPointer::start`], with `turns` rotations seen.
-    pub fn set(&mut self, boot: Option<BootKey>, held: Held, at: Option<Point>, homed: bool, turns: u64) {
+    /// homed it first (`homed`) or moved on from [`HeldPointer::start`], under `epoch`.
+    pub fn set(&mut self, boot: Option<BootKey>, held: Held, at: Option<Point>, homed: bool, epoch: impl Into<Epoch>) {
+        let epoch = epoch.into();
         let moves = match self.place.filter(|_| !homed && boot == self.boot) {
             Some(place) => place.moves + 1,
             None => 0,
         };
-        *self = Self { boot, held, place: at.map(|at| Place { at, moves, turns }) };
+        *self = Self { boot, held, place: at.map(|at| Place { at, moves, epoch }) };
     }
 
     /// Records a call that failed in `boot`: what it held is lost when anything was or may have
@@ -298,6 +300,7 @@ pub fn homed(screen: Size) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hid::Orientation;
 
     fn sum(moves: &[(f64, f64)]) -> (f64, f64) {
         moves.iter().fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy))
@@ -462,6 +465,7 @@ mod tests {
         assert_eq!(state.start(reboot, 0), None, "a reboot puts the pointer where simee can't see it");
         assert_eq!(state.start(None, 0), None, "a boot that can't be told apart keeps nothing");
         assert_eq!(state.start(boot, 1), None, "a rotation turned the screen's axes");
+        assert_eq!(state.start(boot, Epoch::new(0, Some(Orientation::LandscapeLeft))), None, "so did one made by another process");
 
         state.failed(boot, Held::Nothing, false);
         assert_eq!(state.start(boot, 0), None, "a failed call may have left it anywhere");
@@ -479,7 +483,7 @@ mod tests {
         assert_eq!(state.start(boot, 0), Some(b), "and the count starts over");
 
         let down = Held::Down { at: b, buttons: 1 };
-        state.set(boot, down, None, false, REHOME_EVERY.into());
+        state.set(boot, down, None, false, u64::from(REHOME_EVERY));
         assert_eq!(state.start(boot, 5), Some(b), "a held button keeps its place: a drag never homes");
     }
 
