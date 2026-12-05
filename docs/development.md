@@ -383,6 +383,73 @@ in a config while another branch owns it carries a TODO naming that branch: drop
 when it merges.
 
 
+## Seeding a new worktree's target
+
+Each worktree builds into its own `target/`, so its first build repeats every dependency
+(`desktop/`'s takes minutes). A single shared `CARGO_TARGET_DIR` is no answer: cargo locks the whole
+directory, and workspace crates of different checkouts overwrite each other's artifacts.
+`scripts/worktree-init.sh` (#1771) seeds a new worktree from a donor checkout instead:
+
+```bash
+git worktree add ../wt -b work/x
+scripts/worktree-init.sh ../wt                    # donor: the main checkout
+scripts/worktree-init.sh ../wt --from ../other    # donor: another worktree of this repository
+scripts/worktree-init.sh ../wt --dry-run          # say what would be cloned
+```
+
+For the root workspace and for `desktop/`, it clones the donor's `target/debug/{deps,build,.fingerprint}`
+with `cp -c` (APFS clonefile: no extra disk until a file changes; `incremental/` is left out), then
+removes the `.fingerprint/<name>-<hash>` and `build/<name>-<hash>` of every package built from the
+checkout, members and path dependencies alike (`desktop/` has one member and path-depends on the
+root's crates; names from `cargo metadata --offline`, the packages with no `source`). The strip is required: cargo trusts mtimes for path crates, so
+a cloned member fingerprint newer than the new checkout's sources reports `Fresh` and skips a real
+edit. Registry and git dependencies stay Fresh, so only the workspace's own crates rebuild.
+
+It refuses a worktree that already has a `target/` (seed only right after `git worktree add`, never
+a used or moved tree), a donor of another repository, and the donor itself. Off macOS, or where
+`cp -c` can't clone, it seeds nothing and exits 0; it never falls back to a full copy. A seed from a
+different toolchain or `Cargo.lock` is safe: cargo rebuilds what no longer matches. The test is
+`scripts/test-worktree-init.sh` (fake `uname`, `cp` and `cargo`, so it runs on any host with bash);
+it isn't wired into CI or `scripts/check.sh` yet. Timings are smoke runs only, listed under
+[not yet measured](benchmarks.md#not-yet-measured).
+
+## Cloud and Hive workers
+
+Hive and Claude cloud workers run on 4-vCPU x86_64 VMs with 3.8 GiB of RAM and about 10 GB of disk
+(#1769). `scripts/check.sh` builds the host, a cross clippy target, wasm32, Windows and `desktop/` in
+one `target/`, which does not fit without care.
+
+**Low-disk mode** (`scripts/low-disk.sh`). It applies when `SIMEE_LOW_DISK=1`, or, on Linux only,
+when the target dir's filesystem has less free disk than `SIMEE_LOW_DISK_THRESHOLD_GB` (default 15, a
+default the owner may change); `SIMEE_LOW_DISK=0` turns it off. On a Mac the mode is opt-in with
+`SIMEE_LOW_DISK=1`, since it deletes incremental output and drops debuginfo (forcing rebuilds). It sets `CARGO_INCREMENTAL=0`,
+`CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_BUILD_JOBS` (one job per 1.5 GiB of RAM, so 2 on 3.8 GiB, at
+most the CPU count; unset when the RAM is unknown), each only when you haven't set it.
+
+```bash
+scripts/low-disk.sh run -- scripts/check.sh      # the mode, incremental dirs deleted first, free disk printed at both ends
+scripts/low-disk.sh run --record -- scripts/check.sh   # also records the peak disk use in target/.simee-disk-need
+scripts/low-disk.sh preflight                    # stops with a message when free disk is under the recorded need
+eval "$(scripts/low-disk.sh env)"                # the mode in this shell (cloud-env-setup.sh's .bashrc block does this)
+scripts/low-disk.sh prune                        # delete target/*/incremental and target/<triple>/*/incremental
+```
+
+`scripts/check.sh` and `cargo xtask check` need no change to run under it: cargo reads the
+variables. The preflight is a separate command and is not wired into `check.sh` yet. The test is
+`scripts/test-low-disk.sh` (any host with bash); it is not in CI yet. Not yet measured: peak disk and
+wall time of `SIMEE_LOW_DISK=1 scripts/check.sh` on a 10 GB VM, with and without the mode
+(`docs/benchmarks.md` takes the numbers once a quiet run records them with `--record`).
+
+**Snapshot recipe** (`scripts/cloud-env-setup.sh`). Run on a fresh Ubuntu 24.04 VM, it installs the
+pinned toolchain under `/workspaces/.simee-toolchain` (the only path that survives a VM sleep), the
+wasm, Windows and macOS std targets, nextest, `cargo-xwin`, the linters, jq 1.7 or later, zip, unzip,
+ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the workspace and
+`cargo nextest run --no-run` of the root workspace under the low-disk mode (`desktop/` and
+`website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
+tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build. The owner captures a Hive
+snapshot from the result (`hive_create_snapshot`) and makes it the default, so a worker starts with
+a toolchain, the root workspace's warm dependencies and the other workspaces' sources.
+
 ## Recovering a corrupted target dir
 
 A truncated `.rmeta`, an interrupted incremental build or a full disk leaves a target dir that fails

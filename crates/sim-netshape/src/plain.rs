@@ -661,6 +661,13 @@ impl Relay<'_> {
         let mut st = self.state();
         st.ending = true;
         st.client_closed = true;
+        // Bytes counted as owed may still be on their way to the client (`to_device` writes after
+        // counting): closing now would cut them off, so the client would see a close, not the
+        // response it is owed. The origin's direction writes at once; the wait is bounded anyway.
+        while st.writing {
+            let Some(left) = (st.progress + ANSWER_IDLE).checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
+            st = self.changed.wait_timeout(st, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
         drop(st);
         let _ = self.upstream.shutdown(Shutdown::Both);
         let _ = self.client.shutdown(Shutdown::Both);

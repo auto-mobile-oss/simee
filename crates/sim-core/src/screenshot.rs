@@ -15,17 +15,21 @@ pub enum Format {
     Png,
     /// Lossy, baseline JPEG, alpha dropped.
     Jpeg,
+    /// No encoding: 8-bit RGBA rows, top row first, `width * 4` bytes each (#121). Costs a capture
+    /// and no encode; for a local client that wants pixels.
+    Raw,
 }
 
 impl Format {
     /// The names [`Format::parse`] takes.
-    pub const NAMES: &'static str = "png, jpeg";
+    pub const NAMES: &'static str = "png, jpeg, raw";
 
-    /// `png`, or `jpeg` (`jpg`).
+    /// `png`, `jpeg` (`jpg`) or `raw`.
     pub fn parse(name: &str) -> Result<Self, String> {
         match name.to_ascii_lowercase().as_str() {
             "png" => Ok(Self::Png),
             "jpeg" | "jpg" => Ok(Self::Jpeg),
+            "raw" => Ok(Self::Raw),
             "webp" => Err("format `webp` isn't available yet: there is no pure-Rust lossy WebP encoder; use `jpeg`".into()),
             _ => Err(format!("unknown format `{name}` ({})", Self::NAMES)),
         }
@@ -36,6 +40,7 @@ impl Format {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
+            Self::Raw => "raw",
         }
     }
 
@@ -44,6 +49,7 @@ impl Format {
         match self {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
+            Self::Raw => "application/octet-stream",
         }
     }
 }
@@ -101,7 +107,9 @@ impl Shape {
         let format = format.map(Format::parse).transpose()?.unwrap_or(Format::Png);
         let quality = match (quality, format) {
             (None, _) => DEFAULT_JPEG_QUALITY,
-            (Some(_), Format::Png) => return Err("`quality` is for `format: jpeg`; a PNG is lossless".into()),
+            (Some(_), Format::Png | Format::Raw) => {
+                return Err("`quality` is for `format: jpeg`; a PNG is lossless and raw is not encoded".into());
+            }
             (Some(q), Format::Jpeg) => u8::try_from(q).ok().filter(|q| (1..=100).contains(q)).ok_or("`quality` must be 1-100")?,
         };
         Ok(Self { size, format, quality, simulate: None })
@@ -158,10 +166,14 @@ impl Shape {
         let bytes = match self.format {
             Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
             Format::Jpeg => encode_jpeg(src, self.quality)?,
+            Format::Raw => src.rgba.clone(),
         };
         Ok((w, h, bytes))
     }
 }
+
+/// What a `raw` screenshot's bytes are, for the reply: the pixel format name, and a row's bytes.
+pub const RAW_PIXEL_FORMAT: &str = "rgba8";
 
 /// A `scale` argument as text (a CLI flag), checked like [`Shape::new`]'s `scale`. A command
 /// line must refuse `nan` and `inf` itself: JSON can't carry them, so they would reach the method
@@ -326,7 +338,7 @@ mod tests {
         }
         assert!(err(None, Some(u64::MAX), None, None).contains("too large"));
         assert!(Shape::new(None, Some(0), None, None).expect("0 is full size").is_default(), "as stream_start's max_size");
-        assert!(err(None, None, Some("gif"), None).contains("png, jpeg"));
+        assert!(err(None, None, Some("gif"), None).contains("png, jpeg, raw"));
         assert!(err(None, None, Some("webp"), None).contains("WebP"));
         assert_eq!(Shape::new(None, None, Some("JPEG"), None).expect("upper").format, Format::Jpeg);
         assert_eq!(Shape::new(None, None, Some("Png"), None).expect("mixed").format, Format::Png);
