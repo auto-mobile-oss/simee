@@ -151,6 +151,9 @@ type Outcome = (Kind, Result<Value, String>);
 struct Worker {
     jobs: mpsc::Sender<Job>,
     results: Arc<Mutex<Vec<Outcome>>>,
+    /// The thread, which runs until `jobs` is dropped and its last job is done; tests join it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl Worker {
@@ -184,7 +187,7 @@ impl Worker {
                 }
             })
             .ok()
-            .map(|_| Worker { jobs: tx, results })
+            .map(|thread| Worker { jobs: tx, results, thread })
     }
 }
 
@@ -350,6 +353,16 @@ impl Tooling {
             self.worker = Worker::spawn(self.call, self.shared.clone(), waker);
         }
         self.worker.as_ref().is_some_and(|w| w.jobs.send(job).is_ok())
+    }
+
+    /// Ends the worker after the job it is running, and waits for it: a test's calls end with the
+    /// test, not in the next one's (#2069).
+    #[cfg(test)]
+    fn stop(&mut self) {
+        if let Some(Worker { jobs, thread, .. }) = self.worker.take() {
+            drop(jobs);
+            thread.join().expect("the tooling worker");
+        }
     }
 
     pub(crate) fn queue(&mut self, kind: Kind, method: &'static str, params: Value) {
@@ -1244,7 +1257,9 @@ mod tests {
     use super::*;
     use crate::registry::testing::{info, press, window};
 
-    /// The calls the fake API got, in order; tests that read it take [`SERIAL`] first.
+    /// The calls the fake API got, in order; tests that read it take [`SERIAL`] first, and stop
+    /// their pane's worker ([`Tooling::stop`]) before letting it go: a call still in flight would
+    /// land in the next test's list.
     static CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
     static SERIAL: Mutex<()> = Mutex::new(());
     /// What the API answers for Apple's half off macOS.
@@ -1412,6 +1427,8 @@ mod tests {
         assert_eq!(calls[0].1, json!({"platform": "android"}), "the Android call walks no Apple tools");
         assert_eq!(calls[1], ("tooling_check".to_owned(), json!({"platform": "android", "offline": true})), "no network on opening");
         assert_eq!(m.updates(), 1);
+        // Apple's read is in flight: it ends here.
+        m.stop();
     }
 
     /// #1412: under `placed` Tooling is a stage page while the inspector shows Tools; the window's
@@ -1436,6 +1453,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(rt.state.tooling.inventory.is_some(), "the page's first showing read the inventory");
+        rt.state.tooling.stop();
     }
 
     #[test]
@@ -1452,6 +1470,7 @@ mod tests {
         m.cancel();
         until(&mut m, false, |m| m.running.is_none() && !m.last.is_empty());
         assert!(m.last[0].starts_with("canceled platform-tools"), "{:?}", m.last);
+        m.stop();
     }
 
     #[test]
@@ -1466,6 +1485,7 @@ mod tests {
         });
         assert_eq!(m.plan.value.as_ref().expect("plan")["plan_token"], "ffff", "the new plan is the one to review");
         assert_eq!(m.last, ["the plan changed"]);
+        m.stop();
     }
 
     #[test]
@@ -1648,6 +1668,7 @@ mod tests {
         until(&mut m, true, |m| m.apple.inventory.is_some() && !m.busy());
         assert_eq!(m.apple.inventory, Some(Err(APPLE_NOT_HERE.to_owned())));
         assert!(m.error.is_none() && m.inventory.is_some() && m.check.is_some());
+        m.stop();
         let calls: Vec<(String, Value)> = CALLS.lock().expect("calls").clone();
         // Apple's read after Android's, and Disk use's measuring, the slowest, last.
         let tail: Vec<&(String, Value)> = calls.iter().rev().take(2).rev().collect();
@@ -1677,6 +1698,7 @@ mod tests {
             [("tooling_cleanup".to_owned(), json!("ios")), ("tooling_inventory".to_owned(), json!("ios"))],
             "the Android SDK isn't walked again"
         );
+        m.stop();
     }
 
     #[test]
