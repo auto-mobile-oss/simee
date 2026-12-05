@@ -145,6 +145,15 @@ struct Worker {
     results: Results,
 }
 
+/// The main window's recording state ([`crate::State::record`]); a pop-out has its own [`Rec`].
+#[derive(Default)]
+pub struct Main {
+    /// The record button and the ring indicator (#1053).
+    pub rec: Rec,
+    /// A quit waiting on whether to save the rings first ([`may_quit`]).
+    pub quit: Quit,
+}
+
 /// One window's recorder: what it last read of its device, the calls out, and the line to say.
 #[derive(Default)]
 pub struct Rec {
@@ -524,10 +533,11 @@ pub enum QuitChoice {
 /// Whether the app may quit now. With rings this window armed (and so loses), not yet: the
 /// question goes up and the quit waits on its answer ([`answer_quit`]).
 pub fn may_quit(s: &mut State) -> bool {
-    if s.quit.answer_stands() || s.quit.saving {
-        return s.quit.answered;
+    if s.record.quit.answer_stands() || s.record.quit.saving {
+        return s.record.quit.answered;
     }
     let rings: Vec<(String, String)> = s
+        .record
         .rec
         .rings_to_save()
         .into_iter()
@@ -539,7 +549,7 @@ pub fn may_quit(s: &mut State) -> bool {
     if rings.is_empty() {
         return true;
     }
-    s.quit = Quit { rings, ..Quit::default() };
+    s.record.quit = Quit { rings, ..Quit::default() };
     false
 }
 
@@ -564,18 +574,18 @@ pub fn on_close_request(s: &mut State, tx: &mut Tx) -> rune::CloseResponse {
 /// The person's answer: save the rings then quit, quit, or stay.
 pub fn answer_quit(s: &mut State, choice: QuitChoice, tx: &mut Tx) {
     match choice {
-        QuitChoice::Cancel => s.quit = Quit::default(),
+        QuitChoice::Cancel => s.record.quit = Quit::default(),
         QuitChoice::Quit => {
-            s.quit = Quit::answered_now();
+            s.record.quit = Quit::answered_now();
             tx.quit();
         }
         QuitChoice::Save => {
-            let devices: Vec<String> = s.quit.rings.iter().map(|(u, _)| u.clone()).collect();
-            if s.rec.save_for_quit(&devices) {
-                (s.quit.saving, s.quit.failed) = (true, Vec::new());
+            let devices: Vec<String> = s.record.quit.rings.iter().map(|(u, _)| u.clone()).collect();
+            if s.record.rec.save_for_quit(&devices) {
+                (s.record.quit.saving, s.record.quit.failed) = (true, Vec::new());
                 tx.request_poll();
             } else {
-                s.quit.failed = vec![(String::new(), "the recorder isn't running".into())];
+                s.record.quit.failed = vec![(String::new(), "the recorder isn't running".into())];
             }
         }
     }
@@ -584,22 +594,22 @@ pub fn answer_quit(s: &mut State, choice: QuitChoice, tx: &mut Tx) {
 /// The window's poll while saves made on the way out are out: quits once they all answered, or
 /// keeps the window and says which failed.
 pub fn poll_quit(s: &mut State, tx: &mut Tx) -> bool {
-    if !s.quit.saving {
+    if !s.record.quit.saving {
         return false;
     }
-    let (left, failed) = s.rec.quit_saves();
+    let (left, failed) = s.record.rec.quit_saves();
     if left > 0 {
         return false;
     }
-    let names: std::collections::HashMap<&str, &str> = s.quit.rings.iter().map(|(u, n)| (u.as_str(), n.as_str())).collect();
+    let names: std::collections::HashMap<&str, &str> = s.record.quit.rings.iter().map(|(u, n)| (u.as_str(), n.as_str())).collect();
     let failed: Vec<(String, String)> =
         failed.iter().map(|(u, why)| (names.get(u.as_str()).map_or_else(|| u.clone(), |n| (*n).to_owned()), why.clone())).collect();
-    s.quit.saving = false;
+    s.record.quit.saving = false;
     if failed.is_empty() {
-        s.quit = Quit::answered_now();
+        s.record.quit = Quit::answered_now();
         tx.quit();
     } else {
-        s.quit.failed = failed;
+        s.record.quit.failed = failed;
     }
     true
 }
@@ -615,10 +625,10 @@ fn listed(names: &[&str]) -> String {
 
 /// The quit question over the main window, while one is up.
 pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
-    if !s.quit.asking() {
+    if !s.record.quit.asking() {
         return None;
     }
-    let names: Vec<&str> = s.quit.rings.iter().map(|(_, n)| n.as_str()).collect();
+    let names: Vec<&str> = s.record.quit.rings.iter().map(|(_, n)| n.as_str()).collect();
     let title = if names.len() == 1 { "Save the ring before quitting?".to_owned() } else { "Save the rings before quitting?".to_owned() };
     let mut body = vec![
         text(format!("simee keeps the last {KEEP_S} s of {} in memory, and quitting drops it.", listed(&names)))
@@ -627,11 +637,11 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
             .color(t.text_secondary)
             .wrap(),
     ];
-    for (name, why) in &s.quit.failed {
+    for (name, why) in &s.record.quit.failed {
         let line = if name.is_empty() { format!("Can't save: {why}") } else { format!("Can't save {name}: {why}") };
         body.push(text(line).key("quit-save-error").font(type_::BODY).color(rune::tok::accent(2, s.dark)).wrap());
     }
-    let buttons = if s.quit.saving {
+    let buttons = if s.record.quit.saving {
         vec![text("Saving…").key("quit-save-saving").font(type_::LABEL).color(t.text_secondary)]
     } else {
         let accent = rune::tok::accent(0, s.dark);
@@ -646,8 +656,8 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
         ]
     };
     let dismiss: fn(&mut State) = |s| {
-        if !s.quit.saving {
-            s.quit = Quit::default();
+        if !s.record.quit.saving {
+            s.record.quit = Quit::default();
         }
     };
     Some(crate::palette::alert::<State>("quit-save", title, body, buttons, dismiss, t))
@@ -656,7 +666,7 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
 /// `quit-save`: the demo's booted Pixel and iPhone keeping their last 60 s, and a quit asking first.
 pub fn quit_scene(s: &mut State) {
     crate::demo(s);
-    s.rec.armed.extend(["pixel_9".to_owned(), "A1".to_owned()]);
+    s.record.rec.armed.extend(["pixel_9".to_owned(), "A1".to_owned()]);
     may_quit(s);
 }
 
@@ -669,7 +679,7 @@ pub fn quit_light_scene(s: &mut State) {
 /// `quit-save-failed`: a save on the way out that failed keeps the window and says why.
 pub fn quit_failed_scene(s: &mut State) {
     quit_scene(s);
-    s.quit.failed = vec![("pixel_9".into(), "quota: 2.1 GiB of 2.0 GiB; delete a recording or raise SIMEE_RECORDINGS_QUOTA".into())];
+    s.record.quit.failed = vec![("pixel_9".into(), "quota: 2.1 GiB of 2.0 GiB; delete a recording or raise SIMEE_RECORDINGS_QUOTA".into())];
 }
 
 /// An API error's first line, for the status line.
@@ -861,13 +871,13 @@ pub fn poll_main(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     } else {
         s.devices.iter().filter(|d| d.state == sim_core::device::DeviceState::Booted).map(|d| d.udid.clone()).collect()
     };
-    s.rec.sync_rings(&want, &booted);
+    s.record.rec.sync_rings(&want, &booted);
     s.popouts.hub.borrow_mut().kept.clone_from(&want);
     let device = stage_device(s);
     let keep = device.as_deref().is_some_and(|u| keeping(s, u));
     let on = s.visible && shown(s);
-    let mut changed = s.rec.poll(on, device.as_deref(), keep, t, tx);
-    if let Some(note) = s.rec.take_note() {
+    let mut changed = s.record.rec.poll(on, device.as_deref(), keep, t, tx);
+    if let Some(note) = s.record.rec.take_note() {
         s.status = Some(note);
         changed = true;
     }
@@ -892,8 +902,8 @@ pub fn keeping(s: &State, udid: &str) -> bool {
 pub fn apply_main(s: &mut State, op: Op) {
     let Some(udid) = stage_device(s) else { return };
     match op {
-        Op::Toggle => s.rec.toggle(&udid),
-        Op::Save => s.rec.save(&udid),
+        Op::Toggle => s.record.rec.toggle(&udid),
+        Op::Save => s.record.rec.save(&udid),
         Op::KeepRing => {
             let on = !keeping(s, &udid);
             set_keep(s, &udid, on);
@@ -907,7 +917,7 @@ pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
     let udid = stage_device(s)?;
     // Clear of a foldable's hinge controls along the bottom (#1485), as the HUD is (#1466).
     let bottom = if s.media { INSET } else { INSET.max(crate::scene::hud_bottom(s)) };
-    shown(s).then(|| overlay_at::<State>(&View::of(&s.rec, keeping(s, &udid)), room, bottom))
+    shown(s).then(|| overlay_at::<State>(&View::of(&s.record.rec, keeping(s, &udid)), room, bottom))
 }
 
 /// ⌘⇧R: the record button's press (⌘⌥R is View > Resources).
@@ -1050,7 +1060,7 @@ pub fn scene_state(s: &mut State, case: Case) {
     if let Some(udid) = s.selected.clone() {
         set_keep(s, &udid, ring.is_some());
     }
-    s.rec.set_fixed(Fixed { status: Status { take, ring }, saving: case == Case::Saving, starting: false });
+    s.record.rec.set_fixed(Fixed { status: Status { take, ring }, saving: case == Case::Saving, starting: false });
 }
 
 macro_rules! scenes {
@@ -1424,17 +1434,17 @@ mod tests {
         let mut rt = window(crate::empty, (1240.0, 870.0));
         run(&mut rt, 2.5);
         assert!(info(&rt, BUTTON_KEY).is_none());
-        assert!(!rt.state.rec.polling() && !rt.state.rec.reading());
+        assert!(!rt.state.record.rec.polling() && !rt.state.record.rec.reading());
         // Hidden, a window with a screen lets go of what it read.
         let mut rt = window(crate::demo, (1240.0, 870.0));
         run(&mut rt, 1.2);
-        assert!(rt.state.rec.polling(), "shown: it reads");
+        assert!(rt.state.record.rec.polling(), "shown: it reads");
         rt.update(|s, tx| crate::on_visibility(s, false, tx));
         run(&mut rt, 1.2);
-        assert!(!rt.state.rec.polling(), "hidden: it asks for nothing");
+        assert!(!rt.state.record.rec.polling(), "hidden: it asks for nothing");
         rt.update(|s, tx| crate::on_visibility(s, true, tx));
         run(&mut rt, 1.2);
-        assert!(rt.state.rec.polling(), "and resumes on show");
+        assert!(rt.state.record.rec.polling(), "and resumes on show");
     }
 
     #[test]
@@ -1442,8 +1452,8 @@ mod tests {
         let _g = serial();
         let mut rt = window(crate::demo, (1240.0, 870.0));
         rt.update(|s, _| {
-            s.rec.start_with(Arc::new(|| {}), fake);
-            s.rec.polled_at = None;
+            s.record.rec.start_with(Arc::new(|| {}), fake);
+            s.record.rec.polled_at = None;
         });
         run(&mut rt, 3.2);
         let reads: Vec<_> = calls().into_iter().filter(|(m, _)| m == "record_status").collect();
@@ -1452,7 +1462,7 @@ mod tests {
             assert!(p.get("lease_token").is_none() && p.get("id").is_none(), "by device only: {p}");
             assert_eq!(p["device"], json!(rt.state.selected));
         }
-        let t = rt.state.rec.status().take.clone();
+        let t = rt.state.record.rec.status().take.clone();
         assert_eq!(t, Some(Take { id: "take-1".into(), t_ns: 5_000_000_000 }), "what the API said is what is drawn");
         assert_eq!(info(&rt, TIME_KEY).and_then(|e| e.text).as_deref(), Some("0:05"));
         assert!(info(&rt, RING_KEY).is_some(), "and the ring it says is armed");
@@ -1464,8 +1474,8 @@ mod tests {
         *IDLE.lock().unwrap_or_else(PoisonError::into_inner) = true;
         let mut rt = window(crate::demo, (1240.0, 870.0));
         rt.update(|s, _| {
-            s.rec.start_with(Arc::new(|| {}), fake);
-            s.rec.polled_at = None;
+            s.record.rec.start_with(Arc::new(|| {}), fake);
+            s.record.rec.polled_at = None;
         });
         run(&mut rt, 4.0);
         assert_eq!(methods(), ["record_status"], "once, when the overlay appeared");
@@ -1473,7 +1483,7 @@ mod tests {
         // A press reads again after the call, and a take then keeps the clock ticking.
         *IDLE.lock().unwrap_or_else(PoisonError::into_inner) = false;
         let udid = rt.state.selected.clone().expect("a device");
-        rt.update(|s, _| s.rec.toggle(&udid));
+        rt.update(|s, _| s.record.rec.toggle(&udid));
         run(&mut rt, 2.5);
         assert!(methods().contains(&"record_start".to_owned()));
         assert!(methods().iter().filter(|m| *m == "record_status").count() >= 2, "{:?}", methods());
@@ -1571,15 +1581,15 @@ mod tests {
         let mut tx = Tx::default();
         assert!(may_quit(&mut s), "no ring this window armed: the quit goes at once");
         assert!(quit_sheet(&s, rune::tok::theme(true)).is_none());
-        s.rec.armed.insert("pixel_9".into());
+        s.record.rec.armed.insert("pixel_9".into());
         assert_eq!(on_close_request(&mut s, &mut tx), rune::CloseResponse::Defer, "closing the window asks first");
-        assert_eq!(s.quit.rings, [("pixel_9".to_owned(), name_of(&s, "pixel_9"))]);
+        assert_eq!(s.record.quit.rings, [("pixel_9".to_owned(), name_of(&s, "pixel_9"))]);
         assert!(quit_sheet(&s, rune::tok::theme(true)).is_some());
         answer_quit(&mut s, QuitChoice::Cancel, &mut tx);
-        assert_eq!(s.quit, Quit::default(), "Cancel: the window stays, nothing asked");
+        assert_eq!(s.record.quit, Quit::default(), "Cancel: the window stays, nothing asked");
         assert_eq!(on_quit_request(&mut s, &mut tx), rune::QuitResponse::Defer, "⌘Q asks too");
         answer_quit(&mut s, QuitChoice::Quit, &mut tx);
-        assert!(s.quit.answered && !s.quit.asking());
+        assert!(s.record.quit.answered && !s.record.quit.asking());
         assert_eq!(on_close_request(&mut s, &mut tx), rune::CloseResponse::Close, "answered: the quit isn't asked about again");
     }
 
@@ -1607,7 +1617,7 @@ mod tests {
 
     fn settle(s: &mut State, tx: &mut Tx) {
         let start = std::time::Instant::now();
-        while s.quit.saving {
+        while s.record.quit.saving {
             poll_quit(s, tx);
             assert!(start.elapsed() < Duration::from_secs(10), "the saves answer");
             std::thread::sleep(Duration::from_millis(2));
@@ -1619,23 +1629,23 @@ mod tests {
         let mut s = crate::init();
         crate::demo(&mut s);
         let mut tx = Tx::default();
-        s.rec.start_with(Arc::new(|| {}), saves_but_pixel);
-        s.rec.armed.extend(["A1".to_owned(), "pixel_9".to_owned()]);
+        s.record.rec.start_with(Arc::new(|| {}), saves_but_pixel);
+        s.record.rec.armed.extend(["A1".to_owned(), "pixel_9".to_owned()]);
         assert!(!may_quit(&mut s));
         answer_quit(&mut s, QuitChoice::Save, &mut tx);
-        assert!(s.quit.saving, "the saves are out");
+        assert!(s.record.quit.saving, "the saves are out");
         assert!(!may_quit(&mut s), "a second quit while saving waits on them");
         settle(&mut s, &mut tx);
-        assert!(!s.quit.answered, "a save failed: the window stays");
-        assert_eq!(s.quit.failed, [(name_of(&s, "pixel_9"), "quota: 2.1 GiB of 2.0 GiB".to_owned())]);
-        assert!(s.quit.asking(), "the question stays up, to quit without saving or cancel");
+        assert!(!s.record.quit.answered, "a save failed: the window stays");
+        assert_eq!(s.record.quit.failed, [(name_of(&s, "pixel_9"), "quota: 2.1 GiB of 2.0 GiB".to_owned())]);
+        assert!(s.record.quit.asking(), "the question stays up, to quit without saving or cancel");
         // Without the failing ring, Save and quit quits once its save answered.
-        s.rec.armed.remove("pixel_9");
-        s.quit = Quit::default();
+        s.record.rec.armed.remove("pixel_9");
+        s.record.quit = Quit::default();
         assert!(!may_quit(&mut s));
         answer_quit(&mut s, QuitChoice::Save, &mut tx);
         settle(&mut s, &mut tx);
-        assert!(s.quit.answered && s.quit.failed.is_empty());
+        assert!(s.record.quit.answered && s.record.quit.failed.is_empty());
     }
 
     /// A save for a device that is still out when Save and quit is clicked (the ring dot's) answers
@@ -1675,14 +1685,14 @@ mod tests {
         let mut s = crate::init();
         crate::demo(&mut s);
         let mut tx = Tx::default();
-        s.rec.armed.insert("pixel_9".into());
+        s.record.rec.armed.insert("pixel_9".into());
         assert!(!may_quit(&mut s));
         answer_quit(&mut s, QuitChoice::Quit, &mut tx);
         assert!(may_quit(&mut s), "the quit it was given for goes ahead");
         // The system cancelled that quit; later, the person quits again.
-        s.quit.answered_at = Instant::now().checked_sub(QUIT_GRACE + Duration::from_secs(1));
+        s.record.quit.answered_at = Instant::now().checked_sub(QUIT_GRACE + Duration::from_secs(1));
         assert!(!may_quit(&mut s), "asks again");
-        assert!(s.quit.asking() && !s.quit.answered);
+        assert!(s.record.quit.asking() && !s.record.quit.answered);
     }
 
     #[test]

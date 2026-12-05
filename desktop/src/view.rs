@@ -22,7 +22,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.help_look(HelpLook::system(s.dark).delay(TOOLTIP_DELAY));
     let t = tok::theme(s.dark);
     // The mark's clock: none under the system's reduced motion, so every mark rests.
-    let clock = (!cx.system_reduced_motion()).then_some(s.mark_t);
+    let clock = (!cx.system_reduced_motion()).then_some(s.mark.t);
     // The sidebar is there whether or not a screen is (#560): a selection, a boot or a pop-out
     // never shows or hides it. Its tab bar lays out for the width it was last given (the first
     // frame's too, as the toolbar's room is).
@@ -393,7 +393,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
             .child(crate::mark::mark(sim_core::mark::Motion::Working, clock, 14.0).key("window-busy-mark"))
             .child(text(work).key("window-busy").font(type_::MONO_CAPTION).color(t.text_secondary).truncate().min_w(0.0))
     });
-    let search = rune::text_input(&s.search, type_::BODY)
+    let search = rune::text_input(&s.list.search, type_::BODY)
         .key(crate::list::SEARCH_KEY)
         .label("Search devices")
         .single_line()
@@ -406,7 +406,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .align_y(rune::Align::Center)
         .radius(radius::SM)
         .fill(t.control_off)
-        .on_edit(|s: &mut State| &mut s.search)
+        .on_edit(|s: &mut State| &mut s.list.search)
         .on_input_change(|s: &mut State, _: &mut Tx| crate::list::query_changed(s))
         .on_input_key(crate::list::search_key);
     let content = col()
@@ -969,7 +969,7 @@ pub fn screen(s: &State) -> El {
                 }
             }
             // A Vision Pro's gaze follows the pointer (`vision_nav`).
-            if (s.stylus || crate::vision_nav::wants_hover(s)) && !p.pressing {
+            if (s.stylus.on || crate::vision_nav::wants_hover(s)) && !p.pressing {
                 let (w, h) = s.screen_size();
                 s.inputs.push(Input::Hover(p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
             }
@@ -981,7 +981,7 @@ pub fn screen(s: &State) -> El {
                 crate::overlays::on_leave(s);
                 crate::vision_nav::left(s);
             }
-            if s.stylus && !inside && !crate::overlays::takes_pointer(s) {
+            if s.stylus.on && !inside && !crate::overlays::takes_pointer(s) {
                 s.inputs.push(Input::Leave);
             }
         })
@@ -1687,7 +1687,7 @@ mod tests {
             assert!((head[2] / head[3] / (800.0 / 480.0) - 1.0).abs() < 0.01, "{what}: {head:?}");
             // The margin holds both bodies: wider than a phone alone needs.
             let alone = {
-                rt.update(|s, _| s.companion = None);
+                rt.update(|s, _| s.scene.companion = None);
                 crate::scene::bleed(&rt.state)
             };
             assert!(right > 4.0 * alone[0], "{what}: {right} against {alone:?}");

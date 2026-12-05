@@ -41,6 +41,19 @@ use sim_core::platform::Platform;
 use crate::view::row_key as part_key;
 use crate::{Action, State, icons};
 
+/// The list's own window state: its search field, the match the arrow keys are on and the sort
+/// menu ([`State::list`]).
+#[derive(Default)]
+pub struct Ui {
+    /// The search field.
+    pub search: rune::TextEdit,
+    /// The match the arrow keys are on, by UDID or AVD name: the highlight stays on that device
+    /// when the list reorders. `None` is the first.
+    pub highlight: Option<String>,
+    /// Whether the sort menu is open ([`sort_menu`]).
+    pub sort_menu: bool,
+}
+
 /// The search field's key (⌘K focuses it).
 pub const SEARCH_KEY: &str = "device-search";
 
@@ -374,7 +387,7 @@ pub fn sort(s: &State) -> &'static SortKey {
 /// Chooses a sort (the default is kept as the empty id).
 pub fn set_sort(s: &mut State, id: &str) {
     s.prefs.current.device_sort = if id == SORTS[0].id { String::new() } else { id.to_owned() };
-    s.sort_menu = false;
+    s.list.sort_menu = false;
     s.resources.rank_now();
 }
 
@@ -419,7 +432,7 @@ fn selected_in(s: &State, list: &[usize]) -> Option<usize> {
 /// under its header, and a hidden device that is selected or up is listed where it belongs
 /// ([`pinned`]).
 pub fn rows(s: &State) -> Vec<Row> {
-    let terms = fuzzy::terms(&s.search.text);
+    let terms = fuzzy::terms(&s.list.search.text);
     let org = Org::of(s);
     if !terms.is_empty() {
         return matches(s, &org, &terms);
@@ -571,7 +584,7 @@ fn order_in(rows: &[Row]) -> Vec<usize> {
 }
 
 /// The device ↑ and ↓ have reached (a `State::devices` index), while the search field has
-/// focus or a query: the one `State::search_highlight` names wherever the list has since moved
+/// focus or a query: the one `Ui::highlight` names wherever the list has since moved
 /// it (a boot finishing, a rescan), else the first match.
 pub fn highlighted(s: &State) -> Option<usize> {
     if !search_in_use(s) {
@@ -582,7 +595,7 @@ pub fn highlighted(s: &State) -> Option<usize> {
 
 /// Whether the search field has focus or a query.
 fn search_in_use(s: &State) -> bool {
-    s.search.focused || !s.search.text.trim().is_empty()
+    s.list.search.focused || !s.list.search.text.trim().is_empty()
 }
 
 /// [`highlighted`] over rows already worked out, as the view has them.
@@ -591,7 +604,7 @@ fn highlighted_in(s: &State, rows: &[Row]) -> Option<usize> {
         return None;
     }
     let order = order_in(rows);
-    let kept = s.search_highlight.as_deref().and_then(|u| order.iter().copied().find(|&i| s.devices[i].udid == u));
+    let kept = s.list.highlight.as_deref().and_then(|u| order.iter().copied().find(|&i| s.devices[i].udid == u));
     kept.or_else(|| order.first().copied())
 }
 
@@ -600,20 +613,20 @@ fn highlighted_in(s: &State, rows: &[Row]) -> Option<usize> {
 /// Return (a farm lane's new AVD) doesn't change what Return boots (#571). A pinned device
 /// that left the list gives way to the first one shown. Out of use, nothing is pinned.
 pub fn keep_highlight(s: &mut State) {
-    if !s.search.focused && s.search.text.trim().is_empty() {
-        s.search_highlight = None;
+    if !s.list.search.focused && s.list.search.text.trim().is_empty() {
+        s.list.highlight = None;
         return;
     }
     let order = order(s);
     let listed = |u: &str| order.iter().any(|&i| s.devices[i].udid == u);
-    if !s.search_highlight.as_deref().is_some_and(listed) {
-        s.search_highlight = order.first().map(|&i| s.devices[i].udid.clone());
+    if !s.list.highlight.as_deref().is_some_and(listed) {
+        s.list.highlight = order.first().map(|&i| s.devices[i].udid.clone());
     }
 }
 
 /// The query changed: the highlight starts again on its first match.
 pub fn query_changed(s: &mut State) {
-    s.search_highlight = None;
+    s.list.highlight = None;
     keep_highlight(s);
 }
 
@@ -626,7 +639,7 @@ fn step(s: &mut State, by: isize, tx: &mut Tx) {
     let to = at.saturating_add_signed(by).min(last);
     let udid = s.devices[order[to]].udid.clone();
     tx.scroll_into_view(part_key("device-row", &udid));
-    s.search_highlight = Some(udid);
+    s.list.highlight = Some(udid);
 }
 
 /// A click on a row, or Return on it: selects the device, and boots it when it is shut down
@@ -757,7 +770,7 @@ pub fn sort_button(s: &State, t: Theme) -> El {
         .role("button")
         .label(format!("Sort: {}", now.label))
         .help(format!("Sort: {}. Change how the devices in each group are ordered", now.label))
-        .expanded(s.sort_menu)
+        .expanded(s.list.sort_menu)
         .focusable(true)
         .press_on_return()
         .size(SEARCH_HEIGHT, SEARCH_HEIGHT)
@@ -765,14 +778,14 @@ pub fn sort_button(s: &State, t: Theme) -> El {
         .radius(radius::SM)
         .fill(t.control_off)
         .hover(t.hover)
-        .on_press(|s: &mut State| s.sort_menu = !s.sort_menu)
+        .on_press(|s: &mut State| s.list.sort_menu = !s.list.sort_menu)
         .child(icon(&icons::SORT, 14.0).color(tint))
 }
 
 /// The sort menu, while it is open: one line per [`keys`] entry under the sort button, a check
 /// on the one in use. A pick, a press outside it or Escape closes it.
 pub fn sort_menu(s: &State, t: Theme) -> Option<El> {
-    if !s.sort_menu {
+    if !s.list.sort_menu {
         return None;
     }
     let now = sort(s).id;
@@ -781,7 +794,7 @@ pub fn sort_menu(s: &State, t: Theme) -> Option<El> {
         .role("menu")
         .label("Sort devices")
         .anchored("sort-button", Side::Bottom, Align::Start, 4.0)
-        .modal(true, |s: &mut State| s.sort_menu = false)
+        .modal(true, |s: &mut State| s.list.sort_menu = false)
         .min_w(190.0)
         .padding(4.0)
         .gap(2.0)
@@ -919,10 +932,10 @@ pub fn view(s: &State, t: Theme, clock: Option<f32>) -> El {
 /// the highlighted one (⌥Return selects only), Escape clears the query or leaves the field.
 pub fn search_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     match k.key {
-        Key::Escape if s.search.text.is_empty() => tx.blur(),
+        Key::Escape if s.list.search.text.is_empty() => tx.blur(),
         Key::Escape => {
-            s.search.clear();
-            s.search_highlight = None;
+            s.list.search.clear();
+            s.list.highlight = None;
         }
         Key::Down => step(s, 1, tx),
         Key::Up => step(s, -1, tx),
@@ -986,8 +999,8 @@ pub fn booted_scene(s: &mut State) {
 /// second highlighted.
 pub fn search_scene(s: &mut State) {
     crate::demo(s);
-    s.search = rune::TextEdit::new("17 26.5");
-    s.search_highlight = Some("B2".into());
+    s.list.search = rune::TextEdit::new("17 26.5");
+    s.list.highlight = Some("B2".into());
 }
 
 /// A farm host's devices: `n` of them across three iOS runtimes and two Android images, one in
@@ -1031,7 +1044,7 @@ pub fn many_scene(s: &mut State) {
 pub fn sort_scene(s: &mut State) {
     many_scene(s);
     set_sort(s, "os");
-    s.sort_menu = true;
+    s.list.sort_menu = true;
 }
 
 /// [`many_scene`] in the light theme.
@@ -1119,22 +1132,22 @@ mod tests {
             avd("acceptance-pixel-9", FormFactor::Phone, DeviceState::Shutdown),
             avd("pixel_tablet", FormFactor::Tablet, DeviceState::Shutdown),
         ]);
-        s.search = rune::TextEdit::new("pix9");
+        s.list.search = rune::TextEdit::new("pix9");
         assert_eq!(names(&s), ["acceptance-pixel-9"]);
-        s.search = rune::TextEdit::new("pix");
+        s.list.search = rune::TextEdit::new("pix");
         assert_eq!(names(&s), ["pixel_fold", "pixel_tablet", "amslot-19-pixel", "acceptance-pixel-9"], "prefixes rank above word starts");
     }
 
     #[test]
     fn seventeen_on_26_5_finds_the_iphone_17s_on_ios_26_5() {
         let mut s = demo();
-        s.search = rune::TextEdit::new("17 26.5");
+        s.list.search = rune::TextEdit::new("17 26.5");
         assert_eq!(names(&s), ["iPhone 17", "iPhone 17 Pro Max"]);
         assert_eq!(rows(&s)[0], Row::Section { key: "group-booted".into(), label: "Booted".into() }, "the booted one first");
         assert!(rows(&s).iter().all(|r| !matches!(r, Row::Group(_))), "a query lists matches, not groups");
-        s.search = rune::TextEdit::new("watch");
+        s.list.search = rune::TextEdit::new("watch");
         assert_eq!(names(&s), ["Apple Watch Series 10 (46mm)", "wear_round"], "a form factor matches too");
-        s.search = rune::TextEdit::new("nothing-like-it");
+        s.list.search = rune::TextEdit::new("nothing-like-it");
         assert_eq!(rows(&s), [Row::NoMatches]);
     }
 
@@ -1145,7 +1158,7 @@ mod tests {
             avd("pixel", FormFactor::Phone, DeviceState::Shutdown),
             avd("old-pixel-phone", FormFactor::Phone, DeviceState::Booted),
         ]);
-        s.search = rune::TextEdit::new("pixel");
+        s.list.search = rune::TextEdit::new("pixel");
         assert_eq!(names(&s), ["old-pixel-phone", "pixel"]);
     }
 
@@ -1273,13 +1286,13 @@ mod tests {
         }
         assert!(order(&s).is_empty(), "everything is collapsed");
         hide_device(&mut s, "lane-006", true);
-        s.search = rune::TextEdit::new("lane-006");
+        s.list.search = rune::TextEdit::new("lane-006");
         assert_eq!(udids(&s), ["lane-006"], "a hidden device is found");
         assert!(matches!(rows(&s).as_slice(), [Row::Section { label, .. }, Row::Device(_)] if label == "Hidden"));
-        s.search = rune::TextEdit::new("lane-01");
+        s.list.search = rune::TextEdit::new("lane-01");
         let found = udids(&s);
         assert!(found.len() >= 5 && found.contains(&"lane-012".to_owned()), "{found:?}: in a collapsed group");
-        s.search = rune::TextEdit::new("lane");
+        s.list.search = rune::TextEdit::new("lane");
         let found = udids(&s);
         assert_eq!(found.last().map(String::as_str), Some("lane-006"), "hidden matches come last");
         assert!(found.len() > 60);
@@ -1374,7 +1387,7 @@ mod tests {
             settle(&mut rt);
         }
         let at = order[80].clone();
-        assert_eq!(rt.state.search_highlight.as_deref(), Some(at.as_str()));
+        assert_eq!(rt.state.list.highlight.as_deref(), Some(at.as_str()));
         let key = crate::view::row_key("device-row", &at);
         let ([_, y, _, h], _) = rt.presented(&key).expect("the highlighted row is built after the scroll");
         let ([_, ly, _, lh], _) = rt.presented("device-list").expect("the list");
@@ -1674,9 +1687,9 @@ mod tests {
     fn the_list_draws_names_for_unnamed_devices_and_finds_them() {
         let uuid = "68223C58-1A2B-4C3D-8E4F-0123456789AB";
         let mut s = state(vec![crate::info(uuid, uuid, "iPhone-17-Pro", "iOS-26-5", DeviceState::Shutdown)]);
-        s.search = rune::TextEdit::new("17 pro");
+        s.list.search = rune::TextEdit::new("17 pro");
         assert_eq!(order(&s), [0], "found by the name it is shown under");
-        s.search = rune::TextEdit::default();
+        s.list.search = rune::TextEdit::default();
         let rt = window(s);
         let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("device-row:{uuid}"))).expect("row");
         assert_eq!(row.label.as_deref().map(|l| l.starts_with("iPhone 17 Pro,")), Some(true), "{:?}", row.label);
@@ -1797,9 +1810,9 @@ mod tests {
         for d in &mut s.devices {
             d.device_type_id = "pixel_9".into();
         }
-        s.search = rune::TextEdit::new("lane-002");
+        s.list.search = rune::TextEdit::new("lane-002");
         assert_eq!(names(&s), ["lane-002"]);
-        s.search = rune::TextEdit::default();
+        s.list.search = rune::TextEdit::default();
         let rt = window(s);
         for n in 1..=3 {
             let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("device-row:lane-{n:03}"))).expect("row");
@@ -1889,13 +1902,13 @@ mod tests {
     fn the_search_to_boot_path_leaves_the_booting_device_listed() {
         let mut s = five();
         hide_device(&mut s, "4", true);
-        s.search = rune::TextEdit::new("delta");
+        s.list.search = rune::TextEdit::new("delta");
         assert_eq!(udids(&s), ["4"], "search finds it, under Hidden");
         assert!(matches!(rows(&s).first(), Some(Row::Section { label, .. }) if label == "Hidden"));
         activate(&mut s, "4", false);
         s.selected = Some("4".into());
         s.devices[3].state = DeviceState::Booting;
-        s.search = rune::TextEdit::default();
+        s.list.search = rune::TextEdit::default();
         assert_eq!(group_names(&s, BOOTED), ["Delta"], "after the query is cleared it is still on screen");
         assert!(matches!(rows(&s).first(), Some(Row::Group(h)) if h.id == BOOTED));
     }

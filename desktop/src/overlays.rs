@@ -1035,7 +1035,7 @@ mod tests {
             let mut rt = window(crate::android_scene);
             run(&mut rt, c);
             rt.poll = None;
-            rt.state.stylus = true;
+            rt.state.stylus.on = true;
             let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
             rt.state.inputs.clear();
             rt.pointer_move(x + w * 0.5, y + h * 0.5);
