@@ -853,15 +853,15 @@ fn reset_grant(bundle_id: &str) -> Result<(), String> {
     }
 }
 
-/// Opens the host's camera privacy settings (macOS's System Settings); returns the status line.
+/// Opens the host's camera privacy settings (System Settings on macOS, Settings on Windows);
+/// returns the status line.
 pub fn open_settings() -> String {
-    if !cfg!(target_os = "macos") {
+    let Some(uri) = crate::host_terms::HOST.camera_privacy_uri() else {
         return "this host has no camera privacy settings".into();
-    }
-    let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
-    match std::process::Command::new("/usr/bin/open").arg(pane).spawn() {
+    };
+    match std::process::Command::new(crate::host_terms::HOST.open_uri_program()).arg(uri).spawn() {
         Ok(mut child) => {
-            // `open` can take a while to answer: don't wait for it (a thread reaps the child).
+            // The opener can take a while to answer: don't wait for it (a thread reaps the child).
             std::thread::spawn(move || child.wait());
             "opening the camera privacy settings".into()
         }

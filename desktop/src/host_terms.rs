@@ -68,9 +68,17 @@ impl Host {
         }
     }
 
+    /// The command that opens `uri` with the host's registered handler. No shell: `explorer.exe`
+    /// takes the URI as one argument on Windows, so nothing in it is parsed as a command.
+    pub const fn open_uri_program(self) -> &'static str {
+        match self {
+            Host::Macos => "/usr/bin/open",
+            Host::Windows => "explorer.exe",
+            Host::Linux => "xdg-open",
+        }
+    }
+
     /// The page for the host's camera privacy settings, where one exists.
-    // Read by the camera pane in the follow-up (camera_tool.rs is another lane's this round).
-    #[allow(dead_code)]
     pub const fn camera_privacy_uri(self) -> Option<&'static str> {
         match self {
             Host::Macos => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"),
@@ -163,6 +171,12 @@ mod tests {
         assert_eq!(args, vec![std::ffi::OsString::from(r"/select,C:\shots\a.png")]);
         let (prog, args) = Host::Linux.reveal_command(p);
         assert_eq!((prog, args), ("xdg-open", vec![Path::new("/a/b").into()]));
+    }
+
+    #[test]
+    fn uris_open_without_a_shell() {
+        assert_eq!(Host::Windows.open_uri_program(), "explorer.exe");
+        assert_eq!(Host::Macos.open_uri_program(), "/usr/bin/open");
     }
 
     #[test]
