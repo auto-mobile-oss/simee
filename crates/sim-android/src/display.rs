@@ -190,6 +190,9 @@ pub struct Frames<R> {
     pub rotation: Rotation,
     /// Told each rotation record ([`Frames::on_rotation`]).
     on_rotation: Option<Box<dyn FnMut(Rotation) + Send>>,
+    /// The frame trace lane this connection stamps on ([`Frames::trace_lane`]); 0 until it
+    /// takes one.
+    lane: u16,
 }
 
 impl<R: Read> Frames<R> {
@@ -203,7 +206,20 @@ impl<R: Read> Frames<R> {
             skipped: 0,
             rotation: Rotation::Deg0,
             on_rotation: None,
+            lane: 0,
         }
+    }
+
+    /// The frame trace lane this connection stamps `Recv` and `Ready` on, taken from
+    /// `frame_trace::client_lane` the first time it is asked for (or a frame is read): two
+    /// devices' connections in one process stamp the same frame numbers, and each keeps its own
+    /// times. A connection that never reads a frame (a rotation watch) takes none. The caller
+    /// stamps its own later stages (`Handed`, `Shown`) on the same lane.
+    pub fn trace_lane(&mut self) -> u16 {
+        if self.lane == 0 {
+            self.lane = frame_trace::client_lane();
+        }
+        self.lane
     }
 
     /// Calls `f` with each rotation record as it is read, before the frames it applies to: the
@@ -305,9 +321,9 @@ impl<R: Read> Frames<R> {
                     self.skipped += 1;
                 }
                 Record::Frame(header) => {
-                    frame_trace::mark(header.frame, Stage::Recv);
+                    frame_trace::mark_lane(self.trace_lane(), header.frame, Stage::Recv);
                     read_exactly_into(&mut self.reader, header.len as usize, buf)?;
-                    frame_trace::mark(header.frame, Stage::Ready);
+                    frame_trace::mark_lane(self.lane, header.frame, Stage::Ready);
                     return Ok(Next::Pixels(header));
                 }
                 Record::Surface { header, seq } if surfaces => return Ok(Next::Surface { header, seq }),
@@ -338,10 +354,10 @@ impl<R: Read> Frames<R> {
                         self.superseded += 1;
                         (header, slot) = newer;
                     }
-                    frame_trace::mark(header.frame, Stage::Recv);
+                    frame_trace::mark_lane(self.trace_lane(), header.frame, Stage::Recv);
                     match self.ring.as_ref().map(|r| r.read_into(slot, &header, buf)) {
                         Some(Ok(true)) => {
-                            frame_trace::mark(header.frame, Stage::Ready);
+                            frame_trace::mark_lane(self.lane, header.frame, Stage::Ready);
                             return Ok(Next::Pixels(header));
                         }
                         Some(Err(e)) => return Err(e),
@@ -879,5 +895,30 @@ mod tests {
         assert_eq!(frames.next_frame_when(wanted).expect("frame"), (header(2), vec![2; 8]), "the socket frame's bytes were drained");
         assert_eq!((frames.skipped, frames.torn), (2, 0));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn two_connections_stamp_one_frame_number_on_their_own_lanes() {
+        fn tick() -> u64 {
+            static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+            NOW.fetch_add(1, Ordering::Relaxed)
+        }
+        let trace = frame_trace::enable(tick);
+        let header = |frame| FrameHeader::new(2, 1, 4, 2, frame).expect("size");
+        // Two devices' streams, both on their frame 5.
+        let stream = |px: u8| std::io::Cursor::new([Record::Frame(header(5)).encode().to_vec(), vec![px; 8]].concat());
+        let (mut a, mut b) = (Frames::new(stream(1)), Frames::new(stream(2)));
+        assert_eq!(a.next_frame().expect("a").1, [1; 8]);
+        assert_eq!(b.next_frame().expect("b").1, [2; 8]);
+        let (la, lb) = (a.trace_lane(), b.trace_lane());
+        assert!(la != 0 && lb != 0 && la != lb, "{la} {lb}");
+        let s = trace.snapshot();
+        for lane in [la, lb] {
+            let r = s.iter().find(|r| r.lane == lane && r.frame == 5).unwrap_or_else(|| panic!("lane {lane}: {s:?}"));
+            let (recv, ready) = (r.at[frame_trace::Stage::Recv as usize], r.at[frame_trace::Stage::Ready as usize]);
+            assert!(recv != 0 && ready > recv, "lane {lane}: {r:?}");
+        }
+        // A connection that reads no frame takes no lane.
+        assert_eq!(Frames::new(std::io::empty()).lane, 0);
     }
 }
