@@ -1,3 +1,7 @@
+// A release build on Windows is a GUI app: no console opens on double-click (#2011). A debug build
+// and a `tooling` build (Rune's headless `--snap`, `--tree`, ... flags, which print) keep the
+// console, so those flags print from a terminal with no `AttachConsole` (it needs `unsafe`).
+#![cfg_attr(all(windows, not(debug_assertions), not(feature = "tooling")), windows_subsystem = "windows")]
 //! simee desktop: one window onto iOS simulator and Android emulator devices, rendered with Rune.
 //!
 //! Pick a device on the left (grouped by platform, each labeled with its sub-platform); boot it if
@@ -3196,6 +3200,12 @@ fn main() {
     };
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
+    // The title bar, taskbar and Alt+Tab icon on Windows (#2011); the exe's own icon is the
+    // resource `build.rs` embeds. A headless run sets nothing.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = rune::set_app_icon(include_bytes!("../../assets/brand/png/simee-icon-256.png").as_slice()) {
+        eprintln!("simee-desktop: couldn't set the window icon: {e}");
+    }
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {

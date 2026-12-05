@@ -59,6 +59,12 @@ png = { version = "0.17", default-features = false }
 # allocator counting this thread's, installed in the test binaries only.
 allocation-counter = { version = "0.8", default-features = false }
 
+# Windows resources (`build.rs`, #2011): the icon, VERSIONINFO and manifest. Not target-gated here:
+# a build dependency's `cfg` names the host, and the script itself checks the target, so it is a
+# no-op for every other target. No features: it only writes an .rc file and runs the host's compiler.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).
 hot = ["rune/hot"]
