@@ -580,7 +580,7 @@ pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
 }
 
 /// A screenshot's requested size and format (#200): `scale` (a factor in (0, 1]) or `max_size`
-/// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg) and `quality` (1-100, JPEG). None of them
+/// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg, raw) and `quality` (1-100, JPEG). None of them
 /// is the full-size PNG of before. `simulate` (protanopia, deuteranopia, tritanopia, achromatopsia,
 /// blur) and `severity` (0-1) show the screen as a viewer with that vision sees it (#675).
 pub fn shot_shape(p: &Value) -> Result<Shape, String> {
@@ -635,6 +635,10 @@ pub fn image_result<'a>(
     };
     if format != Format::Png {
         result["format"] = json!(format.name());
+    }
+    if format == Format::Raw {
+        result["pixel_format"] = json!(sim_core::screenshot::RAW_PIXEL_FORMAT);
+        result["stride"] = json!(u64::from(image.0) * 4);
     }
     if image != (width, height) {
         result["image_width"] = json!(image.0);
@@ -935,6 +939,22 @@ mod tests {
         assert_eq!((small.get("format"), small["image_width"].clone()), (None, json!(10)));
         let fits = shaped_png_result(40, 20, png.clone(), &json!({"max_size": 100, "format": "jpeg"})).expect("fits");
         assert_eq!((fits.get("image_width"), fits["format"].clone()), (None, json!("jpeg")));
+
+        // `raw` (#121): the RGBA rows as they are, no encode, with their layout in the reply; a
+        // file at `path` holds the same bytes.
+        let raw_shape = shot_shape(&json!({"format": "raw"})).expect("raw");
+        let inline = shaped_result(&frame, &raw_shape, &json!({})).expect("raw");
+        assert_eq!(
+            (inline["format"].clone(), inline["pixel_format"].clone(), inline["stride"].clone()),
+            (json!("raw"), json!("rgba8"), json!(160))
+        );
+        assert_eq!(STANDARD.decode(inline["raw"].as_str().expect("raw")).expect("base64"), frame.rgba);
+        let (_, taken) = taking_bytes(|| shaped_result(&frame, &raw_shape, &json!({})));
+        assert_eq!(taken.as_deref(), Some(frame.rgba.as_slice()));
+        let half_raw =
+            shaped_result(&frame, &shot_shape(&json!({"format": "raw", "scale": 0.5})).expect("shape"), &json!({})).expect("half");
+        assert_eq!((half_raw["stride"].clone(), half_raw["image_width"].clone()), (json!(80), json!(20)));
+        assert!(shot_shape(&json!({"format": "raw", "quality": 50})).is_err());
 
         // Taken raw, a JPEG is the reply's attachment like a PNG; with `path` the file holds it.
         let (result, bytes) = taking_bytes(|| shaped_result(&frame, &shot_shape(&json!({"format": "jpeg"})).expect("shape"), &json!({})));
