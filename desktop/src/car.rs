@@ -73,6 +73,15 @@ impl Slot {
         true
     }
 
+    /// The start of `generation` failed: it is no longer wanted, so the next press starts again
+    /// (#1984). A newer press or clear (another generation) is left alone.
+    pub fn start_failed(&self, generation: u64) {
+        let mut inner = self.lock();
+        if inner.generation == generation {
+            inner.wanted = None;
+        }
+    }
+
     /// Back to the phone; a start still in flight is no longer wanted.
     pub fn clear(&self) {
         let mut inner = self.lock();
@@ -271,6 +280,17 @@ mod tests {
         assert!(slot.touch(300.0, 100.0, Phase::Up).is_none(), "a release without a press");
         slot.clear();
         assert!(!slot.shows("pixel_9"));
+    }
+
+    #[test]
+    fn a_failed_start_clears_only_its_own_generation() {
+        let slot = Slot::default();
+        let old = slot.begin("pixel_9");
+        let new = slot.begin("pixel_9");
+        slot.start_failed(old);
+        assert!(slot.starting("pixel_9"), "a newer press's start stays wanted");
+        slot.start_failed(new);
+        assert!(!slot.starting("pixel_9"));
     }
 
     #[test]
