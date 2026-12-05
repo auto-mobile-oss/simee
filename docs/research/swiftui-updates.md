@@ -154,8 +154,8 @@ framework	SwiftUI	RootView
 ```
 
 A view whose name (generics left out) is the app's carries its module and `app: true`; every other
-view is a framework's (`app: false`); its module is null, except the SwiftUI row of a shared name,
-which says `SwiftUI`. A name both declare has one body node type for
+view is a framework's (`app: false`); its module is null, except the framework row of a shared name,
+which says the module that declares it: `SwiftUI`, or `SwiftUICore` for a type declared there. A name both declare has one body node type for
 each (on the sample, type 61 `DynamicBody<ViewBodyAccessor<RootView>>` is the app's and type 35
 `StaticBody<ViewBodyAccessor<RootView>>` SwiftUI's). Of those, the app's are the ones whose value
 type (what the body returns) names a type only the app declares (a name SwiftUI declares too, such
@@ -248,7 +248,7 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
 | watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |
-| UIKit screens | nothing to count | Only SwiftUI bodies are graph nodes ([#741](https://github.com/kaeawc/simee/issues/741)) |
+| UIKit screens | nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window | Only SwiftUI bodies are graph nodes ([#741](https://github.com/kaeawc/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Counting UIKit itself (`com.apple.UIKit` signposts through `log stream --signpost`, or layout passes per view class) is not built |
 | `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/kaeawc/simee/issues/742)) |
 
 The desktop's Performance pane has no "UI updates" section yet: the pane is not on main.

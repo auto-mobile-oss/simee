@@ -340,3 +340,130 @@ fn apply_checks_the_runtime_stores_space() {
     assert!(only(&r)["reason"].as_str().is_some_and(|s| s.contains("to add tvos:24K122")));
     assert!(w.ran.borrow().is_empty());
 }
+
+fn no_limit(_: &Path) -> Option<u64> {
+    None
+}
+
+/// A view over `state` and the fixture's inventory that another thread can build for itself.
+fn bare_view<'a>(state: &'a Path, run: &'a dyn Fn(&str, &[String]) -> Exec) -> AppleChangeView<'a> {
+    AppleChangeView {
+        state,
+        inventory: Box::new(|_| Ok(fixture())),
+        run,
+        free: &no_limit,
+        store: Path::new("/store"),
+        minute: None,
+        poll: Duration::from_millis(1),
+        arm64: true,
+    }
+}
+
+fn export_dir(argv: &[String]) -> PathBuf {
+    PathBuf::from(&argv[argv.iter().position(|a| a == "-exportPath").expect("exportPath") + 1])
+}
+
+/// Hooks that report each `waiting` step on `waits` and cancel once `cancel_on_wait` and one came.
+fn hooks(waits: std::sync::mpsc::Sender<String>, cancel_on_wait: bool) -> crate::progress::CallHooks {
+    let waited = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&waited);
+    crate::progress::CallHooks {
+        canceled: Box::new(move || cancel_on_wait && seen.get()),
+        progress: Box::new(move |p| {
+            if p.phase == "waiting" {
+                waited.set(true);
+                let _ = waits.send(p.message.clone());
+            }
+        }),
+    }
+}
+
+#[test]
+fn a_second_stage_of_the_same_build_waits_and_never_deletes_the_firsts_download() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    let w = World::new("stage-race");
+    let state = w.state.as_path();
+    let dir = state.join("apple-staged/tvos-24K122");
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (wait_tx, wait_rx) = mpsc::channel::<String>();
+    let second_ran = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        let first = s.spawn(move || {
+            let run = move |_: &str, argv: &[String]| {
+                let dir = export_dir(argv);
+                fs::write(dir.join("partial.download"), b"half").expect("partial");
+                started_tx.send(()).expect("started");
+                release_rx.recv_timeout(Duration::from_secs(30)).expect("released");
+                fs::write(dir.join("appletvsimulator_27.2_24K122.dmg"), vec![0u8; 4096]).expect("dmg");
+                Exec::Done
+            };
+            stage(&bare_view(state, &run), &stage_opts(&["tvos:24K122"], true)).expect("first")
+        });
+        started_rx.recv_timeout(Duration::from_secs(30)).expect("the first download started");
+        let ran = &second_ran;
+        let second = s.spawn(move || {
+            let run = |_: &str, _: &[String]| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Exec::Done
+            };
+            crate::progress::with_call_hooks(hooks(wait_tx, false), || {
+                stage(&bare_view(state, &run), &stage_opts(&["tvos:24K122"], true)).expect("second")
+            })
+        });
+        let said = wait_rx.recv_timeout(Duration::from_secs(30)).expect("the second waits");
+        assert!(said.contains("tvos:24K122") && said.contains("waiting for another stage"), "{said}");
+        assert!(dir.join("partial.download").is_file(), "the first's download is untouched while the second waits");
+        release_tx.send(()).expect("release");
+        let first = first.join().expect("first thread");
+        let second = second.join().expect("second thread");
+        assert_eq!(only(&first)["status"], "staged", "{first}");
+        assert_eq!(only(&first)["reused"], Value::Null);
+        assert_eq!(only(&second)["status"], "staged", "{second}");
+        assert_eq!(only(&second)["reused"], true, "the second finds the first's stage");
+    });
+    assert_eq!(second_ran.load(std::sync::atomic::Ordering::SeqCst), 0, "the second never downloads");
+    assert!(dir.join("appletvsimulator_27.2_24K122.dmg").is_file() && dir.join(rt::MANIFEST).is_file());
+}
+
+#[test]
+fn a_stage_or_apply_waiting_on_a_held_build_can_be_canceled_and_leaves_its_work() {
+    let w = World::new("lock-cancel");
+    let item = rt::parse_item("tvos:24K122").expect("item");
+    let path = lock_path(&w.state, &item);
+    fs::create_dir_all(path.parent().expect("dir")).expect("locks");
+    let held = fs::File::create(&path).expect("lock file");
+    held.lock().expect("held");
+    // Another call's download in progress: a directory with no manifest yet.
+    let dir = w.state.join("apple-staged/tvos-24K122");
+    fs::create_dir_all(&dir).expect("dir");
+    fs::write(dir.join("partial.download"), b"half").expect("partial");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r =
+        crate::progress::with_call_hooks(hooks(tx.clone(), true), || stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage"));
+    assert_eq!(only(&r)["status"], "canceled", "{r}");
+    assert!(only(&r)["reason"].as_str().is_some_and(|s| s.contains("waiting for another")), "{r}");
+    assert!(rx.try_recv().is_ok(), "it said what it waited for");
+    let a = crate::progress::with_call_hooks(hooks(tx, true), || apply(&w.view(), &apply_opts(json!({"confirm": true}))).expect("apply"));
+    assert_eq!(only(&a)["status"], "canceled", "{a}");
+    assert!(w.ran.borrow().is_empty() && dir.join("partial.download").is_file(), "nothing ran and nothing was removed");
+
+    held.unlock().expect("unlock");
+    let r = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    assert_eq!(only(&r)["status"], "staged", "with the lock free, a leftover is replaced: {r}");
+    assert!(!dir.join("partial.download").exists());
+}
+
+#[test]
+fn apply_with_nothing_staged_says_when_apples_tools_are_missing() {
+    let w = World::new("apply-elsewhere");
+    let mut v = w.view();
+    v.inventory = Box::new(|_| Err("Apple's tools (Xcode, simulator runtimes, device sets) are only on macOS".into()));
+    let e = apply(&v, &apply_opts(json!({}))).expect_err("no macOS");
+    assert!(e.contains("only on macOS"), "{e}");
+    // On a Mac with nothing staged: no results, not an error.
+    let r = apply(&w.view(), &apply_opts(json!({}))).expect("apply");
+    assert_eq!(r["results"], json!([]));
+}

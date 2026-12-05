@@ -164,6 +164,7 @@ jobs:
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
+      - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
@@ -515,12 +516,9 @@ jobs:
           tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
       # The desktop (its own workspace) builds for Intel too; `emu-desktop` builds it on Apple silicon.
-      - if: needs.changes.outputs.desktop == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: desktop
-          shared-key: desktop-x86_64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No rust-cache: its entry was 769 MB, enough to push the repository's cache past 8 GB
+      # (#1977), for a build that runs only when a change reaches the desktop (13 min cold,
+      # 2 min warm).
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo build --locked --profile ci
       - name: The binaries run, and emu says it can't boot here
@@ -674,20 +672,26 @@ jobs:
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
   # Main's runs print the usage and the largest entries, warn past 8 GB and fail past 9.5 GB. Not
   # in `ci-ok`: a full cache must not block a merge, only be seen. Each rust-cache key is saved
-  # by one job on main; a lockfile change adds an entry beside the last one until GitHub drops
-  # it (unused for 7 days, or evicted), so two entries per key right after one is expected.
+  # by one job on main; a lockfile or toolchain change adds an entry beside the last one, and
+  # this job deletes the older one first (`cache-prune.sh`, #1977). `actions: write` is this
+  # job's alone, and it runs only on main's pushes.
   cache-usage:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - env:
+      - name: Delete superseded rust-cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cache-prune.sh
+      - if: ${{ !cancelled() }}
+        env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
 

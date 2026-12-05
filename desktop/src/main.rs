@@ -1867,14 +1867,23 @@ fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
-/// The status line when a phone-only input (home, lock, ⌘V) arrives while the Android Auto head
+/// The status line when a phone-only input (home, lock, ⌘V, rotate, fold) arrives while the Android Auto head
 /// unit shows in the phone's place: it is dropped, not sent to the hidden phone (#1969).
 const HEAD_UNIT_SHOWS: &str = "The Android Auto head unit is showing: turn it off to use the phone";
 
+/// Whether the Android Auto head unit shows in the Android phone's place, so a phone-only input
+/// is dropped; the status line says why when it is.
+fn head_unit_hides_phone(s: &mut State) -> bool {
+    let hides = s.screen.is_some() && s.car_view().is_some();
+    if hides {
+        s.status = Some(HEAD_UNIT_SHOWS.into());
+    }
+    hides
+}
+
 /// Presses a button: on iOS now, releasing it on a later frame; on Android as one key tap.
 fn press_button(s: &mut State, button: Button, t: f64, tx: &mut Tx) {
-    if s.screen.is_some() && s.car_view().is_some() {
-        s.status = Some(HEAD_UNIT_SHOWS.into());
+    if head_unit_hides_phone(s) {
         return;
     }
     if let Some(sc) = &s.screen {
@@ -2168,6 +2177,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     s.status = Some(msg);
                 }
             }
+            // Rotate and a foldable's Fold buttons leave the Android phone hidden under the head
+            // unit (and its hinge) as they are (#1976).
+            Action::Rotate | Action::Fold(_) if s.live.is_none() && head_unit_hides_phone(s) => {}
             Action::Rotate => match s.live.as_mut() {
                 Some(live) => live.rotate(),
                 // Says why when the guest stayed upright (the app in front is portrait-locked).
@@ -2568,22 +2580,29 @@ fn toggle_car(s: &mut State) {
         return;
     }
     let (slot, waker, call) = (s.car.clone(), s.waker.clone(), s.api);
-    let generation = if on {
-        slot.begin(&udid)
-    } else {
+    // The generation the job shows its head unit under, known once `run_job` takes the job: a
+    // refused press (another job of the device still running, such as a cancelled start) leaves
+    // the slot alone, so the next press after it lands starts again (#1976).
+    // Off, the phone comes back at once, whether or not the stop is taken.
+    if !on {
         slot.clear();
-        0
-    };
-    s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
+    }
+    let (generation_tx, generation_rx) = std::sync::mpsc::channel::<u64>();
+    let (job_slot, id) = (slot.clone(), udid.clone());
+    let accepted = s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
         let find = android::lookup(backend.clone(), udid.clone());
         car_job(call, &udid, on, || find().and_then(|d| d.head_unit()).is_ok_and(|h| h.is_some()))?;
         if on {
+            let Ok(generation) = generation_rx.recv() else { return Ok(()) };
             // Dropped, ending its poller, when the window moved on while the head unit started:
             // the head unit keeps running, for the next press to attach to.
-            slot.show_started(generation, car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
+            job_slot.show_started(generation, car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
         }
         Ok(())
     });
+    if on && accepted {
+        let _ = generation_tx.send(slot.begin(&id));
+    }
 }
 
 /// The API calls the Android Auto button makes: `car_stop` off; on, `car_start` unless a head unit
@@ -5134,6 +5153,79 @@ mod tests {
         assert_eq!(s.status.as_deref(), Some("Android Auto start cancelled"));
         assert!(!s.car.show_started(g, car::Car::synthetic("pixel_9", (8, 8), vec![0; 256])), "its landing shows nothing");
         assert_eq!(calls(), ["car_start"], "no second start");
+    }
+
+    /// #1976: while the head unit shows, rotate and a foldable's Fold buttons never reach the
+    /// hidden phone and say why; with it off they go to the phone again.
+    #[test]
+    fn rotate_and_fold_do_not_reach_the_phone_under_the_head_unit() {
+        let (dir, _lines) = recording_display("car-rotate");
+        let mut rt = polled_runtime(android_car_scene);
+        rt.update(|s, _| {
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            for action in [Action::Rotate, Action::Fold(Posture::Closed), Action::Fold(Posture::HalfOpened)] {
+                s.status = None;
+                s.actions.push(action.clone());
+                poll(s, 0.0, tx);
+                assert_eq!(s.status.as_deref(), Some(HEAD_UNIT_SHOWS), "{action:?}");
+            }
+            s.car.clear();
+            s.status = None;
+            assert!(!head_unit_hides_phone(s) && s.status.is_none(), "the phone takes rotate and fold again");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1976: press, cancel, then press again while the cancelled start's job still runs: the
+    /// third press is refused and leaves no start wanted, so the press after the job lands starts
+    /// a head unit (not another "cancelled").
+    #[test]
+    fn a_press_refused_while_a_cancelled_start_runs_leaves_no_stale_start() {
+        static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        static STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn api(_: &mut sim_api::Session, method: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            if method == "car_start" {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+                let start = std::time::Instant::now();
+                while HOLD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            Ok(serde_json::Value::Null)
+        }
+        let mut s = init();
+        s.api = api;
+        s.offline = false;
+        s.selected = Some("pixel_9".into());
+        s.android_backend = Some(sim_android::Android::default());
+        toggle_car(&mut s);
+        assert!(s.car.starting("pixel_9"));
+        let start = std::time::Instant::now();
+        while STARTS.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "the first start reached car_start");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        toggle_car(&mut s);
+        assert_eq!(s.status.as_deref(), Some("Android Auto start cancelled"));
+        toggle_car(&mut s);
+        assert_eq!(s.status.as_deref(), Some("Wait for Starting Android Auto… to finish"));
+        assert!(!s.car.starting("pixel_9"), "a refused press wants no start");
+        HOLD.store(false, Ordering::SeqCst);
+        finish_jobs(&mut s);
+        assert!(!s.car.shows("pixel_9"), "the cancelled start shows nothing");
+        s.status = None;
+        toggle_car(&mut s);
+        assert_eq!(s.jobs.label("pixel_9"), Some("Starting Android Auto…"), "the next press starts");
+        finish_jobs(&mut s);
+        assert!(s.car.shows("pixel_9"), "and shows the head unit");
+        assert_eq!(STARTS.load(Ordering::SeqCst), 2);
     }
 
     /// A click on the head unit lands at its pixels, and the press and release is its `tap`.

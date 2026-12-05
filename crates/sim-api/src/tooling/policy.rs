@@ -291,22 +291,33 @@ pub fn report(state_dir: &Path, installed: &Installed) -> Value {
 }
 
 /// `tooling_pin`: pins or unpins `item`; without one, lists the pins.
+///
+/// An iOS simulator runtime is pinned by its build, `<os>:<build>` (`tvos:24K122`), the id
+/// `tooling_stage` and `tooling_apply` check and `tooling_cleanup {platform: ios}` checks beside
+/// the runtime's identifier. Installed or not: pinned before a download, it isn't staged.
 pub fn pin(state_dir: &Path, installed: &Installed, item: Option<&str>, unpin: bool) -> Result<Value, String> {
     let Some(item) = item else {
         let state = read_state(state_dir)?;
         return Ok(json!({"pins": state.pins}));
     };
-    let item = item.trim();
+    let ios = sim_core::apple_tooling::stage::parse_item(item).ok().map(|i| i.id());
+    let item = ios.as_deref().unwrap_or(item.trim());
     let changed = update(state_dir, |state| {
         if unpin {
             return Ok(state.pins.unpin(item));
+        }
+        if ios.is_some() {
+            return Ok(state.pins.pin(item));
         }
         if item == "emulator" {
             return Err("the SDK's own `emulator` package isn't managed by simee (sdkmanager owns it): there is nothing to pin".into());
         }
         if !installed.iter().any(|(id, _)| id == item) {
             let known: Vec<&str> = installed.iter().map(|(id, _)| id.as_str()).collect();
-            return Err(format!("'{item}' isn't an installed package simee manages: one of {}", known.join(", ")));
+            return Err(format!(
+                "'{item}' isn't an installed package simee manages: one of {}, or an iOS runtime build as `<os>:<build>` (`tvos:24K122`)",
+                known.join(", ")
+            ));
         }
         Ok(state.pins.pin(item))
     })?;
@@ -475,6 +486,11 @@ mod tests {
         assert_eq!(report(&d, &installed())["pins"], json!([IMG]));
         assert!(pin(&d, &installed(), Some("system-images;android-1;x;y"), false).expect_err("unknown").contains("isn't an installed"));
         assert!(pin(&d, &installed(), Some("emulator"), false).expect_err("sdk emulator").contains("isn't managed"));
+        // An iOS runtime build, installed or not, by the id stage and apply check.
+        let r = pin(&d, &installed(), Some(" tvOS:24K122 "), false).expect("ios pin");
+        assert_eq!((r["item"].clone(), r["changed"].clone()), (json!("tvos:24K122"), json!(true)));
+        assert!(pin(&d, &installed(), Some("tvos:x"), false).expect_err("not a build").contains("<os>:<build>"));
+        assert_eq!(pin(&d, &Vec::new(), Some("tvos:24K122"), true).expect("ios unpin")["changed"], true);
         // Unpinning what's gone from disk still works.
         let r = pin(&d, &Vec::new(), Some(IMG), true).expect("unpin");
         assert_eq!((r["pinned"].clone(), r["changed"].clone(), r["pins"].clone()), (json!(false), json!(true), json!([])));

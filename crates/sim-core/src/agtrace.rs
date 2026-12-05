@@ -113,6 +113,11 @@ pub struct Summary {
     pub updates: u64,
     /// Time in outermost body evaluations in the window.
     pub update_ms: f64,
+    /// Time in SwiftUI's graph in the window: the outermost subgraph update passes that began in
+    /// it (body evaluations, layout and display lists, whether or not a body ran) and outermost
+    /// body evaluations outside any pass. Wall time: the trace has no thread ids. What the rest of
+    /// the window was (UIKit, Core Animation, the app's own code, idle) the trace doesn't say.
+    pub graph_ms: f64,
     /// Skips in the window over every view (`None`: not traced at level 3).
     pub skips: Option<u64>,
     /// Most updates first, then by name.
@@ -129,7 +134,9 @@ pub const MODULES_VERSION: &str = "1";
 /// The nominal types an app's own images declare, by name, with their modules: what the tracer
 /// writes at `stop` (`<pid>.modules`). One line a type after the version line, fields split by a
 /// tab: `app`, the module and the name (`Outer.Inner` for a nested type, generics left out), or
-/// `framework`, the module and a name SwiftUI also declares that one of the app's types has.
+/// `framework`, the module that declares it and a name SwiftUI also declares that one of the app's
+/// types has. That module is the one the type's own metadata records: often `SwiftUICore` (where many
+/// of SwiftUI's own types live), or `SwiftUI` for a type recorded as SwiftUI's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modules {
     app: HashMap<String, String>,
@@ -212,6 +219,7 @@ fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules
         .map(|(id, name)| {
             let origin = match modules.app_module(name) {
                 Some(module) if !framework.contains(id) => (Some(module.to_owned()), Some(true)),
+                // The framework's own module: `SwiftUI` or `SwiftUICore`, whichever declares it.
                 Some(_) => (modules.framework.get(head(name)).cloned(), Some(false)),
                 None => (None, Some(false)),
             };
@@ -520,6 +528,8 @@ pub fn summarize_with<R: Read + Seek>(
     let mut open_bodies = 0usize;
     let mut subgraph_depth = 0usize;
     let mut pass: Option<Pass> = None;
+    // When the outermost subgraph update began, if it began inside the window.
+    let mut graph_began: Option<f64> = None;
     let mut by_type: HashMap<u64, Totals> = HashMap::new();
     let mut clock = 0f64;
     // Level 3: links, writes and causes.
@@ -595,15 +605,21 @@ pub fn summarize_with<R: Read + Seek>(
             BEGIN_SUBGRAPH_UPDATE => {
                 if subgraph_depth == 0 {
                     pass = Some(Pass { t_s: clock, updates: 0, update_ms: 0.0 });
+                    graph_began = inside(clock).then_some(clock);
                 }
                 subgraph_depth += 1;
             }
             END_SUBGRAPH_UPDATE => {
-                subgraph_depth = subgraph_depth.saturating_sub(1);
-                if subgraph_depth == 0
-                    && let Some(done) = pass.take().filter(|p| p.updates > 0)
-                {
-                    summary.timeline.push(done);
+                // An end with no begin (the trace started inside a pass) is not a pass.
+                let Some(depth) = subgraph_depth.checked_sub(1) else { continue };
+                subgraph_depth = depth;
+                if subgraph_depth == 0 {
+                    if let Some(began) = graph_began.take() {
+                        summary.graph_ms += (clock - began).max(0.0) * 1000.0;
+                    }
+                    if let Some(done) = pass.take().filter(|p| p.updates > 0) {
+                        summary.timeline.push(done);
+                    }
                 }
             }
             BEGIN_NODE_UPDATE => {
@@ -664,6 +680,9 @@ pub fn summarize_with<R: Read + Seek>(
                 } else {
                     // A body evaluated outside any subgraph update is a pass of its own.
                     summary.timeline.push(Pass { t_s: done.began_s, updates: 1, update_ms: seconds * 1000.0 });
+                    if outermost {
+                        summary.graph_ms += seconds * 1000.0;
+                    }
                 }
             }
             _ => {}
@@ -839,6 +858,33 @@ mod tests {
         assert_eq!(s.timeline.len(), 2);
         assert!(approx(s.timeline[0].t_s, 10.0) && s.timeline[0].updates == 2 && approx(s.timeline[0].update_ms, 4.0));
         assert!(approx(s.timeline[1].t_s, 10.02) && s.timeline[1].updates == 1 && approx(s.timeline[1].update_ms, 0.5));
+        // The graph's time is every outermost pass's, the one that evaluated no body included:
+        // 6 + 1 + 1 ms.
+        assert!(approx(s.graph_ms, 8.0), "{}", s.graph_ms);
+    }
+
+    /// The graph's time counts the passes that began in the window, a body evaluated outside any
+    /// pass, and nothing for an end whose begin came before the trace.
+    #[test]
+    fn graph_time_is_the_outermost_passes_that_began_in_the_window() {
+        let late = summarize(Cursor::new(small()), Some((10.008, 11.0))).expect("summary");
+        assert!(approx(late.graph_ms, 2.0), "{}", late.graph_ms);
+        assert_eq!(summarize(Cursor::new(small()), Some((20.0, 21.0))).expect("summary").graph_ms, 0.0);
+
+        let mut t = Vec::new();
+        ev(&mut t, NODE_ADDED, None, &[(3, 1), (5, 1)]);
+        // The trace began inside a pass: its end is not a pass, nor a nesting level.
+        ev(&mut t, END_SUBGRAPH_UPDATE, Some(1.0), &[(3, 5)]);
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, Some(1.1), &[(3, 5), (4, 1)]);
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, Some(1.101), &[(3, 6), (4, 1)]);
+        ev(&mut t, END_SUBGRAPH_UPDATE, Some(1.102), &[(3, 6)]);
+        ev(&mut t, END_SUBGRAPH_UPDATE, Some(1.104), &[(3, 5)]);
+        // A body outside any pass: 2 ms of the graph's own.
+        ev(&mut t, BEGIN_NODE_UPDATE, Some(2.0), &[(3, 1)]);
+        ev(&mut t, END_NODE_UPDATE, Some(2.002), &[(3, 1)]);
+        ty(&mut t, 1, "StaticBody<ViewBodyAccessor<V>, MainThreadFlags>");
+        let s = summarize(Cursor::new(t), None).expect("summary");
+        assert!(approx(s.graph_ms, 6.0), "{}", s.graph_ms);
     }
 
     /// A level 3 trace: `Root` (node 100) evaluates four times and owns `Child` (200). The first
@@ -1041,6 +1087,15 @@ mod tests {
         assert_eq!(s.timeline.iter().map(|p| u64::from(p.updates)).sum::<u64>(), s.updates);
         let whole = summarize(Cursor::new(WINDOW), None).expect("summary");
         assert!(whole.updates > s.updates && whole.first_s < Some(WINDOW_SPAN.0) && whole.last_s > Some(WINDOW_SPAN.1));
+        // The graph's passes hold the bodies' outermost time: 20.0 ms of passes, 4.2 ms of it in
+        // bodies, 1 % of the 2 s, in an app that is all SwiftUI (so a small share is not UIKit).
+        assert!(
+            (s.graph_ms - 20.002).abs() < 0.01 && (s.update_ms - 4.226).abs() < 0.01,
+            "graph {} ms, bodies {} ms",
+            s.graph_ms,
+            s.update_ms
+        );
+        assert!((whole.graph_ms - 31.759).abs() < 0.01, "{}", whole.graph_ms);
     }
 
     fn snap(out: &mut Vec<u8>, nodes: &[(u64, u64)]) {
