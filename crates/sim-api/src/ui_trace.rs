@@ -91,7 +91,7 @@ fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str
     limits.push(if commits.is_some() {
         "frames: Core Animation `Commit` signposts of the app in the window; a pass belongs to the commit that follows it"
     } else {
-        "frames: the trace has update passes, not the frames the app drew"
+        "frames: null: the trace has update passes, not the frames the app drew, and `per_frame` groups passes that begin within 8 ms of each other; the app's Core Animation `Commit` signposts (`log stream --signpost` in the device) would fill it, which ui_updates doesn't run yet (#736)"
     });
     limits
 }
@@ -1024,6 +1024,10 @@ mod tests {
         let plain = trace_result("a", &summary, 5);
         assert_eq!((plain["skips"].as_u64(), plain["nodes"][0]["skips"].as_u64(), plain["frames"].is_null()), (Some(4), Some(4), true));
         assert_eq!(plain["per_frame"].as_array().map(Vec::len), Some(3));
+        // Without commits, limits say why frames is null and what would fill it (#736).
+        assert!(plain["limits"].as_array().expect("limits").iter().any(|l| {
+            l.as_str().is_some_and(|l| l.starts_with("frames: null: the trace has update passes") && l.contains("`Commit` signposts"))
+        }));
         assert_eq!(plain["nodes"][0]["causes"], json!(["@self (parent Root)"]));
 
         let commits = [10.02, 10.12, 10.3, 11.0];
