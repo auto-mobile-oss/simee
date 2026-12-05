@@ -18,7 +18,7 @@
 //! - maximized or snapped as it was: a snapped frame fills the same zone of the new work area.
 //!
 //! A frame saved before #2025 (no monitor recorded) keeps #288's rule, so pop-outs saved then
-//! reopen where they did: kept as it was while a point on its title bar ([`LEGACY_GRAB`] pixels
+//! reopen where they did: kept as it was while a point on its title bar (`LEGACY_GRAB` pixels
 //! in) is inside any monitor's bounds, work area or not.
 //!
 //! Pure geometry, no window system: the desktop turns its displays into [`Monitor`]s.
