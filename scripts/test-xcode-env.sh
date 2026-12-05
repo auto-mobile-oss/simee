@@ -113,6 +113,23 @@ app Xcode-27.2.0.app 27.2 shared
 # shellcheck disable=SC2016 # the script text expands in the child shell
 got=$(env -u HOME FAKE_SELECTION="" bash -c 'set -u; . "$1"; simee_xcode_env 2>/dev/null; printf %s "${DEVELOPER_DIR:-}"' bash "$work/xcode-env.sh" | sed "s#$work/##")
 check "an unset HOME survives set -u" "$(is test "$got" = "Applications/Xcode-27.2.0.app/Contents/Developer")"
+# 9. simee's pin (the state directory's xcode-pin) beats a working selection and a newer Xcode;
+#    a pin that is gone or has no SimulatorKit is passed over, as sim_core::xcode does.
+reset
+app Xcode-26.6.app 26.6 legacy
+app Xcode-27.2.0.app 27.2 shared
+mkdir -p "$work/state" && printf '%s/\n' "$work/Applications/Xcode-26.6.app/Contents/Developer" >"$work/state/xcode-pin"
+got=$(SIMEE_STATE_DIR="$work/state" run "$work/Applications/Xcode-27.2.0.app/Contents/Developer")
+check "a pin beats a working selection and a newer Xcode" "$(is test "$got" = "Applications/Xcode-26.6.app/Contents/Developer")"
+got=$(HOME="$work/home" SIMEE_STATE_DIR="" run "$work/Applications/Xcode-27.2.0.app/Contents/Developer")
+check "no pin file: the selection is kept" "$(is test "$got" = "")"
+printf '%s\n' "$work/Applications/Xcode-gone.app/Contents/Developer" >"$work/state/xcode-pin"
+got=$(SIMEE_STATE_DIR="$work/state" run "$work/Applications/Xcode-27.2.0.app/Contents/Developer")
+check "a missing pin is passed over" "$(is test "$got" = "")"
+app Xcode-bare.app 28.0 none
+printf '%s\n' "$work/Applications/Xcode-bare.app/Contents/Developer" >"$work/state/xcode-pin"
+got=$(SIMEE_STATE_DIR="$work/state" run "$work/Applications/Xcode-27.2.0.app/Contents/Developer")
+check "a pin without SimulatorKit is passed over" "$(is test "$got" = "")"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"
