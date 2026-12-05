@@ -229,6 +229,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (answers, delays, rewrites), as `network_shape` does what they can reach.
         "exec"
         | "launch"
+        | "startup_time"
         | "push"
         | "notify"
         | "network_shape"
@@ -391,7 +392,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
-        "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance"
         | "location"
         | "status_bar"

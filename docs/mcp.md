@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `app_export`, `app_import`, `mem_leaks`, `mem_heap`, `mem_alloc_sites`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `method_trace`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `startup_time`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `app_export`, `app_import`, `mem_leaks`, `mem_heap`, `mem_alloc_sites`, `db_tables`, `db_query`, `db_exec`, `ui_updates`, `method_trace`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `storage`, `reclaim`, `motion_trace`, `location_route` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -176,7 +176,7 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
+  `exec`, `launch`, `startup_time`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
@@ -219,7 +219,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | --- | --- |
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
-| `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
+| `apps` | `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `privacy`, `push` |
 | `input` | `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `motion_trace`, `repair_input`, `clipboard_get`, `clipboard_set` |
 | `observe` | `screen`, `safe_area`, `screenshot`, `thumbnail`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `a11y_tree`, `a11y_element`, `logs`, `ui_updates`, `method_trace`, `device_view` |
 | `settings` | `appearance`, `location`, `location_route`, `status_bar`, `clear_status_bar`, `content_size`, `display_density`, `locale`, `add_media`, `increase_contrast`, `accessibility`, `accessibility_reset`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `keyboard_layout`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
@@ -261,7 +261,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
@@ -511,7 +511,7 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`, `app_export`, `app_import`,
+`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `keyboard_layout`, `create`, `clone`, `install`, `add_media`, `settle`, `wait_idle`, `startup_time`, `erase`, `type`, `shutdown`, `export`, `import`, `app_export`, `app_import`,
 `mem_leaks`, `mem_heap`, `db_tables`, `db_query`, `db_exec` (one `sqlite3` run may take up to 60 s), `ui_updates` and `method_trace` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.

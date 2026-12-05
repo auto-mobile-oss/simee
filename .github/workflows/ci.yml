@@ -505,6 +505,21 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cargo build --locked --profile ci -p simee -p simee-emu
+      # The same tests `lint-test` runs (the macos-lint action's list): none needs Apple silicon,
+      # a device or the hypervisor, so they run here as they are (#240). Not a new macOS job.
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
+      # The desktop (its own workspace) builds for Intel too; `emu-desktop` builds it on Apple silicon.
+      - if: needs.changes.outputs.desktop == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: desktop-x86_64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: needs.changes.outputs.desktop == 'true'
+        run: cd desktop && cargo build --locked --profile ci
       - name: The binaries run, and emu says it can't boot here
         run: |
           target/ci/simee --version

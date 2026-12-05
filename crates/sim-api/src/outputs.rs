@@ -562,6 +562,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("uninstall", "null"),
     ("launch", "{pid: number|null, activity?: string}"),
     ("terminate", "null"),
+    (
+        "startup_time",
+        "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
+    ),
     ("apps", "[string]"),
     ("appearance", "null"),
     ("location", "null"),
