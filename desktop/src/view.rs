@@ -66,6 +66,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
         Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
+    // Every key passes the menu bar first, to cancel an Alt tap a focused element took (#2018).
+    let root = root.on_key_preview(crate::menubar::preview);
     // The window's own fill is the material's to show under Mica (or the base, or the contrast
     // theme's ground).
     let root = if host.windows() { root.fill(host.window_fill()) } else { root };
@@ -75,6 +77,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // Windows' menu bar's open menu (#2018).
+    let root = root.children(crate::menubar::dropdown(s, t));
     let cx_views = ViewCx { t, live: s.player.shown().is_none(), stage_w };
     let root = root.children(views(ViewSlot::WindowMenu, s, &cx_views));
     // The sidebar tab bar's … menu.
