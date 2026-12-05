@@ -23,6 +23,8 @@
 pub mod app;
 pub mod audit;
 pub mod backend;
+#[cfg(test)]
+mod docs_gen;
 pub mod drain;
 pub mod http;
 pub mod policy;

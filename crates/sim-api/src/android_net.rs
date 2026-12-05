@@ -1362,16 +1362,6 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    #[test]
-    fn docs_api_rows_agree_with_the_method_table() {
-        let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md")).expect("docs/api.md");
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| SHARED.contains(m) || IOS_ONLY.contains(m)) {
-            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
-        }
-    }
-
     /// `port_reverse` straight through this module (as `android.rs` dispatches it), on `name`.
     fn reverse_call(s: &mut Session, name: &str, p: Value) -> Result<Value, String> {
         let android = s.android.backend().clone();

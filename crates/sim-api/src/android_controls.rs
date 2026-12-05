@@ -863,23 +863,4 @@ mod tests {
             assert!(err.contains("isn't running") || err.contains("boot it first"), "{method}: {err}");
         }
     }
-
-    #[test]
-    fn the_api_md_rows_agree_with_the_method_table() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        let differ: Vec<String> = crate::METHODS
-            .iter()
-            .filter(|(m, ..)| METHODS.contains(m))
-            .map(|(method, params, doc)| {
-                let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-                format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"))
-            })
-            .filter(|row| !api.lines().any(|l| l == row))
-            .collect();
-        assert!(differ.is_empty(), "docs/api.md's rows differ from METHODS; they should be\n{}", differ.join("\n"));
-    }
 }

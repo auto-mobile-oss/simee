@@ -61,6 +61,7 @@ pub mod frame_trace;
 pub mod framebuffer;
 pub mod frames;
 pub mod fuzzy;
+pub mod generated;
 pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
