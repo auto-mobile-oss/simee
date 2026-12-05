@@ -295,7 +295,7 @@ impl Media for HostMedia {
 }
 
 /// Why `stream_start` fails on a host with no encoder (or, on Windows, no frames): macOS has VideoToolbox, and a Linux build
-/// has OpenH264 when it is built with `--features openh264`.
+/// has OpenH264 when it is built with `--features openh264`; Windows has the encoder but no frames yet.
 const UNAVAILABLE: &str = if cfg!(target_os = "windows") {
     "unsupported: streaming on Windows needs a frame source from emu, which isn't there yet (#250); the H.264 encoder and decoder are (`--features openh264`)"
 } else if cfg!(target_os = "linux") {
