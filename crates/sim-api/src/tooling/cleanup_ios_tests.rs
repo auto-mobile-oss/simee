@@ -222,3 +222,17 @@ fn a_pinned_device_never_appears_in_the_plan() {
         plan["kept"].as_array().expect("kept").iter().any(|k| k["id"] == "U1" && k["why"].as_str().is_some_and(|w| w.contains("pinned")))
     );
 }
+
+#[test]
+fn a_runtime_pinned_by_its_build_is_kept() {
+    let w = World::new("pin-build");
+    let mut items = w.inventory.borrow()["items"].clone();
+    items[1]["platform"] = json!("tvos");
+    items[1]["revision"] = json!("24K150");
+    w.set(items);
+    super::super::policy::pin(&w.state, &Vec::new(), Some("tvos:24K150"), false).expect("pin");
+    let plan = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&plan, "candidates"), [("sim_cache", "U1")]);
+    let kept = plan["kept"].as_array().expect("kept");
+    assert!(kept.iter().any(|k| k["id"] == "rt-free" && k["why"].as_str().is_some_and(|w| w.contains("tvos:24K150 is pinned"))), "{plan}");
+}

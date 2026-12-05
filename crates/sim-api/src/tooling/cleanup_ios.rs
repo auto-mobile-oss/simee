@@ -57,6 +57,13 @@ fn cache_dirs(device: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// A runtime's pin or lock beside its identifier's: its build as `tooling_pin` and the stage name
+/// it (`tvos:24K150`).
+fn build_protection(rules: &Rules, item: &Value) -> Option<String> {
+    let (os, build) = (text(item, "platform"), text(item, "revision"));
+    (!os.is_empty() && !build.is_empty()).then(|| protection(rules, &format!("{os}:{build}"))).flatten()
+}
+
 fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Candidate>, Vec<Value>) {
     let ctx = Context::of(inv);
     let days = o.older_than_days;
@@ -95,7 +102,9 @@ fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Cand
                 });
             }
             "sim_runtime" => {
-                if let Some(why) = rules_of::runtime_kept(item, ctx).or_else(|| protection(rules, id)) {
+                if let Some(why) =
+                    rules_of::runtime_kept(item, ctx).or_else(|| protection(rules, id)).or_else(|| build_protection(rules, item))
+                {
                     keep(why);
                     continue;
                 }
@@ -187,7 +196,8 @@ fn run_one(v: &AppleView, rules: &Rules, o: &Options, c: &Candidate, fresh: &BTr
     if !fresh.contains(&c.line()) {
         return result(c, "skipped", json!({"reason": "changed since the plan: it is no longer a candidate, so it was left alone"}));
     }
-    if let Some(why) = protection(rules, &c.policy_id) {
+    let by_build = if c.kind == "sim_runtime" { build_protection(rules, item) } else { None };
+    if let Some(why) = protection(rules, &c.policy_id).or(by_build) {
         return result(c, "refused", json!({"reason": why}));
     }
     let action = Action { class: Class::Delete, id: &c.policy_id, revision: None, in_use: Some(false), unreferenced: true };

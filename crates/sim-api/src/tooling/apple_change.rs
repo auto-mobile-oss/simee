@@ -13,6 +13,11 @@
 //!   `prewarm: true` then builds the new runtime's dyld shared cache
 //!   (`simctl runtime dyld_shared_cache update <runtime id>`), so its first boot doesn't.
 //!
+//! Each build has a lock, `<state dir>/apple-staged/.locks/<os>-<build>.lock`, held while it is
+//! staged or applied (as `emu-sdk`'s `stage.rs` holds a package's): a second call for the same
+//! build waits for the first (and can be canceled while it waits), then finds its stage, so it
+//! never removes a download in progress.
+//!
 //! There is no rollback copy: an add never removes the runtimes already installed, and a runtime
 //! that is no longer wanted goes through `tooling_cleanup {platform: ios}`. Xcode isn't staged or
 //! applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` prints the
@@ -30,7 +35,7 @@ use sim_core::tooling_policy::{Action, Class};
 use super::change::{Rules, Switch, Timing, ask_fields, clear_with, items_param, result, timing};
 use super::setup::Exec;
 use crate::params::{opt_bool, str_param};
-use crate::progress::{call_canceled, call_step};
+use crate::progress::{call_canceled, call_progress, call_step};
 
 /// Where `simctl runtime add` puts runtimes: the volume whose free space an apply checks.
 pub const RUNTIME_STORE: &str = "/Library/Developer/CoreSimulator";
@@ -111,6 +116,72 @@ fn stages_dir(state: &Path) -> PathBuf {
     state.join(rt::DIR)
 }
 
+/// The directory of the builds' lock files, inside [`stages_dir`]; its name has no `-`, so it is
+/// never read as a stage.
+const LOCKS: &str = ".locks";
+
+/// The lock file of `item`.
+fn lock_path(state: &Path, item: &Item) -> PathBuf {
+    stages_dir(state).join(LOCKS).join(format!("{}.lock", item.dir_name()))
+}
+
+/// Held while one build is staged or applied; released on drop.
+struct ItemLock {
+    file: std::fs::File,
+}
+
+impl Drop for ItemLock {
+    /// Unlocks before the file closes: a child forked meanwhile (xcodebuild, simctl) shares the
+    /// open file until it execs, and closing alone would leave the lock held by it.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Takes `item`'s lock, waiting while another stage or apply of it (in this process or another)
+/// holds it. The result to report instead when the call is canceled while it waits, or the lock
+/// file can't be opened.
+fn lock_item(v: &AppleChangeView, item: &Item) -> Result<ItemLock, Value> {
+    let id = item.id();
+    let path = lock_path(v.state, item);
+    let fail = |e: std::io::Error| result(&id, "failed", json!({"reason": format!("{}: {e}", path.display()), "revision": item.build}));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(fail)?;
+    let mut told = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(ItemLock { file }),
+            Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        if call_canceled() {
+            return Err(result(
+                &id,
+                "canceled",
+                json!({"reason": "canceled while waiting for another stage or apply of this build; its work was left alone", "revision": item.build}),
+            ));
+        }
+        if !told {
+            call_progress(&format!("{id}: waiting for another stage or apply of this build to finish"));
+            told = true;
+        }
+        std::thread::sleep(v.poll.min(Duration::from_millis(250)));
+    }
+}
+
+/// A stage that is already there, as `stage` reports it.
+fn reused(s: &Stage) -> Value {
+    let id = s.item.id();
+    result(
+        &id,
+        "staged",
+        json!({"revision": s.item.build, "dir": s.dir, "dmg": s.dmg, "bytes": s.bytes, "reused": true,
+               "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")}),
+    )
+}
+
 /// The stage of `item`, when its download finished and its image is still there.
 fn read_stage(state: &Path, item: &Item) -> Option<Stage> {
     let dir = stages_dir(state).join(item.dir_name());
@@ -127,6 +198,7 @@ fn staged_items(state: &Path) -> Vec<Item> {
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let (os, build) = name.split_once('-')?;
@@ -205,12 +277,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         return result(&id, "skipped", json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build}));
     }
     if let Some(s) = read_stage(v.state, item) {
-        return result(
-            &id,
-            "staged",
-            json!({"revision": item.build, "dir": s.dir, "dmg": s.dmg, "bytes": s.bytes, "reused": true,
-                   "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")}),
-        );
+        return reused(&s);
     }
     let dir = stages_dir(v.state).join(item.dir_name());
     let argv = rt::download_argv(item, &dir.display().to_string(), false);
@@ -245,7 +312,17 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     if let Err(why) = tooling_apply::check_runtime_space((v.free)(v.state), need, "stage", &id) {
         return result(&id, "refused", json!({"reason": why, "revision": item.build, "space_needed": need}));
     }
-    // A directory with no manifest is an earlier run's leftover: xcodebuild can't resume it.
+    // Held until the stage is written or removed: another stage of this build waits here, then
+    // finds this one's stage instead of removing its download.
+    let _lock = match lock_item(v, item) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    if let Some(s) = read_stage(v.state, item) {
+        return reused(&s);
+    }
+    // With the lock held, a directory with no manifest is an earlier run's leftover: xcodebuild
+    // can't resume it.
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return result(&id, "failed", json!({"reason": format!("{}: {e}", dir.display()), "revision": item.build}));
@@ -322,6 +399,10 @@ pub fn apply(v: &AppleChangeView, o: &ApplyOptions) -> Result<Value, String> {
         Some(items) => items.clone(),
         None => staged_items(v.state),
     };
+    if items.is_empty() {
+        // Nothing staged here is no answer off macOS: the inventory says Apple's tools need it.
+        (v.inventory)(false)?;
+    }
     let total = items.len() as u64;
     let mut results = Vec::new();
     for (n, item) in items.iter().enumerate() {
@@ -331,6 +412,14 @@ pub fn apply(v: &AppleChangeView, o: &ApplyOptions) -> Result<Value, String> {
             continue;
         }
         call_step("applying", n as u64, total, format!("{id}: checking"));
+        // Held across the add: a stage of this build still downloading is waited for.
+        let _lock = match lock_item(v, item) {
+            Ok(l) => l,
+            Err(r) => {
+                results.push(r);
+                continue;
+            }
+        };
         let Some(stage) = read_stage(v.state, item) else {
             results.push(result(&id, "not_staged", json!({"reason": "nothing is staged for it: `tooling_stage` with platform ios first"})));
             continue;
