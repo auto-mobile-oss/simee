@@ -527,6 +527,7 @@ fn match_json(xcode: &str, c: &MatchCheck) -> Value {
         "platform": c.sdk.os.map(AppleOs::as_str),
         "sdk_build": c.sdk.sdk_build,
         "runtime": c.sdk.chosen_build,
+        "default_build": c.sdk.default_build,
         "status": c.status.as_str(),
         "installed": c.installed.iter().map(|(v, b)| json!({"version": v, "build": b})).collect::<Vec<_>>(),
     });

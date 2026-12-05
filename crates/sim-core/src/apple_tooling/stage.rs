@@ -161,6 +161,12 @@ pub fn match_after_add(inventory: &Value, item: &Item) -> Vec<Value> {
             continue;
         }
         let Some(sdk) = m["sdk"].as_str() else { continue };
+        // Only a real override: the chosen build differs from the SDK's own default. With no
+        // chosen build (`uses` null) or no known default, nothing was set by the user.
+        let (Some(uses), Some(default)) = (m["runtime"].as_str(), m["default_build"].as_str()) else { continue };
+        if uses == default {
+            continue;
+        }
         let fix = command(&match_set_argv(sdk, &item.build));
         if out.iter().any(|o| o["fix"] == fix.as_str()) {
             continue;
@@ -348,6 +354,34 @@ mod tests {
         // Another OS's build, or one no SDK was made with, pairs nothing.
         assert!(match_after_add(&inv, &parse_item("tvos:24B8118").expect("item")).is_empty());
         assert!(match_after_add(&inv, &parse_item("ios:24B9999").expect("item")).is_empty());
+    }
+
+    #[test]
+    fn a_default_that_differs_is_not_an_override_and_a_chosen_build_is() {
+        let item = parse_item("ios:24B8118").expect("item");
+        let mut inv = fixture();
+        inv["items"]
+            .as_array_mut()
+            .expect("items")
+            .push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2"}));
+        let row = |inv: &mut Value| {
+            inv["mismatches"].as_array_mut().expect("rows").iter_mut().find(|m| m["sdk"] == "iphoneos27.2").expect("row").take()
+        };
+        let mut base = row(&mut inv);
+        let mut with = |runtime: Value, default: Value| {
+            base["runtime"] = runtime;
+            base["default_build"] = default;
+            let mut i = inv.clone();
+            i["mismatches"] = serde_json::json!([base.clone()]);
+            match_after_add(&i, &item)
+        };
+        // simctl's own default differs from the SDK build and nothing was set: not reported.
+        assert!(with("24B8117".into(), "24B8117".into()).is_empty());
+        // A `match set` to another build than the default: reported.
+        assert_eq!(with("24B8117".into(), "24B8116".into()).len(), 1);
+        // No chosen build, or no known default: nothing to blame.
+        assert!(with(Value::Null, "24B8116".into()).is_empty());
+        assert!(with("24B8117".into(), Value::Null).is_empty());
     }
 
     #[test]
