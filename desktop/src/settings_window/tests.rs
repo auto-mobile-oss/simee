@@ -656,3 +656,35 @@ fn every_settings_scene_draws_the_window_on_its_page() {
     let rt = window(network_scene);
     assert!(info(&rt, "settings-ca-device-android-pixel_9-state").is_some(), "the Network scene lists the devices given the CA");
 }
+
+/// #2017: the native window's frame per host. macOS and Linux keep the native title bar, so the
+/// pages start at the window's top and the window is [`SIZE`]. Windows draws the title band: the
+/// title at its left, ending before Rune's caption buttons, its blank part moving the window, and
+/// the window that much taller so the pages keep their room.
+#[test]
+fn the_native_window_draws_a_title_band_on_windows_only() {
+    use crate::host_terms::Host;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for h in [Host::Macos, Host::Linux, Host::Windows] {
+        let _h = crate::shortcut_label::as_host(h);
+        let w = Window { model: Model::new(super::facts(&demo_window().state)), ..Window::default() };
+        let size = window_size(h);
+        let mut rt = Runtime::new(w, window_view, size, Env::new(true, 2.0));
+        rt.set_chrome_insets(crate::window_frame::insets_on(h));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let at = |rt: &Runtime<Window>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
+        let band = at(&rt, "settings-window-band");
+        if h != Host::Windows {
+            assert_eq!(size, SIZE, "{h:?}: the native title bar is outside the window's content");
+            assert!(band.is_none(), "{h:?}: no band of its own");
+            continue;
+        }
+        assert_eq!(size, (SIZE.0, SIZE.1 + crate::panes::TITLE_H));
+        let band = band.expect("a title band on Windows");
+        assert_eq!(band, [0.0, 0.0, SIZE.0, crate::panes::TITLE_H]);
+        let title = at(&rt, "settings-window-title").expect("the title");
+        assert!((title[0] - 16.0).abs() < 0.5 && title[0] + title[2] <= SIZE.0 - 138.0, "{title:?}");
+        crate::panes::assert_top_area_moves_window(&mut rt, "settings-window-band");
+    }
+}

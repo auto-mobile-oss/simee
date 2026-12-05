@@ -123,17 +123,21 @@ pub const HANDLE: f32 = 8.0;
 
 /// The height of every column's top area (#607): the macOS traffic lights sit centered in it
 /// ([`TRAFFIC_LIGHTS`]), with the panes' toggles and the stage's toolbar beside them, and its
-/// empty parts move the window. A pop-out's toolbar is the same height.
-pub const TITLE_H: f32 = 40.0;
+/// empty parts move the window. A pop-out's toolbar is the same height. On Windows it is the
+/// window's title band, 48 pt tall (#2017, [`crate::window_frame::title_h_on`]).
+pub const TITLE_H: f32 = crate::window_frame::title_h_on(crate::host_terms::HOST);
 
 /// Where macOS draws the close button (its top-left, in points): 16 in, and centered in
-/// [`TITLE_H`], as Claude desktop places its traffic lights in a taller top area.
-pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, (TITLE_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
+/// [`TITLE_H`], as Claude desktop places its traffic lights in a taller top area. macOS's own
+/// top area on every build, so the value is the same wherever it is read.
+pub const TRAFFIC_LIGHTS: (f32, f32) =
+    (16.0, (crate::window_frame::title_h_on(crate::host_terms::Host::Macos) - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
 
 /// The main window's and the pop-outs' frame (#607): on macOS the content runs to the window's
 /// top edge under a transparent titlebar, only `.window_drag()` areas move the window (so the
-/// controls in the top areas take presses), and the traffic lights sit in [`TITLE_H`]. Linux and
-/// Windows keep their native frame.
+/// controls in the top areas take presses), and the traffic lights sit in [`TITLE_H`]. Windows
+/// draws its title band through Rune's titlebar instead, and Linux keeps its native frame
+/// ([`crate::window_frame`], #2017).
 pub const CHROME: rune::Chrome = rune::Chrome { full_size_content: true, traffic_lights: Some(TRAFFIC_LIGHTS), drag_regions: true };
 
 /// The panes' toggles' gap from the traffic lights and from the window's right edge.
@@ -519,7 +523,7 @@ pub fn sliding<R>(s: &mut State, tx: &mut Tx, act: impl FnOnce(&mut State) -> R)
 fn toggles(s: &State, t: Theme, leading: f32) -> [El; 2] {
     let top = Some((TITLE_H - TOGGLE_SIZE.1) / 2.0);
     let list = pane_toggle(s, Side::Sidebar, t).pin(Some(leading.max(0.0) + TOGGLE_INSET), top, None, None).tab_index(1);
-    let panel = pane_toggle(s, Side::Inspector, t).pin(None, top, Some(TOGGLE_INSET), None);
+    let panel = pane_toggle(s, Side::Inspector, t).pin(None, top, Some(trailing_inset()), None);
     [list, panel]
 }
 
@@ -550,9 +554,15 @@ pub fn sidebar_bar(leading: f32) -> El {
     top_bar("sidebar-bar").w_full().pl(leading.max(0.0) + TOGGLE_INSET).pr(12.0).child(toggle_slot(Side::Sidebar)).child(el().grow(1.0))
 }
 
-/// The panel's top area (#601): its toggle at the top-right.
+/// What the right end of the top areas keeps clear: [`TOGGLE_INSET`], past Windows' caption
+/// buttons (#2017; none on macOS and Linux).
+fn trailing_inset() -> f32 {
+    crate::window_frame::trailing_on(crate::window_frame::host()) + TOGGLE_INSET
+}
+
+/// The panel's top area (#601): its toggle at the top-right, left of Windows' caption buttons.
 pub fn inspector_bar() -> El {
-    top_bar("inspector-bar").pl(12.0).pr(TOGGLE_INSET).child(el().grow(1.0)).child(toggle_slot(Side::Inspector))
+    top_bar("inspector-bar").pl(12.0).pr(trailing_inset()).child(el().grow(1.0)).child(toggle_slot(Side::Inspector))
 }
 
 /// The stage's top area (#601, #607): its toolbar (`controls`) floating on the stage's own
@@ -563,7 +573,7 @@ pub fn inspector_bar() -> El {
 pub fn stage_bar(s: &State, leading: f32, controls: El) -> El {
     let (left, right) = (shown(s, Side::Sidebar), shown(s, Side::Inspector));
     let pl = if left { 16.0 } else { leading.max(0.0) + TOGGLE_INSET };
-    let mut bar = top_bar("stage-bar").w_full().pl(pl).pr(if right { 16.0 } else { TOGGLE_INSET });
+    let mut bar = top_bar("stage-bar").w_full().pl(pl).pr(if right { 16.0 } else { trailing_inset() });
     if !left {
         bar = bar.child(toggle_slot(Side::Sidebar));
     }
@@ -574,18 +584,38 @@ pub fn stage_bar(s: &State, leading: f32, controls: El) -> El {
     bar
 }
 
-/// Marks a top area as moving (and zooming) the window. macOS only: the content runs under a
-/// transparent titlebar there and its own drag is off ([`CHROME`]). Linux and Windows keep their
-/// native frame's caption, so their top areas are plain rows.
+/// Marks a top area as moving (and zooming) the window where simee draws the title band: macOS,
+/// whose content runs under a transparent titlebar with its own drag off ([`CHROME`]), and
+/// Windows, where Rune answers these areas as `HTCAPTION` (a press drags, a double click
+/// maximizes, a right click opens the window menu; #2017). Linux keeps its native frame's
+/// caption, so its top areas are plain rows.
 pub fn drag_band(band: El) -> El {
-    if cfg!(target_os = "macos") { band.window_drag() } else { band }
+    if crate::window_frame::draws_band(crate::window_frame::host()) { band.window_drag() } else { band }
 }
 
 /// Test support (#627): a top area `bar` of `rt` spans the window's top, from y = 0, [`TITLE_H`]
-/// tall; on macOS a press on its blank part (no control of its own there) drags the window, and
-/// a second one zooms it. Elsewhere the native frame's caption does both and the bar is a plain row.
+/// tall; where simee draws the title band (macOS, Windows) a press on its blank part (no control
+/// of its own there) drags the window, and a second one zooms it. On Linux the native frame's
+/// caption does both and the bar is a plain row.
 #[cfg(test)]
 pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &str) {
+    let (x, y) = top_area_blank_point(rt, bar);
+    if crate::window_frame::draws_band(crate::window_frame::host()) {
+        use rune::TitlebarAction;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag), "{bar}: a press drags");
+        rt.pointer_up(x, y);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick), "{bar}: a double press zooms");
+        rt.pointer_up(x, y);
+    }
+}
+
+/// Test support: the blank point of a top area `bar` nearest its middle, checking that the bar
+/// spans the window's top, from y = 0, [`TITLE_H`] tall.
+#[cfg(test)]
+pub(crate) fn top_area_blank_point<S>(rt: &rune::Runtime<S>, bar: &str) -> (f32, f32) {
     let all = rt.elements();
     let i = all.iter().position(|e| e.key.as_deref() == Some(bar)).unwrap_or_else(|| panic!("{bar} is on screen"));
     let r = all[i].rect;
@@ -602,19 +632,7 @@ pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &s
         .filter(|&x| controls.iter().all(|c| x < c[0] - 4.0 || x > c[0] + c[2] + 4.0))
         .min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))
         .unwrap_or_else(|| panic!("{bar} has a blank part"));
-    #[cfg(target_os = "macos")]
-    {
-        use rune::TitlebarAction;
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag), "{bar}: a press drags");
-        rt.pointer_up(x, y);
-        rt.pointer_down(x, y);
-        assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick), "{bar}: a double press zooms");
-        rt.pointer_up(x, y);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (rt, x, y);
+    (x, y)
 }
 
 /// A pane's drag handle: a strip on its inner edge. Dragging sets the width (canceling puts it
@@ -1798,6 +1816,79 @@ mod tests {
             for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
                 assert_top_area_moves_window(&mut rt, bar);
             }
+        }
+    }
+
+    /// The runtime as `h`'s window lays it out (#2017): `h`'s host chosen for the view, and the
+    /// traffic lights' or the caption buttons' room reported as that window reports it.
+    fn host_runtime(h: crate::host_terms::Host, scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
+        let mut rt = runtime(scene);
+        rt.set_titlebar_inset(crate::window_frame::leading_on(h));
+        rt.set_chrome_insets(crate::window_frame::insets_on(h));
+        rt.set_viewport(size, 2.0);
+        settle(&mut rt);
+        rt
+    }
+
+    /// #2017: macOS's frame is unchanged: the list's toggle just past the traffic lights, the
+    /// panel's [`TOGGLE_INSET`] from the right edge, every top area 40 pt and moving the window.
+    #[test]
+    fn macos_top_areas_keep_the_traffic_lights_frame() {
+        use crate::host_terms::Host;
+        let _h = crate::shortcut_label::as_host(Host::Macos);
+        for (scene, size) in [(crate::demo as fn(&mut State), (1240.0, 870.0)), (panes_hidden_scene, (1240.0, 870.0))] {
+            let mut rt = host_runtime(Host::Macos, scene, size);
+            let (left, right) = toggles(&rt);
+            assert!((left[0] - (CHROME.titlebar_inset() + TOGGLE_INSET)).abs() < 0.5, "past the traffic lights: {left:?}");
+            assert!((right[0] + right[2] - (size.0 - TOGGLE_INSET)).abs() < 0.5, "at the top-right: {right:?}");
+            let bars: &[&str] =
+                if rt.find("sidebar-bar").is_some() { &["sidebar-bar", "stage-bar", "inspector-bar"] } else { &["stage-bar"] };
+            for bar in bars {
+                assert_top_area_moves_window(&mut rt, bar);
+            }
+        }
+    }
+
+    /// #2017: on Windows the top areas are the title band: no traffic-light inset (the list's
+    /// toggle [`TOGGLE_INSET`] from the left edge), the caption buttons' 138 pt kept clear at the
+    /// right (the panel's toggle and the docked toolbar end before them), and every top area's
+    /// blank part drags the window and maximizes it on a double press.
+    #[test]
+    fn windows_top_areas_are_the_title_band() {
+        use crate::host_terms::Host;
+        let _h = crate::shortcut_label::as_host(Host::Windows);
+        let caption = crate::window_frame::trailing_on(Host::Windows);
+        assert_eq!(caption, 138.0);
+        for (scene, size) in [(crate::demo as fn(&mut State), (1240.0, 870.0)), (panes_hidden_scene, (1240.0, 870.0))] {
+            let mut rt = host_runtime(Host::Windows, scene, size);
+            let (left, right) = toggles(&rt);
+            assert!((left[0] - TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {left:?}");
+            assert!((right[0] + right[2] - (size.0 - caption - TOGGLE_INSET)).abs() < 0.5, "left of the caption buttons: {right:?}");
+            let caption_x = size.0 - caption;
+            let all = rt.elements();
+            for e in all.iter().filter(|e| e.role == "button" && e.rect[1] < TITLE_H) {
+                assert!(e.rect[0] + e.rect[2] <= caption_x + 0.5, "{:?} is under the caption buttons: {:?}", e.key, e.rect);
+            }
+            let bars: &[&str] =
+                if rt.find("sidebar-bar").is_some() { &["sidebar-bar", "stage-bar", "inspector-bar"] } else { &["stage-bar"] };
+            for bar in bars {
+                assert_top_area_moves_window(&mut rt, bar);
+            }
+        }
+    }
+
+    /// #2017: Linux keeps its native frame: the top areas are plain rows, so no press in them asks
+    /// to move the window.
+    #[test]
+    fn linux_top_areas_leave_the_window_to_its_native_frame() {
+        use crate::host_terms::Host;
+        let _h = crate::shortcut_label::as_host(Host::Linux);
+        let mut rt = host_runtime(Host::Linux, crate::demo, (1240.0, 870.0));
+        for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
+            let (x, y) = top_area_blank_point(&rt, bar);
+            rt.pointer_down(x, y);
+            assert_eq!(rt.take_titlebar_action(), None, "{bar}: the native frame moves the window");
+            rt.pointer_up(x, y);
         }
     }
 
