@@ -31,8 +31,14 @@
 //! any body; the trace has the attribute's id, not the property's name) or observation. Both are
 //! `None` or empty at level 1, which has no such events.
 //!
-//! Type names carry no module, so two types with one name (the app's `RootView` and SwiftUI's
-//! own) are one row.
+//! Type names carry no module. The tracer in the app (`crates/sim-api/native/uitrace.c`) lists, at
+//! `stop`, the nominal types its own images declare with their modules (read from each image's
+//! `__swift5_types`), and the SwiftUI types that share a name with one of them: [`Modules`]. With
+//! that list a view is the app's (its module named) or a framework's, and two types of one name
+//! (the app's `RootView` and SwiftUI's own) are two rows: of the body node types that name it, the
+//! app's are those whose value type (what the body returns) names another of the app's types. The
+//! node type record has no module, image or metadata field to do better (#737). Without the list,
+//! or where that rule can't tell them apart, they are one row as before.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -74,6 +80,11 @@ pub struct View {
     /// What set the updates off, most frequent first, where the source reports it (an Instruments
     /// export does; a trace file does not).
     pub causes: Vec<String>,
+    /// The module that declares the type, for the app's own types (`None`: a framework's view, or
+    /// the app's modules are not known).
+    pub module: Option<String>,
+    /// Whether the type is the app's own (`None`: the app's modules are not known).
+    pub app: Option<bool>,
 }
 
 /// One update pass that evaluated a body: an outermost subgraph update, about one a frame.
@@ -108,6 +119,104 @@ pub struct Summary {
     pub views: Vec<View>,
     /// One entry per pass, in order.
     pub timeline: Vec<Pass>,
+    /// The views were classed by the app's [`Modules`].
+    pub modules: bool,
+}
+
+/// The format version on a module list's first line.
+pub const MODULES_VERSION: &str = "1";
+
+/// The nominal types an app's own images declare, by name, with their modules: what the tracer
+/// writes at `stop` (`<pid>.modules`). One line a type after the version line, fields split by a
+/// tab: `app`, the module and the name (`Outer.Inner` for a nested type, generics left out), or
+/// `framework`, the module and a name SwiftUI also declares that one of the app's types has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modules {
+    app: HashMap<String, String>,
+    framework: HashMap<String, String>,
+}
+
+impl Modules {
+    /// Reads a module list; `None` for another version, or something that isn't one.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next()?.trim() != MODULES_VERSION {
+            return None;
+        }
+        let mut modules = Self::default();
+        for line in lines {
+            let mut parts = line.split('\t');
+            let (Some(class), Some(module), Some(name), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            if module.is_empty() || name.is_empty() {
+                continue;
+            }
+            let into = match class {
+                "app" => &mut modules.app,
+                "framework" => &mut modules.framework,
+                _ => continue,
+            };
+            into.entry(name.to_owned()).or_insert_with(|| module.to_owned());
+        }
+        Some(modules)
+    }
+
+    /// The module of the app's type `name` (`Row` for `Row<Text>`).
+    pub fn app_module(&self, name: &str) -> Option<&str> {
+        self.app.get(head(name)).map(String::as_str)
+    }
+
+    /// Whether a framework declares a type of that name too.
+    fn shared(&self, name: &str) -> bool {
+        self.framework.contains_key(head(name))
+    }
+
+    /// Whether `value_type` names one of the app's types other than `except`.
+    fn names_an_app_type(&self, value_type: &str, except: &str) -> bool {
+        value_type
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .any(|token| !token.is_empty() && token != except && self.app.contains_key(token))
+    }
+}
+
+/// A type's name without its generic arguments.
+fn head(name: &str) -> &str {
+    name.split('<').next().unwrap_or(name).trim()
+}
+
+/// Whose a body node type is: (module, the app's own).
+type Origin = (Option<String>, Option<bool>);
+
+/// Classes every body node type by `modules`.
+fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules: &Modules) -> HashMap<u64, Origin> {
+    // The body types of each name the app and a framework both declare.
+    let mut shared: HashMap<&str, Vec<u64>> = HashMap::new();
+    for (id, name) in bodies {
+        if modules.app_module(name).is_some() && modules.shared(name) {
+            shared.entry(head(name)).or_default().push(*id);
+        }
+    }
+    // The ones whose body returns another of the app's types are the app's; where all or none do,
+    // the rule can't tell, and all are taken for the app's (one row, as without the list).
+    let mut framework: HashSet<u64> = HashSet::new();
+    for (name, ids) in &shared {
+        let apps: Vec<bool> = ids.iter().map(|id| values.get(id).is_some_and(|v| modules.names_an_app_type(v, name))).collect();
+        if apps.iter().any(|a| *a) && !apps.iter().all(|a| *a) {
+            framework.extend(ids.iter().zip(&apps).filter(|(_, a)| !**a).map(|(id, _)| *id));
+        }
+    }
+    bodies
+        .iter()
+        .map(|(id, name)| {
+            let origin = match modules.app_module(name) {
+                Some(module) if !framework.contains(id) => (Some(module.to_owned()), Some(true)),
+                Some(_) => (modules.framework.get(head(name)).cloned(), Some(false)),
+                None => (None, Some(false)),
+            };
+            (*id, origin)
+        })
+        .collect()
 }
 
 /// The view or modifier type whose body a node type evaluates: `CounterLabel` from
@@ -291,6 +400,8 @@ fn snapshot(payload: &[u8], mut each: impl FnMut(u64, u64)) {
 struct Names {
     /// The ids of the node types that are view or modifier bodies, with the view's name.
     bodies: HashMap<u64, String>,
+    /// Their value types: what the body returns.
+    values: HashMap<u64, String>,
     /// The type of each node made before the trace began: from the first snapshot that holds it,
     /// unless the trace added a node of that id first (ids are reused; that snapshot then
     /// describes the newer node).
@@ -300,6 +411,7 @@ struct Names {
 fn names<R: Read>(reader: R) -> io::Result<Names> {
     let mut records = Records::new(reader);
     let mut bodies = HashMap::new();
+    let mut values = HashMap::new();
     let mut earlier = HashMap::new();
     let mut added = HashSet::new();
     while let Some(number) = records.next()? {
@@ -318,19 +430,23 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
             });
             continue;
         }
-        let (mut id, mut name) = (None, None);
+        let (mut id, mut name, mut value) = (None, None, None);
         for (number, field) in fields(&records.payload) {
             match (number, field) {
                 (1, Field::Varint(v)) => id = Some(v),
                 (2, Field::Bytes(b)) if name.is_none() => name = std::str::from_utf8(b).ok(),
+                (3, Field::Bytes(b)) if value.is_none() => value = std::str::from_utf8(b).ok(),
                 _ => {}
             }
         }
         if let (Some(id), Some(view)) = (id, name.and_then(body_of)) {
             bodies.insert(id, view.to_owned());
+            if let Some(value) = value {
+                values.insert(id, value.to_owned());
+            }
         }
     }
-    Ok(Names { bodies, earlier })
+    Ok(Names { bodies, values, earlier })
 }
 
 /// A node update that has begun.
@@ -378,8 +494,21 @@ pub fn summarize<R: Read + Seek>(reader: R, window: Option<(f64, f64)>) -> io::R
 /// [`summarize`] for a trace taken at `level`: from [`LEVEL_DETAIL`] on, skips and causes are
 /// answered (0 and none for a window in which nothing happened), by the level asked for and not by
 /// the events seen, so an idle window isn't taken for a trace that couldn't tell.
-pub fn summarize_at<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>, level: u32) -> io::Result<Summary> {
-    let Names { bodies, earlier } = names(&mut reader)?;
+pub fn summarize_at<R: Read + Seek>(reader: R, window: Option<(f64, f64)>, level: u32) -> io::Result<Summary> {
+    summarize_with(reader, window, level, None)
+}
+
+/// [`summarize_at`] with the app's [`Modules`]: each row says its module and whether it is the
+/// app's, and a name the app and SwiftUI both declare is a row for each where the rule tells them
+/// apart. `None`: one row a name, with no module, as before.
+pub fn summarize_with<R: Read + Seek>(
+    mut reader: R,
+    window: Option<(f64, f64)>,
+    level: u32,
+    modules: Option<&Modules>,
+) -> io::Result<Summary> {
+    let Names { bodies, values, earlier } = names(&mut reader)?;
+    let origin_of = modules.map(|m| origins(&bodies, &values, m)).unwrap_or_default();
     reader.seek(SeekFrom::Start(0))?;
     let inside = |t: f64| window.is_none_or(|(from, to)| t >= from && t <= to);
 
@@ -541,19 +670,26 @@ pub fn summarize_at<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>, l
     }
     summary.truncated = records.truncated;
     summary.passes = u32::try_from(summary.timeline.len()).unwrap_or(u32::MAX);
+    summary.modules = modules.is_some();
 
-    // `StaticBody` and `DynamicBody` nodes of one view are one row.
-    let mut by_name: HashMap<&str, View> = HashMap::new();
-    let mut causes: HashMap<&str, HashMap<String, u64>> = HashMap::new();
+    // `StaticBody` and `DynamicBody` nodes of one view are one row; with the app's modules, one
+    // row a (name, module, whose).
+    let no_origin: Origin = (None, None);
+    let mut by_name: HashMap<(&str, &Origin), View> = HashMap::new();
+    let mut causes: HashMap<(&str, &Origin), HashMap<String, u64>> = HashMap::new();
     for (id, totals) in &by_type {
         let Some(name) = bodies.get(id) else { continue };
-        let view = by_name.entry(name).or_insert_with(|| View {
+        let origin = origin_of.get(id).unwrap_or(&no_origin);
+        let key = (name.as_str(), origin);
+        let view = by_name.entry(key).or_insert_with(|| View {
             name: name.clone(),
             updates: 0,
             total_ms: 0.0,
             instances: 0,
             skips: detailed.then_some(0),
             causes: Vec::new(),
+            module: origin.0.clone(),
+            app: origin.1,
         });
         view.updates += totals.updates;
         view.total_ms += totals.seconds * 1000.0;
@@ -568,18 +704,18 @@ pub fn summarize_at<R: Read + Seek>(mut reader: R, window: Option<(f64, f64)>, l
                 Cause::Observation => "observation".to_owned(),
                 Cause::Initial => "initial evaluation".to_owned(),
             };
-            *causes.entry(name).or_default().entry(label).or_default() += n;
+            *causes.entry(key).or_default().entry(label).or_default() += n;
         }
     }
     summary.skips = detailed.then(|| by_name.values().filter_map(|v| v.skips).sum());
-    for (name, view) in &mut by_name {
-        let mut list: Vec<(String, u64)> = causes.remove(name).into_iter().flatten().collect();
+    for (key, view) in &mut by_name {
+        let mut list: Vec<(String, u64)> = causes.remove(key).into_iter().flatten().collect();
         list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         view.causes = list.into_iter().take(MAX_CAUSES).map(|(c, _)| c).collect();
     }
     // A view that only had its evaluations skipped has a row too.
     summary.views = by_name.into_values().filter(|v| v.updates > 0 || v.skips.unwrap_or(0) > 0).collect();
-    summary.views.sort_by(|a, b| b.updates.cmp(&a.updates).then_with(|| a.name.cmp(&b.name)));
+    summary.views.sort_by(|a, b| b.updates.cmp(&a.updates).then_with(|| a.name.cmp(&b.name)).then_with(|| a.module.cmp(&b.module)));
     Ok(summary)
 }
 
@@ -955,6 +1091,76 @@ mod tests {
         // Old: 100's first update. New: 100's and 400's second. 400's first is of a node the
         // trace can't name, and is left out rather than counted as New.
         assert_eq!(s.views.iter().map(|v| (v.name.as_str(), v.updates)).collect::<Vec<_>>(), [("New", 2), ("Old", 1)]);
+    }
+
+    /// The module list the tracer would write for the sample app, written by hand from
+    /// `UpdatesSample.swift` (a synthetic sidecar in the documented format: no device wrote it).
+    const SAMPLE_MODULES: &str = include_str!("../testdata/agtrace-updates-sample-ios27.2.modules");
+
+    #[test]
+    fn the_apps_modules_split_its_root_view_from_swiftuis() {
+        let modules = Modules::parse(SAMPLE_MODULES).expect("a module list");
+        let s = summarize_with(Cursor::new(SAMPLE), None, 1, Some(&modules)).expect("summary");
+        assert!(s.modules);
+        let rows =
+            |name: &str| s.views.iter().filter(|v| v.name == name).map(|v| (v.module.as_deref(), v.app, v.updates)).collect::<Vec<_>>();
+        // The app counted 8; SwiftUI's own `RootView` is the ninth, a row of its own now.
+        assert_eq!(rows("RootView"), [(Some("UpdatesSample"), Some(true), 8), (Some("SwiftUI"), Some(false), 1)]);
+        for (name, updates) in SAMPLE_COUNTS.iter().filter(|(n, _)| *n != "RootView") {
+            assert_eq!(rows(name), [(Some("UpdatesSample"), Some(true), *updates)], "{name}");
+        }
+        // SwiftUI's views are the framework's, with no module of the app's.
+        assert_eq!(rows("Button<Text>").first().map(|r| (r.0, r.1)), Some((None, Some(false))));
+        assert!(s.views.iter().all(|v| v.app.is_some()));
+        // The totals don't change with the rows.
+        let plain = summarize(Cursor::new(SAMPLE), None).expect("summary");
+        assert_eq!((plain.updates, plain.passes, plain.modules), (s.updates, s.passes, false));
+        assert!(plain.views.iter().all(|v| v.module.is_none() && v.app.is_none()));
+        assert_eq!(s.views.len(), plain.views.len() + 1);
+    }
+
+    #[test]
+    fn reads_a_module_list_and_refuses_another_version() {
+        let m = Modules::parse("1\napp\tA\tRow\napp\tA\tOuter.Inner\nframework\tSwiftUI\tRow\nbogus line\napp\t\tX\nother\tB\tY\n")
+            .expect("version 1");
+        assert_eq!(
+            (m.app_module("Row<Text>"), m.app_module("Outer.Inner"), m.app_module("X"), m.app_module("Y")),
+            (Some("A"), Some("A"), None, None)
+        );
+        assert!(m.shared("Row") && !m.shared("Outer.Inner"));
+        assert_eq!((Modules::parse("2\napp\tA\tRow\n"), Modules::parse("")), (None, None));
+        assert_eq!(Modules::parse("1\n"), Some(Modules::default()));
+    }
+
+    #[test]
+    fn a_name_the_rule_cant_tell_apart_stays_one_row_and_static_and_dynamic_bodies_of_one_view_are_one() {
+        let mut t = Vec::new();
+        for (node, kind) in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+            ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
+            ev(&mut t, BEGIN_NODE_UPDATE, Some(1.0), &[(3, node)]);
+            ev(&mut t, END_NODE_UPDATE, Some(1.001), &[(3, node)]);
+        }
+        let typed = |out: &mut Vec<u8>, id: u64, name: &str, value: &str| {
+            let mut p = Vec::new();
+            for (field, text) in [(2u64, name), (3, value)] {
+                put_varint(&mut p, field << 3 | 2);
+                put_varint(&mut p, text.len() as u64);
+                p.extend_from_slice(text.as_bytes());
+            }
+            put_varint(&mut p, 1 << 3);
+            put_varint(&mut p, id);
+            record(out, 3, &p);
+        };
+        // `Card`: the app's, a static and a dynamic body, one row. `Shared`: the app and SwiftUI
+        // both declare it, and neither body names an app type: one row, the app's.
+        typed(&mut t, 1, "StaticBody<ViewBodyAccessor<Card>, MainThreadFlags>", "Text");
+        typed(&mut t, 2, "DynamicBody<ViewBodyAccessor<Card>, MainThreadFlags>", "Text");
+        typed(&mut t, 3, "StaticBody<ViewBodyAccessor<Shared>, MainThreadFlags>", "Text");
+        typed(&mut t, 4, "StaticBody<ViewBodyAccessor<Shared>, MainThreadFlags>", "EmptyView");
+        let m = Modules::parse("1\napp\tApp\tCard\napp\tApp\tShared\nframework\tSwiftUI\tShared\n").expect("list");
+        let s = summarize_with(Cursor::new(t), None, 1, Some(&m)).expect("summary");
+        let rows: Vec<_> = s.views.iter().map(|v| (v.name.as_str(), v.module.as_deref(), v.app, v.updates, v.instances)).collect();
+        assert_eq!(rows, [("Card", Some("App"), Some(true), 2, 2), ("Shared", Some("App"), Some(true), 2, 2)]);
     }
 
     /// (view, body evaluations) the app counted itself up to the fixture's cut, 2.05 s after launch

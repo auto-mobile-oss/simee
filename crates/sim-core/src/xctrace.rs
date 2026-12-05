@@ -450,6 +450,8 @@ fn summarize(updates: &Table, groups: Option<&Table>, pid: Option<i64>, visited:
                 instances: 0,
                 skips: None,
                 causes: causes.into_iter().take(MAX_CAUSES).map(|(c, _)| c).collect(),
+                module: None,
+                app: None,
             }
         })
         .collect();
