@@ -103,8 +103,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          through both the `download` and `apply` classes. Results carry what the switch means for AVDs and goldens. iOS (macOS, \
          #867): adds staged runtimes with `simctl runtime add <dmg> --move` through the `apply` class, refused as `busy` (or waited \
          for with `when: idle`) while a booted device uses a runtime of the same OS and version (any of that OS when the version \
-         isn't known); the runtimes installed stay, so there is no rollback copy (`tooling_cleanup` removes one). `prewarm: true` \
-         then builds the new runtime's dyld shared cache (`simctl runtime dyld_shared_cache update`)",
+         isn't known); the runtimes installed stay, so there is no rollback copy (`tooling_cleanup` removes one). Then it builds the \
+         new runtime's dyld shared cache (`simctl runtime dyld_shared_cache update`; `prewarm: false` skips it), and reports \
+         the `simctl runtime match set` an SDK still paired elsewhere needs, without running it",
     ),
     (
         "tooling_rollback",
