@@ -97,6 +97,7 @@ mod scope;
 mod settings;
 mod settings_window;
 mod share;
+mod shortcut_label;
 mod shot_preview;
 mod sidebar;
 mod signals;

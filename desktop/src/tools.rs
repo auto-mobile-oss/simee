@@ -828,7 +828,13 @@ fn header(slot: &Slot, dragged: bool, t: Theme) -> El {
         .key(format!("tools-header-{id}"))
         .role("button")
         .label(slot.spec.label)
-        .help(format!("{}: press to {}, drag or ⌥↑ ⌥↓ to move", slot.spec.label, if slot.collapsed { "expand" } else { "collapse" }))
+        .help(format!(
+            "{}: press to {}, drag or {} {} to move",
+            slot.spec.label,
+            if slot.collapsed { "expand" } else { "collapse" },
+            crate::shortcut_label::label("alt+up"),
+            crate::shortcut_label::label("alt+down")
+        ))
         .expanded(!slot.collapsed)
         .focusable(true)
         .w_full()
@@ -865,7 +871,7 @@ fn toolbar(s: &State, t: Theme) -> El {
         .key("palette-open")
         .role("button")
         .label("Run a tool")
-        .help("Run a tool, open a pane or pick a device by name (⌘⇧P)")
+        .help(format!("Run a tool, open a pane or pick a device by name ({})", crate::palette::SHORTCUT.label()))
         .grow(1.0)
         .min_w(0.0)
         .h(28.0)
@@ -878,7 +884,7 @@ fn toolbar(s: &State, t: Theme) -> El {
         .on_press(crate::palette::open)
         .child(icon(&icons::SEARCH, 15.0).color(t.text_secondary))
         .child(text("Run a tool…").font(type_::LABEL).color(t.text_secondary).grow(1.0).truncate())
-        .child(text(crate::palette::SHORTCUT).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8)));
+        .child(text(crate::palette::SHORTCUT.label()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8)));
     let custom = crate::view::toggle_button(
         CUSTOMIZE_KEY,
         &icons::SLIDERS,

@@ -737,12 +737,13 @@ impl View {
 }
 
 /// The record button's label and tooltip.
-pub fn button_label(v: &View) -> &'static str {
+pub fn button_label(v: &View) -> String {
+    let chord = crate::shortcut_label::RECORD.label();
     match (&v.recording, v.busy) {
-        (Some(_), true) => "Stopping the recording",
-        (Some(_), false) => "Stop recording (⌘⇧R)",
-        (None, true) => "Starting the recording",
-        (None, false) => "Record (⌘⇧R)",
+        (Some(_), true) => "Stopping the recording".into(),
+        (Some(_), false) => format!("Stop recording ({chord})"),
+        (None, true) => "Starting the recording".into(),
+        (None, false) => format!("Record ({chord})"),
     }
 }
 
@@ -826,7 +827,7 @@ fn overlay_at<S: Queue>(v: &View, room: Option<f32>, bottom: f32) -> El {
         row()
             .key(BUTTON_KEY)
             .role("button")
-            .label(label)
+            .label(label.clone())
             .help(label)
             .size(BUTTON, BUTTON)
             .center()
@@ -922,7 +923,7 @@ pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
 
 /// ⌘⇧R: the record button's press (⌘⌥R is View > Resources).
 pub fn is_key(k: &rune::KeyEvent) -> bool {
-    k.key == rune::Key::Command('r') && k.mods.cmd && k.mods.shift && !k.mods.alt
+    crate::shortcut_label::RECORD.matches(k)
 }
 
 // ----- input reported to the recorder ---------------------------------------------------------------
@@ -1028,7 +1029,13 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
         t
     };
     vec![
-        tool("toggle", "Record", "Start a recording of the screen, or stop the one running (⌘⇧R)", &icons::RECORD_DOT, Op::Toggle),
+        tool(
+            "toggle",
+            "Record",
+            &format!("Start a recording of the screen, or stop the one running ({})", crate::shortcut_label::RECORD.label()),
+            &icons::RECORD_DOT,
+            Op::Toggle,
+        ),
         tool("save", "Save last 60 s", "Save what the device's ring holds as a recording", &icons::RING, Op::Save),
         tool("keep", KEEP_LABEL, "Keep the device's last 60 s in memory, for Save last 60 s", &icons::RING, Op::KeepRing),
     ]

@@ -24,8 +24,8 @@ use crate::sidebar::PaneId;
 use crate::tools::{self, Tool};
 use crate::{State, icons};
 
-/// Its chord, as the Tools pane's button shows it.
-pub const SHORTCUT: &str = "⌘⇧P";
+/// Its chord, as the Tools pane's button shows it: ⌘⇧P, Ctrl+Shift+P on Windows.
+pub const SHORTCUT: crate::shortcut_label::Shortcut = crate::shortcut_label::PALETTE;
 
 /// The field's key.
 pub const INPUT_KEY: &str = "palette-input";
@@ -229,6 +229,13 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// The footer's key help: "↑ ↓ move · Return runs · ⌥Return pins a tool · Esc closes", with
+/// the host's words for Return and ⌥.
+fn footer() -> String {
+    use crate::shortcut_label::label;
+    format!("↑ ↓ move · {} runs · {} pins a tool · Esc closes", label("return"), label("alt+return"))
+}
+
 /// The field's keys, before its editor.
 fn input_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     match k.key {
@@ -390,13 +397,7 @@ fn palette(s: &State, t: Theme) -> El {
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .child(input)
         .child(list.scroll(ScrollSpec { stick_bottom: false }).w_full().h(list_h))
-        .child(
-            text("↑ ↓ move · Return runs · ⌥Return pins a tool · Esc closes")
-                .key("palette-footer")
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary)
-                .px(4.0),
-        );
+        .child(text(footer()).key("palette-footer").font(type_::MONO_CAPTION).color(t.text_secondary).px(4.0));
     col()
         .key("palette-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

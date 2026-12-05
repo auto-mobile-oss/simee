@@ -1037,7 +1037,7 @@ pub fn database(d: &Debug, t: Theme) -> El {
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(button("db-run", "Run", "Run the query read-only (⌘↩)", t, op(Op::Run)))
+        .child(button("db-run", "Run", &format!("Run the query read-only ({})", crate::shortcut_label::RUN_QUERY.label()), t, op(Op::Run)))
         .child(button("db-write", "Write…", "Run the SQL as a write, after asking", t, write_query));
     if matches!(db.view, Some(View::Query { .. })) {
         bar = bar.child(button("db-browse", "Tables", "Back to the tables", t, op(Op::Browse)));
