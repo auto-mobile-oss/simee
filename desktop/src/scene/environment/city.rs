@@ -14,7 +14,7 @@ pub const VEC4: usize = 7;
 
 /// The luminance the stage is exposed for: an eye adapted to a lit street sees its sky glow,
 /// where the daylight stage's exposure (4000 cd/m²) would show black.
-const ADAPTED_NITS: f32 = 2.0;
+pub(crate) const ADAPTED_NITS: f32 = 2.0;
 
 /// Tags the shared block and writes the city's lights into it (nothing with no city, which the
 /// shader reads as none).
@@ -81,6 +81,13 @@ pub fn night_city_dim_scene(s: &mut State) {
 
 #[cfg(test)]
 mod tests {
+    /// The shader's exposure window is this module's.
+    #[test]
+    fn the_shader_adapts_to_the_same_window_as_the_stage() {
+        let c = format!("const CITY_ADAPTED: f32 = {:?};", super::ADAPTED_NITS);
+        assert!(crate::scene::gpu::SCENE_WGSL.contains(&c), "environment_city.wgsl should say {c}");
+    }
+
     use super::super::{Draw, EXTRA_AT as BASE, EXTRA_VEC4, pack as pack_all};
     use super::*;
 

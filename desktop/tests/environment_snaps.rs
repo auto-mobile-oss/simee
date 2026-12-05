@@ -301,8 +301,9 @@ const BACKDROP_SIDE: [f32; 4] = [0.2, 0.06, 0.28, 0.8];
 
 #[test]
 fn the_backdrop_behind_the_device_is_not_flat() {
-    for name in ["forest", "environment", "sunlight-noon"] {
-        let Some(p) = snap(name) else { return };
+    let names = ["forest", "environment", "sunlight-noon"];
+    let Some(shots) = names.iter().map(|s| snap(s).map(|p| (*s, p))).collect::<Option<Vec<_>>>() else { return };
+    for (name, p) in shots {
         let (top, low) = (p.mean(BACKDROP_TOP).luma, p.mean(BACKDROP_LOW).luma);
         let spread = p.luma_spread(BACKDROP_SIDE);
         eprintln!("{name}: backdrop top {top} low {low} spread {spread}");

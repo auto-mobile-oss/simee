@@ -7,6 +7,20 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
+/// Black at its own alpha over an opaque target: color blends by alpha, alpha accumulates to 1.
+const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 /// The scene shader: scene.wgsl with environment.wgsl (#1378, the glass) appended, then one file
 /// per environment preset (#1766), one sorted line each. One module, so the files share one
 /// namespace: a test checks no name is defined twice.
@@ -929,7 +943,7 @@ impl Gpu {
                 // so it darkens whatever is behind it: the stage's color or the backdrop (#1530).
                 targets: &[Some(wgpu::ColorTargetState {
                     format: COLOR,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(FLOOR_SHADOW_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -1528,6 +1542,15 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 
 #[cfg(test)]
 mod tests {
+    /// The floor shadow darkens by its alpha but leaves the target's alpha at 1 (the blit passes
+    /// alpha through to the window): with an opaque destination, `a*1 + 1*(1-a)` is 1.
+    #[test]
+    fn the_floor_shadow_keeps_the_targets_alpha_opaque() {
+        let b = super::FLOOR_SHADOW_BLEND;
+        assert_eq!((b.color.src_factor, b.color.dst_factor), (wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::OneMinusSrcAlpha));
+        assert_eq!((b.alpha.src_factor, b.alpha.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha));
+    }
+
     #[test]
     fn frame_log_is_asked_even_when_an_environment_is_lit() {
         for lit in [false, true] {

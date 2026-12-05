@@ -206,7 +206,7 @@ fn backdrop_dir(p: vec2f) -> vec3f {
 fn backdrop_tone(l: vec3f, adapted: f32) -> vec3f {
     let e = vec3f(1.0) - exp(-l / adapted);
     let sky = vec3f(1.0) - exp(-0.5 * (fr.env[3].xyz + fr.env[4].xyz) / adapted);
-    let ratio = e / max(sky, vec3f(1e-4));
+    let ratio = e / max(sky, vec3f(0.02));
     return clamp(fr.stage.rgb * pow(ratio, vec3f(BACKDROP_CONTRAST)), vec3f(0.0), vec3f(1.0));
 }
 
