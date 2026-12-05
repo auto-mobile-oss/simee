@@ -1239,13 +1239,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
         "ui_updates",
-        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?; Android: mapping?",
+        "device, app, source?, duration_s?(5), top?(50); iOS: set?, keep_trace?, skips?, causes?, relaunch?, dsym?; Android: mapping?",
         "Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and \
          the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, \
          and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's \
          own AttributeGraph trace, launched with ui_trace; relaunch true terminates an app that wasn't and launches it again \
          with the tracer, resetting its state, and the result says relaunched; skips or causes true traces at level 3, about \
-         2.7 times the bytes, and fills skips and causes as classes) or instruments (xctrace's SwiftUI template, the default device \
+         2.7 times the bytes, and fills skips and causes as classes; file and line are each app view's var body line from the \
+         build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits) or instruments (xctrace's SwiftUI template, the default device \
          set; fills causes). Android, Compose: source inspector (default; simee's agent in the app's \
          runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 \
          mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, \

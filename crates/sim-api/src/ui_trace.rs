@@ -64,8 +64,9 @@ pub const DEFAULT_TOP: usize = 50;
 /// view graphs of their own, each with a pass in the same frame).
 const FRAME_GAP_S: f64 = 0.008;
 
-/// What the measurement can't see, whatever the app.
-const TRACE_LIMITS: &[&str] = &["no source locations: a trace has type names only"];
+/// What the measurement can't see, whatever the app: until `ui_symbols::fill` looks the views up
+/// in the app's symbols (#734), no source locations.
+const TRACE_LIMITS: &[&str] = &[crate::ui_symbols::NO_LOCATIONS];
 
 /// What a window's rows say about modules: the app's tracer listed its types, or it didn't.
 fn module_limit(summary: &Summary) -> &'static str {

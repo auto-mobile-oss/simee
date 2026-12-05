@@ -761,6 +761,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             )
             .map_err(|e| ui_trace::refused(&app, &e))?;
             let mut result = ui_trace::trace_result_signposts(&app, &summary, top, &commits);
+            // Each app view's `var body` line from the app's dSYM (#734); null with the reason when there is none.
+            crate::ui_symbols::fill_from(&mut result, Path::new(&running.exec_path), str_param(p, "dsym").map(Path::new));
             if relaunched {
                 ui_trace::mark_relaunched(&mut result);
             }

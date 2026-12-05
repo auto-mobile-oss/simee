@@ -149,6 +149,7 @@ pub mod storage_page;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod swift_symbols;
 pub mod textedit;
 pub mod thumbnail;
 pub mod timeline;
