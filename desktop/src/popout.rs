@@ -657,6 +657,8 @@ pub struct Window {
     /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
     #[cfg(target_os = "macos")]
     app: Option<rune::AppHandle<Window>>,
+    /// The host whose window frame a scene draws (`windows-popout`, #2017); `None` is this build's.
+    pub frame: Option<crate::host_terms::Host>,
 }
 
 impl crate::logs::LogHost for Window {
@@ -2043,6 +2045,21 @@ pub fn vision_scene(w: &mut Window) {
     w.device = crate::split_view::side_device(&s, "G7", (1366, 1024), Shape::Rectangle, [60, 60, 120]);
 }
 
+/// `windows-popout` (#2017, docs/design/desktop-windows.md): the demo's Pixel popped out alone,
+/// under Windows' frame: no traffic-light inset, the toolbar ending before the caption buttons
+/// (drawn as stand-ins off Windows), the band's blank part moving the window.
+pub fn windows_scene(w: &mut Window) {
+    let mut s = crate::init();
+    crate::demo(&mut s);
+    s.devices.iter_mut().filter(|d| d.udid == "pixel_9").for_each(|d| d.state = DeviceState::Booted);
+    w.devices = s.devices.clone();
+    w.key = windows::popout_key(1);
+    w.split.listed = true;
+    w.split.tree = Tree::new(Some("pixel_9".into()));
+    w.device = crate::split_view::side_device(&s, "pixel_9", (360, 800), Shape::Rounded, [40, 120, 60]);
+    w.frame = Some(crate::host_terms::Host::Windows);
+}
+
 /// `popout-split-drop`: a pane of the pop-out dragged over its other pane's left edge.
 pub fn split_drop_scene(w: &mut Window) {
     split_window(w);
@@ -2054,11 +2071,12 @@ pub fn split_drop_scene(w: &mut Window) {
 /// A pop-out scene: its name and what it sets up.
 type PopScene = (&'static str, fn(&mut Window));
 
-pub static SCENES: [PopScene; 4] = [
+pub static SCENES: [PopScene; 5] = [
     ("popout-split", split_scene),
     ("popout-split-3", split_3_scene),
     ("popout-split-drop", split_drop_scene),
     ("popout-vision", vision_scene),
+    ("windows-popout", windows_scene),
 ];
 
 /// Whether `args` name one of [`SCENES`].
@@ -2408,6 +2426,8 @@ impl Bar {
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     // Its 3D panes hold their environments' motion still under reduced motion (#1383).
     w.split.envs.note_reduced_motion(cx.is_reduced_motion());
+    // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.
+    crate::window_frame::begin_frame(w.frame, cx.chrome_insets());
     let t = tok::theme(true);
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let split = w.split_mode();
@@ -2428,8 +2448,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     // frame too), less its leading padding: the last button may take the trailing inset, as it
     // does at a phone's fitted width ([`MIN_W`]). Windows' caption buttons take the band's right
     // end (#2017): the bar ends before them, and its room leaves them out.
-    let caption = cx.chrome_insets().trailing.max(0.0);
-    let pad = cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET;
+    let caption = crate::window_frame::trailing();
+    let pad = crate::window_frame::leading(cx.titlebar_inset()).max(0.0) + crate::panes::TOGGLE_INSET;
     let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad - caption));
     let mut bar = crate::panes::drag_band(
         row()
@@ -2490,6 +2510,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
         .children(crate::split_view::menu(w, t))
         .children(crate::split_view::ghost(w, t))
+        // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
+        .children(crate::window_frame::stand_in_caption(t.text))
 }
 
 /// One of a pop-out's panes (#1459): its title over its device's screen (flat, or in 3D under its
@@ -3573,6 +3595,31 @@ mod tests {
             }
             crate::panes::assert_top_area_moves_window(&mut win, "popout-controls");
         }
+    }
+
+    /// #2017: `windows-popout` draws Windows' band on any build, as a Mac's headless run reports
+    /// its frame (the traffic lights' inset, no caption buttons): the title at the edge, every
+    /// band button before the caption buttons, the stand-ins at the top-right off Windows, and
+    /// the band's blank part moving the window.
+    #[test]
+    fn the_windows_popout_scene_draws_the_windows_band() {
+        use crate::host_terms::Host;
+        let mut w = Window::default();
+        windows_scene(&mut w);
+        let size = (900.0, 800.0);
+        let mut win = Runtime::new(w, view, size, Env::new(true, 2.0));
+        win.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        settle_window(&mut win);
+        let rect = |win: &Runtime<Window>, k: &str| {
+            win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
+        };
+        let title = rect(&win, "popout-title");
+        assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
+        if crate::host_terms::HOST != Host::Windows {
+            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H]);
+        }
+        let _w = crate::shortcut_label::as_host(Host::Windows);
+        crate::window_frame::assert_band_on(&mut win, Host::Windows, size.0, "popout-controls");
     }
 
     /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons

@@ -490,7 +490,9 @@ The follow-up adds `SIMEE_LOOK=windows` and these headless scenes, committed as 
 Mica's solid fallback, because headless runs have no DWM and Rune excludes WARP from backdrops
 (`rune/src/platform/win32/backdrop.rs:46-55`), so the pixels match on every host. Caption buttons
 are a stand-in with Rune's metrics, since Rune draws them only in a real Windows window
-(`frame` is crate-private, `rune/src/window/titlebar/caption.rs:54-67`). Native menus are drawn
+(`frame` is crate-private, `rune/src/window/titlebar/caption.rs:54-67`): `window_frame::stand_in_caption`,
+drawn when a scene emulates Windows' frame on another host. Off Windows the band keeps that build's
+40 pt (`panes::TITLE_H` is a constant), so the 48-pt height shows only in Windows renders. Native menus are drawn
 as a stand-in in Windows 11's menu style.
 
 | Scene | Shows |

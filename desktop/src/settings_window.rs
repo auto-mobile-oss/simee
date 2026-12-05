@@ -710,6 +710,8 @@ pub struct Main {
     pub look: crate::host_look::Look,
     /// A contrast theme a scene forces on the window.
     pub contrast: Option<rune::SystemContrast>,
+    /// The host whose window frame a scene draws (`windows-main`, #2017); `None` is this build's.
+    pub frame: Option<crate::host_terms::Host>,
     /// `SIMEE_LAYOUT`, read once at start.
     pub layout_env: Option<String>,
     /// `SIMEE_EMU_PORTS`, and the range in use, read once at start ([`Main::read_env`]).
