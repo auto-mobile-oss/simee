@@ -294,9 +294,11 @@ impl Media for HostMedia {
     }
 }
 
-/// Why `stream_start` fails on a host with no encoder: macOS has VideoToolbox, and a Linux build
+/// Why `stream_start` fails on a host with no encoder (or, on Windows, no frames): macOS has VideoToolbox, and a Linux build
 /// has OpenH264 when it is built with `--features openh264`.
-const UNAVAILABLE: &str = if cfg!(target_os = "linux") {
+const UNAVAILABLE: &str = if cfg!(target_os = "windows") {
+    "unsupported: streaming on Windows needs a frame source from emu, which isn't there yet (#250); the H.264 encoder and decoder are (`--features openh264`)"
+} else if cfg!(target_os = "linux") {
     "unsupported: this build of simee has no H.264 encoder; rebuild with `cargo install simee --features openh264` (OpenH264, built from source; needs a C++ compiler)"
 } else {
     "unsupported: streaming needs an H.264 encoder, which macOS (VideoToolbox) and Linux builds with the `openh264` feature have"

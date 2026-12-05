@@ -16,7 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src"]
 doctest = false
 
 [features]
-# The Linux encoder: OpenH264 compiled from its C++ source (needs a C++ compiler; `nasm` makes it
+# The Linux and Windows encoder: OpenH264 compiled from its C++ source (needs a C++ compiler; `nasm` makes it
 # several times faster on x86_64). Off by default so the workspace still lints the Linux target
 # from macOS with no C++ cross toolchain; without it `simee-encode` has no encoder on Linux.
 openh264 = ["dep:openh264", "dep:openh264-sys2"]
@@ -33,6 +33,10 @@ sim-coresim = { workspace = true, features = ["videotoolbox"] }
 # with `--features openh264`, and nothing here builds off Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 sim-android.workspace = true
+
+# OpenH264 on Windows too (MSVC; its C++ is built by the `cc` crate): the encoder and the decoder
+# the recordings player uses. No frame source yet there, so `available()` stays false.
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 openh264 = { workspace = true, optional = true }
 openh264-sys2 = { workspace = true, optional = true }
 
@@ -42,7 +46,7 @@ openh264-sys2 = { workspace = true, optional = true }
 emu-avd.workspace = true
 sim-rtc.workspace = true
 
-# The workspace's lints, but `unsafe` is denied rather than forbidden: `linux.rs` has one `unsafe`
+# The workspace's lints, but `unsafe` is denied rather than forbidden: `openh264.rs` has one `unsafe`
 # call (the runtime bitrate change OpenH264's safe crate lacks), allowed on that function alone.
 [lints.rust]
 unsafe_code = "deny"

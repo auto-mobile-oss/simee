@@ -2,7 +2,7 @@
 //! `profile-level-id`, forced and periodic IDRs with their SPS/PPS, timestamps, scaling, both pixel
 //! orders, runtime bitrate changes, a rotation, the encoder skipping a picture, and the whole loop
 //! on a fake source and clock; every access unit is decoded back.
-#![cfg(all(target_os = "linux", feature = "openh264"))]
+#![cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 
 use std::cell::Cell;
 use std::rc::Rc;

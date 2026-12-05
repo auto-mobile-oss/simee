@@ -15,7 +15,7 @@
 //!   the probing and threading options keep it from holding frames back ([`pipe_args`]). Measured
 //!   on ffmpeg 4.4 and 7.0: about 95 ms to the first frame, then a fraction of a millisecond per
 //!   small frame.
-//! - OpenH264 in a Linux build with `--features openh264`, for H.264 (the WebM still needs ffmpeg).
+//! - OpenH264 in a Linux or Windows build with `--features openh264`, for H.264 (the WebM still needs ffmpeg).
 //!
 //! VideoToolbox's decoder (`sim_encode::Decoder` on macOS) reports a picture's size, not its
 //! pixels, so macOS decodes through ffmpeg too until it does.
@@ -72,16 +72,16 @@ pub fn host_codec() -> Box<dyn Codec> {
 #[derive(Default)]
 struct Host {
     pipe: FfmpegPipe,
-    #[cfg(all(target_os = "linux", feature = "openh264"))]
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     openh264: Option<OpenH264>,
     /// Whether the stream started goes to OpenH264.
-    #[cfg(all(target_os = "linux", feature = "openh264"))]
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     native: bool,
 }
 
 impl Codec for Host {
     fn start(&mut self, stream: VideoStream) -> Result<(), String> {
-        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
         {
             self.native = stream.fourcc == Fourcc::H264;
             if self.native {
@@ -93,7 +93,7 @@ impl Codec for Host {
     }
 
     fn send(&mut self, unit: &[u8], show: bool) -> Result<(), String> {
-        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
         if self.native {
             return self.openh264.get_or_insert_with(OpenH264::default).send(unit, show);
         }
@@ -101,7 +101,7 @@ impl Codec for Host {
     }
 
     fn receive(&mut self) -> Result<Frame, String> {
-        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
         if self.native {
             return self.openh264.get_or_insert_with(OpenH264::default).receive();
         }
@@ -109,7 +109,7 @@ impl Codec for Host {
     }
 
     fn stop(&mut self) {
-        #[cfg(all(target_os = "linux", feature = "openh264"))]
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
         if let Some(o) = &mut self.openh264 {
             o.stop();
         }
@@ -118,14 +118,14 @@ impl Codec for Host {
 }
 
 /// OpenH264's decoder, kept between access units.
-#[cfg(all(target_os = "linux", feature = "openh264"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 #[derive(Default)]
 struct OpenH264 {
     decoder: Option<(VideoStream, sim_encode::Decoder)>,
     shown: std::collections::VecDeque<Frame>,
 }
 
-#[cfg(all(target_os = "linux", feature = "openh264"))]
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 impl Codec for OpenH264 {
     fn start(&mut self, stream: VideoStream) -> Result<(), String> {
         if self.decoder.as_ref().is_none_or(|(s, _)| *s != stream) {

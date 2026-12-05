@@ -277,7 +277,7 @@ sends: Annex B access units with presentation times, an IDR with its SPS and PPS
 whenever one is due or asked for. On macOS the encoder is VideoToolbox; on Linux it is OpenH264
 ([below](#linux-openh264)). It is safe Rust apart from the FFI: `sim-coresim`'s `videotoolbox.rs`
 (behind that crate's `videotoolbox` feature, so the CLI doesn't load VideoToolbox) and one
-`SetOption` call in `src/linux.rs` (the runtime bitrate change OpenH264's Rust crate lacks).
+`SetOption` call in `src/openh264.rs` (the runtime bitrate change OpenH264's Rust crate lacks).
 
 ```rust
 let context = Context::new()?;
@@ -352,18 +352,33 @@ VP9 needs the supplemental decoder: `VTRegisterSupplementalVideoDecoderIfAvailab
 
 Not checked: an M1, macOS 14, or an Intel Mac. Where VideoToolbox can't open a stream (no VP9
 decoder, a missing symbol, a session that fails mid-stream), the player's `Preferred` codec hands
-that stream to the host's codec (ffmpeg kept running; OpenH264 on Linux), and other hosts use the
+that stream to the host's codec (ffmpeg kept running; OpenH264 on Linux and Windows), and other hosts use the
 host's codec only. Tests: `cargo test -p simee-encode --test vt_decode` (H.264 and VP9 made by the
 host's ffmpeg at test time: frame count, size, colors, IOSurface backing, a seek from a GOP's
 keyframe on the same session; SKIP without ffmpeg) and `cd desktop && cargo test player` (both
 codecs through the recording's files and the player's cursor, and the fallback with VP9 made
 unavailable).
 
+### Windows: OpenH264
+
+The same `openh264` feature builds on `x86_64-pc-windows-msvc` (#2024): `openh264-sys2` compiles
+OpenH264's C++ with the `cc` crate on the runner's MSVC toolchain, and `OpenH264Encoder` and
+`Decoder` are the Linux code unchanged (`src/openh264.rs`). It was chosen over Media Foundation's
+H.264 MFT because it is one code path and one bitstream on every non-macOS host, needs no COM, and
+has the runtime bitrate change already wired; the MFT stays the fallback if a measurement on
+Windows (plan: `docs/benchmarks-pending.md`) shows the software encoder too slow at 1080p. The
+recordings player's decoder is OpenH264 there too (`sim_api::host_codec()`), so playing a recording
+needs no ffmpeg; export and WebM transcode still do.
+
+What is not there yet: a frame source. `AndroidSource` (the display-socket reader) is Unix-socket
+code until #250's transport lands, so `simee_encode::available()` is false on Windows and
+`stream_start` answers `unsupported` saying so. Nothing here is measured on Windows yet.
+
 ### Linux: OpenH264
 
 `OpenH264Encoder` implements the same `Encoder` trait, so `stream::run`, the pacer, the keyframe
 re-request after a dropped IDR and `Controls::set_bitrate` work unchanged. It is behind
-`simee-encode`'s `openh264` feature (off by default, Linux only); without the feature
+`simee-encode`'s `openh264` feature (off by default, Linux and Windows); without the feature
 `simee_encode::available()` is false there, as before, and everything else builds and tests on
 every host. Building with the feature compiles OpenH264's C++ (`g++`); no system library is
 needed at run time.
@@ -489,7 +504,7 @@ build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked he
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
 Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
 and one `cargo nextest run` over the crates the feature reaches, both with it and the other
-other features on (`tls` and `inspect` are default features). Before pushing a change to `src/linux.rs`,
+other features on (`tls` and `inspect` are default features). Before pushing a change to `src/openh264.rs`,
 `tests/openh264.rs` or the bench, run `cargo clippy -p simee-encode --all-targets --features openh264`
 and `cargo nextest run -p simee-encode --features openh264`.
 
