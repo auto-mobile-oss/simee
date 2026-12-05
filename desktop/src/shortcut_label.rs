@@ -118,7 +118,7 @@ thread_local! {
 /// The host whose chords and labels apply: this build's. Unit tests see macOS's chord table on
 /// every build, as most of them press and read macOS's chords: on a Windows build they see
 /// Linux's, which is macOS's table with Ctrl as the primary key, as Windows reports it. A test
-/// picks a host on its thread with [`as_host`]; `tests/shortcut_scripts.rs` drives the built
+/// picks a host on its thread with `as_host`; `tests/shortcut_scripts.rs` drives the built
 /// binary with its host's own.
 #[cfg(not(test))]
 pub fn host() -> Host {
@@ -161,7 +161,7 @@ pub fn matches(spelling: &str, k: &KeyEvent) -> bool {
     chord(spelling).matches_on(k, platform(host()))
 }
 
-/// [`matches`], following the user's layout ([`Chord::matches_tx`]).
+/// [`matches()`], following the user's layout ([`Chord::matches_tx`]).
 pub fn matches_tx(spelling: &str, k: &KeyEvent, tx: &Tx) -> bool {
     chord(spelling).matches_tx_on(k, tx, platform(host()))
 }
