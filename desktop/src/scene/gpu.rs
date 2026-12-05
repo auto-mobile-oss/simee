@@ -715,8 +715,8 @@ impl MeshKey {
 struct Gpu {
     key: DeviceKey,
     pipeline: wgpu::RenderPipeline,
-    /// An environment's surroundings behind the body (a runner's trail, #1383): one triangle over
-    /// the target, drawn first, testing and writing no depth.
+    /// An environment's surroundings behind the body (#1530; a runner's trail, #1383): one triangle
+    /// over the target, drawn first, testing and writing no depth.
     backdrop: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     frame_u: wgpu::Buffer,
@@ -925,7 +925,13 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
+                // Every surface is opaque (alpha 1); the floor's shadow is black at its own alpha,
+                // so it darkens whatever is behind it: the stage's color or the backdrop (#1530).
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -1282,9 +1288,9 @@ impl Gpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        // The surroundings first, behind everything: a runner's trail in place of the stage.
-        let backdrop = env.is_some_and(super::environment::Draw::backdrop);
-        if backdrop {
+        // The surroundings first, behind everything, in place of the stage's color (#1530): the
+        // environment's blurred backdrop, or a runner's trail.
+        if env.is_some() {
             pass.set_pipeline(&self.backdrop);
             pass.set_bind_group(0, &frame_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1322,7 +1328,7 @@ impl Gpu {
         }
         // The floor last: the bodies have already written their depth over it. A device carried
         // through surroundings stands on no floor.
-        if !backdrop {
+        if !env.is_some_and(super::environment::Draw::carried) {
             pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
             pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         }

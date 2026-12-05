@@ -1,10 +1,11 @@
 // Jogging on a trail (#1383). The view rides with the eye held on the screen, so the device stays
-// put (taps and overlays stay exact) and the world behind it moves: `fs_backdrop` draws the trail
+// put (taps and overlays stay exact) and the world behind it moves: `jog_backdrop` draws the trail
 // shifted, rolled and streaked by the gait (sim_core::environment::jog), before the body, with no
-// depth, and the screen is never blurred. What each level costs: low draws one sharp sample of
-// the trail with flat ground and foliage; medium averages 4 samples along the frame's streak and
-// adds the foliage's and the ground's texture and the shade's dapples; high takes 8 samples and
-// lets the shade's edge sweep across the glass (`jog_sun_on_glass`).
+// depth (environment.wgsl's `fs_backdrop` calls it), and the screen is never blurred. What each
+// level costs: low draws one sharp sample of the trail with flat ground and foliage; medium
+// averages 4 samples along the frame's streak and adds the foliage's and the ground's texture and
+// the shade's dapples; high takes 8 samples and lets the shade's edge sweep across the glass
+// (`jog_sun_on_glass`).
 
 // The shared block's tag on a run (scene/environment/jog.rs `KIND`); its block is `fr.env_extra`.
 const JOG_KIND: u32 = 4u;
@@ -15,20 +16,6 @@ const JOG_HORIZON: f32 = 0.06;
 const JOG_EYE: f32 = 2.3;
 // Half the trail's width, meters.
 const JOG_TRAIL: f32 = 0.8;
-
-struct BackdropOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-}
-
-// A triangle over the whole target: uv 0..1 across it, y up.
-@vertex fn vs_backdrop(@builtin(vertex_index) i: u32) -> BackdropOut {
-    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
-    var o: BackdropOut;
-    o.pos = vec4f(p, 0.999, 1.0);
-    o.uv = p * 0.5 + 0.5;
-    return o;
-}
 
 // Luminance (cd/m²) seen through an exposure that keeps a bright day from blowing out (stage()'s).
 fn jog_expose(nits: vec3f) -> vec3f {
@@ -95,11 +82,16 @@ fn jog_trail(p: vec2f, q: f32) -> vec3f {
     return mix(ground, hor, 1.0 - exp(-z / 45.0));
 }
 
+// Whether a runner's trail is behind the device: the shared block is the run's and it is on.
+fn jog_on() -> bool {
+    return fr.env_kind.x == JOG_KIND && fr.env_extra[0].x > 0.5;
+}
+
 // The trail behind the device: the world turned, shifted and streaked by the gait, the samples'
-// count by quality. Drawn only while a runner's environment is on (gpu.rs).
-@fragment fn fs_backdrop(v: BackdropOut) -> @location(0) vec4f {
-    // Width over height from the triangle's own UV rates, so no uniform carries the target's size.
-    let aspect = abs(dpdy(v.uv.y)) / max(abs(dpdx(v.uv.x)), 1e-6);
+// count by quality. environment.wgsl's `fs_backdrop` draws it in place of the blurred backdrop while
+// a runner's environment is on: the gait's streak is its blur. `aspect` is the target's width over
+// its height.
+fn jog_backdrop(v: BackdropOut, aspect: f32) -> vec3f {
     let q = fr.env[0].z;
     let p0 = vec2f((v.uv.x - 0.5) * aspect, v.uv.y - 0.5);
     let c = cos(fr.env_extra[0].z);
@@ -117,5 +109,5 @@ fn jog_trail(p: vec2f, q: f32) -> vec3f {
         let k = (f32(i) + jitter) / f32(n) - 0.5;
         sum += jog_trail(p + streak * k, q);
     }
-    return vec4f(sum / f32(n), 1.0);
+    return sum / f32(n);
 }

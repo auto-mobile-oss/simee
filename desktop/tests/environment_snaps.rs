@@ -46,6 +46,23 @@ impl Shot {
 }
 
 impl Shot {
+    /// The standard deviation of luma over the box `[x0, y0, x1, y1]` (fractions of the picture).
+    fn luma_spread(&self, [x0, y0, x1, y1]: [f32; 4]) -> f32 {
+        let (xa, xb) = ((x0 * self.w as f32) as usize, (x1 * self.w as f32) as usize);
+        let (ya, yb) = ((y0 * self.h as f32) as usize, (y1 * self.h as f32) as usize);
+        let lumas: Vec<f64> = (ya..yb.min(self.h))
+            .flat_map(|y| (xa..xb.min(self.w)).map(move |x| (y * self.w + x) * 4))
+            .map(|i| {
+                let c = |k: usize| f64::from(self.rgba[i + k]) / 255.0;
+                0.2126 * c(0) + 0.7152 * c(1) + 0.0722 * c(2)
+            })
+            .collect();
+        assert!(!lumas.is_empty(), "empty region");
+        let n = lumas.len() as f64;
+        let mean = lumas.iter().sum::<f64>() / n;
+        (lumas.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / n).sqrt() as f32
+    }
+
     /// The mean absolute difference per channel (0..1) from `other`, which is the same size.
     fn distance(&self, other: &Shot) -> f32 {
         assert_eq!((self.w, self.h), (other.w, other.h), "same size");
@@ -272,4 +289,24 @@ fn the_jogging_scenes_draw_a_trail_behind_a_sharp_screen() {
     assert!(d > 0.002, "low and high draw the same trail (distance {d})");
     let (lo, hi) = (get("jogging-low").mean(CLEAN).luma, get("jogging").mean(CLEAN).luma);
     assert!((lo - hi).abs() < 0.05, "the screen: low {lo}, high {hi}");
+}
+
+/// #1530: the stage behind the device is the environment's own backdrop, blurred as a phone camera
+/// would blur it, not one flat color. Left of the phone, clear of the HUD: its top (sky or canopy)
+/// and its middle (the bright sky over the horizon, the understory's shade) differ by more than a
+/// GPU's rounding, and the region as a whole varies.
+const BACKDROP_TOP: [f32; 4] = [0.2, 0.06, 0.28, 0.2];
+const BACKDROP_LOW: [f32; 4] = [0.2, 0.52, 0.28, 0.6];
+const BACKDROP_SIDE: [f32; 4] = [0.2, 0.06, 0.28, 0.8];
+
+#[test]
+fn the_backdrop_behind_the_device_is_not_flat() {
+    for name in ["forest", "environment", "sunlight-noon"] {
+        let Some(p) = snap(name) else { return };
+        let (top, low) = (p.mean(BACKDROP_TOP).luma, p.mean(BACKDROP_LOW).luma);
+        let spread = p.luma_spread(BACKDROP_SIDE);
+        eprintln!("{name}: backdrop top {top} low {low} spread {spread}");
+        assert!((top - low).abs() > 0.04, "{name}: a gradient from top {top} to low {low}");
+        assert!(spread > 0.02, "{name}: the backdrop varies (luma spread {spread})");
+    }
 }

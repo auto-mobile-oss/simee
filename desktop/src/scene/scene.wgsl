@@ -491,13 +491,14 @@ fn film(x: vec3f) -> vec3f {
     if (fr.flags.x > 0.5) { frame = decode(frame); }
 
     if (abs(dr.base.a - 2.0) < 0.5) {
-        // The floor: the stage's color, darkened under the body. Seen from below there is none.
+        // The floor: what is behind it (the stage's color, or an environment's backdrop, #1530),
+        // darkened under the body by blending black over it. Seen from below there is none.
         let blur = max(dr.params.w, 1.0);
         let d = outside(v.world.xz - fr.foot.xy, fr.foot.zw) / blur;
         let fall = clamp(1.0 - d, 0.0, 1.0);
         let a = fr.stage.a * fall * fall * (3.0 - 2.0 * fall);
         if (!facing || a < 0.004) { discard; }
-        return vec4f(fr.stage.rgb * (1.0 - a), 1.0);
+        return vec4f(0.0, 0.0, 0.0, a);
     }
 
     // A light that shines, and the sky beyond the windshield: their own color, whatever lights them.

@@ -5,10 +5,13 @@
 //
 // Each environment preset's own shading is its own file, appended after this one (gpu.rs
 // `SCENE_WGSL`): environment_city.wgsl, environment_forest.wgsl, environment_highway.wgsl and
-// environment_jog.wgsl. This file is the glass every environment shares.
+// environment_jog.wgsl. This file is the glass every environment shares, and the backdrop behind
+// the device (#1530): `fs_backdrop` blurs what each preset's own `<preset>_backdrop` sees behind
+// the device the way a phone camera focused on the device would, daylight's own here.
 //
 // fr.env, in vec4s:
-//  0: x on, z quality (0 low, 1 medium, 2 high), w time (s)
+//  0: x on, y the backdrop's blur (a background point's circle of confusion's radius, in heights of
+//     the stage; environment.rs `backdrop_blur`), z quality (0 low, 1 medium, 2 high), w time (s)
 //  1: xyz the sun's direction (world), w its illuminance (lux)
 //  2: rgb the sun's color, w rain on the glass (0..1)
 //  3: rgb the sky overhead, w the glass's F0
@@ -153,4 +156,131 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     // A knee at 0.8 rolls the sum off to white instead of clipping it.
     let over = max(c - vec3f(0.8), vec3f(0.0));
     return min(c, vec3f(0.8)) + 0.2 * (vec3f(1.0) - exp(-over / 0.2));
+}
+
+// ---- The backdrop (#1530) ----------------------------------------------------------------------
+// The world behind the device, drawn over the whole stage before the bodies (gpu.rs), in place of
+// the stage's one color. Each preset says what lies behind the device as light (cd/m²) at a point
+// of the stage, `<preset>_backdrop(p, soft, q)`: p in stage heights from its middle (y up), `soft`
+// the blur its own edges and textures take, q the quality. `fs_backdrop` averages it over a disc of
+// the backdrop's blur (fr.env[0].y), a phone camera's circle of confusion for a background focused
+// past, and exposes the sum as `stage()` exposes the sky, so the backdrop averages to the stage's
+// color and the floor's shadow (which darkens what is behind it) lies on the same tone.
+//
+// What each level costs: low takes one sample and draws the whole blur into each preset's edges
+// (smoothsteps as wide as the blur, no texture finer than it); medium averages 6 samples over the
+// disc and adds each preset's finer texture; high 12. A night city's lights are discs of the blur's
+// size already (the camera's bokeh), so it takes one sample at every level.
+
+// The stage's angle (radians a stage height): the field `backdrop_blur` frames from its focus
+// distance (environment.rs `BACKDROP_FIELD_M` over the focus distance).
+const BACKDROP_FOV: f32 = 0.41;
+// How strongly the exposed light's changes across the backdrop show against the stage's color, a
+// power on its ratio to the sky's mean: stage() carries only a share of the sky over the window's
+// own color, so the ratio alone would flatten a sky's gradient and a forest's trunks.
+const BACKDROP_CONTRAST: f32 = 1.5;
+// The golden angle: successive samples on a Vogel disc.
+const GOLDEN: f32 = 2.3999632;
+
+struct BackdropOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+}
+
+// A triangle over the whole target: uv 0..1 across it, y up.
+@vertex fn vs_backdrop(@builtin(vertex_index) i: u32) -> BackdropOut {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var o: BackdropOut;
+    o.pos = vec4f(p, 0.999, 1.0);
+    o.uv = p * 0.5 + 0.5;
+    return o;
+}
+
+// The world direction behind the device at stage point p: the viewer faces -z.
+fn backdrop_dir(p: vec2f) -> vec3f {
+    return normalize(vec3f(p * BACKDROP_FOV, -1.0));
+}
+
+// Light `l` (cd/m²) on the stage: exposed for a window `adapted` cd/m² bright, as stage() exposes
+// the sky's mean, and shown as the stage's color scaled by its ratio to that mean.
+fn backdrop_tone(l: vec3f, adapted: f32) -> vec3f {
+    let e = vec3f(1.0) - exp(-l / adapted);
+    let sky = vec3f(1.0) - exp(-0.5 * (fr.env[3].xyz + fr.env[4].xyz) / adapted);
+    let ratio = e / max(sky, vec3f(1e-4));
+    return clamp(fr.stage.rgb * pow(ratio, vec3f(BACKDROP_CONTRAST)), vec3f(0.0), vec3f(1.0));
+}
+
+// What lies behind the device at p, from the preset that is on (daylight's open country otherwise).
+fn backdrop_at(p: vec2f, soft: f32, q: f32) -> vec3f {
+    if (forest_on()) { return forest_backdrop(p, soft, q); }
+    if (highway_on()) { return highway_backdrop(p, soft, q); }
+    return daylight_backdrop(p, soft, q);
+}
+
+// The horizon behind the device under an open sky, in stage heights from its middle: below the
+// device's middle, as a camera held at the device's height sees it over a table.
+const DAY_HORIZON: f32 = -0.2;
+
+// Open country under the sky: the sky's gradient brightening toward the sun, a far line of hills in
+// the haze, and fields running to the horizon.
+fn daylight_backdrop(p: vec2f, soft: f32, q: f32) -> vec3f {
+    let zen = fr.env[3].xyz;
+    let hor = fr.env[4].xyz;
+    let gnd = fr.env[5].xyz;
+    let s = max(soft, 0.004);
+    let d = backdrop_dir(p);
+    // The sky, brighter toward the sun's side (a wide aureole) than away from it.
+    let toward = max(dot(d, normalize(fr.env[1].xyz)), 0.0);
+    var sky = mix(hor, zen, smoothstep(DAY_HORIZON, DAY_HORIZON + 0.7, p.y)) * (1.0 + 0.5 * toward * toward * toward);
+    // The far hills, hazed most of the way to the horizon's sky; finer ridges where the blur leaves them.
+    var top = DAY_HORIZON + 0.04 + 0.06 * forest_noise(vec2f(p.x * 2.5 + 7.0, 1.0));
+    if (q >= 1.0) { top += 0.025 * forest_noise(vec2f(p.x * 9.0 + 3.0, 5.0)); }
+    let hills = mix(gnd * 0.6, hor, 0.45);
+    sky = mix(hills, sky, smoothstep(top - s, top + s, p.y));
+    // The fields: the ground hazed toward the horizon, patches where the blur leaves them.
+    let below = DAY_HORIZON - p.y;
+    var field = gnd;
+    if (q >= 1.0) {
+        let z = 1.0 / max(below, 0.01);
+        field *= 0.75 + 0.5 * forest_noise(vec2f(p.x * z * 2.0, z * 0.6) + 11.0);
+    }
+    let ground = mix(field, hills, exp(-below * 9.0));
+    return mix(ground, sky, smoothstep(DAY_HORIZON - s, DAY_HORIZON + s, p.y));
+}
+
+// The number of samples the backdrop's blur takes at quality q.
+fn backdrop_taps(q: f32) -> u32 {
+    if (q >= 2.0) { return 12u; }
+    if (q >= 1.0) { return 6u; }
+    return 1u;
+}
+
+// The backdrop: a runner's trail (environment_jog.wgsl), a night city's lights as bokeh, or the
+// preset's world averaged over the blur's disc. Drawn whenever an environment is on (gpu.rs).
+@fragment fn fs_backdrop(v: BackdropOut) -> @location(0) vec4f {
+    // Width over height from the triangle's own UV rates, so no uniform carries the target's size.
+    let aspect = abs(dpdy(v.uv.y)) / max(abs(dpdx(v.uv.x)), 1e-6);
+    if (jog_on()) { return vec4f(jog_backdrop(v, aspect), 1.0); }
+    let q = fr.env[0].z;
+    let blur = fr.env[0].y;
+    let p = vec2f((v.uv.x - 0.5) * aspect, v.uv.y - 0.5);
+    if (city_on()) { return vec4f(backdrop_tone(city_backdrop(p, blur, q), CITY_ADAPTED), 1.0); }
+    let n = backdrop_taps(q);
+    // What the samples can't carry, each preset's own edges draw: the whole blur with one, a third.
+    var soft = blur;
+    var spin = 0.0;
+    if (n > 1u) {
+        soft = blur / 3.0;
+        // Each pixel turns its disc by its own angle, so a few samples smear into fine noise rather
+        // than stepping into copies of an edge.
+        spin = TAU * hash21(floor(v.pos.xy));
+    }
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < n; i++) {
+        let fi = f32(i);
+        let r = blur * sqrt((fi + 0.5) / f32(n)) * select(0.0, 1.0, n > 1u);
+        let a = fi * GOLDEN + spin;
+        sum += backdrop_at(p + r * vec2f(cos(a), sin(a)), soft, q);
+    }
+    return vec4f(backdrop_tone(sum / f32(n), 4000.0), 1.0);
 }

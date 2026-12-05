@@ -128,3 +128,31 @@ fn city_light(d: vec3f, q: f32, glass_blur: f32, t: f32) -> vec3f {
     if (q >= 1.0) { l += city_cars(p, r, t); }
     return l;
 }
+
+// The window a dark-adapted eye is exposed for (cd/m²; scene/environment/city.rs `ADAPTED_NITS`).
+const CITY_ADAPTED: f32 = 2.0;
+
+// The backdrop on the street at night (#1530, environment.wgsl's `fs_backdrop`): the night sky's
+// glow over the far side's skyline, and the street's lights as the phone camera's bokeh, discs the blur's size
+// (`blur`, in stage heights) where that is wider than the eye's. Medium and high add the cars.
+fn city_backdrop(p: vec2f, blur: f32, q: f32) -> vec3f {
+    let d = backdrop_dir(p);
+    // The glow over a city is its own lights scattered back: it fades slowly overhead.
+    let sky = mix(fr.env[4].xyz, fr.env[3].xyz, smoothstep(0.0, 1.6, p.y));
+    // The far side's skyline, a block a column of the stage at its own height, softened by the blur:
+    // the facades are darker than the sky's glow, and only they and the street hold lights.
+    let col = floor(p.x / 0.14);
+    let roof = 0.08 + 0.22 * city_hash(vec2f(col, 0.0), 9);
+    let facade = 1.0 - smoothstep(roof - blur, roof + blur, p.y);
+    var l = mix(sky, fr.env[4].xyz * 0.6, facade);
+    l = mix(fr.env[5].xyz, l, smoothstep(-0.25, -0.2, p.y));
+    let r = max(fr.env_extra[0].y, blur * BACKDROP_FOV);
+    let a = vec2f(atan2(d.x, d.z) - fr.env_extra[6].w, asin(clamp(d.y, -1.0, 1.0)));
+    let t = fr.env[0].w;
+    // Flat discs at every level: the eye's rim and colored fringe (high's) aren't the camera's.
+    var lights = city_field(a, r, min(q, 1.0), t);
+    if (q >= 1.0) { lights += city_cars(a, r, t); }
+    // A disc's light spread over the bigger disc the camera draws it as.
+    let spread = fr.env_extra[0].y / r;
+    return l + 0.5 * lights * spread * spread * facade;
+}

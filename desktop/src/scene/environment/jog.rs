@@ -102,7 +102,7 @@ mod tests {
     fn a_runner_draws_the_trail_moved_against_the_device_and_shades_the_glass() {
         let r = resolved(jogging(Hold::Hand, 5.0, Quality::High));
         let d = pack_all(&r, Quality::High, 0.0);
-        assert!(d.backdrop(), "a runner draws the trail behind the device");
+        assert!(d.carried(), "a runner is carried along the trail, on no floor");
         let g = r.motion.gait.expect("a gait");
         let u = &d.uniform[BASE * 4..BASE * 4 + 8];
         assert_eq!(u[0], 1.0);
@@ -121,7 +121,7 @@ mod tests {
         assert!(pack_all(&running, Quality::High, 2.0 * 3600.0).uniform[BASE * 4 + 3] < RUN_WRAP);
         // Nothing else draws a backdrop.
         let day = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(!pack_all(&day, Quality::High, 1.0).backdrop());
+        assert!(!pack_all(&day, Quality::High, 1.0).carried());
         assert_eq!(pack_all(&day, Quality::High, 1.0).uniform[BASE * 4..BASE * 4 + 8], [0.0; 8]);
     }
 

@@ -285,3 +285,32 @@ fn highway_cabin(light: vec3f, d: vec3f, q: f32) -> vec3f {
     }
     return c;
 }
+
+// The backdrop on the road (#1530, environment.wgsl's `fs_backdrop`): the sky, hazy hills and the
+// highway running away behind the cabin, lanes and lines as the pseudo-3D road above draws them
+// (a row's distance from its height under the horizon). Medium and high add the lines.
+const HW_BACKDROP_HORIZON: f32 = -0.08;
+fn highway_backdrop(p: vec2f, soft: f32, q: f32) -> vec3f {
+    let zen = fr.env[3].xyz;
+    let hor = fr.env[4].xyz;
+    let gnd = fr.env[5].xyz;
+    let s = max(soft, 0.004);
+    var sky = mix(hor, zen, smoothstep(HW_BACKDROP_HORIZON, 0.6, p.y));
+    let top = HW_BACKDROP_HORIZON + 0.03 + 0.05 * forest_noise(vec2f(p.x * 2.0 + 41.0, 2.0));
+    sky = mix(mix(gnd, hor, 0.6), sky, smoothstep(top - s, top + s, p.y));
+    // A row below the horizon is a distance; the road is two lanes each way of the median.
+    let below = max(HW_BACKDROP_HORIZON - p.y, 0.002);
+    let z = HW_EYE / (below * BACKDROP_FOV);
+    let x = p.x * BACKDROP_FOV * z;
+    // The blur in meters across at that distance.
+    let sm = s * BACKDROP_FOV * z;
+    let road = 1.0 - smoothstep(2.0 * HW_LANE - sm, 2.0 * HW_LANE + sm, abs(x));
+    let asphalt = vec3f(dot(gnd, vec3f(0.3, 0.55, 0.15)) * 0.55);
+    var ground = mix(gnd, asphalt, road);
+    if (q >= 1.0) {
+        let line = 1.0 - smoothstep(0.08 + sm, 0.2 + sm, abs(abs(x) - HW_LANE));
+        ground = mix(ground, hor * 0.5, line * road * 0.6);
+    }
+    ground = mix(ground, hor, 1.0 - exp(-z / 400.0));
+    return mix(ground, sky, smoothstep(HW_BACKDROP_HORIZON - s, HW_BACKDROP_HORIZON + s, p.y));
+}
