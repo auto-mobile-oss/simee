@@ -423,10 +423,50 @@ pub fn sheet_button(key: &str, label: &str, fill: Color, color: Color) -> El {
         .child(text(label.to_owned()).font(type_::LABEL).color(color))
 }
 
-/// A question over the window: `title`, `body` and `buttons` (right-aligned, in order) on a card,
-/// keys starting with `key`; a press outside it is `dismiss`.
-pub fn alert<S: 'static>(key: &str, title: String, body: Vec<El>, buttons: Vec<El>, dismiss: fn(&mut S), t: Theme) -> El {
-    let row_of = buttons.into_iter().fold(row().w_full().gap(8.0).child(el().grow(1.0)), rune::El::child);
+/// A dialog's buttons as the host lays them out (#2021, `docs/design/desktop-windows.md`
+/// "Controls"), given in macOS order (Cancel first, the primary last), with `default` the index
+/// of the one that opens focused:
+///
+/// - **macOS:** as given, the default focused, as ever.
+/// - **Windows:** reversed (the primary first, Cancel last, still right-aligned by the caller),
+///   and the default is the dialog's default button: Return presses it from anywhere in the
+///   dialog, or presses the focused button once Tab moves focus to another, as Win32 dialogs do.
+///
+/// Escape is the dialog's modal's dismissal and Tab stays inside it (`El::modal`) on both.
+pub fn dialog_buttons(buttons: Vec<El>, default: Option<usize>) -> Vec<El> {
+    let windows = crate::host_look::windows_controls();
+    let mut out: Vec<El> = buttons
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let is_default = Some(i) == default;
+            let b = if is_default { b.autofocus() } else { b };
+            match (windows, is_default) {
+                (false, _) => b,
+                (true, false) => b.focusable(true).press_on_return(),
+                (true, true) => b.focusable(true).press_on_return().default_button(),
+            }
+        })
+        .collect();
+    if windows {
+        out.reverse();
+    }
+    out
+}
+
+/// A question over the window: `title`, `body` and `buttons` (right-aligned, in the host's order
+/// from macOS's, [`dialog_buttons`], `default` focused) on a card, keys starting with `key`; a
+/// press outside it is `dismiss`.
+pub fn alert<S: 'static>(
+    key: &str,
+    title: String,
+    body: Vec<El>,
+    buttons: Vec<El>,
+    default: Option<usize>,
+    dismiss: fn(&mut S),
+    t: Theme,
+) -> El {
+    let row_of = dialog_buttons(buttons, default).into_iter().fold(row().w_full().gap(8.0).child(el().grow(1.0)), rune::El::child);
     let card = col()
         .key(format!("{key}-sheet"))
         .role("alertdialog")
@@ -452,15 +492,18 @@ pub fn alert<S: 'static>(key: &str, title: String, body: Vec<El>, buttons: Vec<E
         .child(card)
 }
 
-/// What a tool that asks first asks, over the window: Cancel focused, Escape cancels.
+/// What a tool that asks first asks, over the window: Cancel focused (and Return's, on Windows),
+/// Escape cancels.
 pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
     let title = format!("Run “{}”?", tool.label);
     let body = vec![text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap()];
     let buttons = vec![
-        sheet_button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut S| s.answer(false)),
+        sheet_button("tool-confirm-cancel", "Cancel", t.control_off, t.text).on_press(|s: &mut S| s.answer(false)),
         sheet_button("tool-confirm-yes", "Run", error_color(dark), Color::WHITE).on_press(|s: &mut S| s.answer(true)),
     ];
-    alert::<S>("tool-confirm", title, body, buttons, |s: &mut S| s.answer(false), t)
+    // It destroys something, so Cancel is the default on Windows too, as Microsoft's dialog
+    // guidance asks of a destructive confirmation.
+    alert::<S>("tool-confirm", title, body, buttons, Some(0), |s: &mut S| s.answer(false), t)
 }
 
 /// The palette and the confirmation, over the window.
@@ -875,5 +918,102 @@ mod tests {
         assert_eq!(body(&rt).as_deref(), Some(tools::REBOOTED_SHAPE_QUESTION));
         press(&mut rt, "tool-confirm-yes");
         assert!(boots(&rt.state.actions), "{:?}", rt.state.actions);
+    }
+
+    /// #2021: confirmation sheets as Windows dialogs under the Windows host, macOS's unchanged.
+    mod windows_dialogs {
+        use rune::Key;
+
+        use super::super::*;
+        use crate::host_terms::Host;
+        use crate::registry::testing::{chord, info, key, press, window};
+        use crate::shortcut_label::as_host;
+
+        fn left(rt: &rune::Runtime<State>, key: &str) -> f32 {
+            info(rt, key).unwrap_or_else(|| panic!("{key} is on screen")).rect[0]
+        }
+
+        fn focused(rt: &rune::Runtime<State>) -> Option<rune::ElementInfo> {
+            rt.elements().into_iter().find(|e| e.focused && !e.exiting)
+        }
+
+        fn focused_key(rt: &rune::Runtime<State>) -> String {
+            focused(rt).and_then(|e| e.key).unwrap_or_default()
+        }
+
+        /// The tool's confirmation, with the actions it queues left in place.
+        fn sheet() -> rune::Runtime<State> {
+            let mut rt = window(confirm_scene);
+            rt.poll = None;
+            rt
+        }
+
+        #[test]
+        fn buttons_come_primary_first_on_windows_and_cancel_first_on_macos() {
+            {
+                let _host = as_host(Host::Windows);
+                let rt = window(confirm_scene);
+                assert!(left(&rt, "tool-confirm-yes") < left(&rt, "tool-confirm-cancel"), "Run, then Cancel");
+                let rt = window(crate::device_menu::confirm_scene);
+                assert!(left(&rt, "confirm-yes") < left(&rt, "confirm-cancel"), "Delete, then Cancel");
+            }
+            let _host = as_host(Host::Macos);
+            let rt = window(confirm_scene);
+            assert!(left(&rt, "tool-confirm-cancel") < left(&rt, "tool-confirm-yes"), "macOS keeps Cancel, then Run");
+            let rt = window(crate::device_menu::confirm_scene);
+            assert!(left(&rt, "confirm-cancel") < left(&rt, "confirm-yes"));
+        }
+
+        /// Enter presses the default (Cancel: the tool destroys something), or the button Tab
+        /// moved to; Escape cancels.
+        #[test]
+        fn enter_presses_the_default_or_the_focused_button_and_escape_cancels() {
+            let _host = as_host(Host::Windows);
+            let mut rt = sheet();
+            assert_eq!(focused_key(&rt), "tool-confirm-cancel", "Cancel opens focused");
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.palette.pending.is_none() && rt.state.actions.is_empty(), "Enter cancelled: {:?}", rt.state.actions);
+
+            let mut rt = sheet();
+            key(&mut rt, Key::Tab);
+            assert_eq!(focused_key(&rt), "tool-confirm-yes", "Tab goes on to Run");
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.palette.pending.is_none() && !rt.state.actions.is_empty(), "Enter ran the focused Run");
+
+            let mut rt = sheet();
+            key(&mut rt, Key::Escape);
+            assert!(rt.state.palette.pending.is_none() && rt.state.actions.is_empty() && info(&rt, "tool-confirm-sheet").is_none());
+        }
+
+        #[test]
+        fn tab_and_shift_tab_cycle_inside_the_sheet() {
+            let _host = as_host(Host::Windows);
+            let mut rt = window(confirm_scene);
+            let inside = ["tool-confirm-yes", "tool-confirm-cancel"];
+            let mut seen = Vec::new();
+            for shift in [false, false, false, true, true, true] {
+                chord(&mut rt, Key::Tab, shift, false);
+                let k = focused_key(&rt);
+                assert!(inside.contains(&k.as_str()), "focus left the sheet for {k:?}");
+                seen.push(k);
+            }
+            assert!(inside.iter().all(|k| seen.iter().any(|s| s == k)), "both buttons visited: {seen:?}");
+            assert!(rt.state.palette.pending.is_some(), "Tab answers nothing");
+        }
+
+        /// The focus rectangle is keyboard focus's: shown after Tab, not after a click.
+        #[test]
+        fn the_focus_rectangle_shows_after_tab_and_not_after_a_click() {
+            let _host = as_host(Host::Windows);
+            let mut rt = window(crate::demo);
+            press(&mut rt, "device-row:B2");
+            let clicked = focused(&rt).expect("the click focused the row");
+            assert_eq!(clicked.key.as_deref(), Some("device-row:B2"));
+            assert!(!clicked.focus_visible, "no rectangle after a click");
+            key(&mut rt, Key::Tab);
+            let tabbed = focused(&rt).expect("Tab moved focus");
+            assert!(tabbed.focus_visible, "the rectangle shows after Tab on {:?}", tabbed.key);
+            assert!(crate::host_look::windows_controls());
+        }
     }
 }

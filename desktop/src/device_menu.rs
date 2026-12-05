@@ -947,12 +947,14 @@ pub fn sheet(s: &State, t: Theme) -> Option<El> {
             .fill(fill)
             .child(text(label.to_owned()).font(type_::LABEL).color(color))
     };
-    let buttons = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(button("confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut State| answer(s, false)))
-        .child(button("confirm-yes", verb, error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)));
+    // In the host's order (#2021); Cancel is the default on Windows too: this destroys a device.
+    let buttons = row().w_full().gap(8.0).child(el().grow(1.0)).children(crate::palette::dialog_buttons(
+        vec![
+            button("confirm-cancel", "Cancel", t.control_off, t.text).on_press(|s: &mut State| answer(s, false)),
+            button("confirm-yes", verb, error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)),
+        ],
+        Some(0),
+    ));
     let card = col()
         .key("confirm-sheet")
         .role("alertdialog")
@@ -1734,5 +1736,20 @@ mod tests {
         devices.push(crate::android_info("pixel_9_copy", phone, "android-36;google_apis", DeviceState::Shutdown));
         assert_eq!(copy_name(&devices[0], &devices), "iPhone 17 copy 2");
         assert_eq!(copy_name(&devices[1], &devices), "pixel_9_copy_2");
+    }
+
+    /// #2021: Shift+F10 and the Menu key open a focused device row's menu, as a right click does.
+    #[test]
+    fn shift_f10_and_the_menu_key_open_a_focused_rows_menu() {
+        let _host = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut rt = crate::registry::testing::window(crate::demo);
+        crate::registry::testing::press(&mut rt, "device-row:B2");
+        rt.update(|s, _| close(s));
+        crate::registry::testing::chord(&mut rt, rune::Key::Function(10), true, false);
+        let open = rt.state.device_menu.open.as_ref().map(|o| (o.udid.clone(), o.place));
+        assert_eq!(open, Some(("B2".to_owned(), Place::Row)), "Shift+F10");
+        rt.update(|s, _| close(s));
+        crate::registry::testing::key(&mut rt, rune::Key::ContextMenu);
+        assert!(rt.state.device_menu.open.as_ref().is_some_and(|o| o.udid == "B2" && o.place == Place::Row), "the Menu key");
     }
 }

@@ -647,7 +647,6 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
         let accent = rune::tok::accent(0, s.dark);
         vec![
             crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
-                .autofocus()
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
             crate::palette::sheet_button("quit-save-quit", &crate::host_terms::quit_without_saving(), t.control_off, t.text)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Quit, tx)),
@@ -660,7 +659,9 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
             s.record.quit = Quit::default();
         }
     };
-    Some(crate::palette::alert::<State>("quit-save", title, body, buttons, dismiss, t))
+    // Cancel stays the default (focused, and Return's on Windows): quitting drops the ring.
+    let default = (!s.record.quit.saving).then_some(0);
+    Some(crate::palette::alert::<State>("quit-save", title, body, buttons, default, dismiss, t))
 }
 
 /// `quit-save`: the demo's booted Pixel and iPhone keeping their last 60 s, and a quit asking first.

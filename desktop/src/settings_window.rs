@@ -1026,6 +1026,7 @@ fn window_view(w: &Window, cx: &mut Cx<Window>) -> El {
     let f = &w.model.facts;
     let host = crate::host_look::HostLook::resolve(f.look, f.dark, f.contrast, crate::host_look::Sys::read(cx));
     crate::host_look::begin_frame(host);
+    crate::host_look::apply_focus_visual(cx);
     let t = host.theme();
     col()
         .key("settings-window")
