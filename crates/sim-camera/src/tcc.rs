@@ -758,7 +758,10 @@ pub(crate) mod tests {
     fn host_status_is_readable() {
         let status = status();
         println!("camera permission: {status:?}; responsible app: {:?}", responsible());
-        if cfg!(not(target_os = "macos")) {
+        if cfg!(windows) {
+            // Read from the privacy settings: any answer but an error is right on a given PC.
+            assert!(status.is_ok(), "{status:?}");
+        } else if cfg!(not(target_os = "macos")) {
             assert_eq!(status, Ok(Authorization::NotRequired));
         }
     }
