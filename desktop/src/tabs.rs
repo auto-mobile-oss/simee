@@ -29,7 +29,8 @@ pub struct Ui {
     /// The group being renamed, and its field.
     pub renaming: Option<String>,
     pub name: TextEdit,
-    /// The strip's width and the traffic lights' inset as last laid out: which tabs it shows.
+    /// The strip's width and what its ends keep clear (the traffic lights' inset and Windows'
+    /// caption buttons, #2017) as last laid out: which tabs it shows.
     pub strip: Option<(f32, f32)>,
 }
 
@@ -85,10 +86,11 @@ fn tab_w(t: &Tab) -> f32 {
     20.0 + 6.0 + CHAR_W * chars as f32 + GAP
 }
 
-/// Which tabs show in a strip `strip_w` wide (`None`: not laid out yet, all of them).
-fn fit(tabs: &[Tab], open: Option<usize>, strip_w: Option<f32>, leading: f32) -> Fit {
+/// Which tabs show in a strip `strip_w` wide (`None`: not laid out yet, all of them), whose ends
+/// keep `ends` clear ([`ends`]).
+fn fit(tabs: &[Tab], open: Option<usize>, strip_w: Option<f32>, ends: f32) -> Fit {
     let widths: Vec<f32> = tabs.iter().map(tab_w).collect();
-    let room = strip_w.map_or(f32::INFINITY, |w| w - (leading.max(0.0) + 12.0) - 12.0 - END_W);
+    let room = strip_w.map_or(f32::INFINITY, |w| w - (ends + 12.0) - 12.0 - END_W);
     groups::fit(&widths, room, MORE_W, open)
 }
 
@@ -96,8 +98,8 @@ fn fit(tabs: &[Tab], open: Option<usize>, strip_w: Option<f32>, leading: f32) ->
 fn shown(s: &State) -> Vec<String> {
     let tabs = tabs(s);
     let open = open_index(s, &tabs);
-    let (w, leading) = s.tabs.strip.map_or((None, 0.0), |(w, l)| (Some(w), l));
-    fit(&tabs, open, w, leading).shown.into_iter().map(|i| tabs[i].id.clone()).collect()
+    let (w, ends) = s.tabs.strip.map_or((None, 0.0), |(w, e)| (Some(w), e));
+    fit(&tabs, open, w, ends).shown.into_iter().map(|i| tabs[i].id.clone()).collect()
 }
 
 /// Opens tab `id` and keeps it.
@@ -268,18 +270,25 @@ fn tab(s: &State, tab: &Tab, on: bool, t: Theme) -> El {
     b
 }
 
+/// What the strip's ends keep clear: the traffic lights at its start (`leading`), and Windows'
+/// caption buttons at its end (#2017; nothing on macOS and Linux).
+fn ends(leading: f32) -> f32 {
+    leading.max(0.0) + crate::window_frame::trailing()
+}
+
 /// The strip: past the traffic lights, the tabs that fit, More with the rest, then the Booted
-/// filter, `+` and the layout's switch. Its blank parts move the window (on macOS), as every
-/// column's top area does.
+/// filter, `+` and the layout's switch, before Windows' caption buttons. Its blank parts move the
+/// window (on macOS and Windows), as every column's top area does.
 fn strip(s: &State, tabs: &[Tab], fit: &Fit, open: Option<usize>, t: Theme, leading: f32) -> El {
+    let ends = ends(leading);
     let strip = row()
         .key("group-tabs")
-        .on_layout(move |s: &mut State, r: [f32; 4]| s.tabs.strip = Some((r[2], leading)))
+        .on_layout(move |s: &mut State, r: [f32; 4]| s.tabs.strip = Some((r[2], ends)))
         .w_full()
         .h(TITLE_H)
         .min_h(TITLE_H)
         .pl(leading.max(0.0) + 12.0)
-        .pr(12.0)
+        .pr(12.0 + crate::window_frame::trailing())
         .gap(GAP)
         .center_y()
         .fill(t.bg);
@@ -366,7 +375,7 @@ pub fn window(s: &State, t: Theme, clock: Option<f32>, leading: f32, reduce_moti
     let strip_w = cx.layout_with("group-tabs", |r| r[2].floor());
     let tabs = tabs(s);
     let open = open_index(s, &tabs);
-    let fit = fit(&tabs, open, strip_w, leading);
+    let fit = fit(&tabs, open, strip_w, ends(leading));
     let list = group_list(s, open.map(|i| &tabs[i]), t, clock, leading);
     let panes = crate::panes::layout(s, t, leading, reduce_motion, list, stage, panel);
     col()
@@ -620,6 +629,31 @@ mod tests {
         let first = rect(&rt, "group-tab:group:1").expect("the first tab");
         assert!(first[0] >= lights, "the first tab starts past the traffic lights: {first:?} vs {lights}");
         crate::panes::assert_top_area_moves_window(&mut rt, "group-tabs");
+    }
+
+    /// #2017: the strip on each host, as its window reports its frame: the first tab past the
+    /// traffic lights on macOS and at the edge elsewhere, the layout's switch 12 pt from the right
+    /// edge on macOS and Linux and before the caption buttons on Windows (every button in the band
+    /// ends before them), the blank part moving the window where simee draws the band.
+    #[test]
+    fn the_strip_clears_each_hosts_window_controls() {
+        use crate::host_terms::Host;
+        use crate::window_frame::{assert_band_on, leading_on, report, trailing_on};
+        let size = (1340.0, 870.0);
+        for h in [Host::Macos, Host::Windows, Host::Linux] {
+            let _h = crate::shortcut_label::as_host(h);
+            let mut s = crate::init();
+            tabs_30(&mut s);
+            let mut rt = Runtime::new(s, crate::admission::view, size, Env::new(true, 2.0));
+            report(&mut rt, h);
+            settle(&mut rt);
+            let first = rect(&rt, "group-tab:group:1").expect("the first tab");
+            assert!((first[0] - (leading_on(h) + 12.0)).abs() < 0.5, "{h:?}: the first tab: {first:?}");
+            let switch = rect(&rt, "layout-switch").expect("the layout's switch");
+            let end = size.0 - 12.0 - trailing_on(h);
+            assert!((switch[0] + switch[2] - end).abs() < 0.5, "{h:?}: the switch ends at {end}: {switch:?}");
+            assert_band_on(&mut rt, h, size.0, "group-tabs");
+        }
     }
 
     /// A booted device is listed once, in its group; the filter keeps each tab's booted devices.

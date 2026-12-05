@@ -555,9 +555,10 @@ pub fn sidebar_bar(leading: f32) -> El {
 }
 
 /// What the right end of the top areas keeps clear: [`TOGGLE_INSET`], past Windows' caption
-/// buttons (#2017; none on macOS and Linux).
+/// buttons as the window reports them (#2017, `crate::window_frame::trailing`; none on macOS and
+/// Linux).
 fn trailing_inset() -> f32 {
-    crate::window_frame::trailing_on(crate::window_frame::host()) + TOGGLE_INSET
+    crate::window_frame::trailing() + TOGGLE_INSET
 }
 
 /// The panel's top area (#601): its toggle at the top-right, left of Windows' caption buttons.
@@ -1880,6 +1881,30 @@ mod tests {
                 if rt.find("sidebar-bar").is_some() { &["sidebar-bar", "stage-bar", "inspector-bar"] } else { &["stage-bar"] };
             for bar in bars {
                 assert_top_area_moves_window(&mut rt, bar);
+            }
+        }
+    }
+
+    /// #2017: the main window keeps clear of the caption buttons as Rune lays them out: at 125%
+    /// they snap to 139.2 pt, past the fixed 138, and the panel's toggle and the docked toolbar
+    /// end before them.
+    #[test]
+    fn windows_top_areas_follow_the_reported_caption_buttons() {
+        use crate::host_terms::Host;
+        let _h = crate::shortcut_label::as_host(Host::Windows);
+        let size = (1240.0, 870.0);
+        for scene in [crate::demo as fn(&mut State), panes_hidden_scene] {
+            let mut rt = runtime(scene);
+            let mut insets = crate::window_frame::insets_on(Host::Windows);
+            insets.trailing = 139.2;
+            rt.set_titlebar_inset(0.0);
+            rt.set_chrome_insets(insets);
+            rt.set_viewport(size, 2.0);
+            settle(&mut rt);
+            let (_, right) = toggles(&rt);
+            assert!((right[0] + right[2] - (size.0 - 139.2 - TOGGLE_INSET)).abs() < 0.5, "left of the caption buttons: {right:?}");
+            for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < TITLE_H) {
+                assert!(e.rect[0] + e.rect[2] <= size.0 - 139.2 + 0.5, "{:?} is under the caption buttons: {:?}", e.key, e.rect);
             }
         }
     }

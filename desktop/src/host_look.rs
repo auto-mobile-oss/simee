@@ -345,10 +345,13 @@ fn contrast_black() -> SystemContrast {
     }
 }
 
-/// The Windows look's demo, dark: the solid base where no Mica shows (a headless run has none).
+/// The Windows look's demo, dark: the solid base where no Mica shows (a headless run has none),
+/// under Windows' frame (#2017): the title band with no traffic-light inset and the caption
+/// buttons at its right (stand-ins off Windows; `crate::window_frame::stand_in_caption`).
 fn windows_main_scene(s: &mut State) {
     crate::demo(s);
     s.settings_ui.look = Look::Windows;
+    s.settings_ui.frame = Some(crate::host_terms::Host::Windows);
 }
 
 fn windows_main_light_scene(s: &mut State) {

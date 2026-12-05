@@ -147,7 +147,8 @@ pub const CARD_TABS_W: f32 = CARD_W - 2.0 * crate::sidebar::PAD;
 pub fn rail(s: &State, t: Theme) -> El {
     let selected = crate::sidebar::selected(s);
     let mut r = col().key("tool-rail").w(RAIL_W).min_w(RAIL_W).h_full().pb(8.0).px(10.0).gap(4.0).fill(crate::panes::pane_fill(t));
-    // The top area moves the window (on macOS), as every column's does.
+    // The top area moves the window (on macOS and Windows), as every column's does; on Windows
+    // the caption buttons sit over it, and the rail's buttons start below the band (#2017).
     r = r.child(crate::panes::drag_band(row().key("rail-drag-band").w_full().h(TITLE_H).min_h(TITLE_H)));
     for pane in PaneId::ALL {
         let b = crate::debug::icon_button(format!("rail-{}", pane.id()), pane.icon(), pane.name(), false, t, move |s: &mut State| {
@@ -276,8 +277,11 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
         .fill(if s.layouts.card_open { tok::accent(0, true) } else { t.control_off })
         .on_press(|s: &mut State| s.layouts.card_open = !s.layouts.card_open)
         .child(text("Inspector").font(type_::LABEL).color(t.text));
+    // Its right end keeps clear of Windows' caption buttons (#2017; nothing on macOS and Linux),
+    // which the open card's room (`clear`, the body's own right padding) may already keep.
+    let trailing = (crate::window_frame::trailing() - clear).max(0.0);
     let bar = crate::panes::drag_band(
-        row().key("grid-bar").w_full().h(TITLE_H).min_h(TITLE_H).pl(leading.max(0.0) + 16.0).pr(16.0).gap(12.0).center_y(),
+        row().key("grid-bar").w_full().h(TITLE_H).min_h(TITLE_H).pl(leading.max(0.0) + 16.0).pr(16.0 + trailing).gap(12.0).center_y(),
     )
     .child(text("Devices").font(type_::TITLE).color(t.text))
     .child(
@@ -320,7 +324,9 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
     let body = col().key("device-grid").w_full().pr(clear).grow(1.0).min_w(0.0).child(bar).child(viewport);
     let mut root = row().key("window").w_full().h_full().fill(t.bg).child(body);
     if s.layouts.card_open {
-        root = root.child(card(s, t));
+        // The band over the card, past the bar's end, moves the window too (#2017).
+        let band = el().key("grid-card-band").w(clear).h(TITLE_H).pin(None, Some(0.0), Some(0.0), None);
+        root = root.child(crate::panes::drag_band(band)).child(card(s, t));
     }
     root
 }
@@ -474,6 +480,67 @@ mod tests {
         }
         assert!(rt.find("tool-rail").is_some());
         crate::panes::assert_top_area_moves_window(&mut rt, "rail-drag-band");
+    }
+
+    /// #2017: the rail's and the grid's top areas on each host, as its window reports its frame.
+    /// macOS and Linux lay out as before (the grid's Inspector toggle 16 pt from the right edge);
+    /// on Windows the bars keep clear of the caption buttons (every button in the band ends
+    /// before them) and their blank parts move the window; on Linux they're plain rows.
+    #[test]
+    fn the_rail_and_grid_top_bars_clear_each_hosts_window_controls() {
+        use crate::host_terms::Host;
+        use crate::window_frame::{assert_band_on, report, trailing_on};
+        let size = (1340.0, 870.0);
+        for h in [Host::Macos, Host::Windows, Host::Linux] {
+            let _h = crate::shortcut_label::as_host(h);
+            let bars = [
+                (Layout::Rail, "stage-bar"),
+                (Layout::Rail, "rail-drag-band"),
+                (Layout::Grid, "grid-bar"),
+                (Layout::Grid, "grid-card-band"),
+            ];
+            for (layout, bar) in bars {
+                let mut s = crate::init();
+                populate(&mut s, layout, 5);
+                let mut rt = Runtime::new(s, crate::admission::view, size, Env::new(true, 2.0));
+                report(&mut rt, h);
+                for _ in 0..30 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let rect = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
+                match layout {
+                    Layout::Grid => {
+                        let toggle = rect("grid-inspector-toggle").expect("the grid's Inspector toggle");
+                        // The open card's room already clears the caption buttons.
+                        let end = size.0 - 16.0 - (CARD_W + 12.0).max(trailing_on(h));
+                        assert!((toggle[0] + toggle[2] - end).abs() < 0.5, "{h:?}: the toggle ends at {end}: {toggle:?}");
+                    }
+                    _ => {
+                        let band = rect("rail-drag-band").expect("the rail's top area");
+                        assert_eq!((band[1], band[3]), (0.0, TITLE_H), "{h:?}: the rail's top area");
+                        let first = rect(&format!("rail-{}", PaneId::ALL[0].id())).expect("a rail button");
+                        assert!(first[1] >= TITLE_H, "{h:?}: the rail's buttons start below the band: {first:?}");
+                    }
+                }
+                assert_band_on(&mut rt, h, size.0, bar);
+                if bar == "grid-bar" {
+                    // With the card closed, the bar itself keeps the caption buttons' room.
+                    rt.update(|s, _| s.layouts.card_open = false);
+                    for _ in 0..30 {
+                        rt.frame(1.0 / 60.0);
+                    }
+                    let toggle = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some("grid-inspector-toggle"))
+                        .map(|e| e.rect)
+                        .expect("the toggle");
+                    let end = size.0 - 16.0 - trailing_on(h);
+                    assert!((toggle[0] + toggle[2] - end).abs() < 0.5, "{h:?}, no card: the toggle ends at {end}: {toggle:?}");
+                    assert_band_on(&mut rt, h, size.0, bar);
+                }
+            }
+        }
     }
 
     fn window(scene: Scene) -> Runtime<State> {

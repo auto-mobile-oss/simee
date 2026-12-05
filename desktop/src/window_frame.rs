@@ -13,7 +13,9 @@
 //! The choices are data on [`Host`] so a test on any build pins each host's (`as_host` in
 //! `shortcut_label.rs` picks the host a test's view sees, [`host`]).
 
-use rune::{App, Chrome, ChromeInsets, Titlebar};
+use std::cell::Cell;
+
+use rune::{App, Chrome, ChromeInsets, Color, El, Icon, Titlebar, el, row};
 
 use crate::host_terms::Host;
 
@@ -23,9 +25,97 @@ pub const CAPTION_W: f32 = Titlebar::CAPTION_BUTTON_WIDTH;
 /// How many caption buttons a resizable window has on Windows: minimize, maximize and close.
 pub const CAPTION_BUTTONS: f32 = 3.0;
 
-/// The host whose frame a view lays out for: this build's, or in a test the one `as_host` set.
+/// The stand-in caption glyphs ([`stand_in_caption`]): Windows 11's 10-px symbols, one-pixel strokes.
+static MINIMIZE: Icon = Icon {
+    name: "simee-caption-minimize",
+    view: 10.0,
+    body: r#"<path d="M0 5.5h10" fill="none" stroke="currentColor" stroke-width="1"/>"#,
+};
+static MAXIMIZE: Icon = Icon {
+    name: "simee-caption-maximize",
+    view: 10.0,
+    body: r#"<rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"/>"#,
+};
+static CLOSE: Icon = Icon {
+    name: "simee-caption-close",
+    view: 10.0,
+    body: r#"<path d="M0 0l10 10M10 0 0 10" fill="none" stroke="currentColor" stroke-width="1"/>"#,
+};
+
+/// One frame's facts about the window's frame, ambient while a view builds ([`begin_frame`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Frame {
+    /// The host a scene draws the frame of (`windows-main`, `windows-popout`); `None` is this
+    /// build's (or a test's `as_host`).
+    emulated: Option<Host>,
+    /// What the window reports its controls take (`Cx::chrome_insets`).
+    insets: ChromeInsets,
+}
+
+thread_local! {
+    static FRAME: Cell<Frame> = Cell::new(Frame::default());
+}
+
+/// Makes this frame's facts the ambient ones ([`host`], [`trailing`]): the host a scene emulates
+/// (`None`: this build's) and what the window reports its controls take. The main window's view
+/// and a pop-out's call it first.
+pub fn begin_frame(emulated: Option<Host>, insets: ChromeInsets) {
+    FRAME.with(|f| f.set(Frame { emulated, insets }));
+}
+
+/// The host whose frame a view lays out for: the one a scene emulates, else this build's, or in a
+/// test the one `as_host` set.
 pub fn host() -> Host {
-    crate::shortcut_label::host()
+    FRAME.with(Cell::get).emulated.unwrap_or_else(crate::shortcut_label::host)
+}
+
+/// Whether the frame drawn is another host's (a scene's), so Rune draws no caption buttons and
+/// [`stand_in_caption`] draws them instead.
+fn emulated_windows() -> bool {
+    FRAME.with(Cell::get).emulated == Some(Host::Windows) && crate::host_terms::HOST != Host::Windows
+}
+
+/// What the band's leading edge keeps clear on [`host`]: the traffic lights' room as the window
+/// reports it (`Cx::titlebar_inset`, `reported`) on macOS and Linux, as ever; none on Windows,
+/// which has no traffic lights (a scene emulating Windows on a Mac ignores the Mac's).
+pub fn leading(reported: f32) -> f32 {
+    if host() == Host::Windows { 0.0 } else { reported }
+}
+
+/// What the band's trailing edge keeps clear on `h`, given what the window reports
+/// (`Cx::chrome_insets`): on Windows the caption buttons' room as Rune lays them out at the
+/// window's scale (139.2 pt at 125%, where three [`CAPTION_W`] under-reserve) whenever Rune draws
+/// the titlebar (`insets.height` > 0, so a full-screen window's 0 holds), else [`trailing_on`]'s
+/// 138; none on macOS and Linux.
+pub fn trailing_with(h: Host, insets: ChromeInsets) -> f32 {
+    match h {
+        Host::Windows if insets.height > 0.0 => insets.trailing.max(0.0),
+        h => trailing_on(h),
+    }
+}
+
+/// [`trailing_with`] for the frame being built ([`begin_frame`]).
+pub fn trailing() -> f32 {
+    trailing_with(host(), FRAME.with(Cell::get).insets)
+}
+
+/// The caption buttons a scene emulating Windows on another host draws itself (Rune draws its own
+/// only on Windows): minimize, maximize and close at the band's top-right, inert, [`CAPTION_W`]
+/// each and the band's height. Nothing on a real host.
+pub fn stand_in_caption(glyph: Color) -> Option<El> {
+    if !emulated_windows() {
+        return None;
+    }
+    let h = crate::panes::TITLE_H;
+    let cell = |key: &'static str, glyph_icon: &'static Icon| {
+        el().key(key).w(CAPTION_W).min_w(CAPTION_W).h(h).center().child(rune::icon(glyph_icon, 10.0).color(glyph))
+    };
+    let (minimize, maximize, close) = (
+        cell("caption-stand-in-minimize", &MINIMIZE),
+        cell("caption-stand-in-maximize", &MAXIMIZE),
+        cell("caption-stand-in-close", &CLOSE),
+    );
+    Some(row().key("caption-stand-in").h(h).child(minimize).child(maximize).child(close).pin(None, Some(0.0), Some(0.0), None))
 }
 
 /// The title band's height on `h`: 48 pt on Windows (its tall title bar, for a band with
@@ -104,6 +194,33 @@ pub fn apply<S: 'static>(app: App<S>) -> App<S> {
     }
 }
 
+/// Test support: `rt` reports `h`'s frame as `h`'s window does (the traffic lights' or the caption
+/// buttons' room).
+#[cfg(test)]
+pub(crate) fn report<S>(rt: &mut rune::Runtime<S>, h: Host) {
+    rt.set_titlebar_inset(leading_on(h));
+    rt.set_chrome_insets(insets_on(h));
+}
+
+/// Test support (#2017): in `rt`, a window `w` wide on `h`, every button in the band ends before
+/// `h`'s caption buttons, and the blank part of the band `bar` moves the window where simee draws
+/// the band (macOS, Windows), while on Linux a press there asks nothing of the window.
+#[cfg(test)]
+pub(crate) fn assert_band_on<S>(rt: &mut rune::Runtime<S>, h: Host, w: f32, bar: &str) {
+    let caption_x = w - trailing_on(h);
+    for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H && !e.exiting) {
+        assert!(e.rect[0] + e.rect[2] <= caption_x + 0.5, "{h:?}: {:?} is under the caption buttons: {:?}", e.key, e.rect);
+    }
+    if draws_band(h) {
+        crate::panes::assert_top_area_moves_window(rt, bar);
+    } else {
+        let (x, y) = crate::panes::top_area_blank_point(rt, bar);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), None, "{h:?} {bar}: the native frame moves the window");
+        rt.pointer_up(x, y);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +279,75 @@ mod tests {
         assert_eq!(host(), Host::Windows);
         let _m = crate::shortcut_label::as_host(Host::Macos);
         assert_eq!(host(), Host::Macos);
+    }
+
+    /// #2017: the caption buttons' room is what Rune reports where it draws the titlebar (139.2 pt
+    /// at 125%, where three 46-pt buttons snap to whole pixels), 0 in full screen, and 138 where
+    /// nothing is reported (a headless run with no titlebar); macOS and Linux keep none.
+    #[test]
+    fn trailing_follows_the_reported_caption_buttons() {
+        let at = |trailing: f32, height: f32| {
+            let mut i = ChromeInsets::default();
+            (i.trailing, i.height) = (trailing, height);
+            i
+        };
+        assert_eq!(trailing_with(Host::Windows, at(139.2, 48.0)), 139.2);
+        assert_eq!(trailing_with(Host::Windows, at(0.0, 48.0)), 0.0, "full screen hides them");
+        assert_eq!(trailing_with(Host::Windows, at(0.0, 0.0)), 138.0, "nothing reported: three buttons");
+        for h in [Host::Macos, Host::Linux] {
+            assert_eq!(trailing_with(h, at(139.2, 48.0)), 0.0, "{h:?}");
+        }
+    }
+
+    /// #2017: a scene emulating Windows' frame lays the band out as Windows does whatever this
+    /// build is: no traffic-light inset (though a Mac reports one), 138 pt kept at the right, and
+    /// the caption buttons drawn as stand-ins where Rune draws none; a frame with no emulation
+    /// draws none.
+    #[test]
+    fn an_emulated_windows_frame_ignores_the_macs_traffic_lights() {
+        begin_frame(Some(Host::Windows), ChromeInsets::default());
+        assert_eq!(host(), Host::Windows);
+        assert_eq!(leading(CHROME.titlebar_inset()), 0.0);
+        assert_eq!(trailing(), 138.0);
+        assert_eq!(stand_in_caption(Color::WHITE).is_some(), crate::host_terms::HOST != Host::Windows);
+        begin_frame(None, ChromeInsets::default());
+        let _m = crate::shortcut_label::as_host(Host::Macos);
+        assert_eq!(leading(CHROME.titlebar_inset()), CHROME.titlebar_inset());
+        assert_eq!(trailing(), 0.0);
+        assert!(stand_in_caption(Color::WHITE).is_none());
+    }
+
+    /// The main window under `scene` (`windows-main` and its variants), as a Mac's headless run
+    /// reports its frame: the traffic lights' inset, no caption buttons.
+    fn mac_reported(scene: fn(&mut crate::State), size: (f32, f32)) -> rune::Runtime<crate::State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::admission::view, size, rune::Env::new(true, 2.0));
+        rt.set_titlebar_inset(CHROME.titlebar_inset());
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    /// #2017: `windows-main` draws Windows' title band on any build: the list's toggle with no
+    /// traffic-light inset, every band button clear of the caption buttons, the band moving the
+    /// window, and (off Windows) the stand-in caption buttons at the top-right corner.
+    #[test]
+    fn the_windows_main_scene_draws_the_windows_band() {
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let size = (1340.0, 870.0);
+        let mut rt = mac_reported(scene, size);
+        let rect = |rt: &rune::Runtime<crate::State>, k: &str| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
+        };
+        let list = rect(&rt, "sidebar-toggle");
+        assert!((list[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {list:?}");
+        if crate::host_terms::HOST != Host::Windows {
+            let caption = rect(&rt, "caption-stand-in");
+            assert_eq!(caption, [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H], "at the top-right corner");
+        }
+        let _w = crate::shortcut_label::as_host(Host::Windows);
+        assert_band_on(&mut rt, Host::Windows, size.0, "stage-bar");
     }
 }
