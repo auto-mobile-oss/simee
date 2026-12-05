@@ -236,7 +236,7 @@ simee recording export <id> --format har|perfetto|automobile_plan|webm|bundle [-
 simee recording rm <id>                        # delete (a running one is refused)
 ```
 
-A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
+A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf`):
 H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
 The foreground `start` is the device's recorder owner when no other process records it: it
 ends with the command, so Ctrl-C (or the process dying) is what stops it. Its lease is 30 s, renewed every 10 s while the command lives, so a killed command leaves a take (one in another process that owns the device) recording for 30 s at most. Without an owner on the device it is the owner itself.

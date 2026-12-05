@@ -70,7 +70,7 @@ Rollups, retention and crash safety, which SQLite would have provided, are small
 ## Layout
 
 ```text
-~/.simee/perf/                       ($SIMEE_PERF_DIR overrides)
+~/.simee/perf/                       ($SIMEE_PERF_DIR, else $SIMEE_STATE_DIR/perf)
   series/<device>/raw/<start>.open    the hour being written (1 h segments)
   series/<device>/raw/<start>.seg     a closed hour: never changes again
   series/<device>/10s/<start>.seg     10 s rollups (1-day segments)
