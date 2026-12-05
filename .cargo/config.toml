@@ -18,8 +18,15 @@ tc = "nextest run -p simee-core"
 runner = "scripts/sign-run.sh"
 # Intel Macs have no hypervisor backend yet (`emu` says so and exits), but the same runner keeps a
 # binary built for this target and run under Rosetta on Apple silicon signed like the native one.
+# Every x86_64 link adds the Swift runtime's directory to the binary's rpath. str0m's CryptoKit shim
+# (`str0m-apple-crypto`, in each binary and test that links sim-rtc) imports
+# `@rpath/libswiftCore.dylib`, and an x86_64 link leaves no `LC_RPATH` for it, so dyld aborts at
+# launch and nextest can't list the tests (#240). macOS ships the runtime at `/usr/lib/swift`.
+# Apple silicon's link already finds it, and a second rpath there is a linker warning, so this is
+# for x86_64 only. A `RUSTFLAGS` in the environment replaces this list.
 [target.x86_64-apple-darwin]
 runner = "scripts/sign-run.sh"
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
 # Windows: the C runtime is linked in, so `simee.exe` and `emu.exe` run without the Visual C++
 # redistributable installed. Hosts build with the same flags (no `--target`), so build scripts and
