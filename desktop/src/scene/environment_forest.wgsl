@@ -79,3 +79,36 @@ fn forest_veil(n: vec3f, gap: f32) -> vec3f {
     // E/π for the sun; the leaves' and sky's luminance L lights the surface with E = πL, so ρL.
     return SCREEN_DIFFUSE * (sun * 2.0 / TAU + fr.env[3].xyz) * fr.env[13].z / fr.env[5].w;
 }
+
+// The backdrop under the canopy (#1530, environment.wgsl's `fs_backdrop`): the understory and
+// trunks at eye height (fr.env[4], the leaves' shade), the lit canopy above (fr.env[3]) with the
+// sky in its gaps, as many as the leaves leave open, and the forest floor (fr.env[5]) below. Blurred,
+// the gaps are the bright discs a phone's portrait shot of a forest has.
+const FOREST_HORIZON: f32 = -0.12;
+fn forest_backdrop(p: vec2f, soft: f32, q: f32) -> vec3f {
+    let c = fr.env_extra[0];
+    let s = max(soft, 0.004);
+    let leaves = fr.env[3].xyz;
+    let shade = fr.env[4].xyz;
+    let litter = fr.env[5].xyz;
+    // The canopy closes overhead: shade at eye height, lit leaves up high, mottled by clumps.
+    var tex = forest_noise(p * 5.0 + 3.0);
+    if (q >= 1.0) { tex = 0.65 * tex + 0.35 * forest_noise(p * 13.0 + 29.0); }
+    var l = mix(shade, leaves, smoothstep(FOREST_HORIZON, 0.45, p.y)) * (0.55 + 0.9 * tex);
+    // The sky in the canopy's gaps: the sun's light through the haze above, more of it up high.
+    let open = 1.0 - c.x;
+    let sky = fr.env[1].w / TAU * 0.25 * mix(fr.env[2].xyz, vec3f(0.62, 0.78, 1.0), 0.5);
+    let th = 1.0 - open * 1.6 * smoothstep(-0.05, 0.4, p.y);
+    let gap = smoothstep(th - s * 4.0, th + s * 4.0, forest_noise(p * 7.0 + 61.0));
+    l = mix(l, sky, gap * step(th, 1.0) * open);
+    // Trunks: one in each column of the stage at its own place and girth, darker than the shade.
+    let col = floor(p.x / 0.22);
+    let at = (col + 0.2 + 0.6 * forest_hash(vec2i(i32(col), 7))) * 0.22;
+    let girth = 0.012 + 0.03 * forest_hash(vec2i(i32(col), 11));
+    let trunk = 1.0 - smoothstep(girth - s, girth + s, abs(p.x - at));
+    let reach = 1.0 - smoothstep(0.25 - s, 0.35 + s, p.y);
+    l = mix(l, shade * 0.3, trunk * reach);
+    // The forest floor, hazed into the understory toward the horizon.
+    let ground = mix(litter, shade, exp(-(FOREST_HORIZON - p.y) * 8.0));
+    return mix(ground, l, smoothstep(FOREST_HORIZON - s, FOREST_HORIZON + s, p.y));
+}

@@ -7,6 +7,20 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
+/// Black at its own alpha over an opaque target: color blends by alpha, alpha accumulates to 1.
+const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 /// The scene shader: scene.wgsl with environment.wgsl (#1378, the glass) appended, then one file
 /// per environment preset (#1766), one sorted line each. One module, so the files share one
 /// namespace: a test checks no name is defined twice.
@@ -715,8 +729,8 @@ impl MeshKey {
 struct Gpu {
     key: DeviceKey,
     pipeline: wgpu::RenderPipeline,
-    /// An environment's surroundings behind the body (a runner's trail, #1383): one triangle over
-    /// the target, drawn first, testing and writing no depth.
+    /// An environment's surroundings behind the body (#1530; a runner's trail, #1383): one triangle
+    /// over the target, drawn first, testing and writing no depth.
     backdrop: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     frame_u: wgpu::Buffer,
@@ -925,7 +939,13 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
+                // Every surface is opaque (alpha 1); the floor's shadow is black at its own alpha,
+                // so it darkens whatever is behind it: the stage's color or the backdrop (#1530).
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: Some(FLOOR_SHADOW_BLEND),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -1282,9 +1302,9 @@ impl Gpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        // The surroundings first, behind everything: a runner's trail in place of the stage.
-        let backdrop = env.is_some_and(super::environment::Draw::backdrop);
-        if backdrop {
+        // The surroundings first, behind everything, in place of the stage's color (#1530): the
+        // environment's blurred backdrop, or a runner's trail.
+        if env.is_some() {
             pass.set_pipeline(&self.backdrop);
             pass.set_bind_group(0, &frame_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1322,7 +1342,7 @@ impl Gpu {
         }
         // The floor last: the bodies have already written their depth over it. A device carried
         // through surroundings stands on no floor.
-        if !backdrop {
+        if !env.is_some_and(super::environment::Draw::carried) {
             pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
             pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         }
@@ -1522,6 +1542,15 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 
 #[cfg(test)]
 mod tests {
+    /// The floor shadow darkens by its alpha but leaves the target's alpha at 1 (the blit passes
+    /// alpha through to the window): with an opaque destination, `a*1 + 1*(1-a)` is 1.
+    #[test]
+    fn the_floor_shadow_keeps_the_targets_alpha_opaque() {
+        let b = super::FLOOR_SHADOW_BLEND;
+        assert_eq!((b.color.src_factor, b.color.dst_factor), (wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::OneMinusSrcAlpha));
+        assert_eq!((b.alpha.src_factor, b.alpha.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha));
+    }
+
     #[test]
     fn frame_log_is_asked_even_when_an_environment_is_lit() {
         for lit in [false, true] {

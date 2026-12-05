@@ -592,9 +592,10 @@ pub struct Draw {
 }
 
 impl Draw {
-    /// Whether the environment draws its surroundings behind the device (a runner's trail), in
-    /// place of the stage's color and the floor: a device carried in the hand stands on nothing.
-    pub fn backdrop(&self) -> bool {
+    /// Whether the device is carried through its surroundings (a runner's trail), so it stands on
+    /// no floor. Every environment draws its backdrop behind the device (#1530); this one's is the
+    /// trail.
+    pub fn carried(&self) -> bool {
         self.kind() == jog::KIND && self.uniform[EXTRA_AT * 4] > 0.5
     }
 
@@ -654,7 +655,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     // A paused motion's time stands still too: the drops on the glass and a car's road hold where
     // they are.
     let t = r.motion.time(seconds);
-    put(0, [1.0, 0.0, quality.code(), t]);
+    put(0, [1.0, backdrop_blur(), quality.code(), t]);
     // A car's turns carry the sun round the sky (#1382); elsewhere it stays put.
     let sun = r.sun_dir_at(t);
     put(1, [sun[0], sun[1], sun[2], r.sun_lux]);
@@ -681,6 +682,38 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     highway::pack(r, t, &mut u);
     jog::pack(r, seconds, &mut u);
     Draw { uniform: u, stage: stage(r), pinned: r.quality.is_some() }
+}
+
+/// The phone camera the backdrop is seen through (#1530): portrait mode on a phone's 2x lens (52
+/// mm, full-frame equivalent) at f/2.8, framing the stage's `BACKDROP_FIELD_M` (a phone and its
+/// margins) on a 24 mm-high frame and focused on the device.
+const BACKDROP_LENS_MM: f32 = 52.0;
+const BACKDROP_F_NUMBER: f32 = 2.8;
+const BACKDROP_FRAME_MM: f32 = 24.0;
+const BACKDROP_FIELD_M: f32 = 0.19;
+/// How far behind the device its surroundings are, meters.
+const BACKDROP_M: f32 = 15.0;
+
+/// The camera's magnification and the distance it focuses at (meters) to frame the stage.
+fn backdrop_focus() -> (f32, f32) {
+    let m = BACKDROP_FRAME_MM / (BACKDROP_FIELD_M * 1000.0);
+    (m, BACKDROP_LENS_MM * (1.0 + 1.0 / m) / 1000.0)
+}
+
+/// The backdrop's blur: the radius of a background point's circle of confusion, in heights of the
+/// frame. A thin lens of focal length f at f-number N focused at s with magnification m blurs a
+/// point D away into a disc c = f·m/N·(D − s)/D across.
+pub fn backdrop_blur() -> f32 {
+    let (m, s) = backdrop_focus();
+    let c = BACKDROP_LENS_MM * m / BACKDROP_F_NUMBER * (BACKDROP_M - s) / BACKDROP_M;
+    0.5 * c / BACKDROP_FRAME_MM
+}
+
+/// The stage's angle, radians a stage height: the field over the focus distance
+/// (environment.wgsl's `BACKDROP_FOV`, which a test checks against it).
+#[cfg(test)]
+fn backdrop_fov() -> f32 {
+    BACKDROP_FIELD_M / backdrop_focus().1
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
@@ -886,6 +919,21 @@ mod tests {
         ("night_city", city::KIND, city::VEC4),
     ];
 
+    /// #1530: the backdrop is blurred as portrait mode blurs a background 15 m behind a phone it
+    /// frames: a disc about a tenth of the frame across, focused about half a meter off, and the
+    /// shader's field of view is the one the camera frames.
+    #[test]
+    fn the_backdrop_is_blurred_as_a_phone_camera_would_blur_it() {
+        let blur = backdrop_blur();
+        assert!((0.03..0.07).contains(&blur), "blur {blur}");
+        let (_, focus) = backdrop_focus();
+        assert!((0.4..0.55).contains(&focus), "focus {focus} m");
+        let fov = format!("const BACKDROP_FOV: f32 = {:.2};", backdrop_fov());
+        assert!(super::super::gpu::SCENE_WGSL.contains(&fov), "environment.wgsl should say {fov}");
+        let d = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::Low, 0.0);
+        assert_eq!(d.uniform[1], blur, "env[0].y carries the blur");
+    }
+
     /// Two environments reading each other's slots switch each other's effect on in the shader,
     /// and nothing else notices (#1380 and #1381 both took slot 14). They share one block, so each
     /// tags it with its own `KIND` (distinct, never 0), fits in it, writes only its own share of it
@@ -908,7 +956,7 @@ mod tests {
             for hours in [3.0, 16.5, 22.0] {
                 let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
                 let d = pack(&r, Quality::High, 3.0);
-                assert_eq!(d.backdrop(), p.name == "jogging", "{}: only a runner draws the trail", p.name);
+                assert_eq!(d.carried(), p.name == "jogging", "{}: only a runner draws the trail", p.name);
                 assert_eq!(d.kind(), own.map_or(0, |(_, k, _)| *k), "{} at {hours} tags the block as its own", p.name);
                 let len = own.map_or(0, |(.., n)| *n);
                 if let (Some(_), 22.0) = (own, hours) {
@@ -1047,7 +1095,7 @@ mod tests {
         let r = resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() });
         let d = pack(&r, Quality::High, 0.0);
         assert_eq!(d.uniform.len(), VEC4 * 4);
-        assert_eq!(d.uniform[..4], [1.0, 0.0, 2.0, 0.0], "on, quality high, time 0");
+        assert_eq!(d.uniform[..4], [1.0, backdrop_blur(), 2.0, 0.0], "on, the backdrop's blur, quality high, time 0");
         let sun = &d.uniform[4..8];
         assert!((sun[..3].iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-4 && sun[3] > 90_000.0, "{sun:?}");
         assert_eq!((d.uniform[15], d.uniform[19], d.uniform[23]), (0.04, 0.02, r.screen_nits), "F0, roughness, the screen");
