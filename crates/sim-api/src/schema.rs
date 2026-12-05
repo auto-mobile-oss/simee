@@ -163,6 +163,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
         "quality" => Int,
+        // screenshot and contrast_check (#675): a color-vision simulation and its strength.
+        "simulate" => Str,
+        "severity" => Num,
         "input" if method == "car_start" => Str,
         "input" | "own_encoder" => Bool,
         // car_start (#437)

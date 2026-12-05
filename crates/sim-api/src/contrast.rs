@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_core::colorvision::{Mode as VisionMode, Simulation};
 use sim_core::contrast::{self, Options, Rect, Region, Report};
 use sim_core::frame::{Frame, encode_png};
 
@@ -81,10 +82,42 @@ fn finding(r: &Region) -> Value {
     })
 }
 
+/// Whether two findings' boxes are the same thing seen twice: the smaller one lies at least half
+/// inside the other. A simulation moves an edge a pixel or two, or merges neighbors into one
+/// larger box (or splits one), so equal boxes would call each of those new.
+fn same_box(a: Rect, b: Rect) -> bool {
+    let overlap = |a0: u32, an: u32, b0: u32, bn: u32| (a0 + an).min(b0 + bn).saturating_sub(a0.max(b0));
+    let inter = u64::from(overlap(a.x, a.width, b.x, b.width)) * u64::from(overlap(a.y, a.height, b.y, b.height));
+    let smaller = (u64::from(a.width) * u64::from(a.height)).min(u64::from(b.width) * u64::from(b.height));
+    smaller > 0 && inter * 2 >= smaller
+}
+
 /// One screen's check: its findings and the annotated PNG (`png`, or written to `path`).
-fn check(frame: &Frame, opts: &Options, path: Option<String>) -> Result<(Report, Value), String> {
+///
+/// Under a simulation ([`simulation`]) the screen is judged as that viewer sees it and annotated
+/// so; under a color mode a finding says `collapsed` when no overlapping box fails on the unsimulated
+/// screen: a pair told apart by color alone (WCAG 1.4.1). Blur isn't a color loss, so its findings
+/// carry no `collapsed`.
+fn check(frame: &Frame, opts: &Options, sim: Option<&Simulation>, path: Option<String>) -> Result<(Report, Value), String> {
+    let seen;
+    let (frame, plain) = match sim {
+        Some(sim) => {
+            seen = sim.frame(frame);
+            (&seen, (sim.mode != VisionMode::Blur).then(|| contrast::check(frame, opts)))
+        }
+        None => (frame, None),
+    };
     let report = contrast::check(frame, opts);
-    let findings: Vec<Value> = report.findings().map(finding).collect();
+    let findings: Vec<Value> = report
+        .findings()
+        .map(|r| {
+            let mut f = finding(r);
+            if let Some(plain) = &plain {
+                f["collapsed"] = json!(!plain.findings().any(|p| same_box(p.rect, r.rect)));
+            }
+            f
+        })
+        .collect();
     let png = encode_png(&contrast::annotate(frame, report.findings()))?;
     let mut p = json!({});
     if let Some(path) = path {
@@ -95,6 +128,16 @@ fn check(frame: &Frame, opts: &Options, path: Option<String>) -> Result<(Report,
     result["failing"] = findings.len().into();
     result["findings"] = Value::Array(findings);
     Ok((report, result))
+}
+
+/// The `simulate` and `severity` of a call, if any (#675).
+fn simulation(p: &Value) -> Result<Option<Simulation>, String> {
+    let severity = p.get("severity").filter(|v| !v.is_null()).map(|v| v.as_f64().ok_or("`severity` must be a number")).transpose()?;
+    match str_param(p, "simulate") {
+        Some(m) => Ok(Some(Simulation::new(VisionMode::parse(m)?, severity)?)),
+        None if severity.is_some() => Err("`severity` needs `simulate`".into()),
+        None => Ok(None),
+    }
 }
 
 /// `name.png` as `name-light.png`: where one appearance's PNG goes when both are checked.
@@ -136,15 +179,20 @@ pub fn run(t: &mut impl Target, p: &Value) -> Result<Value, String> {
         None => t.scale().filter(|s| s.is_finite() && *s > 0.0).map_or((1.0, "assumed"), |s| (s, "device")),
     };
     let opts = Options { region: region(p)?, scale };
+    let sim = simulation(p)?;
     let path = str_param(p, "path");
     let tag = |mut r: Value| {
         r["scale"] = json!(scale);
         r["scale_source"] = json!(scale_source);
+        if let Some(sim) = &sim {
+            r["simulate"] = json!(sim.mode.name());
+            r["severity"] = json!(sim.severity);
+        }
         r
     };
     if !both {
         let frame = t.capture()?;
-        return Ok(tag(check(&frame, &opts, path.map(str::to_owned))?.1));
+        return Ok(tag(check(&frame, &opts, sim.as_ref(), path.map(str::to_owned))?.1));
     }
     let mut appearances = serde_json::Map::new();
     let mut failing = 0;
@@ -153,7 +201,7 @@ pub fn run(t: &mut impl Target, p: &Value) -> Result<Value, String> {
             t.set_appearance(m)?;
             std::thread::sleep(settle);
             let frame = t.capture()?;
-            let (report, result) = check(&frame, &opts, path.map(|p| beside(p, m)))?;
+            let (report, result) = check(&frame, &opts, sim.as_ref(), path.map(|p| beside(p, m)))?;
             failing += report.findings().count();
             appearances.insert(m.as_str().to_owned(), result);
         }
@@ -306,6 +354,80 @@ mod tests {
         let err = run(&mut t, &json!({"region": {"x": 0, "y": 0, "width": 5}})).expect_err("missing height");
         assert!(err.contains("`height`"), "{err}");
         assert!(run(&mut t, &json!({"region": {"x": -1, "y": 0, "width": 5, "height": 5}})).is_err());
+    }
+
+    /// Blue and a green that pass as 3.5:1 are 2.6:1 to a deuteranope: a pair that collapses (#675).
+    #[test]
+    fn a_simulation_flags_a_pair_that_collapses() {
+        struct Pair;
+        impl Target for Pair {
+            fn capture(&mut self) -> Result<Frame, String> {
+                Ok(text(200, 120, [0, 0, 255], [0, 192, 64]))
+            }
+            fn scale(&mut self) -> Option<f64> {
+                Some(1.0)
+            }
+            fn set_appearance(&mut self, _: Mode) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let mut t = Pair;
+        let seen = run(&mut t, &json!({"simulate": "deuteranopia"})).expect("simulated");
+        assert_eq!((seen["simulate"].as_str(), seen["severity"].as_f64()), (Some("deuteranopia"), Some(1.0)));
+        let findings = seen["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f["collapsed"] == json!(true)), "{findings:?}");
+        let off = run(&mut t, &json!({})).expect("plain");
+        assert!(
+            off.get("simulate").is_none() && off["findings"].as_array().expect("findings").iter().all(|f| f.get("collapsed").is_none())
+        );
+        assert!(run(&mut t, &json!({"simulate": "red"})).is_err());
+        assert!(run(&mut t, &json!({"severity": 0.5})).expect_err("alone").contains("needs `simulate`"));
+    }
+
+    #[test]
+    fn boxes_match_by_overlap_not_equality() {
+        let r = |x, y, width, height| Rect { x, y, width, height };
+        assert!(same_box(r(40, 50, 90, 30), r(40, 50, 90, 30)));
+        assert!(same_box(r(40, 50, 90, 30), r(41, 51, 88, 29)), "an edge moves a pixel");
+        assert!(same_box(r(40, 50, 90, 30), r(30, 40, 200, 100)), "contained in a larger box");
+        assert!(same_box(r(30, 40, 200, 100), r(40, 50, 90, 30)), "and the other way round");
+        assert!(!same_box(r(40, 50, 90, 30), r(300, 50, 90, 30)), "far apart");
+        assert!(!same_box(r(0, 0, 10, 10), r(10, 0, 10, 10)), "touching only");
+        assert!(!same_box(r(0, 0, 0, 0), r(0, 0, 0, 0)));
+    }
+
+    /// Grey text that fails on its own is not a collapse under a simulation (a shifted box is the
+    /// unit test above; this fixture's crisp glyphs have no findings once blurred).
+    #[test]
+    fn a_failure_that_was_already_there_is_not_a_collapse() {
+        let (mut t, _) = fake(Some(2.0), true);
+        let plain = run(&mut t, &json!({})).expect("plain");
+        assert!(!plain["findings"].as_array().expect("findings").is_empty());
+        let simulated = run(&mut t, &json!({"simulate": "achromatopsia"})).expect("grey");
+        let findings = simulated["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f["collapsed"] == json!(false)), "{findings:?}");
+    }
+
+    /// Blur lowers contrast but isn't a loss of color: its findings are never `collapsed`.
+    #[test]
+    fn blur_findings_carry_no_collapsed_flag() {
+        struct Soft;
+        impl Target for Soft {
+            fn capture(&mut self) -> Result<Frame, String> {
+                // A big flat low-contrast block: still found after a mild blur.
+                Ok(text(200, 120, [255, 255, 255], [0x77, 0x77, 0x77]))
+            }
+            fn scale(&mut self) -> Option<f64> {
+                Some(2.0)
+            }
+            fn set_appearance(&mut self, _: Mode) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let r = run(&mut Soft, &json!({"simulate": "blur", "severity": 0.0})).expect("blur");
+        let findings = r["findings"].as_array().expect("findings");
+        assert!(!findings.is_empty() && findings.iter().all(|f| f.get("collapsed").is_none()), "{findings:?}");
+        assert_eq!(r["simulate"], "blur");
     }
 
     #[test]

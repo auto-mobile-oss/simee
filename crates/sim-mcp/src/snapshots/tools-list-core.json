@@ -562,7 +562,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the full-resolution size; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?. Toolsets: core, observe.",
+      "description": "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the full-resolution size; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?; iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -604,6 +604,19 @@
           },
           "set": {
             "description": "iOS only",
+            "type": "string"
+          },
+          "severity": {
+            "type": "number"
+          },
+          "simulate": {
+            "enum": [
+              "protanopia",
+              "deuteranopia",
+              "tritanopia",
+              "achromatopsia",
+              "blur"
+            ],
             "type": "string"
           }
         },

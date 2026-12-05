@@ -600,12 +600,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?; iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?; iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
-         `screen`'s units, which differ on a folded Android foldable)",
+         `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
+         (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
+         0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched",
     ),
     (
         "thumbnail",
@@ -777,13 +779,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
         "contrast_check",
-        "device, region?, scale?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
+        "device, region?, scale?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
          two colors and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy \
          background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, \
          checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are \
-         {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1)",
+         {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1). simulate judges the screen as a viewer with that vision sees it \
+         (as screenshot's) and boxes that; under a color mode a finding with `collapsed: true` passes on the unsimulated screen, so it is told apart by \
+         color alone (WCAG 1.4.1); blur findings carry no `collapsed`",
     ),
     (
         "a11y_tree",

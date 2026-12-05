@@ -5,6 +5,7 @@
 //! Scaling only shrinks the picture. Coordinates a caller sends back (`tap`, `swipe`) stay in the
 //! full-size screen's units, whatever size the image was sent at.
 
+use crate::colorvision::Simulation;
 use crate::frame::{Frame, encode_rgba};
 
 /// The image encoding.
@@ -69,11 +70,13 @@ pub struct Shape {
     pub format: Format,
     /// 1-100, for JPEG.
     pub quality: u8,
+    /// A color-vision simulation applied to the image (#675).
+    pub simulate: Option<Simulation>,
 }
 
 impl Default for Shape {
     fn default() -> Self {
-        Self { size: Size::Full, format: Format::Png, quality: DEFAULT_JPEG_QUALITY }
+        Self { size: Size::Full, format: Format::Png, quality: DEFAULT_JPEG_QUALITY, simulate: None }
     }
 }
 
@@ -101,13 +104,24 @@ impl Shape {
             (Some(_), Format::Png) => return Err("`quality` is for `format: jpeg`; a PNG is lossless".into()),
             (Some(q), Format::Jpeg) => u8::try_from(q).ok().filter(|q| (1..=100).contains(q)).ok_or("`quality` must be 1-100")?,
         };
-        Ok(Self { size, format, quality })
+        Ok(Self { size, format, quality, simulate: None })
+    }
+
+    /// This shape with a color-vision simulation (`simulate`, `severity` of a call): the mode
+    /// names it, `severity` is 0-1 (default 1).
+    pub fn simulating(mut self, mode: Option<&str>, severity: Option<f64>) -> Result<Self, String> {
+        self.simulate = match (mode, severity) {
+            (None, None) => None,
+            (None, Some(_)) => return Err("`severity` needs `simulate`".into()),
+            (Some(m), s) => Some(Simulation::new(crate::colorvision::Mode::parse(m)?, s)?),
+        };
+        Ok(self)
     }
 
     /// True for the full-size PNG every screenshot was before shapes: the caller may keep its own
     /// fast path (a cached PNG, the emulator's file passed through).
     pub fn is_default(&self) -> bool {
-        self.size == Size::Full && self.format == Format::Png
+        self.size == Size::Full && self.format == Format::Png && self.simulate.is_none()
     }
 
     /// The image's size for a `width` x `height` screen: each side at least 1.
@@ -132,6 +146,14 @@ impl Shape {
         } else {
             resized = resize(frame, w, h);
             &resized
+        };
+        let simulated;
+        let src = match self.simulate {
+            Some(sim) => {
+                simulated = sim.frame(src);
+                &simulated
+            }
+            None => src,
         };
         let bytes = match self.format {
             Format::Png => encode_rgba(src.width, src.height, &src.rgba)?,
@@ -272,6 +294,18 @@ mod tests {
     }
 
     #[test]
+    fn a_simulation_makes_the_shape_non_default_and_changes_the_pixels() {
+        let shape = Shape::default().simulating(Some("deuteranopia"), None).expect("mode");
+        assert!(!shape.is_default());
+        let frame = Frame { width: 1, height: 1, rgba: vec![255, 0, 0, 255] };
+        let (_, _, png) = shape.render(&frame).expect("render");
+        assert_eq!(crate::frame::decode_png(&png).expect("png").rgba[..3], [163, 144, 0]);
+        assert!(Shape::default().simulating(None, None).expect("none").is_default());
+        assert!(Shape::default().simulating(None, Some(0.5)).is_err());
+        assert!(Shape::default().simulating(Some("nope"), None).is_err());
+    }
+
+    #[test]
     fn no_parts_is_the_full_size_png_of_before() {
         let shape = Shape::new(None, None, None, None).expect("default");
         assert_eq!(shape, Shape::default());
@@ -300,7 +334,7 @@ mod tests {
         assert!(err(None, None, Some("jpeg"), Some(0)).contains("1-100"));
         assert!(err(None, None, Some("jpeg"), Some(101)).contains("1-100"));
         let jpeg = Shape::new(Some(0.5), None, Some("jpg"), Some(60)).expect("jpeg");
-        assert_eq!(jpeg, Shape { size: Size::Factor(0.5), format: Format::Jpeg, quality: 60 });
+        assert_eq!(jpeg, Shape { size: Size::Factor(0.5), format: Format::Jpeg, quality: 60, simulate: None });
         assert!(!jpeg.is_default());
         assert_eq!(Shape::new(None, None, Some("jpeg"), None).expect("jpeg").quality, DEFAULT_JPEG_QUALITY);
         assert_eq!((Format::Jpeg.name(), Format::Jpeg.mime(), Format::Png.mime()), ("jpeg", "image/jpeg", "image/png"));
