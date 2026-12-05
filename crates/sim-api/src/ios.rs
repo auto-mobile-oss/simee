@@ -1202,18 +1202,19 @@ impl Input {
     /// as before.
     fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>) -> Result<R, String> {
         let main = screen.then_some(duo::Display::Builtin(duo::Screen::Outer));
-        self.run_on(udid, main, send)
+        self.run_on(udid, main, false, send)
     }
 
     /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size, digitizer and
-    /// upright turn.
+    /// upright turn (none with `panel`, which doesn't read the interface orientation, #948).
     fn run_on<R>(
         &mut self,
         udid: &str,
         screen: Option<duo::Display>,
+        panel: bool,
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let result = self.guard(udid).and_then(|()| self.try_run(udid, screen, send));
+        let result = self.guard(udid).and_then(|()| self.try_run(udid, screen, panel, send));
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -1358,6 +1359,7 @@ impl Input {
         &mut self,
         udid: &str,
         screen: Option<duo::Display>,
+        panel: bool,
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
         let Self { set, open, ctx, device, changes, watch, hid, screens, .. } = self;
@@ -1368,9 +1370,10 @@ impl Input {
                 || Screens::open(device),
                 |s| {
                     let (display, id) = s.pick(which)?;
-                    let ui = display.ui_orientation();
+                    // Panel input reads no interface orientation (#948): its points are the framebuffer's own.
+                    let ui = if panel { None } else { display.ui_orientation() };
                     let raw = s.size_under(display, ui)?;
-                    Ok(Touched { raw, ui, id, turn: upright_turn_under(device, raw, ui) })
+                    Ok(Touched { raw, ui, id, turn: sim_core::pointing::input_turn(panel, || upright_turn_under(device, raw, ui)) })
                 },
             )?),
             None => None,
@@ -2426,7 +2429,7 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
     let car = if carplay { input.carplay_screen(udid)? } else { Size::new(0.0, 0.0) };
-    let played = input.run_on(udid, (!carplay).then_some(which), |hid, screen| match screen {
+    let played = input.run_on(udid, (!carplay).then_some(which), panel, |hid, screen| match screen {
         Some(screen) => play(hid, screen.facing(panel), samples, edge),
         None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
     });
@@ -2444,7 +2447,7 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     }
     let (at, dx, dy) = scroll_params(p)?;
     let mut strokes = 0;
-    input.run_on(udid, Some(which), |hid, screen| {
+    input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
         let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
         strokes = plan.len();
@@ -2478,7 +2481,7 @@ fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<
         )
     };
     let mut answer = Value::Null;
-    input.run_on(udid, Some(which), |hid, screen| {
+    input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
         match method {
             "pinch" => {
