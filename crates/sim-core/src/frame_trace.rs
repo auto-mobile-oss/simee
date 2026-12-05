@@ -127,13 +127,15 @@ fn key(lane: u16, frame: u64) -> u64 {
 pub struct FrameTrace {
     clock: fn() -> u64,
     slots: Box<[Slot]>,
+    /// Which device each client lane connected to (see [`FrameTrace::name_lane`]).
+    names: std::sync::Mutex<BTreeMap<u16, String>>,
 }
 
 impl FrameTrace {
     pub fn new(clock: fn() -> u64) -> FrameTrace {
         let slots =
             (0..CAPACITY * REGIONS).map(|_| Slot { frame: AtomicU64::new(0), at: std::array::from_fn(|_| AtomicU64::new(0)) }).collect();
-        FrameTrace { clock, slots }
+        FrameTrace { clock, slots, names: std::sync::Mutex::new(BTreeMap::new()) }
     }
 
     /// Stamps `stage` of `frame` with the clock now. Frame 0 is no frame.
@@ -203,16 +205,33 @@ impl FrameTrace {
         out
     }
 
-    /// The trace file's text for the frames held.
+    /// Records which device `lane` is (an AVD name or a serial), written to the file as a
+    /// `lane_name` line. A lane named again takes the new label.
+    pub fn name_lane(&self, lane: u16, label: &str) {
+        if lane != 0 {
+            self.names.lock().unwrap_or_else(|e| e.into_inner()).insert(lane, label.to_owned());
+        }
+    }
+
+    /// The trace file's text for the frames held, and the lane names given.
     pub fn to_jsonl(&self, process: &str, pid: u32) -> String {
-        to_jsonl(process, pid, &self.snapshot())
+        let names = self.names.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        to_jsonl_named(process, pid, &self.snapshot(), &names)
     }
 }
 
 /// A trace file's text: the header, then a line per record that reached any stage.
 pub fn to_jsonl(process: &str, pid: u32, records: &[Record]) -> String {
+    to_jsonl_named(process, pid, records, &BTreeMap::new())
+}
+
+/// [`to_jsonl`] with a `{"lane_name":N,"device":"..."}` line per named lane after the header.
+pub fn to_jsonl_named(process: &str, pid: u32, records: &[Record], names: &BTreeMap<u16, String>) -> String {
     use std::fmt::Write;
     let mut out = format!("{{\"simee_frame_trace\":{VERSION},\"process\":{},\"pid\":{pid}}}\n", serde_json::Value::from(process));
+    for (lane, label) in names {
+        let _ = writeln!(out, "{{\"lane_name\":{lane},\"device\":{}}}", serde_json::Value::from(label.as_str()));
+    }
     for r in records {
         let _ = write!(out, "{{\"frame\":{}", r.frame);
         if r.lane != 0 {
@@ -250,6 +269,14 @@ pub fn enabled() -> bool {
 pub fn mark_lane(lane: u16, frame: u64, stage: Stage) {
     if let Some(t) = TRACE.get() {
         t.mark_lane(lane, frame, stage);
+    }
+}
+
+/// Names `lane` (see [`client_lane`]) for the process's trace: the device it connected to, as an
+/// AVD name or a serial. Nothing when the trace is off.
+pub fn name_lane(lane: u16, label: &str) {
+    if let Some(t) = TRACE.get() {
+        t.name_lane(lane, label);
     }
 }
 
@@ -352,6 +379,8 @@ pub struct Trace {
     pub process: String,
     pub pid: u32,
     pub records: Vec<Record>,
+    /// The device each client lane was, for the lanes the file names (none in older files).
+    pub names: BTreeMap<u16, String>,
 }
 
 impl Trace {
@@ -359,8 +388,15 @@ impl Trace {
     /// in a desktop trace (see [`client_lane`]), to join with that device's `emu` trace.
     pub fn only_lane(&self, lane: u16) -> Trace {
         let records = self.records.iter().filter(|r| r.lane == lane || r.lane == 0).copied().collect();
-        Trace { process: self.process.clone(), pid: self.pid, records }
+        let names = self.names.iter().filter(|(l, _)| **l == lane).map(|(l, n)| (*l, n.clone())).collect();
+        Trace { process: self.process.clone(), pid: self.pid, records, names }
     }
+}
+
+/// What the report's `--lane` option does to files: keeps `lane` (and the shared lane) of every
+/// trace but `emu`'s, whose lanes number its own streams and are not the desktop's.
+pub fn select_lane(traces: Vec<Trace>, lane: u16) -> Vec<Trace> {
+    traces.into_iter().map(|t| if t.process == "emu" { t } else { t.only_lane(lane) }).collect()
 }
 
 /// Reads a trace file's text.
@@ -375,14 +411,21 @@ pub fn parse(text: &str) -> Result<Trace, String> {
     let process = head.get("process").and_then(|v| v.as_str()).unwrap_or("").to_owned();
     let pid = head.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let mut records = Vec::new();
+    let mut names = BTreeMap::new();
     for (n, line) in lines.enumerate() {
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", n + 2))?;
+        if let Some(lane) = v.get("lane_name").and_then(|l| l.as_u64()) {
+            let device = v.get("device").and_then(|d| d.as_str()).ok_or_else(|| format!("line {}: no device", n + 2))?;
+            let lane = u16::try_from(lane).map_err(|_| format!("line {}: lane {lane} is past u16", n + 2))?;
+            names.insert(lane, device.to_owned());
+            continue;
+        }
         let frame = v.get("frame").and_then(|f| f.as_u64()).ok_or_else(|| format!("line {}: no frame", n + 2))?;
         let at = std::array::from_fn(|i| v.get(ALL[i].name()).and_then(|t| t.as_u64()).unwrap_or(0));
         let lane = v.get("lane").and_then(|l| l.as_u64()).unwrap_or(0) as u16;
         records.push(Record { lane, frame, at });
     }
-    Ok(Trace { process, pid, records })
+    Ok(Trace { process, pid, records, names })
 }
 
 /// Percentiles of a set of nanosecond values.
@@ -435,6 +478,8 @@ pub struct Report {
     pub cumulative: Vec<Cumulative>,
     /// Post (or the first stage) to the last stage reached.
     pub end_to_end: Option<Dist>,
+    /// The device each named client lane was, over all the traces.
+    pub lanes: BTreeMap<u16, String>,
 }
 
 /// Refuses traces that are not one run: two files of the same process (an `emu` from an earlier
@@ -522,7 +567,8 @@ pub fn analyze(traces: &[Trace]) -> Report {
             Some(Cumulative { stage, dist: Dist::of(v)?, missed })
         })
         .collect();
-    Report { frames, intervals, cumulative, end_to_end: Dist::of(e2e) }
+    let lanes = traces.iter().flat_map(|t| t.names.iter().map(|(l, n)| (*l, n.clone()))).collect();
+    Report { frames, intervals, cumulative, end_to_end: Dist::of(e2e), lanes }
 }
 
 impl Report {
@@ -531,6 +577,12 @@ impl Report {
         use std::fmt::Write;
         let mut o = String::new();
         let _ = writeln!(o, "{} frames with two or more stages; deadline {:.1} ms\n", self.frames, DEADLINE_NS as f64 / 1e6);
+        for (lane, device) in &self.lanes {
+            let _ = writeln!(o, "lane {lane}: {device}");
+        }
+        if !self.lanes.is_empty() {
+            o.push('\n');
+        }
         let _ = writeln!(
             o,
             "{:<22} {:>6} {:>12} {:>12} {:>12} {:>12} {:>7} {:>6}",
@@ -692,6 +744,7 @@ mod tests {
     fn analysis_joins_the_two_processes_and_measures_each_interval() {
         let ms = 1_000_000;
         let emu = Trace {
+            names: Default::default(),
             pid: 1,
             process: "emu".into(),
             records: (1..=10)
@@ -702,6 +755,7 @@ mod tests {
         };
         // Frame 10's client side is slow: 20 ms from sent to recv.
         let desktop = Trace {
+            names: Default::default(),
             pid: 2,
             process: "desktop".into(),
             records: (1..=10)
@@ -740,6 +794,7 @@ mod tests {
         assert_eq!((r.frames, r.end_to_end, r.intervals.len()), (0, None, 0));
         // One stage, and a clock that went backwards: neither is a measurement.
         let t = Trace {
+            names: Default::default(),
             pid: 0,
             process: String::new(),
             records: vec![
@@ -752,7 +807,12 @@ mod tests {
         assert_eq!(r.frames, 1);
         assert_eq!(r.end_to_end.map(|d| d.max), Some(1));
         // A frame that skipped a stage widens the interval over it.
-        let t = Trace { pid: 0, process: String::new(), records: vec![rec(1, &[(Stage::Post, 1), (Stage::Recv, 11)])] };
+        let t = Trace {
+            names: Default::default(),
+            pid: 0,
+            process: String::new(),
+            records: vec![rec(1, &[(Stage::Post, 1), (Stage::Recv, 11)])],
+        };
         assert_eq!(analyze(&[t]).intervals[0].to, Stage::Recv);
     }
 
@@ -790,6 +850,7 @@ mod tests {
     fn a_stage_two_streams_stamped_is_left_out_not_mixed() {
         let ms = 1_000_000;
         let emu = Trace {
+            names: Default::default(),
             pid: 1,
             process: "emu".into(),
             records: vec![
@@ -799,7 +860,8 @@ mod tests {
                 Record { lane: 2, ..rec(1, &[(Stage::Sent, 40 * ms)]) },
             ],
         };
-        let desktop = Trace { pid: 2, process: "desktop".into(), records: vec![rec(1, &[(Stage::Recv, 13 * ms)])] };
+        let desktop =
+            Trace { names: Default::default(), pid: 2, process: "desktop".into(), records: vec![rec(1, &[(Stage::Recv, 13 * ms)])] };
         let r = analyze(&[emu, desktop]);
         assert!(r.intervals.iter().all(|i| i.to != Stage::Sent && i.from != Stage::Sent), "{:?}", r.intervals);
         assert_eq!(r.frames, 1);
@@ -858,7 +920,7 @@ mod tests {
 
     #[test]
     fn two_runs_of_a_process_are_refused() {
-        let run = |process: &str, pid| Trace { pid, process: process.into(), records: vec![] };
+        let run = |process: &str, pid| Trace { names: Default::default(), pid, process: process.into(), records: vec![] };
         assert_eq!(check_one_run(&[run("emu", 1), run("desktop", 2)]), Ok(()));
         let e = check_one_run(&[run("emu", 1), run("desktop", 2), run("emu", 3)]).expect_err("two emu traces");
         assert!(e.contains("two `emu` traces") && e.contains('1') && e.contains('3'), "{e}");
@@ -871,5 +933,45 @@ mod tests {
         let one = Dist::of(vec![7]).expect("dist");
         assert_eq!((one.p50, one.p99), (7, 7));
         assert_eq!(Dist::of(vec![]), None);
+    }
+
+    #[test]
+    fn lane_names_round_trip_and_old_files_parse() {
+        let t = FrameTrace::new(|| 0);
+        t.mark_lane_at(1, 5, Stage::Recv, 10);
+        t.mark_lane_at(2, 5, Stage::Recv, 20);
+        t.name_lane(1, "Pixel_9");
+        t.name_lane(2, "emulator-5556 \"x\"");
+        t.name_lane(0, "ignored");
+        let text = t.to_jsonl("desktop", 7);
+        let back = parse(&text).expect("parses");
+        assert_eq!(back.names.get(&1).map(String::as_str), Some("Pixel_9"));
+        assert_eq!(back.names.get(&2).map(String::as_str), Some("emulator-5556 \"x\""));
+        assert_eq!(back.names.len(), 2);
+        assert_eq!(back.records.len(), 2, "name lines are not records");
+        assert_eq!(back.only_lane(2).names.keys().copied().collect::<Vec<_>>(), vec![2]);
+        let text_report = analyze(&[back]).to_text();
+        assert!(text_report.contains("lane 1: Pixel_9") && text_report.contains("lane 2: "), "{text_report}");
+        // A file from before name records has none, and the report prints no lane lines.
+        let old = "{\"simee_frame_trace\":1,\"process\":\"desktop\",\"pid\":3}\n{\"frame\":5,\"lane\":1,\"recv\":10}\n";
+        let old = parse(old).expect("old file parses");
+        assert!(old.names.is_empty() && old.records.len() == 1);
+        assert!(!analyze(&[old]).to_text().contains("lane 1:"));
+    }
+
+    #[test]
+    fn select_lane_keeps_one_client_lane_but_all_of_emus() {
+        let ms = 1_000_000;
+        let emu = Trace { process: "emu".into(), records: vec![Record { lane: 2, ..rec(1, &[(Stage::Sent, ms)]) }], ..Default::default() };
+        let desktop = Trace {
+            process: "desktop".into(),
+            records: vec![Record { lane: 1, ..rec(1, &[(Stage::Recv, 2 * ms)]) }, Record { lane: 2, ..rec(1, &[(Stage::Recv, 9 * ms)]) }],
+            names: [(1, "a".to_owned()), (2, "b".to_owned())].into(),
+            ..Default::default()
+        };
+        let got = select_lane(vec![emu, desktop], 2);
+        assert_eq!(got[0].records.len(), 1, "emu's own lanes stay");
+        assert_eq!(got[1].records.iter().map(|r| r.lane).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(got[1].names.keys().copied().collect::<Vec<_>>(), vec![2]);
     }
 }

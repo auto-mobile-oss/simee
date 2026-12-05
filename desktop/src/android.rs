@@ -113,6 +113,7 @@ impl Screen {
         display.send(&Input::Hello { max_width })?;
         let mut frames = sim_android::display::Frames::new(display.try_clone()?).with_fallback(display.try_clone()?);
         let trace_lane = frames.trace_lane();
+        frame_trace::name_lane(trace_lane, udid);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
         let turn = Arc::new(AtomicU32::new(0));
