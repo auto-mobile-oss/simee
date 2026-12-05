@@ -96,6 +96,27 @@ fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str
     limits
 }
 
+/// What a window says about UIKit (#741): its views aren't graph nodes, so they are never counted,
+/// and how much of the window SwiftUI's graph took is the one measure of the rest. Said for every
+/// window, since every iOS and tvOS app hosts SwiftUI in UIKit. The share is wall time and the rest
+/// includes idle: an app that is all SwiftUI spends about 1 % of a window in its graph too, so a
+/// small share is never taken for a UIKit screen.
+fn uikit_limit(summary: &Summary, window_ms: f64) -> String {
+    let lead = if summary.updates == 0 { "no SwiftUI view body ran in the window, and " } else { "" };
+    let share = if window_ms > 0.0 {
+        format!(
+            "SwiftUI's graph update passes took {:.1} ms of the {:.0} ms window ({:.1} %), wall time (the trace has no thread ids); \
+             the rest is UIKit, Core Animation, the app's own code and idle time, which the trace doesn't tell apart",
+            summary.graph_ms,
+            window_ms,
+            (summary.graph_ms / window_ms * 100.0).min(100.0)
+        )
+    } else {
+        "the trace spans no time, so SwiftUI's share of the window is unknown".to_owned()
+    };
+    format!("UIKit: {lead}UIKit views, their layout and drawing are not counted (only SwiftUI bodies are graph nodes); {share}")
+}
+
 /// `duration_s`: a window in seconds within `(0, MAX_SECONDS]`.
 pub fn window(p: &Value) -> Result<Duration, String> {
     let seconds = match p.get("duration_s") {
@@ -504,8 +525,10 @@ pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Opti
         (Some(first), Some(last)) => (last - first) * 1000.0,
         _ => 0.0,
     };
-    let mut limits = detail_limits(summary, commits);
+    let uikit = uikit_limit(summary, window_ms);
+    let mut limits: Vec<&str> = detail_limits(summary, commits);
     limits.push(module_limit(summary));
+    limits.push(&uikit);
     limits.extend_from_slice(TRACE_LIMITS);
     result_with("trace", app, summary, window_ms, top, &limits, commits)
 }
@@ -1052,6 +1075,40 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The UIKit limit (#741): every window says UIKit isn't counted and how much of it SwiftUI's
+    /// graph took, from the sample app's trace (all SwiftUI: 31.8 ms of 3,017 ms), from a window in
+    /// which no body ran, and from a trace that spans no time.
+    #[test]
+    fn every_window_says_uikit_isnt_counted_and_swiftuis_share() {
+        let uikit = |r: &Value| {
+            r["limits"]
+                .as_array()
+                .expect("limits")
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|l| l.starts_with("UIKit: "))
+                .map(str::to_owned)
+                .expect("a UIKit limit")
+        };
+        let summary = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
+        let line = uikit(&trace_result("dev.simee.research.updates", &summary, 3));
+        assert!(line.contains("UIKit views, their layout and drawing are not counted"), "{line}");
+        assert!(line.contains("took 31.8 ms of the 3017 ms window (1.1 %)"), "{line}");
+        assert!(line.contains("the rest is UIKit, Core Animation, the app's own code and idle time"), "{line}");
+        assert!(!line.contains("no SwiftUI view body ran"), "{line}");
+
+        // A UIKit screen: passes (a hosted SwiftUI control's layout, say) but no body in the window.
+        let idle = Summary { first_s: Some(1.0), last_s: Some(3.0), graph_ms: 4.0, ..Summary::default() };
+        let line = uikit(&trace_result("a", &idle, 3));
+        assert!(line.starts_with("UIKit: no SwiftUI view body ran in the window, and UIKit views"), "{line}");
+        assert!(line.contains("took 4.0 ms of the 2000 ms window (0.2 %)"), "{line}");
+
+        let line = uikit(&trace_result("a", &Summary::default(), 3));
+        assert!(line.ends_with("the trace spans no time, so SwiftUI's share of the window is unknown"), "{line}");
+        // Instruments' limits are its own: the caller's.
+        assert!(result("instruments", "a", &summary, 2000.0, 3, &[])["limits"].as_array().is_some_and(Vec::is_empty));
     }
 
     #[test]
