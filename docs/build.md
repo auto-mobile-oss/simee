@@ -1,5 +1,13 @@
 # Local build time (#206)
 
+Status: these numbers are a development log, not published results. They were taken at host load
+110-120, before the quiet-host protocol ([research/bench-protocol.md](research/bench-protocol.md)),
+so [benchmarks.md](benchmarks.md#build-times-local) does not quote them; they are listed under
+[Not yet measured](benchmarks-pending.md) until a quiet-host run replaces them. Reproduce the
+incremental and check rows, with the quiet gate and a host record:
+`scripts/bench/build-times.sh --only "leaf core check" --rounds 3` (the script changes a comment
+in `apps/simee/src/main.rs` or `crates/sim-core/src/lib.rs` and puts the file back).
+
 Measured 2026-11-27 on an M-series Mac (16 CPUs, rustc 1.99.1, macOS 26, ld-prime `ld-1267`)
 shared with other builds: host load ran 110-120 (as `spectra load` reports it) for every row, so
 absolute times are pessimistic; the comparisons are interleaved on the same host. Every row is a

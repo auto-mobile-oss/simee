@@ -1320,7 +1320,8 @@ were 20 to 34 s before and 10 to 14 s after for the workspace, 114 s before and 
 | Desktop test run, warm | 0.55 to 0.99 s | 1.06 to 1.41 s | `cd desktop && cargo test` |
 
 Reproduce the clean builds: `scripts/bench/build-times.sh --only "workspace desktop"` ("before" is
-#57's parent, from its own checkout).
+#57's parent, from its own checkout). The same script measures the incremental and `check.sh`
+rows owed (`--only "leaf core check"`).
 
 What changed: the workspace's `dev` profile built every dependency at opt-level 2; it now builds
 them at 0 and keeps 2 or 3 only for the ones on a runtime path (zlib-rs and flate2 for the kernel's
@@ -1334,12 +1335,13 @@ Measured and left alone:
 | Build | Result | Command |
 |---|---|---|
 | Release `emu`, clean | 13 s wall (57 CPU s) at load 17; release settings unchanged | `cargo build --release -p simee-emu` |
-| Incremental after a one-line edit in `sim-core`, tests | 3.0 to 4.9 s; unchanged by `debug = 0` (3.1 to 3.6 s) or `-ld_classic` (3.6 to 4.1 s) | `cargo test --no-run` |
-| Incremental after a one-line edit in `emu-vmm`, `cargo c` / `cargo lint` | about 1 to 2 s each | `cargo c`, `cargo lint` |
-| `scripts/check.sh --all`, warm | 15 to 26 s, of which the test run is 13 to 22 s | `scripts/check.sh --all` |
 
-The incremental loop is already a few seconds, so no profile change helps it; the clean-build wins
-are what a fresh checkout, a CI cache miss or a Rune bump pays.
+Incremental rebuilds and `scripts/check.sh` are not rows here: the 2026-11-26 run above did not
+measure them under the quiet-host protocol, and [build.md](build.md) (#258) found that
+`codegen-units = 16` shortens the `sim-core` rebuild, which the earlier "no profile change helps
+it" did not allow for. They are under [Not yet measured](benchmarks-pending.md) until a quiet-host
+run publishes them. The clean-build wins are what a fresh checkout, a CI cache miss or a Rune bump
+pays; the incremental loop is what an edit pays.
 
 ## iOS: the slim profile's jobs (62 against 74)
 
