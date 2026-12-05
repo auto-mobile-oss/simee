@@ -24,6 +24,7 @@ pub mod layout;
 mod machine;
 pub mod modem;
 pub mod net;
+mod notify;
 pub mod pipe;
 pub mod profile;
 #[cfg(target_os = "linux")]

@@ -2,7 +2,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -16,6 +15,7 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpListe
 use super::host::{self, Resolver};
 use super::packet::{self, Frame, Link};
 use super::shape::{self, Bucket, Downlink, Loss};
+use crate::notify::Wakeup;
 use sim_core::network::Conditions;
 
 use super::{Config, Shared, TO_GUEST, lock};
@@ -322,7 +322,7 @@ impl Engine {
         smoltcp::time::Instant::from_micros(self.epoch.elapsed().as_micros() as i64)
     }
 
-    pub fn run(mut self, wait: UnixStream) {
+    pub fn run(mut self, wait: Wakeup) {
         let mut slots: Vec<Slot> = Vec::new();
         let mut revents: Vec<PollFlags> = Vec::new();
         loop {
@@ -375,8 +375,7 @@ impl Engine {
                 }
             }
             if woke {
-                let mut b = [0u8; 256];
-                while matches!((&wait).read(&mut b), Ok(n) if n > 0) {}
+                wait.drain();
             }
             if self.shared.stop.load(Ordering::Acquire) {
                 return;
