@@ -2998,8 +2998,7 @@ pub(crate) mod tests {
         assert!(crate::catalog::effect("stream_status").is_some_and(|e| e.read_only()));
     }
 
-    /// docs/api.md has each stream method's row as the table writes it, and docs/streaming.md
-    /// describes each one.
+    /// docs/streaming.md describes each stream method.
     #[test]
     fn the_docs_agree_with_the_table() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -3007,12 +3006,8 @@ pub(crate) mod tests {
             eprintln!("skipped: not in the simee workspace, so docs/ isn't here");
             return;
         }
-        let api = std::fs::read_to_string(root.join("docs/api.md")).expect("docs/api.md");
         let streaming = std::fs::read_to_string(root.join("docs/streaming.md")).expect("docs/streaming.md");
         for m in METHODS {
-            let (_, params, doc) = crate::METHODS.iter().find(|(name, ..)| *name == m).expect("in the table");
-            let row = format!("| `{m}` | Android, iOS | {} | {} |", params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md needs the row:\n{row}");
             assert!(streaming.contains(&format!("`{m}`")), "docs/streaming.md doesn't describe `{m}`");
         }
         assert!(streaming.contains(&format!("{} s", LEASE_TTL.as_secs())) && streaming.contains("`stream` toolset"));

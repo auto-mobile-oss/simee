@@ -18,10 +18,11 @@ pub enum Failure {
 }
 
 pub fn usage() -> String {
-    "usage: cargo xtask check [--quick|--all]\n  \
+    "usage: cargo xtask check [--quick|--all]\n       cargo xtask docs\n  \
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
-     check --all      every step, whatever changed"
+     check --all      every step, whatever changed\n  \
+     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md from the method table"
         .into()
 }
 
@@ -43,7 +44,28 @@ pub fn parse(args: &[String]) -> Result<Mode, Failure> {
     }
 }
 
+/// The command behind `cargo xtask docs`: the test that renders the generated doc blocks, told to
+/// rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764).
+pub fn docs_command() -> (&'static str, Vec<&'static str>) {
+    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "generated_docs_are_current"])
+}
+
+fn regenerate_docs(root: &Path) -> Result<(), Failure> {
+    let (program, args) = docs_command();
+    let status = Command::new(program).args(&args).env("SIMEE_BLESS", "1").current_dir(root).status();
+    match status {
+        Ok(s) if s.success() => {
+            println!("docs/api.md and docs/mcp.md: generated blocks are current");
+            Ok(())
+        }
+        _ => Err(Failure::Check),
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), Failure> {
+    if args == ["docs"] {
+        return regenerate_docs(&repo_root());
+    }
     let mode = parse(args)?;
     let root = repo_root();
     let host = Host::current();
@@ -628,6 +650,14 @@ mod tests {
         for bad in [args(&[]), args(&["check", "--fast"]), args(&["build"]), args(&["check", "--quick", "--all"])] {
             assert_eq!(parse(&bad), Err(Failure::Usage(usage())), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_docs_task_runs_the_generator_test_and_is_not_a_check_mode() {
+        let (program, args) = docs_command();
+        assert_eq!(program, "cargo");
+        assert!(args.contains(&"generated_docs_are_current"), "{args:?}");
+        assert!(parse(&["docs".to_owned()]).is_err(), "`docs` is a task of its own, not a check mode");
     }
 
     #[test]

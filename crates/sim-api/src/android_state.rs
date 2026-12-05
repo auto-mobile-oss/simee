@@ -293,20 +293,4 @@ mod tests {
         assert!(root.join("avd/phone.avd/config.ini").is_file(), "the AVD stays");
         std::fs::remove_dir_all(root).ok();
     }
-
-    /// docs/api.md has each of these methods' rows as `help` writes them.
-    #[test]
-    fn the_docs_agree_with_the_method_table() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
-            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
-            return;
-        };
-        let rows = NAMES.iter().chain(&["keyboard_language", "keyboard_layout"]);
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| rows.clone().any(|r| r == m)) {
-            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
-            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
-            assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
-        }
-    }
 }
