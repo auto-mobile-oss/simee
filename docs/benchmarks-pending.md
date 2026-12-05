@@ -318,3 +318,12 @@ conflict. Don't put tables, headings or text that depends on order here.
   one golden against an unprofiled clone, median of 3 each. An entry that saves nothing
   measurable comes out of the profile.
 - Resident memory of Android display rings (#1680): every shm ring is now sized for a full-screen frame and fully touched, even for a client that asked for small frames. About 31 MB per client at 1080x2424 against about 3.5 MB before, as resident anonymous memory. Not measured: RSS of `emu` with 1, 4 and 8 display clients, small `hello` widths against full, to see what it costs farm density.
+
+- Incremental rebuilds and the whole check (#206, [build.md](build.md)): `cargo build --workspace`
+  in a warm target directory after a one-line change to a leaf crate (`apps/simee/src/main.rs`) and
+  to `sim-core`, and `scripts/check.sh --all` warm, each against the parent of the change under
+  test, on a quiet Apple silicon Mac, median of at least 3 rounds:
+  `scripts/bench/build-times.sh --only "leaf core check" --rounds 3`, then
+  `python3 -I scripts/bench/summarize.py check <result.json>`. Earlier numbers (#258: sim-core
+  2.2 s to 1.3 s with `codegen-units = 16`) were taken at host load 110 to 120, before the
+  protocol, and are not publishable; the emu-vmm `cargo c` / `cargo lint` rebuilds (1 to 2 s) the same.
