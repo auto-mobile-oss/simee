@@ -15,10 +15,9 @@
 # The app runs with a private state folder, settings file and AVD home under -Out, so it shows no
 # devices and never reads the user's own state.
 #
-# The menu bar (#2018) arrives with #2068. Until it is on main, the key steps send their keys and
-# record the trees but only report what they see; once the window's tree has a menu bar they
-# assert it. -RequireMenuBar makes a missing bar a failure (turn it on in the workflow once #2068
-# has merged).
+# The menu bar (#2018, #2068) is part of the window. -RequireMenuBar (the workflow passes it) makes
+# a window without the bar a failure; without the switch, a tree with no bar only reports, so a
+# local run against an older build still sends the keys and records the trees.
 param(
   # The desktop binary to launch (desktop\target\ci\simee-desktop.exe).
   [string]$Bin,
@@ -123,6 +122,20 @@ function Test-Alive([string]$Step) {
   return $true
 }
 
+function Write-StderrExcerpt([string]$Path) {
+  # A panic's message is above its backtrace, so a plain tail can miss it: when the file has
+  # `panicked at`, print from 2 lines before the first such line through 40 lines after it.
+  if (-not (Test-Path $Path)) { return }
+  $lines = @(Get-Content -Path $Path)
+  $at = -1
+  for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'panicked at') { $at = $i; break } }
+  if ($at -lt 0) { Write-Tail $Path; return }
+  $from = [Math]::Max(0, $at - 2)
+  $to = [Math]::Min($lines.Count - 1, $at + 40)
+  Write-Host "--- $([System.IO.Path]::GetFileName($Path)) around the panic (lines $($from + 1)-$($to + 1) of $($lines.Count)) ---"
+  $lines[$from..$to] | ForEach-Object { Write-Host $_ }
+}
+
 function Write-Tail([string]$Path, [int]$Lines = 60) {
   if (Test-Path $Path) {
     Write-Host "--- last $Lines lines of $([System.IO.Path]::GetFileName($Path)) ---"
@@ -199,10 +212,12 @@ try {
   # AccessKit builds the app's tree the first time a client asks, so the first answers can be just
   # the window: ask again until the named elements show.
   $nodes = @()
+  # The three caption buttons are named too; they must not count toward the app's own elements.
+  $captionNames = @('Minimize', 'Maximize', 'Restore', 'Close')
   $deadline = [DateTime]::UtcNow.AddSeconds($TreeSeconds)
   do {
     try { $nodes = @(Get-UiaTree -Hwnd $script:hwnd) } catch { Write-Host "UIA: $($_.Exception.Message)" }
-    $namedCount = @($nodes | Select-Object -Skip 1 | Where-Object { $_.Name.Trim() }).Count
+    $namedCount = @($nodes | Select-Object -Skip 1 | Where-Object { $_.Name.Trim() -and $captionNames -notcontains $_.Name }).Count
     if ($namedCount -ge 5) { break }
     Start-Sleep -Seconds 1
   } while ([DateTime]::UtcNow -lt $deadline)
@@ -216,8 +231,8 @@ try {
     $detail = if ($hits.Count) { (@($hits | ForEach-Object { '{0} "{1}" {{{2}}}' -f $_.Type, $_.Name, $_.Rect }) -join '; ') } else { 'none in the tree' }
     [void](Assert-That -Step '3 UIA' -Check "caption button $($caption -join '/')" -Ok ($hits.Count -gt 0) -Detail $detail)
   }
-  $named = @($nodes | Select-Object -Skip 1 | Where-Object { $_.Name.Trim() } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-  [void](Assert-That -Step '3 UIA' -Check 'named elements' -Ok ($named.Count -ge 5) -Detail ("{0} distinct names: {1}" -f $named.Count, ((@($named | Select-Object -First 20) | ForEach-Object { "`"$_`"" }) -join ', ')))
+  $named = @($nodes | Select-Object -Skip 1 | Where-Object { $_.Name.Trim() -and $captionNames -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+  [void](Assert-That -Step '3 UIA' -Check 'named elements beyond the caption buttons' -Ok ($named.Count -ge 5) -Detail ("{0} distinct names: {1}" -f $named.Count, ((@($named | Select-Object -First 20) | ForEach-Object { "`"$_`"" }) -join ', ')))
   $typed = @($nodes | Group-Object Type | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) $($_.Count)" })
   Write-Host "element types: $($typed -join ', ')"
   if ($named.Count -lt 5) { Write-Diagnostics 'few named elements' }
@@ -226,10 +241,10 @@ try {
   Write-Section '4. keys'
   if (-not (Test-Alive '4 keys')) { throw 'stop' }
   $hasBar = @($nodes | Where-Object { Test-IsMenuBar $_ }).Count -gt 0
-  # Report-only until the menu bar (#2068) is on main: with no bar in the tree, every key check
-  # below is recorded as a report, not a failure.
+  # With no bar in the tree (a build without it, and no -RequireMenuBar), every key check below is
+  # recorded as a report, not a failure.
   $reportOnly = -not $hasBar
-  [void](Assert-That -Step '4 keys' -Check 'menu bar in the tree' -Ok $hasBar -Detail $(if ($hasBar) { 'a MenuBar element is present' } else { 'no MenuBar element: #2068 not on this build; the key checks below only report' }) -ReportOnly:(-not $RequireMenuBar))
+  [void](Assert-That -Step '4 keys' -Check 'menu bar in the tree' -Ok $hasBar -Detail $(if ($hasBar) { 'a MenuBar element is present' } else { 'no MenuBar element: the key checks below only report' }) -ReportOnly:(-not $RequireMenuBar))
 
   $keySteps = @(
     @{ Name = 'alt'; Chord = @('Alt'); Expect = 'bar' },
@@ -247,6 +262,14 @@ try {
     $front = Show-AppWindow -Hwnd $script:hwnd
     if (-not $front) {
       Add-Result -Step '4 keys' -Check "$label`: window in front" -Status 'report' -Detail "keys go to the foreground window: $(Get-ForegroundDescription)"
+    }
+    if ($k.Name -eq 'f10') {
+      # F10 must start from focus outside the bar, or a bar that kept focus would pass it.
+      $pre = Get-FocusState
+      if (-not (Assert-That -Step '4 keys' -Check 'focus is outside the menu bar before F10' -Ok (-not $pre.InBar) -Detail "focus: $($pre.Text)")) {
+        Write-Diagnostics 'focus still in the menu bar before F10'
+        continue
+      }
     }
     try { Send-KeyChord -Keys $k.Chord } catch {
       Add-Result -Step '4 keys' -Check "$label`: SendInput" -Status 'fail' -Detail $_.Exception.Message
@@ -353,7 +376,7 @@ try {
     try { if ($script:hwnd -ne [IntPtr]::Zero) { Close-AppWindow -Hwnd $script:hwnd } } catch { Write-Host "WM_CLOSE: $_" }
     if (-not $script:proc.WaitForExit(5000)) { Stop-Process -Id $script:procId -Force -ErrorAction SilentlyContinue }
   }
-  Write-Tail $stderr
+  Write-StderrExcerpt $stderr
   Write-Tail $stdout 20
 
   $fails = @($results | Where-Object { $_.Status -eq 'fail' })

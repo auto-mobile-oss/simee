@@ -197,10 +197,19 @@ function Get-AppWindows {
 
 function Wait-AppWindow {
   param([Parameter(Mandatory)][int]$ProcessId, [double]$Seconds = 60, [System.Diagnostics.Process]$Process)
-  Wait-Until -Seconds $Seconds -StepMs 500 -Condition {
-    if ($Process -and $Process.HasExited) { return $null }
-    Find-AppWindow -ProcessId $ProcessId
-  }
+  # Stops waiting at once when $Process has exited: no window will come, so the caller gets $null
+  # now, with the exit code written to the host, not after $Seconds.
+  $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+  do {
+    if ($Process -and $Process.HasExited) {
+      Write-Host "the app (pid $ProcessId) exited with code $($Process.ExitCode) before showing a window"
+      return $null
+    }
+    $w = Find-AppWindow -ProcessId $ProcessId
+    if ($w) { return $w }
+    Start-Sleep -Milliseconds 500
+  } while ([DateTime]::UtcNow -lt $deadline)
+  return $null
 }
 
 function Get-ScreenInfo {

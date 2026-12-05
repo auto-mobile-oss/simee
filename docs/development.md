@@ -238,11 +238,11 @@ output folder, so it shows no devices. The script then:
    screenshot and a tree after each;
 6. posts `WM_CLOSE` and asserts the process exits 0 within 20 s.
 
-The menu bar ([#2018](https://github.com/kaeawc/simee/issues/2018)) arrives with
-[#2068](https://github.com/kaeawc/simee/pull/2068). Until it is on main, a window whose tree has no
-menu bar gets its keys sent and its trees recorded, but the key checks only report (a warning
-annotation), never fail; once the bar shows they assert. Pass `-RequireMenuBar` in the workflow
-after #2068 merges so a window that loses the bar fails.
+The workflow passes `-RequireMenuBar` (the menu bar, [#2018](https://github.com/kaeawc/simee/issues/2018)),
+so a window whose tree has no menu bar fails. Without the switch (a local run against an older
+build) the keys are still sent and the trees recorded, but the key checks only report (a warning
+annotation). F10 is asserted to start from focus outside the bar, and the smoke step has a
+10-minute timeout.
 
 The job fails only on an assertion, never on what a screenshot shows: there are no reference
 images. Every screenshot (`*.png`), tree (`uia-*.txt`), the app's stdout and stderr, the script's
