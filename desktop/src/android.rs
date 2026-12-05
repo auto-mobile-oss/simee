@@ -321,9 +321,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
         let link = self.link.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Ok(s) = link.try_clone() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
-        }
+        let _ = link.shutdown();
     }
 }
 

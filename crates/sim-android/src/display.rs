@@ -73,6 +73,11 @@ impl Display {
     pub fn try_clone(&self) -> Result<Stream, String> {
         self.stream.try_clone().map_err(|e| e.to_string())
     }
+
+    /// Ends the connection for every handle on it, waking a read blocked on another.
+    pub fn shutdown(&self) -> std::io::Result<()> {
+        display_link::shutdown(&self.stream)
+    }
 }
 
 /// What a running emulator's guest turned its display to, as the turns happen: a display

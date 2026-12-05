@@ -50,7 +50,10 @@ mod tests {
 
     #[test]
     fn the_endpoint_serves_a_line_and_answers_it() {
-        let dir = std::env::temp_dir().join(format!("emu-avd-display-link-{}.avd", std::process::id()));
+        // `$TMPDIR` can be long enough to push the socket's path past `sun_path` (104 bytes on
+        // macOS, with its NUL), so the Unix socket goes under `/tmp`, as sim-core's segment tests do.
+        let base = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+        let dir = base.join(format!("emu-avd-display-link-{}.avd", std::process::id()));
         std::fs::create_dir_all(crate::state_dir(&dir)).expect("dir");
         let endpoint = endpoint(&dir);
         #[cfg(windows)]
