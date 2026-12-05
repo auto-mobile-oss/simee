@@ -14,8 +14,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-$width = 800
-$height = 870
+# --size is in points; a headless snapshot is drawn at 2x (the 800x870 window came out 1600x1740 on
+# windows-latest, as on a Retina Mac), whatever the runner's display scale.
+$scale = 2
+$width = 800 * $scale
+$height = 870 * $scale
 # name, view ('' is the window's own, '3d' is the 3D view's wgpu pipeline: WGSL through naga to HLSL)
 $scenes = @(
   @('demo', ''), @('android', ''), @('foldable', ''), @('watch', ''), @('tv', ''), @('empty', ''),
@@ -31,7 +34,7 @@ foreach ($s in $scenes) {
   $label = if ($view) { "$name-$view" } else { $name }
   $png = Join-Path (Resolve-Path $Out) "$label.png"
   if ($view) { $env:SIMEE_VIEW = $view } else { Remove-Item Env:SIMEE_VIEW -ErrorAction SilentlyContinue }
-  & $Bin --snap $png --scene $name --size "${width}x${height}" --settle 2>&1 | Out-Host
+  & $Bin --snap $png --scene $name --size "800x870" --settle 2>&1 | Out-Host
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path $png)) { $failed += "${label}: --snap exited $LASTEXITCODE"; continue }
 
   $bmp = [System.Drawing.Bitmap]::new($png)
@@ -39,11 +42,11 @@ foreach ($s in $scenes) {
     if ($bmp.Width -ne $width -or $bmp.Height -ne $height) {
       $failed += "${label}: $($bmp.Width)x$($bmp.Height), expected ${width}x${height}"; continue
     }
-    # Count the distinct colors and the pixels that aren't near black, on a 4-pixel grid.
+    # Count the distinct colors and the pixels that aren't near black, on an 8-pixel grid.
     $seen = [System.Collections.Generic.HashSet[int]]::new()
     $lit = 0; $n = 0
-    for ($y = 0; $y -lt $height; $y += 4) {
-      for ($x = 0; $x -lt $width; $x += 4) {
+    for ($y = 0; $y -lt $height; $y += 8) {
+      for ($x = 0; $x -lt $width; $x += 8) {
         $c = $bmp.GetPixel($x, $y)
         [void]$seen.Add($c.ToArgb())
         if ($c.R + $c.G + $c.B -gt 24) { $lit++ }
