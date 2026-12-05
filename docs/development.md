@@ -413,6 +413,27 @@ done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `sc
 Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
 test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
+## CI cache
+
+The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used
+entries, and a pull request then restores an older `rust-cache` entry or none and rebuilds its
+dependencies (#1768). The rules:
+
+- One job saves each `shared-key`, and only on main (`save-if`). Every other job that reads the key
+  sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
+  the `kvm` leg saves.
+- rust-cache's key ends in a hash of the lockfile and manifests, so a dependency change adds a
+  new entry beside the old one. Two entries per key right after a lockfile change is expected;
+  GitHub drops the old one when it has gone 7 days unused or at the cap. Jobs that set different
+  `CARGO_*`/`RUST*` variables or toolchains hash to different keys even under one `shared-key`
+  (rust-cache's "Cache Configuration" log group lists what it hashed), so set per-step `env`, not
+  job `env`, for anything that only one job needs.
+- A restore-only job (`save-if: false`) restores the saved entry only when its environment
+  hashes the same; give it the same job-level `CARGO_*` and `RUST*` variables as the saver.
+- `cache-bin: false` where `taiki-e/install-action` provides the binaries.
+- The `cache-usage` job of `ci.yml` runs `scripts/ci/cache-usage.sh` on main: it prints the usage
+  and the largest entries, warns past 8 GB and fails past 9.5 GB. Run it by hand with
+  `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`.
 
 ## Self-hosted macOS runners
 
