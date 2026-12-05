@@ -1923,6 +1923,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Stage and apply what the check found: Android's packages (#862), Apple's runtimes (#867).
     "tooling_stage",
     "tooling_apply",
+    // Hold a package or an iOS runtime build back from updates and cleanup (#863, #1980).
+    "tooling_pin",
     // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
     "tooling_cleanup",
     // Disk use and its cleanup, across both platforms (#1495).
@@ -2147,7 +2149,6 @@ const ANDROID_ONLY: &[&str] = &[
     "mem_alloc_sites",
     // Which updates need a person, and what is held back (#863).
     "tooling_policy",
-    "tooling_pin",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
 ];
