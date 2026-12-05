@@ -47,7 +47,7 @@ struct Lit {
 /// The main window's panes lit here: a 3D pane of a split stage whose device isn't the window's
 /// selection (whose environment is the window's).
 fn main_lit(s: &State) -> impl Fn(&Pane) -> bool + '_ {
-    let on = s.split.tree.is_split() && s.view3d.supported;
+    let on = s.split.tree.is_split() && s.scene.view3d.supported;
     move |p| on && p.view3d && p.device.is_some() && p.device != s.selected
 }
 
@@ -202,7 +202,7 @@ pub fn draw_for(s: &State, device: &str) -> Option<Draw> {
 /// The environment `device` is lit by in a main window pane, if any.
 pub fn resolved_for<'a>(s: &'a State, device: &str) -> Option<&'a Resolved> {
     if s.selected.as_deref() == Some(device) {
-        return s.envfx.resolved();
+        return s.scene.envfx.resolved();
     }
     s.split.envs.resolved(device)
 }
@@ -231,7 +231,7 @@ mod tests {
     fn split() -> State {
         let mut s = crate::init();
         crate::demo(&mut s);
-        s.view3d = super::super::Toggle { on: false, supported: true, ..Default::default() };
+        s.scene.view3d = super::super::Toggle { on: false, supported: true, ..Default::default() };
         s.split.tree = Tree::new(Some("A1".into()));
         let pixel = s.split.tree.split(1, Edge::Right, Some("pixel_9".into()), true).unwrap();
         assert_eq!(pixel, 2);
@@ -318,7 +318,7 @@ mod tests {
         assert!(poll_main(&mut s, 0.1, Some(&st), || ()), "the lit pane went flat: a redraw");
         assert!(draw_for(&s, "pixel_9").is_none());
         // Back in 3D it is read again; once the Pixel is the window's selection, the window's
-        // own environment (`State::envfx`) is what lights it.
+        // own environment (`State::scene.envfx`) is what lights it.
         s.split.tree.pane_mut(2).unwrap().view3d = true;
         poll_main(&mut s, 0.2, Some(&st), || ());
         assert!(draw_for(&s, "pixel_9").is_some());

@@ -66,7 +66,7 @@ pub fn night_city_scene(s: &mut State) {
 pub fn night_city_street_scene(s: &mut State) {
     // Turned a little, so a car in each lane is passing behind the viewer.
     super::scene_with(s, night(|v| (v.tilt, v.heading) = (Some(-2.0), Some(17.0))));
-    s.view3d.view = super::super::View::new(super::super::Preset::Front);
+    s.scene.view3d.view = super::super::View::new(super::super::Preset::Front);
 }
 
 /// The same night at quality low, for the cost's comparison.
@@ -144,10 +144,10 @@ mod tests {
     fn the_hud_rates_the_screen_against_the_street() {
         let mut s = crate::init();
         night_city_scene(&mut s);
-        let line = s.envfx.readout.clone().expect("a readout");
+        let line = s.scene.envfx.readout.clone().expect("a readout");
         assert!(line.contains("to the street") && line.ends_with("glaring"), "{line}");
         night_city_dim_scene(&mut s);
-        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("balanced")), "{:?}", s.envfx.readout);
+        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.ends_with("balanced")), "{:?}", s.scene.envfx.readout);
         assert!(super::super::hud(&s, None).is_some());
     }
 }

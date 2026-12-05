@@ -347,17 +347,11 @@ pub struct State {
     pub screen_points: (f32, f32),
     /// Where the screen and its bezel are, and the edge touch in progress.
     pub bezel: bezel::Bezel,
-    /// The 3D device view's switch.
-    pub view3d: scene::Toggle,
-    /// The 3D slot's followed scene, pointer and companion device ([`scene::Live`]).
+    /// The 3D view: its switch, environment, hinge, followed scene, pointer and companion device
+    /// ([`scene::Live`]).
     pub scene: scene::Live,
-    /// The environment the 3D view lights the device with (#1378).
-    pub envfx: scene::environment::Live,
     /// The 3D view's case color and environment pickers (#1471).
     pub look: look::Look,
-    /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
-    /// ([`scene::Hinge`], #154).
-    pub hinge: scene::Hinge,
     /// `SIMEE_MEDIA=1`: a media capture, so the stage's overlays (a foldable's hinge controls, the
     /// framerate HUD) are left out. They are pinned over the stage, so the layout doesn't change
     /// (#944).
@@ -889,10 +883,7 @@ fn init() -> State {
         nav: vision_nav::Nav::default(),
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
-        view3d,
-        scene: scene::Live::default(),
-        hinge: scene::Hinge::default(),
-        envfx: scene::environment::Live::default(),
+        scene: scene::Live { view3d, ..scene::Live::default() },
         look: look::Look::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
@@ -1181,8 +1172,8 @@ fn duo_scene(s: &mut State) {
 /// each panel carries its half of the inner screen, and the hinge controls show (#154).
 fn duo_half_scene(s: &mut State) {
     duo_scene(s);
-    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.scene.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
     scene::rest_hinge(s, sim_core::duo::BOOK as f32);
 }
 
@@ -1191,16 +1182,16 @@ fn duo_half_scene(s: &mut State) {
 fn duo_17_scene(s: &mut State) {
     duo_scene(s);
     gradient(s, sim_core::duo::OUTER_PX.0, sim_core::duo::OUTER_PX.1);
-    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.scene.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
     scene::rest_hinge(s, 17.0);
 }
 
 /// The Pixel Fold half folded in the 3D view: the same hinge path as the Duo's (#154).
 fn foldable_half_scene(s: &mut State) {
     foldable_scene(s);
-    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-    s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.scene.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
     scene::rest_hinge(s, 100.0);
 }
 
@@ -1239,8 +1230,8 @@ fn carplay_scene(s: &mut State) {
 
 /// The 3D view on from `preset`, as a headless scene starts it.
 fn view_3d(s: &mut State, preset: scene::Preset) {
-    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-    s.view3d.view = scene::View::new(preset);
+    s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.scene.view3d.view = scene::View::new(preset);
 }
 
 /// The 3D view on a head unit's cabin (#1450), from a little above: `high` a three-quarter view
@@ -1249,7 +1240,7 @@ fn view_3d(s: &mut State, preset: scene::Preset) {
 fn cabin_view(s: &mut State, high: bool) {
     let (yaw, pitch) = if high { (24f32, 24f32) } else { (0.0, 12.0) };
     view_3d(s, scene::Preset::Front);
-    s.view3d.view = scene::View::from(scene::Camera { yaw: yaw.to_radians(), pitch: pitch.to_radians(), ..scene::Camera::default() });
+    s.scene.view3d.view = scene::View::from(scene::Camera { yaw: yaw.to_radians(), pitch: pitch.to_radians(), ..scene::Camera::default() });
 }
 
 /// The iPhone's CarPlay display, 800x480, as a head unit in its cabin in the 3D view (#1376).
@@ -1293,7 +1284,7 @@ fn auto_3d_angle_scene(s: &mut State) {
 /// [`carplay_3d_face_scene`] at the low level of detail: what many devices or software rendering get.
 fn carplay_3d_low_scene(s: &mut State) {
     carplay_3d_face_scene(s);
-    s.view3d.detail = Some(sim_core::body::Detail::Low);
+    s.scene.view3d.detail = Some(sim_core::body::Detail::Low);
 }
 
 /// A headless scene's CarPlay display on (the synthetic car display) or off (the iPhone's
@@ -1321,7 +1312,7 @@ fn select_added(s: &mut State, device: DeviceInfo, size: (u32, u32), shape: Shap
 /// What a form factor's scene says with the 3D view on (`SIMEE_VIEW=3d`) while its form factor
 /// has no body: what ⌘3 would, the screen staying flat.
 fn say_if_no_body(s: &mut State) {
-    if s.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
+    if s.scene.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
         s.status = Some(scene::NO_BODY.clone());
     }
 }
@@ -1408,7 +1399,7 @@ fn pixel_pro_scene(s: &mut State) {
 fn back_angle(s: &mut State) {
     view_3d(s, scene::Preset::Back);
     let camera = scene::Camera { yaw: 152f32.to_radians(), pitch: 10f32.to_radians(), ..scene::Camera::default() };
-    s.view3d.view.camera = scene::Motion::still(camera);
+    s.scene.view3d.view.camera = scene::Motion::still(camera);
 }
 
 /// The 3D view square to a body's rail from the right, a little above: the keys' side, the rail's
@@ -1531,7 +1522,7 @@ fn tv_accessories(s: &mut State) {
     view_3d(s, scene::Preset::ThreeQuarter);
     let camera =
         scene::Camera { yaw: 20f32.to_radians(), pitch: 30f32.to_radians(), zoom: 0.9, pan: [0.0, -0.17], ..scene::Camera::default() };
-    s.view3d.view.camera = scene::Motion::still(camera);
+    s.scene.view3d.view.camera = scene::Motion::still(camera);
 }
 
 /// [`apple_tv_scene`] close on the Apple TV 4K and the Siri Remote.
@@ -2008,8 +1999,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             continue;
         }
         if let Action::View3d(c) = action {
-            s.view3d.view.back = scene::shows_back(s);
-            s.view3d.view.command(c, t);
+            s.scene.view3d.view.back = scene::shows_back(s);
+            s.scene.view3d.view.command(c, t);
             continue;
         }
         if let Action::Pane(pane) = action {
@@ -2393,7 +2384,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // own gestures back.
     if s.socket.is_some() {
         let device = s.selected.clone();
-        if s.scene.follow.poll(&mut s.view3d.view, device.as_deref(), t) {
+        if s.scene.follow.poll(&mut s.scene.view3d.view, device.as_deref(), t) {
             changed = true;
         }
         if let Some(e) = s.scene.follow.take_error() {
@@ -2401,9 +2392,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if s.view3d.view.step(t) {
+    if s.scene.view3d.view.step(t) {
         changed = true;
-        if s.view3d.view.moving() {
+        if s.scene.view3d.view.moving() {
             tx.wake_after(Duration::ZERO);
             scene::environment::ask_frame();
         }
@@ -2493,16 +2484,16 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
 /// device with no body).
 fn toggle_view3d(s: &mut State) {
     // A headset shows flat until ⌘3 is pressed with it on screen (`scene::Toggle::headsets`).
-    if scene::headset(s) && s.view3d.supported {
-        let shown = s.view3d.on && s.view3d.headsets;
-        (s.view3d.on, s.view3d.headsets) = (!shown, !shown);
+    if scene::headset(s) && s.scene.view3d.supported {
+        let shown = s.scene.view3d.on && s.scene.view3d.headsets;
+        (s.scene.view3d.on, s.scene.view3d.headsets) = (!shown, !shown);
         s.status = None;
     } else {
-        s.status = s.view3d.flip();
+        s.status = s.scene.view3d.flip();
     }
-    if s.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
+    if s.scene.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
         s.status = Some(scene::NO_BODY.clone());
-    } else if s.view3d.on {
+    } else if s.scene.view3d.on {
         s.status = Some(scene::ON.into());
     }
 }
@@ -3445,7 +3436,7 @@ mod tests {
 
     fn three_d(s: &mut State) {
         demo(s);
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
     }
 
     fn cmd(c: char) -> KeyEvent {
@@ -3621,15 +3612,15 @@ mod tests {
     #[test]
     fn a_headset_shows_flat_until_command_3_asks_for_its_body() {
         let mut rt = polled_runtime(vision_pro_scene);
-        rt.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        rt.state.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
         assert!(scene::body_for(&rt.state).is_some(), "a Vision Pro has a body");
         assert!(scene::active(&rt.state).is_none(), "but shows flat");
         toggle_view3d(&mut rt.state);
         assert!(scene::active(&rt.state).is_some(), "⌘3 shows its body");
         toggle_view3d(&mut rt.state);
-        assert!(scene::active(&rt.state).is_none() && !rt.state.view3d.on);
+        assert!(scene::active(&rt.state).is_none() && !rt.state.scene.view3d.on);
         let mut phone = polled_runtime(demo);
-        phone.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        phone.state.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
         assert!(scene::active(&phone.state).is_some(), "a phone's 3D view is as it was");
     }
 
@@ -3664,24 +3655,24 @@ mod tests {
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).
     fn iphone_3d(s: &mut State) {
         select_running(s, "A1", (402, 874), Shape::Rounded);
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-        s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
     }
 
     /// A running Pixel 9 in the 3D view, from a tilted camera (#1220).
     fn pixel_3d(s: &mut State) {
         select_running(s, "pixel_9", (360, 800), Shape::Rounded);
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
-        s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
     }
 
     /// A scene with `id` running at `size` and the 3D view on, from the camera at `yaw` and
     /// `pitch` degrees, the device rolled `spin` quarters clockwise in the scene.
     fn view_3d(s: &mut State, yaw: f32, pitch: f32, spin: i32) {
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
         let camera = scene::Camera { yaw: yaw.to_radians(), pitch: pitch.to_radians(), ..scene::Camera::default() };
-        s.view3d.view.camera = scene::Motion::still(camera);
-        s.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
+        s.scene.view3d.view.camera = scene::Motion::still(camera);
+        s.scene.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
     }
 
     /// Where `uv` of `target`'s upright frame is drawn, in window points, with the slot's rect.
@@ -3747,14 +3738,14 @@ mod tests {
             within(sent.last().and_then(|i| at(i, Phase::Up)), (0.5 * size.0, 0.2 * size.1), &format!("{what} swipe up"));
             // Dragging the shade down past the screen's bottom edge goes on at the edge, not
             // beyond it, and not to the camera.
-            let camera = rt.state.view3d.view.camera_now();
+            let camera = rt.state.scene.view3d.view.camera_now();
             let (top, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.02]).expect("drawn");
             let below = [top[0], slot[1] + slot[3] - 1.0];
             let sent = gesture(&mut rt, top, &[], below);
             within(sent.first().and_then(|i| at(i, Phase::Down)), (0.5 * size.0, 0.02 * size.1), &format!("{what} shade down"));
             let up = sent.last().and_then(|i| at(i, Phase::Up)).expect("up");
             assert!(up.1 > 0.9 * size.1 && up.1 <= size.1 - 1.0, "{what}: the drag past the edge ends on it: {up:?}");
-            assert_eq!(rt.state.view3d.view.camera_now(), camera, "{what}: the camera stayed");
+            assert_eq!(rt.state.scene.view3d.view.camera_now(), camera, "{what}: the camera stayed");
         }
     }
 
@@ -3765,15 +3756,15 @@ mod tests {
     fn taps_and_overlays_work_through_the_environments_glass() {
         fn lit(s: &mut State) {
             iphone_3d(s);
-            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
-            s.envfx.started = Some(std::time::Instant::now());
+            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.started = Some(std::time::Instant::now());
         }
         fn lit_overlays(s: &mut State) {
             overlays::scene(s);
-            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
         }
         let mut rt = runtime(lit);
-        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        assert!(rt.state.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
         for _ in 0..3 {
             let tap = [0.25, 0.4];
             let (at_tap, _) = drawn_at(&rt, scene::Target::Device, tap).expect("drawn");
@@ -3789,7 +3780,7 @@ mod tests {
         // are drawn and take the pointer as before while an environment is set (3D draws them with
         // #1354).
         let rt = runtime(lit_overlays);
-        assert!(rt.state.envfx.resolved().is_some());
+        assert!(rt.state.scene.envfx.resolved().is_some());
         assert!(rt.find("overlay-grid-x0").is_some(), "the grid is over the screen");
         assert!(overlays::takes_pointer(&rt.state), "the ruler still takes the pointer");
     }
@@ -3816,9 +3807,9 @@ mod tests {
                 let mut st = init();
                 scene_fn(&mut st);
                 view_3d(&mut st, 28.0, 14.0, 0);
-                let mut camera = st.view3d.view.camera_now();
+                let mut camera = st.scene.view3d.view.camera_now();
                 (camera.zoom, camera.pan) = (zoom, pan);
-                st.view3d.view.camera = scene::Motion::still(camera);
+                st.scene.view3d.view.camera = scene::Motion::still(camera);
                 let mut rt = Runtime::new(st, view::view, (1340.0, 870.0), Env::new(true, 2.0));
                 rt.frame(0.0);
                 rt.frame(1.0 / 60.0);
@@ -3855,7 +3846,7 @@ mod tests {
                 iphone_3d(s);
                 view_3d(s, 25.0, 15.0, 1);
             });
-            rt.state.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
+            rt.state.scene.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
             rt.frame(1.0 / 60.0);
             let (p, _) = drawn_at(&rt, scene::Target::Device, [0.3, 0.7]).expect("drawn");
             let sent = gesture(&mut rt, p, &[], p);
@@ -3872,21 +3863,21 @@ mod tests {
         within(sent.first().and_then(|i| at(i, Phase::Down)), (0.8 * 800.0, 0.25 * 360.0), "landscape");
         // Beside the device the drag orbits.
         let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
-        let before = rt.state.view3d.view.camera_now();
+        let before = rt.state.scene.view3d.view.camera_now();
         let sent = gesture(&mut rt, [sx + 4.0, sy + 4.0], &[], [sx + 40.0, sy + 30.0]);
         assert!(sent.is_empty(), "{sent:?}");
-        assert_ne!(rt.state.view3d.view.camera_now(), before, "the camera moved");
+        assert_ne!(rt.state.scene.view3d.view.camera_now(), before, "the camera moved");
         // Turned over, the back faces the camera: there is no screen to touch.
         let mut rt = runtime(|s| {
             iphone_3d(s);
             view_3d(s, 0.0, 0.0, 0);
-            s.view3d.view.flip = scene::Motion::still(std::f32::consts::PI);
+            s.scene.view3d.view.flip = scene::Motion::still(std::f32::consts::PI);
         });
         let ([sx, sy, sw, sh], _) = rt.presented("scene-3d").expect("slot");
-        let before = rt.state.view3d.view.camera_now();
+        let before = rt.state.scene.view3d.view.camera_now();
         let sent = gesture(&mut rt, [sx + sw / 2.0, sy + sh / 2.0], &[], [sx + sw / 2.0 + 60.0, sy + sh / 2.0]);
         assert!(sent.is_empty(), "no touch through the back: {sent:?}");
-        assert_ne!(rt.state.view3d.view.camera_now(), before, "the drag orbited");
+        assert_ne!(rt.state.scene.view3d.view.camera_now(), before, "the drag orbited");
     }
 
     /// A half-folded Duo: each panel's half of the inner screen maps to its own pixels through
@@ -4024,11 +4015,11 @@ mod tests {
         let (p, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
         rt.pointer_move(p[0], p[1]);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.view.over_screen);
+        assert!(rt.state.scene.view3d.view.over_screen);
         let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
         rt.pointer_move(sx + 3.0, sy + 3.0);
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.view3d.view.over_screen);
+        assert!(!rt.state.scene.view3d.view.over_screen);
     }
 
     /// One click on the 3D view must not blur the device: keys still reach it.
@@ -4048,22 +4039,22 @@ mod tests {
     fn cmd_3_toggles_the_3d_view_where_the_compositor_draws_it() {
         let mut rt = polled_runtime(demo);
         rt.on_key = Some(on_key);
-        rt.state.view3d.supported = true;
+        rt.state.scene.view3d.supported = true;
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.on);
+        assert!(rt.state.scene.view3d.on);
         assert!(rt.find("scene-3d").is_some());
         assert_eq!(rt.state.status.as_deref(), Some(scene::ON));
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.view3d.on);
+        assert!(!rt.state.scene.view3d.on);
         assert!(rt.find("scene-3d").is_none());
         assert_eq!(rt.state.status, None, "off says nothing");
         // No compositor (live Rust editing): the toggle says why it does nothing.
-        rt.state.view3d.supported = false;
+        rt.state.scene.view3d.supported = false;
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.view3d.on);
+        assert!(!rt.state.scene.view3d.on);
         assert_eq!(rt.state.status.as_deref(), Some(scene::UNAVAILABLE));
         assert!(rt.find("scene-3d").is_none());
     }
@@ -4077,7 +4068,7 @@ mod tests {
         for (name, scene) in [("android", android_scene as fn(&mut State)), ("demo", demo), ("duo", duo_scene)] {
             let mut rt = polled_runtime(scene);
             rt.on_key = Some(on_key);
-            rt.state.view3d.supported = true;
+            rt.state.scene.view3d.supported = true;
             run_for(&mut rt, 1.0);
             let flat = rt.presented("device-screen").expect("the flat screen");
             rt.key(cmd('3'));
@@ -4113,12 +4104,12 @@ mod tests {
     /// A foldable in the 3D view, open flat: the iPhone Duo's inner screen, the Pixel Fold's.
     fn duo_3d(s: &mut State) {
         duo_scene(s);
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
     }
 
     fn fold_3d(s: &mut State) {
         foldable_scene(s);
-        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
     }
 
     fn hinge_el(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -4126,7 +4117,7 @@ mod tests {
     }
 
     fn hinge_target(rt: &Runtime<State>) -> f32 {
-        rt.state.hinge.track.as_ref().map(scene::hinge::Track::target).expect("track")
+        rt.state.scene.hinge.track.as_ref().map(scene::hinge::Track::target).expect("track")
     }
 
     /// A media capture (`SIMEE_MEDIA=1`) leaves the hinge controls out and the body where it was
@@ -4154,8 +4145,8 @@ mod tests {
         fn lit(scene: fn(&mut State)) -> impl Fn(&mut State) {
             move |s| {
                 scene(s);
-                s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
-                s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+                s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+                s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             }
         }
         let mut s = init();
@@ -4206,14 +4197,14 @@ mod tests {
             let mut rt = polled_runtime(scene);
             rt.frame(1.0 / 60.0);
             let (range, profile) =
-                rt.state.hinge.track.as_ref().map(|k| (k.range, k.profile)).unwrap_or_else(|| panic!("{name}: a hinge track"));
+                rt.state.scene.hinge.track.as_ref().map(|k| (k.range, k.profile)).unwrap_or_else(|| panic!("{name}: a hinge track"));
             let open = scene::hinge::opened(profile, range);
             assert_eq!(scene::hinge_angle(&rt.state), Some(open), "{name}: open, as its inner screen says");
             assert!(hinge_el(&rt, "hinge-angle").text.is_some_and(|t| t.ends_with("° opened")), "{name}");
             // The toggle shuts it by the same motion.
             press(&mut rt, "hinge-toggle");
-            assert_eq!(rt.state.hinge.track.as_ref().map(scene::hinge::Track::target), Some(range.0), "{name}");
-            let sweep = rt.state.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
+            assert_eq!(rt.state.scene.hinge.track.as_ref().map(scene::hinge::Track::target), Some(range.0), "{name}");
+            let sweep = rt.state.scene.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
             assert!((sweep - profile.close.seconds * f64::from(open / 180.0)).abs() < 1e-6, "{name}: the profile's close");
             run_for(&mut rt, sweep / 2.0);
             let mid = scene::hinge_angle(&rt.state).expect("drawn");
@@ -4221,7 +4212,7 @@ mod tests {
             run_for(&mut rt, sweep);
             assert_eq!(scene::hinge_angle(&rt.state), Some(range.0), "{name}: shut");
             assert!(hinge_el(&rt, "hinge-angle").text.is_some_and(|t| t.ends_with("closed")), "{name}");
-            assert!(!rt.state.hinge.track.as_ref().expect("track").moving(rt.state.view3d.view.clock), "{name}: at rest");
+            assert!(!rt.state.scene.hinge.track.as_ref().expect("track").moving(rt.state.scene.view3d.view.clock), "{name}: at rest");
             // And opens it flat again.
             press(&mut rt, "hinge-toggle");
             run_for(&mut rt, profile.open.seconds + 0.1);
@@ -4233,7 +4224,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
             let quarter = |f: f32| range.0 + f * (range.1 - range.0);
             assert!((hinge_target(&rt) - quarter(0.75)).abs() < 2.0, "{name}: {}", hinge_target(&rt));
-            assert!(rt.state.hinge.track.as_ref().is_some_and(|k| k.dragging));
+            assert!(rt.state.scene.hinge.track.as_ref().is_some_and(|k| k.dragging));
             let mut last = hinge_target(&rt);
             for f in [0.6, 0.45, 0.3] {
                 rt.pointer_move(r[0] + r[2] * f, y);
@@ -4245,7 +4236,7 @@ mod tests {
             }
             rt.pointer_up(r[0] + r[2] * 0.3, y);
             rt.frame(1.0 / 60.0);
-            assert!(rt.state.hinge.track.as_ref().is_some_and(|k| !k.dragging), "{name}: let go");
+            assert!(rt.state.scene.hinge.track.as_ref().is_some_and(|k| !k.dragging), "{name}: let go");
             run_for(&mut rt, profile.open.seconds + 0.1);
             // Where it was let go: there for a device that takes any angle, on the posture sent for
             // one that takes postures (the Duo: 54° is the book).
@@ -4454,10 +4445,10 @@ mod tests {
                 // The device shows its cover below the swap and its inner screen above.
                 let ((w, h), turn) = if angle < swap { outer } else { inner };
                 (rt.state.offline_size, rt.state.offline_turn) = ((w, h), turn);
-                let range = rt.state.hinge.track.as_ref().map(|k| k.range).expect("track");
-                let profile = rt.state.hinge.track.as_ref().map(|k| k.profile).expect("track");
-                rt.state.hinge.track = Some(scene::hinge::Track::new("x", range, profile, angle));
-                rt.state.hinge.track.as_mut().expect("track").device = rt.state.selected.clone().expect("selected");
+                let range = rt.state.scene.hinge.track.as_ref().map(|k| k.range).expect("track");
+                let profile = rt.state.scene.hinge.track.as_ref().map(|k| k.profile).expect("track");
+                rt.state.scene.hinge.track = Some(scene::hinge::Track::new("x", range, profile, angle));
+                rt.state.scene.hinge.track.as_mut().expect("track").device = rt.state.selected.clone().expect("selected");
                 rt.frame(1.0 / 60.0);
                 let (b, m, placement, hinge, back) = scene::drawn(&rt.state).expect("drawn");
                 assert_eq!((b, m), (first.0, first.1), "{name} at {angle}: the same body and mesh");
@@ -4546,7 +4537,7 @@ mod tests {
         let (w, h) = rt.state.pixels.size();
         run_for(&mut rt, 1.0);
         press(&mut rt, "hinge-toggle");
-        let sweep = rt.state.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
+        let sweep = rt.state.scene.hinge.track.as_ref().map(scene::hinge::Track::seconds).expect("track");
         rt.state.pixels.set(w, h, vec![0u8; (w * h * 4) as usize]);
         rt.frame(1.0 / 60.0);
         assert_eq!(scene::held(&rt.state), Show::Kept);
@@ -4559,10 +4550,10 @@ mod tests {
     fn the_hinge_controls_are_a_foldables_in_3d_only() {
         let mut flat = polled_runtime(duo_scene);
         flat.frame(1.0 / 60.0);
-        assert!(flat.find("hinge-slider").is_none() && flat.state.hinge.track.is_none(), "flat: none");
+        assert!(flat.find("hinge-slider").is_none() && flat.state.scene.hinge.track.is_none(), "flat: none");
         let mut phone = polled_runtime(|s| {
             demo(s);
-            s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+            s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
         });
         phone.frame(1.0 / 60.0);
         assert!(phone.find("hinge-slider").is_none(), "a phone has no hinge");
@@ -4570,9 +4561,9 @@ mod tests {
         duo.frame(1.0 / 60.0);
         assert!(duo.find("hinge-slider").is_some() && duo.find("hinge-toggle").is_some());
         // ⌘3 off: gone, and the track with it.
-        duo.state.view3d.on = false;
+        duo.state.scene.view3d.on = false;
         duo.frame(1.0 / 60.0);
-        assert!(duo.find("hinge-slider").is_none() && duo.state.hinge.track.is_none());
+        assert!(duo.find("hinge-slider").is_none() && duo.state.scene.hinge.track.is_none());
     }
 
     /// The half-folded scenes rest where they say, by the same track.
@@ -4596,25 +4587,25 @@ mod tests {
         assert_eq!(rt.wake_deadline(), None, "a still 3D view sleeps");
         rt.key(cmd('0'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.view.moving(), "face on animates");
+        assert!(rt.state.scene.view3d.view.moving(), "face on animates");
         assert!(rt.wake_deadline().is_some(), "a running change asks for the next frame");
         run_for(&mut rt, 0.4);
-        assert!(!rt.state.view3d.view.moving());
+        assert!(!rt.state.scene.view3d.view.moving());
         assert_eq!(rt.wake_deadline(), None, "landed: the window sleeps again");
-        assert_eq!(rt.state.view3d.view.camera_now(), scene::Camera::preset(scene::Preset::Face));
+        assert_eq!(rt.state.scene.view3d.view.camera_now(), scene::Camera::preset(scene::Preset::Face));
         // ⌘F turns the device over, ⌘2 moves the camera to the front view.
         rt.key(cmd('f'));
         rt.key(cmd('2'));
         run_for(&mut rt, 0.4);
-        assert!(rt.state.view3d.view.turn_now().flipped());
-        assert_eq!(rt.state.view3d.view.camera_now(), scene::Camera::preset(scene::Preset::Front));
+        assert!(rt.state.scene.view3d.view.turn_now().flipped());
+        assert_eq!(rt.state.scene.view3d.view.camera_now(), scene::Camera::preset(scene::Preset::Front));
         assert_eq!(rt.wake_deadline(), None);
         // Off, ⌘0 does nothing.
-        rt.state.view3d.on = false;
+        rt.state.scene.view3d.on = false;
         rt.frame(1.0 / 60.0);
         rt.key(cmd('0'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.actions.is_empty() && !rt.state.view3d.view.moving());
+        assert!(rt.state.actions.is_empty() && !rt.state.scene.view3d.view.moving());
     }
 
     /// The toolbar has Face on and Flip while the 3D view shows, and a drag beside the device
@@ -4625,11 +4616,11 @@ mod tests {
         assert!(rt.find("face-on-button").is_some() && rt.find("flip-button").is_some());
         press(&mut rt, "flip-button");
         run_for(&mut rt, 0.4);
-        assert!(rt.state.view3d.view.turn_now().flipped());
+        assert!(rt.state.scene.view3d.view.turn_now().flipped());
         press(&mut rt, "face-on-button");
         run_for(&mut rt, 0.4);
-        assert!(!rt.state.view3d.view.turn_now().flipped());
-        let before = rt.state.view3d.view.camera_now();
+        assert!(!rt.state.scene.view3d.view.turn_now().flipped());
+        let before = rt.state.scene.view3d.view.camera_now();
         let ([x, y, w, h], _) = rt.presented("scene-3d").expect("the 3D slot is drawn");
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         // From the slot's corner, beside the device.
@@ -4642,14 +4633,14 @@ mod tests {
         rt.frame(1.0 / 60.0);
         rt.pointer_up(bx + 120.0, by + 20.0);
         rt.frame(1.0 / 60.0);
-        let after = rt.state.view3d.view.camera_now();
+        let after = rt.state.scene.view3d.view.camera_now();
         assert!(after.yaw < before.yaw && after.pitch > before.pitch, "{before:?} -> {after:?}");
         assert!(rt.state.inputs.is_empty(), "no touch: {:?}", rt.state.inputs);
         assert_eq!(rt.wake_deadline(), None, "a drag asks for no wake");
         // A pinch over it zooms in.
         rt.magnify_event(rune::MagnifyEvent::new(0.5).at(cx, cy));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.view.camera_now().zoom > 0.5);
+        assert!(rt.state.scene.view3d.view.camera_now().zoom > 0.5);
     }
 
     #[test]
@@ -4662,10 +4653,10 @@ mod tests {
         }
         let mut rt = polled_runtime(vision_pro_scene);
         rt.on_key = Some(on_key);
-        rt.state.view3d.supported = true;
+        rt.state.scene.view3d.supported = true;
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.on);
+        assert!(rt.state.scene.view3d.on);
         assert_ne!(rt.state.status.as_deref(), Some(scene::NO_BODY.as_str()), "a Vision Pro has a body");
         assert!(rt.find("scene-3d").is_some());
     }
@@ -4682,7 +4673,7 @@ mod tests {
         ];
         for (scene_fn, sub, size) in cases {
             let mut s = init();
-            s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+            s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
             scene_fn(&mut s);
             let d = s.selected_info().expect("a device is selected");
             let kind = d.kind().expect("a kind");
@@ -4731,9 +4722,9 @@ mod tests {
             }
             let mut s = init();
             f(&mut s);
-            assert!(s.view3d.on, "{scene_name}: the 3D view is on");
+            assert!(s.scene.view3d.on, "{scene_name}: the 3D view is on");
             assert!(scene::body_for(&s).is_some(), "{scene_name}: a body is drawn");
-            let camera = s.view3d.view.camera_now();
+            let camera = s.scene.view3d.view.camera_now();
             assert!((camera.yaw - scene::Camera::preset(scene::Preset::Side).yaw).abs() < 1e-4, "{scene_name}: the side camera");
             sides += 1;
         }
@@ -4757,7 +4748,7 @@ mod tests {
         ];
         for (scene_fn, id) in cases {
             let mut s = init();
-            s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+            s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
             scene_fn(&mut s);
             let b = scene::body_for(&s).unwrap_or_else(|| panic!("{id}: a body"));
             assert_eq!(b.id, id);
@@ -4908,10 +4899,10 @@ mod tests {
         assert_ne!(body_ptr(&carplay.state), body_ptr(&iphone.state), "never the iPhone's body on the car display");
         let mut rt = polled_runtime(carplay_scene);
         rt.on_key = Some(on_key);
-        rt.state.view3d.supported = true;
+        rt.state.scene.view3d.supported = true;
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.view3d.on);
+        assert!(rt.state.scene.view3d.on);
         if sim_core::body::get(scene::CARPLAY_BODY).is_none() {
             assert_eq!(rt.state.status.as_deref(), Some(scene::NO_BODY.as_str()));
             assert!(rt.find("scene-3d").is_none(), "no head unit body yet: flat");
@@ -5742,7 +5733,7 @@ mod tests {
         let state = state_dir::for_test(&dir);
         let mut rt = polled_runtime(turned_scene);
         assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the saved forest redraws");
-        assert_eq!(rt.state.envfx.resolved().map(|r| r.name), Some("forest"));
+        assert_eq!(rt.state.scene.envfx.resolved().map(|r| r.name), Some("forest"));
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6418,8 +6409,8 @@ mod tests {
         for size in [(1340.0, 870.0), (1000.0, 700.0), (360.0, 700.0)] {
             let mut s = init();
             iphone_3d(&mut s);
-            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
-            s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
             rt.poll = Some(poll);
             rt.frame(0.0);
@@ -6437,8 +6428,8 @@ mod tests {
         for (cover, word) in [(0.0, ", clear,"), (0.5, ", partly cloudy,"), (0.9, ", overcast,")] {
             let mut s = init();
             iphone_3d(&mut s);
-            s.envfx.fix(&sim_core::environment::Settings { name: "sunlight".into(), cloud_cover: Some(cover), ..Default::default() });
-            s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            s.scene.envfx.fix(&sim_core::environment::Settings { name: "sunlight".into(), cloud_cover: Some(cover), ..Default::default() });
+            s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
             rt.frame(0.0);
             let said = hinge_el(&rt, "env-hud-scene").text.unwrap_or_default();
@@ -6568,7 +6559,7 @@ mod tests {
                 s.offline = false;
                 s.offline_screen = false;
                 if view3d {
-                    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+                    s.scene.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
                 }
                 let console = work::Worker::start(
                     "test-console",
@@ -6753,7 +6744,7 @@ mod tests {
     fn a_pairs_fit_counts_the_open_sidebar_inside_the_cap() {
         let mut s = init();
         scene::carplay_pair_scene(&mut s);
-        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
         assert!(scene::paired(&s), "the scene is a pair");
         let open = panes::chrome_delta(&s.prefs.current, true);
         s.prefs.current.inspector.visible = false;
@@ -6814,18 +6805,18 @@ mod tests {
         };
         let mut s = init();
         scene(&mut s);
-        s.view3d = scene::Toggle { supported: true, ..Default::default() };
+        s.scene.view3d = scene::Toggle { supported: true, ..Default::default() };
         // The headless chrome: what the window has beyond the stage.
         let probe = (1500.0, 1000.0);
         let stage = layout(s, probe).presented("device-bezel").expect("the stage").0;
         let chrome = (probe.0 - stage[2], probe.1 - stage[3]);
         let mut s = init();
         scene(&mut s);
-        s.view3d = scene::Toggle { on: fit_3d, supported: true, ..Default::default() };
+        s.scene.view3d = scene::Toggle { on: fit_3d, supported: true, ..Default::default() };
         let bezel = s.selected_info().and_then(controls::bezel).is_some();
         let form_factor = s.selected_info().and_then(|i| i.form_factor);
         let (w, h) = fit_window(s.screen_size(), form_factor, bezel, scene::bleed(&s), false);
-        s.view3d.on = show_3d;
+        s.scene.view3d.on = show_3d;
         let size = (w - CHROME_W + chrome.0, h - FIT_CHROME_H + chrome.1);
         s.prefs.current.pane = Some(pane);
         let rt = layout(s, size);
@@ -6867,7 +6858,7 @@ mod tests {
         // keeps its aspect. A fit blind to the bleed would leave the stage's margin to eat more.
         let mut s = init();
         tablet_scene(&mut s);
-        s.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
+        s.scene.view3d = scene::Toggle { on: true, supported: true, ..Default::default() };
         let bleed = scene::bleed(&s);
         assert!(bleed[0] > 0.0, "a tablet has a body: {bleed:?}");
         let budget = (MAX_WINDOW_W - CHROME_W) / (1.0 + 2.0 * bleed[0]);
@@ -6894,7 +6885,7 @@ mod tests {
     fn fitted_runtime(scene: fn(&mut State)) -> (Runtime<State>, (f32, f32)) {
         FIT_OFFLINE.with(|c| c.set(true));
         let mut rt = polled_runtime(scene);
-        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.state.scene.view3d = scene::Toggle { supported: true, ..Default::default() };
         rt.frame(1.0 / 60.0);
         let to = rt.state.fitted_to.expect("the first fit sized the window");
         (rt, to)
@@ -6903,7 +6894,7 @@ mod tests {
     const DISPLAY: (u32, u32) = (6016, 3384);
 
     fn toggle_3d(rt: &mut Runtime<State>) {
-        rt.state.view3d.on = !rt.state.view3d.on;
+        rt.state.scene.view3d.on = !rt.state.scene.view3d.on;
         rt.frame(1.0 / 60.0);
     }
 
@@ -6958,7 +6949,7 @@ mod tests {
     fn the_saved_frame_is_kept_through_a_3d_toggle() {
         FIT_OFFLINE.with(|c| c.set(true));
         let mut rt = polled_runtime(turned_scene);
-        rt.state.view3d = scene::Toggle { supported: true, ..Default::default() };
+        rt.state.scene.view3d = scene::Toggle { supported: true, ..Default::default() };
         rt.state.panes.keep_window = rt.state.selected.clone();
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.fitted_to, None, "the saved frame is kept");

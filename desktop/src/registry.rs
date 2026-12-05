@@ -281,7 +281,7 @@ pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
     // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
     (ViewSlot::StageOverlay, |s, c| (!s.media && c.live).then(|| crate::scene::hinge_controls(s)).flatten().into_iter().collect()),
     // The environment's frame-time HUD (#1378), over the bottom-left corner.
-    (ViewSlot::StageOverlay, |s, c| (!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, c.stage_w)).flatten().into_iter().collect()),
+    (ViewSlot::StageOverlay, |s, c| (!s.media && s.scene.view3d.on).then(|| crate::scene::environment::hud(s, c.stage_w)).flatten().into_iter().collect()),
     // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
     (ViewSlot::StageOverlay, |s, _| crate::look::overlay(s).into_iter().collect()),
     // The dev overlays' readout (#190), over the opposite corner.

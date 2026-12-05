@@ -48,7 +48,7 @@ pub fn forest_overcast_scene(s: &mut State) {
 /// (`--frames`).
 pub fn forest_walking_scene(s: &mut State) {
     scene_with(s, forest(|v| v.quality = None));
-    s.envfx.started = Some(Instant::now());
+    s.scene.envfx.started = Some(Instant::now());
 }
 
 pub(super) fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
@@ -92,15 +92,15 @@ mod tests {
     fn the_forest_scenes_pin_the_quality_and_the_walk_runs() {
         let mut s = crate::init();
         forest_scene(&mut s);
-        let r = s.envfx.resolved().expect("on");
+        let r = s.scene.envfx.resolved().expect("on");
         assert_eq!((r.name, r.quality), ("forest", Some(Quality::High)));
-        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.contains("sunfleck")));
+        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.contains("sunfleck")));
         forest_low_scene(&mut s);
-        assert_eq!(s.envfx.resolved().and_then(|r| r.quality), Some(Quality::Low));
+        assert_eq!(s.scene.envfx.resolved().and_then(|r| r.quality), Some(Quality::Low));
         forest_overcast_scene(&mut s);
-        assert_eq!(s.envfx.resolved().map(|r| r.sun_lux), Some(0.0));
-        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.envfx.readout);
+        assert_eq!(s.scene.envfx.resolved().map(|r| r.sun_lux), Some(0.0));
+        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.scene.envfx.readout);
         forest_walking_scene(&mut s);
-        assert!(s.envfx.started.is_some() && s.envfx.resolved().is_some_and(|r| r.quality.is_none()));
+        assert!(s.scene.envfx.started.is_some() && s.scene.envfx.resolved().is_some_and(|r| r.quality.is_none()));
     }
 }

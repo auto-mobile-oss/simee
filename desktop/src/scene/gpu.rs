@@ -212,7 +212,7 @@ impl Job {
         let mesh = sim_core::body::cached_mesh_at(&body, detail);
         let quality = super::quality(s, &body, detail);
         let back = facing_back(&body, &raw);
-        let view = &s.view3d.view;
+        let view = &s.scene.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
         let placement = Placement { hinge: HingeAxis::FLAT, ..raw };
         let device = s.selected.clone().unwrap_or_default();
@@ -227,7 +227,7 @@ impl Job {
             turn: view.turn_now(),
             back,
             mate: super::mate(s),
-            hold: s.hinge.hold.clone(),
+            hold: s.scene.hinge.hold.clone(),
             quality,
         })
     }

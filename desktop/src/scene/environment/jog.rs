@@ -74,7 +74,7 @@ pub fn jogging_watch_swing_scene(s: &mut State) {
 /// (`--frames`).
 pub fn jogging_moving_scene(s: &mut State) {
     scene_with(s, Settings { name: "jogging".into(), hold: Some(Hold::Hand), ..Settings::default() });
-    s.envfx.started = Some(Instant::now());
+    s.scene.envfx.started = Some(Instant::now());
 }
 
 /// `jogging` paused `at` seconds into the run.

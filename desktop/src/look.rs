@@ -189,7 +189,7 @@ fn dress(body: &Arc<Body>, choice: &Choice) -> Option<Arc<Body>> {
 
 /// Whether any 3D view is on: the window's, or a split view's pane.
 fn showing(s: &State) -> bool {
-    s.view3d.on || s.split.tree.panes().iter().any(|p| p.view3d)
+    s.scene.view3d.on || s.split.tree.panes().iter().any(|p| p.view3d)
 }
 
 /// Reads the saved choices of the devices on show when their files change (nothing while no 3D
@@ -240,7 +240,7 @@ fn set_env(s: &mut State, env: Option<Settings>) {
     s.look.error = None;
     let settings = env.clone().unwrap_or(Settings { name: environment::OFF.into(), ..Settings::default() });
     if s.look.fixed {
-        s.envfx.fix(&settings);
+        s.scene.envfx.fix(&settings);
     } else {
         let saved = s.selected.as_deref().zip(env_store()).map(|(d, st)| st.write(d, &settings));
         match saved {
@@ -434,7 +434,7 @@ fn hours(h: f32) -> String {
 
 /// The panel and its button over the stage's bottom-right corner, while the 3D view shows a body.
 pub fn overlay(s: &State) -> Option<El> {
-    if s.media || !s.view3d.on {
+    if s.media || !s.scene.view3d.on {
         return None;
     }
     let body = crate::scene::active(s)?;
@@ -531,14 +531,14 @@ pub fn overlay(s: &State) -> Option<El> {
 
 fn scene(s: &mut State, finish: &str, open: bool, env: Option<Settings>) {
     crate::demo(s);
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
-    s.view3d.view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+    s.scene.view3d.view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
     let choice = Choice::parse(finish).expect("a scene's finish");
     let device = s.selected.clone().unwrap_or_default();
     s.look.fix(&device, choice, env.clone(), open);
     let settings = env.unwrap_or(Settings { name: environment::OFF.into(), ..Settings::default() });
-    s.envfx.fix(&settings);
-    s.envfx.set_hud("still · snapshot");
+    s.scene.envfx.fix(&settings);
+    s.scene.envfx.set_hud("still · snapshot");
     s.look.hex = TextEdit::new("");
 }
 
@@ -724,10 +724,10 @@ mod tests {
         press(&mut rt, "env-quality-more");
         let e = rt.state.look.env.clone().expect("environment");
         assert_eq!((e.cloud_cover, e.heading, e.quality), (Some(0.25), Some(-15.0), Some(Quality::Low)));
-        assert!(rt.state.envfx.resolved().is_some(), "the 3D view's lighting follows");
+        assert!(rt.state.scene.envfx.resolved().is_some(), "the 3D view's lighting follows");
         press(&mut rt, "env-off");
         assert!(rt.state.look.env.is_none() && rt.find("env-time").is_none());
-        assert!(rt.state.envfx.resolved().is_none());
+        assert!(rt.state.scene.envfx.resolved().is_none());
     }
 
     /// #1566: a Look click on a panel that isn't pinned (a headless scene that doesn't fix it, or
@@ -771,16 +771,16 @@ mod tests {
         }
         press(&mut rt, "env-cadence-more");
         assert_eq!(rt.state.look.env.as_ref().and_then(|e| e.cadence), Some(180.0));
-        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "running");
+        assert!(rt.state.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "running");
         press(&mut rt, "env-pause");
         let e = rt.state.look.env.clone().expect("environment");
         assert_eq!(e.paused, Some(true));
         assert!(e.motion_time.is_some());
-        assert!(rt.state.envfx.resolved().is_some_and(|r| !r.motion.moves()), "paused");
+        assert!(rt.state.scene.envfx.resolved().is_some_and(|r| !r.motion.moves()), "paused");
         press(&mut rt, "env-pause");
         let e = rt.state.look.env.clone().expect("environment");
         assert_eq!((e.paused, e.motion_time), (Some(false), None));
-        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "running again");
+        assert!(rt.state.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "running again");
         // Direct sunlight holds still already: no pause, no cadence.
         press(&mut rt, "env-sunlight");
         assert!(rt.find("env-pause").is_none() && rt.find("env-cadence").is_none());
@@ -880,7 +880,7 @@ mod tests {
     fn the_poll_sleeps_while_no_3d_view_shows() {
         let mut s = crate::init();
         crate::demo(&mut s);
-        assert!(!s.view3d.on);
+        assert!(!s.scene.view3d.on);
         assert!(!poll(&mut s, 10.0));
         assert!(s.look.finishes.entries.is_empty() && s.look.checked == 0.0, "nothing was looked at");
     }

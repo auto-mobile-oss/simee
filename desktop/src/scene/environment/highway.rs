@@ -39,17 +39,17 @@ pub(super) const DRIVE_AT: f32 = 5.6;
 
 fn drive_scene(s: &mut State, settings: Settings) {
     crate::carplay_scene(s);
-    s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-    s.view3d.view = super::super::View::new(super::super::Preset::Front);
+    s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+    s.scene.view3d.view = super::super::View::new(super::super::Preset::Front);
     pin_drive(s, &settings);
 }
 
 fn pin_drive(s: &mut State, settings: &Settings) {
-    s.envfx.fix(settings);
-    s.envfx.set_hud("still · snapshot");
-    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, DRIVE_AT));
-    s.envfx.started = None;
-    s.envfx.pinned_at = Some(DRIVE_AT);
+    s.scene.envfx.fix(settings);
+    s.scene.envfx.set_hud("still · snapshot");
+    s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, DRIVE_AT));
+    s.scene.envfx.started = None;
+    s.scene.envfx.pinned_at = Some(DRIVE_AT);
 }
 
 /// `--scene highway-day`: the afternoon sun over the driver's shoulder, the road curving.
@@ -72,8 +72,8 @@ pub fn highway_rain_scene(s: &mut State) {
 /// cabin and the sun through its windows.
 pub fn highway_mount_scene(s: &mut State) {
     crate::demo(s);
-    s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-    s.view3d.view = super::super::View::new(super::super::Preset::ThreeQuarter);
+    s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+    s.scene.view3d.view = super::super::View::new(super::super::Preset::ThreeQuarter);
     pin_drive(s, &highway(16.5, Weather::Clear));
 }
 
@@ -123,11 +123,11 @@ mod tests {
         ] {
             let mut s = crate::init();
             scene(&mut s);
-            let r = s.envfx.resolved().expect("on").clone();
+            let r = s.scene.envfx.resolved().expect("on").clone();
             assert_eq!(r.name, "highway");
             assert_eq!(r.night() > 0.5, night);
             assert_eq!(r.drive.expect("drive").rain > 0.0, rain);
-            assert!(s.envfx.readout.is_some(), "the contrast line");
+            assert!(s.scene.envfx.readout.is_some(), "the contrast line");
             let a = draw_of(&s).expect("drawn");
             std::thread::sleep(Duration::from_millis(5));
             assert_eq!(draw_of(&s), Some(a.clone()), "a pinned moment, not the clock's");

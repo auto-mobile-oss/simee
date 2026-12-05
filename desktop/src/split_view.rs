@@ -32,7 +32,7 @@
 //! 3D: each pane keeps its own 2D/3D choice and its own camera ([`SplitView::views`]: orbit, zoom
 //! and pan), and every 3D pane draws at once, each its own scene and GPU job in the compositor
 //! ([`scenes`], `scene::gpu::Scene`). The focused pane's camera is the window's
-//! (`State::view3d.view`); a pane's camera moves there as it takes focus and back as it loses it.
+//! (`State::scene.view3d.view`); a pane's camera moves there as it takes focus and back as it loses it.
 //! Each pane's camera at rest is kept in the tree ([`split::Pose`], [`keep_cameras`]), so a
 //! relaunch puts every 3D pane back where it was looked at from (#1460), pop-outs' panes too.
 //!
@@ -114,7 +114,7 @@ pub struct SplitView {
     failed: Vec<(String, f64)>,
     /// What the side screens were last drawn at: a change (a first frame, a turn) redraws.
     drawn: Vec<(String, (u32, u32), Rotation)>,
-    /// Each unfocused pane's 3D camera (the focused pane's is `State::view3d.view`).
+    /// Each unfocused pane's 3D camera (the focused pane's is `State::scene.view3d.view`).
     pub views: Vec<(PaneId, crate::scene::View)>,
     /// The pane a press began in while it wasn't the focused stage: it keeps drawing as it was
     /// until the gesture ends, so the press keeps its element.
@@ -125,7 +125,7 @@ pub struct SplitView {
     /// its display read files and sockets, which the UI thread never waits on.
     connecting: Vec<Connecting>,
     /// The environments of the devices in 3D panes that draw scenes of their own (the main
-    /// window's focused device's is `State::envfx`).
+    /// window's focused device's is `State::scene.envfx`).
     pub envs: crate::scene::pane_env::PaneEnvs,
 }
 
@@ -167,7 +167,7 @@ pub fn restore(s: &mut State) {
             if std::env::var_os("SIMEE_SCENE_CAMERA").is_none()
                 && let Some(pose) = tree.focused().camera
             {
-                s.view3d.view = view_of(pose);
+                s.scene.view3d.view = view_of(pose);
             }
             s.split.tree = tree;
         }
@@ -242,7 +242,7 @@ pub fn after_tree_change(s: &mut State) {
     // A move that left focus on the same pane put another pane's view in it: the window's 3D
     // toggle follows, or the poll would copy the old choice back onto the arrived pane.
     if s.split.synced_focus == Some(tree.focus) {
-        s.view3d.on = tree.focused().view3d && s.view3d.supported;
+        s.scene.view3d.on = tree.focused().view3d && s.scene.view3d.supported;
     }
     if let Some(d) = s.split.tree.focused().device.clone()
         && s.selected.as_ref() != Some(&d)
@@ -286,12 +286,12 @@ fn focus_moved(s: &mut State, old: Option<PaneId>) {
     s.split.synced_focus = Some(new);
     if let Some(old) = old.filter(|&o| o != new) {
         s.split.views.retain(|(p, _)| *p != old);
-        s.split.views.push((old, s.view3d.view));
+        s.split.views.push((old, s.scene.view3d.view));
         let at = s.split.views.iter().position(|(p, _)| *p == new);
         let saved = s.split.tree.focused().camera.map(view_of);
-        s.view3d.view = at.map(|i| s.split.views.remove(i).1).or(saved).unwrap_or_default();
+        s.scene.view3d.view = at.map(|i| s.split.views.remove(i).1).or(saved).unwrap_or_default();
     }
-    s.view3d.on = s.split.tree.focused().view3d && s.view3d.supported;
+    s.scene.view3d.on = s.split.tree.focused().view3d && s.scene.view3d.supported;
 }
 
 /// Focuses pane `id` now, within the press that asked (a touch on its screen, a drag beside its
@@ -316,7 +316,7 @@ pub fn focus_now(s: &mut State, id: PaneId) -> bool {
 /// Pane `id`'s 3D camera: the window's while it's focused, else its own.
 fn view_mut(s: &mut State, id: PaneId) -> &mut crate::scene::View {
     if id == s.split.tree.focus {
-        return &mut s.view3d.view;
+        return &mut s.scene.view3d.view;
     }
     if !s.split.views.iter().any(|(p, _)| *p == id) {
         s.split.views.push((id, crate::scene::View::default()));
@@ -469,7 +469,7 @@ pub struct PaneScene {
 /// window's stage (unfocused, or focused mid-gesture), whose device is connected and has a body.
 fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
     let own = p.id != s.split.tree.focus || s.split.gesture == Some(p.id);
-    if !(s.split.tree.is_split() && p.view3d && own && s.view3d.supported) {
+    if !(s.split.tree.is_split() && p.view3d && own && s.scene.view3d.supported) {
         return None;
     }
     let udid = p.device.as_deref()?;
@@ -490,8 +490,11 @@ pub fn scenes(s: &State) -> Vec<PaneScene> {
     for p in s.split.tree.panes() {
         let Some((body, size, turn)) = pane_body(s, p) else { continue };
         let focused = p.id == s.split.tree.focus;
-        let view =
-            if focused { s.view3d.view } else { s.split.views.iter().find(|(q, _)| *q == p.id).map_or_else(Default::default, |(_, v)| *v) };
+        let view = if focused {
+            s.scene.view3d.view
+        } else {
+            s.split.views.iter().find(|(q, _)| *q == p.id).map_or_else(Default::default, |(_, v)| *v)
+        };
         let device = p.device.clone().unwrap_or_default();
         out.push(PaneScene { mark: SCENE_MARK + p.id, focused, body, size, turn, device, view });
     }
@@ -865,14 +868,14 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let old = s.split.synced_focus;
         if old.is_none() && !s.split.tree.is_split() {
             s.split.synced_focus = Some(focus);
-            s.split.tree.focused_mut().view3d = s.view3d.on;
+            s.split.tree.focused_mut().view3d = s.scene.view3d.on;
         } else {
             focus_moved(s, old);
             tx.instant();
             changed = true;
         }
-    } else if s.split.tree.focused().view3d != s.view3d.on {
-        s.split.tree.focused_mut().view3d = s.view3d.on;
+    } else if s.split.tree.focused().view3d != s.scene.view3d.on {
+        s.split.tree.focused_mut().view3d = s.scene.view3d.on;
     }
     // Each pane's own camera: its motion's frames, then nothing; a closed pane's goes. The
     // rectangle of a pane that closed goes with it.
@@ -889,7 +892,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.split.tree.is_split() {
-        let window = s.view3d.view;
+        let window = s.scene.view3d.view;
         keep_cameras(&mut s.split, Some(&window));
     }
     changed |= crate::scene::pane_env::poll(s, t, tx);
@@ -1164,7 +1167,7 @@ impl Host for State {
 
     fn pane_view(&self, id: PaneId) -> crate::scene::View {
         if id == self.split.tree.focus {
-            return self.view3d.view;
+            return self.scene.view3d.view;
         }
         self.split.views.iter().find(|(q, _)| *q == id).map_or_else(Default::default, |(_, v)| *v)
     }
@@ -1932,7 +1935,7 @@ pub fn split_4_scene(s: &mut State) {
 /// iPad in 3D under its own camera.
 pub fn split_mixed_scene(s: &mut State) {
     split_3_scene(s);
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
     if let Some(p) = s.split.tree.pane_mut(1) {
         p.view3d = true;
     }
@@ -1946,7 +1949,7 @@ pub fn split_mixed_scene(s: &mut State) {
 /// Pixel's camera turned on its own.
 pub fn split_3d_scene(s: &mut State) {
     split_2_scene(s);
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
     for id in [1, 2] {
         if let Some(p) = s.split.tree.pane_mut(id) {
             p.view3d = true;
@@ -1974,7 +1977,7 @@ pub fn split_pair_scene(s: &mut State) {
     }
     s.selected = Some("pixel_9".into());
     crate::gradient(s, 360, 800);
-    s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
+    s.scene.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
     s.split.tree = Tree::new(Some("pixel_9".into()));
     s.split.tree.split(1, Edge::Right, Some("A1".into()), true);
     add_side(s, "A1", (402, 874), [70, 70, 150]);
@@ -1991,8 +1994,8 @@ pub fn split_3d_4_scene(s: &mut State) {
     s.split.tree.split(2, Edge::Bottom, Some("pixel_tablet".into()), true);
     add_side(s, "D4", (834, 1194), [120, 60, 40]);
     add_side(s, "pixel_tablet", (800, 1280), [40, 90, 130]);
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
-    s.view3d.view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.scene.view3d.view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
     s.split.tree.each_pane_mut(|p| p.view3d = true);
     s.split.synced_focus = Some(1);
     for (id, spins) in [(2, 1), (3, -1), (4, 2)] {
@@ -2009,8 +2012,8 @@ pub fn split_3d_4_env_scene(s: &mut State) {
     use sim_core::environment::{Quality, Settings, Weather};
     split_3d_4_scene(s);
     let lit = |name: &str| Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() };
-    s.envfx.fix(&Settings { time_of_day: Some(16.2), heading: Some(31.0), ..lit("daylight") });
-    s.envfx.set_hud("still · snapshot");
+    s.scene.envfx.fix(&Settings { time_of_day: Some(16.2), heading: Some(31.0), ..lit("daylight") });
+    s.scene.envfx.set_hud("still · snapshot");
     crate::scene::pane_env::fix(s, "pixel_9", &Settings { time_of_day: Some(12.0), tilt: Some(35.0), ..lit("sunlight") });
     crate::scene::pane_env::fix(s, "D4", &Settings { weather: Some(Weather::Rain), ..lit("daylight") });
 }
@@ -2072,10 +2075,10 @@ pub fn split_narrow_scene(s: &mut State) {
             sp.ratio = ratio;
         }
     }
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
     s.split.tree.each_pane_mut(|p| p.view3d = true);
     s.split.synced_focus = Some(1);
-    s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+    s.scene.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
     crate::scene::pane_env::fix(s, "pixel_9", &Settings { name: "sunlight".into(), ..Settings::default() });
 }
 
@@ -2178,7 +2181,7 @@ mod tests {
         for n in [1, 4, 9] {
             let mut s = crate::init();
             crate::demo(&mut s);
-            s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+            s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
             bench_panes(&mut s, n);
             let rt = runtime_of(s, (1500.0, 900.0));
             assert_eq!(rt.state.split.tree.len(), n);
@@ -2486,14 +2489,14 @@ mod tests {
     #[test]
     fn each_pane_keeps_its_own_view() {
         let mut rt = runtime(split_mixed_scene);
-        assert!(rt.state.view3d.on, "the focused pane is 3D");
+        assert!(rt.state.scene.view3d.on, "the focused pane is 3D");
         press(&mut rt, "pane-screen-2");
         assert_eq!(rt.state.split.tree.focus, 2);
-        assert!(!rt.state.view3d.on, "the Pixel's pane is flat");
+        assert!(!rt.state.scene.view3d.on, "the Pixel's pane is flat");
         press(&mut rt, "pane-title-1");
-        assert!(rt.state.view3d.on, "back to the iPhone's 3D");
+        assert!(rt.state.scene.view3d.on, "back to the iPhone's 3D");
         press(&mut rt, "pane-3d-1");
-        assert!(!rt.state.view3d.on && !rt.state.split.tree.pane(1).unwrap().view3d, "its toggle is ⌘3's");
+        assert!(!rt.state.scene.view3d.on && !rt.state.split.tree.pane(1).unwrap().view3d, "its toggle is ⌘3's");
         press(&mut rt, "pane-3d-2");
         assert_eq!(rt.state.split.tree.focus, 1, "another pane's toggle leaves focus alone");
         assert!(rt.state.split.tree.pane(2).unwrap().view3d);
@@ -2507,12 +2510,12 @@ mod tests {
         assert!(element(&rt, "scene-3d").is_some(), "the focused pane's scene");
         assert!(element(&rt, "pane-scene-2").is_some(), "the Pixel's own scene at the same time");
         let pixel = rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1;
-        assert_ne!(pixel.turn_now(), rt.state.view3d.view.turn_now(), "each pane has its own camera");
+        assert_ne!(pixel.turn_now(), rt.state.scene.view3d.view.turn_now(), "each pane has its own camera");
         // A wheel over the Pixel's scene zooms its camera, not the iPhone's, and moves no focus.
-        let window = rt.state.view3d.view;
+        let window = rt.state.scene.view3d.view;
         rt.update(|s, tx| view_mut(s, 2).command(crate::scene::Command::Spin(1), tx.clock()));
         settle(&mut rt);
-        assert_eq!(rt.state.view3d.view.turn_now(), window.turn_now());
+        assert_eq!(rt.state.scene.view3d.view.turn_now(), window.turn_now());
         assert_eq!(rt.state.split.tree.focus, 1);
         // Focus swaps the cameras: each pane keeps its own.
         let before = rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1.turn_now();
@@ -2520,7 +2523,7 @@ mod tests {
             focus_now(s, 2);
         });
         settle(&mut rt);
-        assert_eq!(rt.state.view3d.view.turn_now(), before, "the Pixel's camera is the window's now");
+        assert_eq!(rt.state.scene.view3d.view.turn_now(), before, "the Pixel's camera is the window's now");
         assert!(rt.state.split.views.iter().any(|(p, _)| *p == 1), "the iPhone's is kept");
         assert_eq!(scenes(&rt.state).iter().map(|p| p.mark).collect::<Vec<_>>(), [SCENE_MARK + 1]);
     }
@@ -2718,7 +2721,7 @@ mod tests {
     fn a_3d_pane_moved_onto_the_focused_flat_pane_arrives_3d() {
         let mut rt = runtime(split_2_scene);
         rt.update(|s, _| {
-            s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
+            s.scene.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
             s.split.tree.pane_mut(2).unwrap().view3d = true;
             drop_on(s, Source::Pane(2), 1, Zone::Center);
         });
@@ -2727,7 +2730,7 @@ mod tests {
         assert_eq!(t.focus, 1);
         assert_eq!(t.pane(1).unwrap().device.as_deref(), Some("pixel_9"));
         assert!(t.pane(1).unwrap().view3d, "the 3D pane's choice arrived with it");
-        assert!(rt.state.view3d.on, "the window's view follows the focused pane");
+        assert!(rt.state.scene.view3d.on, "the window's view follows the focused pane");
         assert!(!t.pane(2).unwrap().view3d);
     }
 
@@ -2760,9 +2763,9 @@ mod tests {
     #[test]
     fn each_panes_camera_survives_a_relaunch() {
         let mut rt = runtime(split_3d_scene);
-        rt.update(|s, tx| s.view3d.view.command(crate::scene::Command::Spin(-1), tx.clock()));
+        rt.update(|s, tx| s.scene.view3d.view.command(crate::scene::Command::Spin(-1), tx.clock()));
         settle(&mut rt);
-        let window = pose_of(&rt.state.view3d.view);
+        let window = pose_of(&rt.state.scene.view3d.view);
         let pixel = pose_of(&rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1);
         assert_ne!(window, pixel, "two cameras");
         let saved = rt.state.prefs.current.stage_splits.get(MAIN).cloned().expect("saved");
@@ -2774,14 +2777,14 @@ mod tests {
         crate::demo(&mut s);
         s.prefs.current = serde_json::from_str(&json).unwrap();
         restore(&mut s);
-        assert_eq!(pose_of(&s.view3d.view), window);
-        s.view3d.supported = true;
+        assert_eq!(pose_of(&s.scene.view3d.view), window);
+        s.scene.view3d.supported = true;
         add_side(&mut s, "pixel_9", (360, 800), [40, 120, 60]);
         let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.frame(0.0);
         settle(&mut rt);
-        assert!(rt.state.view3d.on, "the focused pane was 3D");
+        assert!(rt.state.scene.view3d.on, "the focused pane was 3D");
         let back = rt.state.split.views.iter().find(|(p, _)| *p == 2).map(|(_, v)| pose_of(v));
         assert_eq!(back, Some(pixel), "the Pixel's pane looks from where it did");
         assert_eq!(scenes(&rt.state).iter().map(|p| pose_of(&p.view)).collect::<Vec<_>>(), [pixel], "and draws from there");
@@ -2790,7 +2793,7 @@ mod tests {
             focus_now(s, 2);
         });
         settle(&mut rt);
-        assert_eq!(pose_of(&rt.state.view3d.view), pixel);
+        assert_eq!(pose_of(&rt.state.scene.view3d.view), pixel);
     }
 
     #[test]
@@ -2818,7 +2821,7 @@ mod tests {
     fn an_unfocused_3d_pane_shows_its_device_with_its_pair_where_the_scene_samples_it() {
         let rt = runtime(split_pair_scene);
         assert_eq!(rt.state.split.tree.focus, 1);
-        assert!(!rt.state.view3d.on, "the focused Pixel is flat");
+        assert!(!rt.state.scene.view3d.on, "the focused Pixel is flat");
         assert_eq!(scenes(&rt.state).iter().map(|p| p.mark).collect::<Vec<_>>(), [SCENE_MARK + 2]);
         let (slot, _) = rt.presented("pane-scene-2").expect("the iPhone's own scene");
         let (phone, _) = rt.presented("pane-screen-2").expect("the iPhone's screen");
