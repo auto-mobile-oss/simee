@@ -4,7 +4,9 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
-use rustix::net::{AddressFamily, SocketType, ipproto};
+#[cfg(unix)]
+use rustix::net::ipproto;
+use rustix::net::{AddressFamily, SocketType};
 
 use super::Dns;
 
@@ -14,6 +16,7 @@ fn family(addr: &SocketAddr) -> AddressFamily {
 
 /// Starts a non-blocking connect: the stream, and whether it already connected (loopback can).
 pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
+    start_sockets();
     let fd = rustix::net::socket(family(&addr), SocketType::STREAM, None)?;
     rustix::io::ioctl_fionbio(&fd, true)?;
     #[cfg(target_vendor = "apple")]
@@ -22,7 +25,8 @@ pub fn connect(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
     rustix::net::sockopt::set_tcp_nodelay(&fd, true)?;
     let done = match rustix::net::connect(&fd, &addr) {
         Ok(()) => true,
-        Err(rustix::io::Errno::INPROGRESS) => false,
+        // A non-blocking connect that hasn't finished: EINPROGRESS, WSAEWOULDBLOCK on Windows.
+        Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::WOULDBLOCK) => false,
         Err(e) => return Err(e.into()),
     };
     Ok((TcpStream::from(fd), done))
@@ -47,6 +51,7 @@ pub fn udp(addr: SocketAddr) -> io::Result<UdpSocket> {
 
 /// An unprivileged ICMP echo socket (`SOCK_DGRAM`, `IPPROTO_ICMP`): no root on macOS; on Linux
 /// only for groups in `net.ipv4.ping_group_range`. Read and written as a datagram socket.
+#[cfg(unix)]
 pub fn ping() -> io::Result<UdpSocket> {
     let fd = rustix::net::socket(AddressFamily::INET, SocketType::DGRAM, Some(ipproto::ICMP))?;
     let s = UdpSocket::from(fd);
@@ -54,7 +59,41 @@ pub fn ping() -> io::Result<UdpSocket> {
     Ok(s)
 }
 
+/// Windows has no unprivileged ICMP socket (`IcmpSendEcho` is the way, and needs `unsafe`):
+/// echoes to outside addresses get no reply.
+#[cfg(not(unix))]
+pub fn ping() -> io::Result<UdpSocket> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "ICMP echo to the host's network is not available on Windows"))
+}
+
+/// WinSock must be started before rustix makes a socket (std does it for its own sockets, and
+/// rustix doesn't); a no-op elsewhere.
+fn start_sockets() {
+    #[cfg(windows)]
+    {
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| {
+            // Failing here makes the next `socket` call fail with the same cause.
+            let _ = rustix::net::wsa_startup();
+        });
+    }
+}
+
+/// The host's resolver, where the host keeps one in a file.
+#[cfg(unix)]
+fn system_nameserver() -> Option<IpAddr> {
+    std::fs::read_to_string("/etc/resolv.conf").ok().as_deref().and_then(parse_resolv_conf)
+}
+
+/// Windows keeps its resolvers in the adapters' settings (`GetAdaptersAddresses`), which this
+/// crate can't call: use `Dns::Fixed` there.
+#[cfg(not(unix))]
+fn system_nameserver() -> Option<IpAddr> {
+    None
+}
+
 /// The first `nameserver` in a resolv.conf.
+#[cfg(any(unix, test))]
 pub fn parse_resolv_conf(text: &str) -> Option<IpAddr> {
     text.lines().find_map(|l| {
         let mut w = l.split_whitespace();
@@ -81,9 +120,9 @@ impl Resolver {
             Dns::System => {
                 if self.read_at.is_none_or(|t| t.elapsed() >= REREAD) {
                     self.read_at = Some(Instant::now());
-                    let found = std::fs::read_to_string("/etc/resolv.conf").ok().as_deref().and_then(parse_resolv_conf);
+                    let found = system_nameserver();
                     if found.is_none() && self.cached.is_some() {
-                        eprintln!("emu: net: no nameserver in /etc/resolv.conf; guest DNS fails");
+                        eprintln!("emu: net: no nameserver found; guest DNS fails");
                     }
                     self.cached = found.map(|ip| SocketAddr::new(ip, 53));
                 }

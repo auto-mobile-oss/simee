@@ -1146,6 +1146,7 @@ fn full_upload_loss_drops_the_guests_datagrams_and_pings_but_never_arp() {
 
 /// For other devices' tests: a NAT at 100% loss both ways, sent a ping, loses it (true), so a
 /// test that runs beside it knows the loss is live.
+#[cfg(unix)]
 pub(crate) fn full_loss_drops_a_ping() -> bool {
     let (_, mut n) = lossy(100.0, 100.0, 1);
     n.transmit(&arp_request(GW));

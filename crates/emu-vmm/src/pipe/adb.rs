@@ -8,16 +8,16 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
 use std::time::Duration;
 
-use rustix::buffer::spare_capacity;
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
+
+use crate::notify::Waker;
 
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService, WorkerEvent};
 
@@ -87,14 +87,14 @@ struct Route {
 /// rebooting guest comes back on the same port and clients aren't refused meanwhile. Each machine
 /// [`attach`](Self::attach)es to it. Dropping it closes the port.
 ///
-/// The accept thread sleeps in `poll` with no timeout, on the listener and on one end of a socket
-/// pair; [`Drop`] closes the other end, which wakes it to exit. An idle adb port costs no
+/// The accept thread sleeps in `poll` with no timeout, on the listener and on one end of a
+/// waker pair; [`Drop`] closes the other end, which wakes it to exit. An idle adb port costs no
 /// wakeups (it polled every 100 ms before).
 pub struct AdbListener {
     pub port: u16,
     route: Arc<Mutex<Route>>,
     /// Closing this wakes the accept thread to exit.
-    wake: Option<UnixStream>,
+    wake: Option<Waker>,
     /// Accept-loop iterations, for the idle-wakeup test.
     #[cfg_attr(not(test), allow(dead_code))]
     turns: Arc<AtomicUsize>,
@@ -108,7 +108,7 @@ impl AdbListener {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
-        let (wake, woken) = UnixStream::pair()?;
+        let (wake, woken) = crate::notify::pair()?;
         let route = Arc::new(Mutex::new(Route::default()));
         let turns = Arc::new(AtomicUsize::new(0));
         let (r, t) = (route.clone(), turns.clone());
@@ -387,6 +387,24 @@ impl TcpForward {
     }
 }
 
+/// Reads into the spare capacity of `buf`, appending what arrived.
+#[cfg(unix)]
+fn read_spare(s: &TcpStream, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    Ok(rustix::io::read(s, rustix::buffer::spare_capacity(buf))?)
+}
+
+/// The same where rustix has no `read` for sockets: the capacity is zeroed first (this crate
+/// can't read into uninitialised memory), so Windows pays a memset per read.
+#[cfg(not(unix))]
+fn read_spare(mut s: &TcpStream, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    use std::io::Read;
+    let at = buf.len();
+    buf.resize(buf.capacity(), 0);
+    let r = s.read(&mut buf[at..]);
+    buf.truncate(at + *r.as_ref().unwrap_or(&0));
+    r
+}
+
 fn spawn_reader(reader: TcpStream, ctx: PipeCtx, window: Arc<Window>) {
     let name = format!("adb-in-{}", ctx.conn);
     let _ = std::thread::Builder::new().name(name).spawn(move || {
@@ -397,7 +415,7 @@ fn spawn_reader(reader: TcpStream, ctx: PipeCtx, window: Arc<Window>) {
         // copied out, so queued data never pins a mostly empty 64 KiB buffer per read.
         let mut buf = Vec::with_capacity(READ_CHUNK);
         while window.wait_for_room() {
-            match rustix::io::read(&reader, spare_capacity(&mut buf)) {
+            match read_spare(&reader, &mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
                     window.queued.fetch_add(n, Ordering::SeqCst);
@@ -412,12 +430,12 @@ fn spawn_reader(reader: TcpStream, ctx: PipeCtx, window: Arc<Window>) {
                         return;
                     }
                 }
-                Err(Errno::AGAIN) => {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if !ready(&reader, PollFlags::IN) {
                         break;
                     }
                 }
-                Err(Errno::INTR) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
