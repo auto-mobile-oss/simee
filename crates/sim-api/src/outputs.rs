@@ -355,6 +355,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "scene_render",
         "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number}",
     ),
+    (
+        "scene_play",
+        r#"{state?: "planned"|"finished"|"stopped", name?: string, steps?: number, calls?: number, played?: number, total_ms?: number,
+            devices?: [string], timeline?: [{at_ms: number, step: number, set: object}], running?: boolean, done?: number,
+            stopping?: boolean, stopped?: boolean}"#,
+    ),
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load}"),

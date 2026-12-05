@@ -170,6 +170,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer),
   - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes"),
   - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line),
+  - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan),
   - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154),
   - BGRA→RGBA conversion,
   - `Frame` and PNG encoding,
