@@ -2211,7 +2211,8 @@ mod tests {
     }
 
     /// #846: the toggles are pinned over the top areas, not in them: a press on one is the
-    /// toggle's, never the window's drag.
+    /// toggle's, never the window's drag. macOS only: Linux and Windows keep the native frame's
+    /// caption, so no press in the window's own top area drags it there.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_press_on_a_toggle_never_drags_the_window() {

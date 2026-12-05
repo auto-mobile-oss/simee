@@ -1565,7 +1565,9 @@ mod tests {
         assert!(form.busy.is_none() && !form.types.is_empty() && form.runtime.is_some());
     }
 
-    /// The window's top area still moves the main window, as the admission sheet's does.
+    /// The window's top area still moves the main window, as the admission sheet's does. macOS
+    /// only: there the window draws its own top area (a transparent titlebar); Linux and Windows
+    /// keep the native frame's caption, which drags the window with no band of ours to test.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_window_drags_under_the_sheet() {

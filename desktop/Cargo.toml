@@ -28,8 +28,9 @@ serde = "1"
 serde_json = "1"
 # The grid's thumbnails come back from the API as base64 PNGs (`src/thumbs.rs`); sim-api builds it already.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
-# SIGINT and SIGTERM quit the app like ⌘Q (`src/signals.rs`). The root workspace's entry,
-# repeated here because this is a workspace of its own.
+# SIGINT and SIGTERM quit the app like ⌘Q (`src/signals.rs`), and on Windows Ctrl+C and Ctrl+Break
+# (the C runtime's SIGINT and SIGBREAK, through `signal_hook::flag`; the iterator is unix only). The
+# root workspace's entry, repeated here because this is a workspace of its own.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 # The 3D view's own pipeline (`src/scene/`) in a Rune compositor, which hands it Rune's wgpu
 # device. Rune doesn't re-export wgpu: this is the version and features Rune already builds, so
@@ -38,10 +39,12 @@ wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"
 rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
 
 # HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
-# builds aws-lc's C. On for every desktop target, Linux included (#714), but the macOS cross-lint
-# from a host with no Apple SDK (`--cfg simee_no_apple_sdk`, docs/development.md "Linting macOS
-# code from Linux"), which has no C compiler for it.
-[target.'cfg(any(target_os = "linux", all(target_os = "macos", not(simee_no_apple_sdk))))'.dependencies]
+# builds aws-lc's C. On for every desktop target, Linux (#714) and Windows (#2009) included: the
+# MSVC runner builds aws-lc with what it has, as the root workspace's `windows` job does for
+# `simee`'s default features. Off only for the macOS cross-lint from a host with no Apple SDK
+# (`--cfg simee_no_apple_sdk`, docs/development.md "Linting macOS code from Linux"), which has no
+# C compiler for it.
+[target.'cfg(any(target_os = "linux", target_os = "windows", all(target_os = "macos", not(simee_no_apple_sdk))))'.dependencies]
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 # The recordings player decodes with VideoToolbox (`src/player.rs`'s `VtCodec`, #1055): sim-encode's

@@ -430,11 +430,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             &["-c", "cargo build --release --quiet -p simee-emu -p simee && scripts/check-imports.sh"],
         ));
     }
-    if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) && host.os == "windows" {
-        for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
-            steps.push(skip(label, "the desktop app doesn't build on Windows yet (#250)"));
-        }
-    } else if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) {
+    // Every host runs the desktop's own checks, Windows included (#2009, CI's `desktop-windows`).
+    if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) {
         let desktop = |label: &str, args: &[&str]| {
             Planned::Run(Step {
                 label: label.into(),
@@ -938,10 +935,15 @@ mod tests {
         assert!(!has(Mode::Quick, &["desktop/src/main.rs"]));
         let steps = plan(Mode::All, &linux(), &all_tools(), &[]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "desktop clippy" && s.dir == Some("desktop"))));
-        // Windows says why it doesn't run them, even with --all.
+        // Windows runs them too (#2009), in desktop/, and says which tests only a Mac runs.
         let steps = plan(Mode::All, &windows(), &all_tools(), &[]);
-        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "desktop tests" && why.contains("#250"))));
-        assert!(!steps.iter().any(|s| matches!(s, Planned::Run(s) if s.dir.is_some())));
+        for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+            assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label && s.dir == Some("desktop"))), "{label}");
+        }
+        assert!(steps.iter().any(|s| matches!(s, Planned::Note { label, .. } if label == "desktop tests")));
+        assert!(
+            !labels(&plan(Mode::Changed, &windows(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]))).contains(&"desktop tests")
+        );
         assert_eq!(
             rerun(&Step { label: "x".into(), program: "cargo".into(), args: vec!["test".into()], dir: Some("desktop"), stream: false }),
             "cd desktop && cargo test"

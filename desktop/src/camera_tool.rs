@@ -1664,6 +1664,16 @@ mod tests {
         assert_eq!(video.is_some(), cfg!(target_os = "macos"), "movies decode with AVFoundation");
     }
 
+    /// The paths a drop brings on Windows: a drive and backslashes, kept as they are.
+    #[cfg(windows)]
+    #[test]
+    fn a_dropped_windows_file_links_by_its_kind() {
+        let image = file_source(&PathBuf::from(r"C:\Users\x\Pictures\Photo One.JPG"));
+        assert_eq!(image.as_deref(), Some(r"image:C:\Users\x\Pictures\Photo One.JPG"));
+        assert_eq!(file_source(&PathBuf::from(r"D:\notes.txt")), None);
+        assert_eq!(file_source(&PathBuf::from(r"C:\clip.mp4")), None, "movies decode with AVFoundation, macOS only");
+    }
+
     // ----- the capture thread, over a fake hub -------------------------------------------------
 
     #[derive(Default)]
