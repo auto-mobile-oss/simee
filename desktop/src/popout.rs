@@ -3714,6 +3714,19 @@ mod tests {
         assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
     }
 
+    /// #2055: a portrait phone's lock on macOS (420 by 848) has a minimum width above the title
+    /// band's floor, so the floor never resizes a macOS pop-out: a 1-point change to the band's
+    /// constants would otherwise start to.
+    #[test]
+    fn the_macos_band_floor_never_applies_to_a_phones_lock() {
+        let shape = aspect_for((1080, 2400), false).expect("a shape");
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Macos);
+        let floor = band_min_w(crate::host_terms::Host::Macos);
+        let min = min_size_for(Some(shape));
+        assert_eq!(min.1, MIN_H, "the minimum is MIN_H tall on the lock's shape, not floored: {min:?}");
+        assert!(min.0 > floor, "the minimum width {} is above macOS' band floor {floor}", min.0);
+    }
+
     /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
     /// whole, so it opens on its shape and the lock has nothing to snap back on the first drag.
     #[test]
