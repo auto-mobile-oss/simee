@@ -4094,6 +4094,7 @@ dependencies = [
  "serde",
  "simee-core",
  "thiserror 2.0.21",
+ "windows",
  "zune-jpeg",
 ]
 
