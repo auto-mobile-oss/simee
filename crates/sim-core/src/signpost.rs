@@ -15,6 +15,16 @@ use serde_json::Value;
 /// What the device's `log stream` is asked to keep: about 50 lines a second for an app.
 pub const PREDICATE: &str = "subsystem == \"com.apple.coreanimation\" AND signpostName == \"Commit\"";
 
+/// [`PREDICATE`] narrowed to one process, so the device's `log` drops every other app's commits.
+pub fn predicate(pid: u32) -> String {
+    format!("{PREDICATE} AND processID == {pid}")
+}
+
+/// The arguments of the in-device `log` that streams `pid`'s commits as JSON lines.
+pub fn log_args(pid: u32) -> Vec<String> {
+    ["stream", "--signpost", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([predicate(pid)]).collect()
+}
+
 /// Mach ticks to nanoseconds: `ticks * numer / denom` (24 MHz here: 125 / 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timebase {
@@ -92,6 +102,14 @@ mod tests {
         assert!((mine[0] - 1.0).abs() < 1e-9 && (mine[2] - 2.0).abs() < 1e-9);
         assert_eq!(commits(&text, None, TB).len(), 4);
         assert!(commits(&text, Some(9), TB).is_empty());
+    }
+
+    #[test]
+    fn the_stream_asks_for_one_apps_commits() {
+        assert_eq!(predicate(42), format!("{PREDICATE} AND processID == 42"));
+        let args = log_args(42);
+        assert_eq!(&args[..5], ["stream", "--signpost", "--style", "ndjson", "--predicate"]);
+        assert_eq!(args[5], predicate(42));
     }
 
     #[test]

@@ -636,9 +636,31 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             }
             control.sweep(|other| sim_coresim::procs::proc(other).is_some());
             let called = wall_ms();
-            let (summary, raw) =
-                ui_trace::measure_at(&control, level, window, keep_trace, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
-            let mut result = ui_trace::trace_result(&app, &summary, top);
+            // The app's Core Animation commits (#736): one in-device `log stream --signpost` for
+            // the app, attached before the trace starts and stopped after it ends.
+            let log_pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
+            let (numer, denom) = sim_hostclock::mach_timebase();
+            let open = || {
+                let (stream_pid, reader) = device.exec_stream("log", &sim_core::signpost::log_args(log_pid), &[]).map_err(err)?;
+                // As frame_stats stops its stream: a signal, while the output is still open (#139).
+                let stop = move || {
+                    let _ = sim_coresim::procs::terminate(stream_pid);
+                };
+                Ok(ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+            };
+            let (summary, raw, commits) = ui_trace::measure_with_commits(
+                &control,
+                level,
+                window,
+                keep_trace,
+                std::thread::sleep,
+                log_pid,
+                sim_core::signpost::Timebase { numer, denom },
+                ui_trace::StreamTimes::default(),
+                open,
+            )
+            .map_err(|e| ui_trace::refused(&app, &e))?;
+            let mut result = ui_trace::trace_result_signposts(&app, &summary, top, &commits);
             ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), raw, &mut result);
             Ok(result)
         }

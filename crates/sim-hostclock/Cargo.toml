@@ -19,13 +19,13 @@ doctest = false
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 rustix.workspace = true
 
-# macOS: `clock_gettime(CLOCK_UPTIME_RAW)`, which rustix doesn't expose on Darwin (one `unsafe`
-# call, `mono_ns` below).
+# macOS: `clock_gettime(CLOCK_UPTIME_RAW)`, which rustix doesn't expose on Darwin, and
+# `mach_timebase_info` (one `unsafe` call each, `mono_ns` and `mach_timebase`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
-# The workspace's lints, but `unsafe` is denied rather than forbidden: the macOS reader has one
-# `unsafe` call, allowed on that function alone.
+# The workspace's lints, but `unsafe` is denied rather than forbidden: the macOS readers have one
+# `unsafe` call each, allowed on those functions alone.
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

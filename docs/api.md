@@ -1672,7 +1672,12 @@ was found and measured is in docs/research/swiftui-updates.md.
     `"SwiftUICore"` for a type declared there). Such a name is two rows only where the app's body returns a type
     only the app declares, else one row, the app's. A type declared in an `extension` is listed as
     `Inner`, not `Outer.Inner`.
-  - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.
+  - `frames` counts the app's Core Animation `Commit` signposts in the trace's span, from one
+    `log stream --signpost` in the device that `ui_updates` attaches before the trace starts and
+    stops after it ends; `per_frame` then has one entry per commit. A commit is not yet confirmed
+    as a displayed frame, and commits may outnumber them (`limits` says so). When the stream
+    can't start, the window still answers, with `frames` null and the reason in `limits`.
+  - `skips`, `file`, `line` and `causes` are null or empty: `limits` says why.
 - **`source: "instruments"`** records Instruments' SwiftUI template with
   `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported
   `swiftui-updates` and `swiftui-update-groups` tables. It needs no `ui_trace`, and it fills `causes`

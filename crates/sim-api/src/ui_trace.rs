@@ -26,8 +26,9 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, TryLockError};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -75,6 +76,9 @@ fn module_limit(summary: &Summary) -> &'static str {
     }
 }
 
+/// Why `frames` is called a count of commits until a device check says otherwise (#736).
+const COMMITS_LIMIT: &str = "commits may exceed displayed frames: a transaction committed off the main thread or with nothing to draw is counted too (a host check saw 72 commits/s on a 60 Hz display); not yet checked on a device (#736)";
+
 /// What a window's limits say about skips, causes and frames: they depend on how it was asked.
 fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str> {
     let mut limits = Vec::new();
@@ -88,11 +92,16 @@ fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str
     } else {
         "causes: not asked for: pass causes: true (trace level 3); source `instruments` also reports them"
     });
-    limits.push(if commits.is_some() {
-        "frames: Core Animation `Commit` signposts of the app in the window; a pass belongs to the commit that follows it"
+    if commits.is_some() {
+        limits.push(
+            "frames: counts commits, the app's Core Animation `Commit` signposts in the trace's span (`log stream --signpost` in the device), not frames the display showed; `per_frame` has one entry per commit that followed a pass, and a pass belongs to the commit that follows it",
+        );
+        limits.push(COMMITS_LIMIT);
     } else {
-        "frames: null: the trace has update passes, not the frames the app drew, and `per_frame` groups passes that begin within 8 ms of each other; the app's Core Animation `Commit` signposts (`log stream --signpost` in the device) would fill it, which ui_updates doesn't run yet (#736)"
-    });
+        limits.push(
+            "frames: null: the trace has update passes, not the frames the app drew, and `per_frame` groups passes that begin within 8 ms of each other; the app's Core Animation `Commit` signposts, from a `log stream --signpost` in the device around the window, fill it when the stream runs",
+        );
+    }
     limits
 }
 
@@ -400,6 +409,141 @@ pub fn measure_at(
     Ok((summary, Some(RawTrace::new(path.clone(), path))))
 }
 
+/// A running in-device `log stream` (`signpost::log_args`): its output, and how to stop it.
+pub struct LogStream {
+    pub reader: Box<dyn Read + Send>,
+    pub stop: Box<dyn FnOnce() + Send>,
+}
+
+/// How long the stream around a window may take, at each step.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamTimes {
+    /// For `log`'s first line (its `Filtering the log data` banner), the sign it is attached; the
+    /// trace starts after it, since a pass is counted only against commits the stream saw.
+    pub ready: Duration,
+    /// Kept reading after the trace stopped, for commits still on their way (the delivery delay
+    /// is unmeasured, #736).
+    pub grace: Duration,
+    /// For the output to end once the stream is stopped.
+    pub drain: Duration,
+}
+
+impl Default for StreamTimes {
+    fn default() -> Self {
+        Self { ready: Duration::from_secs(5), grace: Duration::from_millis(250), drain: Duration::from_secs(5) }
+    }
+}
+
+/// What a stream's reader tells the window.
+enum StreamEvent {
+    Ready,
+    Ended,
+}
+
+/// A stream being read on its own thread, into the lines that may be commits.
+pub struct Attached {
+    lines: Arc<Mutex<String>>,
+    events: mpsc::Receiver<StreamEvent>,
+    stop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Attached {
+    /// Reads `stream` on a thread and waits up to `ready` for its first line. A stream that ends
+    /// or says nothing first is stopped, and the window goes on without it.
+    pub fn attach(stream: LogStream, ready: Duration) -> Result<Self, String> {
+        let LogStream { reader, stop } = stream;
+        let lines = Arc::new(Mutex::new(String::new()));
+        let (tx, events) = mpsc::channel();
+        let into = lines.clone();
+        let read = std::thread::Builder::new().name("ui-updates-signposts".into()).spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            let mut first = true;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if first {
+                            first = false;
+                            let _ = tx.send(StreamEvent::Ready);
+                        }
+                        // Only a signpost can be a commit; the banner and the rest aren't kept.
+                        if line.contains("machTimestamp") {
+                            into.lock().unwrap_or_else(PoisonError::into_inner).push_str(&line);
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(StreamEvent::Ended);
+        });
+        let mut attached = Self { lines, events, stop: Some(stop) };
+        if let Err(e) = read {
+            attached.halt();
+            return Err(format!("can't read `log stream`: {e}"));
+        }
+        match attached.events.recv_timeout(ready) {
+            Ok(StreamEvent::Ready) => Ok(attached),
+            Ok(StreamEvent::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                attached.halt();
+                Err("`log stream` ended before it printed anything".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                attached.halt();
+                Err(format!("`log stream` printed nothing in {} s", ready.as_secs_f64()))
+            }
+        }
+    }
+
+    fn halt(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+    }
+
+    /// Reads on for `grace`, stops the stream, waits up to `drain` for its output to end and
+    /// hands back the signpost lines it had.
+    pub fn finish(mut self, grace: Duration, drain: Duration) -> String {
+        std::thread::sleep(grace);
+        self.halt();
+        let deadline = Instant::now() + drain;
+        // An output still open past `drain` has given what the window needs by now.
+        while let Ok(StreamEvent::Ready) = self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {}
+        std::mem::take(&mut *self.lines.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+/// A window's summary, its kept trace, and its commits or why it has none.
+pub type Measured = (Summary, Option<RawTrace>, Result<Vec<f64>, String>);
+
+/// [`measure_at`] with the app's Core Animation `Commit` signposts: `open` starts the device's
+/// `log stream` for process `pid` before the trace does, and the stream is read until the trace
+/// has stopped. The commits are seconds on the trace's clock (`timebase` converts the stream's
+/// mach ticks), or why there are none: a stream that fails leaves the window as it was.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_with_commits(
+    control: &Control,
+    level: u32,
+    window: Duration,
+    keep: bool,
+    wait: impl FnOnce(Duration),
+    pid: u32,
+    timebase: signpost::Timebase,
+    times: StreamTimes,
+    open: impl FnOnce() -> Result<LogStream, String>,
+) -> Result<Measured, String> {
+    let attached = open().and_then(|stream| Attached::attach(stream, times.ready));
+    let (summary, raw) = measure_at(control, level, window, keep, wait)?;
+    let commits = attached.map(|a| a.finish(times.grace, times.drain)).map(|text| signpost::commits(&text, Some(pid), timebase));
+    Ok((summary, raw, commits))
+}
+
 /// Why an app that isn't traced can't be measured, and what to do.
 pub fn not_traced(app: &str) -> String {
     format!(
@@ -514,7 +658,8 @@ pub fn keep(
     crate::perf::keep_ui_updates(store, device, Platform::Ios, tool, span, raw, result);
 }
 
-/// The result of a trace window.
+/// The result of a trace window without signposts.
+#[cfg(test)]
 pub fn trace_result(app: &str, summary: &Summary, top: usize) -> Value {
     trace_result_with(app, summary, top, None)
 }
@@ -531,6 +676,25 @@ pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Opti
     limits.push(&uikit);
     limits.extend_from_slice(TRACE_LIMITS);
     result_with("trace", app, summary, window_ms, top, &limits, commits)
+}
+
+/// [`trace_result_with`] for what the window's stream gave: its commits, or why it had none
+/// (`frames` null, the reason in `limits`). A stream with no commits says so too: the app drew
+/// nothing, or the device delivered none.
+pub fn trace_result_signposts(app: &str, summary: &Summary, top: usize, commits: &Result<Vec<f64>, String>) -> Value {
+    let mut result = trace_result_with(app, summary, top, commits.as_deref().ok());
+    let extra = match commits {
+        Ok(c) if c.is_empty() => Some(
+            "frames: 0: the device's `log stream` delivered no `Commit` signpost of the app: it drew nothing in the window, or the stream didn't pass them on"
+                .to_owned(),
+        ),
+        Ok(_) => None,
+        Err(why) => Some(format!("frames: null: the device's `log stream --signpost` didn't run for the window: {why}")),
+    };
+    if let (Some(line), Some(limits)) = (extra, result["limits"].as_array_mut()) {
+        limits.push(Value::String(line));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1040,11 +1204,157 @@ mod tests {
             [(Some(20.0), Some(2)), (Some(120.0), Some(1))]
         );
         assert!(
-            r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("frames: Core Animation")))
+            r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("frames: counts commits")))
         );
         // A pass after the last commit is its own frame.
         let after = trace_result_with("a", &summary, 5, Some(&[10.02]));
         assert_eq!(after["per_frame"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// A fake in-device `log stream`: `lines` are written before it is handed over, and stopping
+    /// it closes its output, as signaling the device's `log` does. `stopped` counts the stops.
+    fn fake_stream(lines: &[String], stopped: &Arc<std::sync::atomic::AtomicUsize>) -> LogStream {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        for line in lines {
+            writeln!(writer, "{line}").expect("write");
+        }
+        let stopped = stopped.clone();
+        LogStream {
+            reader: Box::new(reader),
+            stop: Box::new(move || {
+                stopped.fetch_add(1, Ordering::SeqCst);
+                drop(writer);
+            }),
+        }
+    }
+
+    fn commit_line(pid: u32, ticks: u64) -> String {
+        format!(
+            r#"{{"subsystem":"com.apple.coreanimation","category":"Transaction","signpostName":"Commit","signpostType":"event","processID":{pid},"machTimestamp":{ticks}}}"#
+        )
+    }
+
+    const QUICK: StreamTimes = StreamTimes { ready: Duration::from_secs(5), grace: Duration::ZERO, drain: Duration::from_secs(5) };
+    const NS: signpost::Timebase = signpost::Timebase { numer: 1, denom: 1 };
+
+    /// The stream is attached before the trace starts and stopped after it ends; its commits of
+    /// the app inside the trace's span become `frames`, called commits in `limits`.
+    #[test]
+    fn a_windows_signpost_stream_fills_frames_with_commits() {
+        let dir = temp("signposts");
+        let app = FakeApp::start(&dir, 70, true, false);
+        let span = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
+        let (first, last) = (span.first_s.expect("first"), span.last_s.expect("last"));
+        let ns = |s: f64| (s * 1e9) as u64;
+        let mid = (first + last) / 2.0;
+        let lines = [
+            "Filtering the log data using \"subsystem == ...\"".to_owned(),
+            commit_line(70, ns(first + 0.001)),
+            commit_line(70, ns(mid)),
+            commit_line(71, ns(mid)),
+            commit_line(70, ns(last + 5.0)),
+        ];
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let order = Mutex::new(Vec::new());
+        let (summary, raw, commits) = measure_with_commits(
+            &Control::new(&dir, 70),
+            1,
+            Duration::ZERO,
+            false,
+            |_| order.lock().expect("order").push("window"),
+            70,
+            NS,
+            QUICK,
+            || {
+                order.lock().expect("order").push("open");
+                Ok(fake_stream(&lines, &stopped))
+            },
+        )
+        .expect("measured");
+        assert!(raw.is_none());
+        assert_eq!(app.finish(), ["start", "stop"]);
+        assert_eq!(*order.lock().expect("order"), ["open", "window"]);
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        let commits = commits.expect("commits");
+        assert_eq!(commits.len(), 3, "the other process's commit is left out");
+        let r = trace_result_signposts("a", &summary, 3, &Ok(commits));
+        assert_eq!(r["frames"].as_u64(), Some(2), "the commit after the trace's span isn't counted");
+        let limits: Vec<&str> = r["limits"].as_array().expect("limits").iter().filter_map(Value::as_str).collect();
+        assert!(limits.iter().any(|l| l.starts_with("frames: counts commits")));
+        assert!(limits.contains(&COMMITS_LIMIT));
+        assert!(limits.iter().all(|l| !l.starts_with("frames: null")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stream that can't start, ends at once or says nothing leaves the window as it was:
+    /// measured, `frames` null, and `limits` says why; a stream that was started is stopped.
+    #[test]
+    fn a_stream_that_fails_leaves_the_window_without_frames() {
+        let dir = temp("signposts-fail");
+        let app = FakeApp::start(&dir, 72, true, false);
+        let control = Control::new(&dir, 72);
+        let (summary, _, commits) =
+            measure_with_commits(&control, 1, Duration::ZERO, false, |_| {}, 72, NS, QUICK, || Err("no `log` in the runtime".into()))
+                .expect("measured anyway");
+        let why = commits.expect_err("no stream");
+        assert_eq!(why, "no `log` in the runtime");
+        let r = trace_result_signposts("a", &summary, 3, &Err(why));
+        assert!(r["frames"].is_null());
+        let limits: Vec<&str> = r["limits"].as_array().expect("limits").iter().filter_map(Value::as_str).collect();
+        assert!(
+            limits.iter().any(|l| l.starts_with("frames: null: the device's `log stream --signpost` didn't run")
+                && l.ends_with("no `log` in the runtime"))
+        );
+        assert!(!limits.contains(&COMMITS_LIMIT));
+
+        // Ends before its first line: an empty stream whose writer is already gone.
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(writer);
+        let ended = Attached::attach(LogStream { reader: Box::new(reader), stop: Box::new(|| {}) }, Duration::from_secs(5));
+        assert!(ended.err().is_some_and(|e| e.contains("ended before")));
+
+        // Silent: stopped after `ready`.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let silent = Attached::attach(fake_stream(&[], &stopped), Duration::from_millis(30));
+        assert!(silent.err().is_some_and(|e| e.contains("printed nothing")));
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+
+        // A window that fails stops the stream it started.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let banner = ["Filtering the log data".to_owned()];
+        let no_swiftui = FakeApp::start(&dir, 73, false, false);
+        let refused = measure_with_commits(
+            &Control::new(&dir, 73),
+            1,
+            Duration::ZERO,
+            false,
+            |_| {},
+            73,
+            NS,
+            QUICK,
+            || Ok(fake_stream(&banner, &stopped)),
+        );
+        assert!(refused.is_err());
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        no_swiftui.finish();
+        assert_eq!(app.finish(), ["start", "stop"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stream with no commit of the app gives `frames` 0, and `limits` says it may be the stream.
+    #[test]
+    fn a_stream_without_commits_says_so() {
+        let summary = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
+        let r = trace_result_signposts("a", &summary, 3, &Ok(Vec::new()));
+        assert_eq!(r["frames"].as_u64(), Some(0));
+        assert!(
+            r["limits"]
+                .as_array()
+                .expect("limits")
+                .iter()
+                .any(|l| l.as_str().is_some_and(|l| l.starts_with("frames: 0: the device's `log stream` delivered no")))
+        );
     }
 
     /// The sample app's module list (`sim_core::agtrace`'s synthetic sidecar).
