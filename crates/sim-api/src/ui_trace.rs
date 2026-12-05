@@ -6,8 +6,11 @@
 //! until asked. A simulator app's files are the host's, so the two talk through files in
 //! `$TMPDIR/simee-uitrace/` of the app: this side renames `<pid>.cmd` into place (`start`, `stop`),
 //! the library answers in `<pid>.ack`, and between the two AttributeGraph writes
-//! `<pid>-NNNN.ag-trace`. [`Control`] is this side of that, and has no device in it: the tests run
-//! it against a thread that plays the library.
+//! `<pid>-NNNN.ag-trace`. At `stop` the library also writes `<pid>.modules`, the types the app's own
+//! images declare with their modules ([`agtrace::Modules`]), before it answers: the rows then say
+//! whose each view is (#737). A library built before that writes none, and the rows are as before.
+//! [`Control`] is this side of that, and has no device in it: the tests run it against a thread
+//! that plays the library.
 //!
 //! The window is the trace's own: it begins when the app starts tracing and ends when it stops, on
 //! the app's clock, so the wait for an answer is not part of what is measured.
@@ -28,7 +31,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::agtrace::{self, Summary};
+use sim_core::agtrace::{self, Modules, Summary};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::signpost;
@@ -61,10 +64,16 @@ pub const DEFAULT_TOP: usize = 50;
 const FRAME_GAP_S: f64 = 0.008;
 
 /// What the measurement can't see, whatever the app.
-const TRACE_LIMITS: &[&str] = &[
-    "names carry no module: types of one name (an app's and SwiftUI's own) are one row",
-    "no source locations: a trace has type names only",
-];
+const TRACE_LIMITS: &[&str] = &["no source locations: a trace has type names only"];
+
+/// What a window's rows say about modules: the app's tracer listed its types, or it didn't.
+fn module_limit(summary: &Summary) -> &'static str {
+    if summary.modules {
+        "modules: the app's own views carry their module (`app: true`), every other view is a framework's (`app: false`, module null); a name the app and SwiftUI both declare is two rows where the app's body returns another of the app's types, else one row, the app's"
+    } else {
+        "names carry no module: types of one name (an app's and SwiftUI's own) are one row; launch the app again with ui_trace for a tracer that lists the app's modules"
+    }
+}
 
 /// What a window's limits say about skips, causes and frames: they depend on how it was asked.
 fn detail_limits(summary: &Summary, commits: Option<&[f64]>) -> Vec<&'static str> {
@@ -276,6 +285,15 @@ impl Control {
         self.traces().pop().ok_or_else(|| format!("the app stopped tracing and left no trace in {}", self.dir.display()))
     }
 
+    /// The module list the library wrote at the last `stop`, which is then removed: `None` when it
+    /// wrote none (an older library) or one this side can't read.
+    pub fn modules(&self) -> Option<Modules> {
+        let path = self.file(".modules");
+        let text = fs::read_to_string(&path).ok();
+        let _ = fs::remove_file(&path);
+        text.as_deref().and_then(Modules::parse)
+    }
+
     /// Removes what processes that are gone left in the directory (`alive` says which pids run).
     pub fn sweep(&self, alive: impl Fn(i32) -> bool) {
         for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
@@ -340,8 +358,10 @@ pub fn measure_at(
     control.start_at(level)?;
     wait(window);
     let trace = control.stop()?;
-    let read =
-        fs::File::open(&trace).map_err(|e| e.to_string()).and_then(|f| agtrace::summarize_at(f, None, level).map_err(|e| e.to_string()));
+    let modules = control.modules();
+    let read = fs::File::open(&trace)
+        .map_err(|e| e.to_string())
+        .and_then(|f| agtrace::summarize_with(f, None, level, modules.as_ref()).map_err(|e| e.to_string()));
     let summary = match read {
         Ok(summary) => summary,
         Err(e) => {
@@ -425,8 +445,8 @@ pub fn result_with(
         .take(top)
         .map(|v| {
             json!({
-                "name": v.name, "file": null, "line": null, "updates": v.updates, "skips": v.skips,
-                "total_ms": round(v.total_ms), "causes": v.causes,
+                "name": v.name, "module": v.module, "app": v.app, "file": null, "line": null,
+                "updates": v.updates, "skips": v.skips, "total_ms": round(v.total_ms), "causes": v.causes,
             })
         })
         .collect();
@@ -485,6 +505,7 @@ pub fn trace_result_with(app: &str, summary: &Summary, top: usize, commits: Opti
         _ => 0.0,
     };
     let mut limits = detail_limits(summary, commits);
+    limits.push(module_limit(summary));
     limits.extend_from_slice(TRACE_LIMITS);
     result_with("trace", app, summary, window_ms, top, &limits, commits)
 }
@@ -552,6 +573,11 @@ mod tests {
 
     impl FakeApp {
         fn start(dir: &Path, pid: i32, swiftui: bool, tracing: bool) -> Self {
+            Self::start_with(dir, pid, swiftui, tracing, None)
+        }
+
+        /// [`FakeApp::start`] for a library that writes `modules` as its module list at `stop`.
+        fn start_with(dir: &Path, pid: i32, swiftui: bool, tracing: bool, modules: Option<&'static str>) -> Self {
             fs::create_dir_all(dir).expect("dir");
             fs::write(dir.join(format!("{pid}.ready")), "1\n").expect("ready");
             let stop = Arc::new(AtomicBool::new(false));
@@ -581,6 +607,9 @@ mod tests {
                         ("stop", _, true) => {
                             tracing = false;
                             fs::write(dir.join(format!("{pid}-{:04}.ag-trace", number.max(1))), TRACE).expect("trace");
+                            if let Some(modules) = modules {
+                                fs::write(dir.join(format!("{pid}.modules")), modules).expect("modules");
+                            }
                             "ok"
                         }
                         _ => "error: unknown command",
@@ -954,6 +983,8 @@ mod tests {
                 instances: 1,
                 skips: Some(4),
                 causes: vec!["@self (parent Root)".into()],
+                module: None,
+                app: None,
             }],
             timeline: vec![
                 sim_core::agtrace::Pass { t_s: 10.001, updates: 1, update_ms: 1.0 },
@@ -983,6 +1014,44 @@ mod tests {
         // A pass after the last commit is its own frame.
         let after = trace_result_with("a", &summary, 5, Some(&[10.02]));
         assert_eq!(after["per_frame"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// The sample app's module list (`sim_core::agtrace`'s synthetic sidecar).
+    const MODULES: &str = include_str!("../../sim-core/testdata/agtrace-updates-sample-ios27.2.modules");
+
+    /// A library that lists the app's modules at `stop`: the rows say whose each view is, the list
+    /// is removed with the trace, and the limits say how names were classed.
+    #[test]
+    fn the_apps_module_list_classes_the_rows_and_is_removed() {
+        let dir = temp("modules");
+        let app = FakeApp::start_with(&dir, 63, true, false, Some(MODULES));
+        let (summary, _) = measure(&Control::new(&dir, 63), Duration::ZERO, false, |_| {}).expect("measured");
+        assert_eq!(app.finish(), ["start", "stop"]);
+        assert_eq!(names(&dir), ["63.ready", "63.window"]);
+        assert!(summary.modules);
+        let r = trace_result("dev.simee.research.updates", &summary, 100);
+        let nodes = r["nodes"].as_array().expect("nodes");
+        let root = nodes.iter().find(|n| n["name"] == "RootView").expect("RootView");
+        assert_eq!((root["module"].as_str(), root["app"].as_bool()), (Some("UpdatesSample"), Some(true)));
+        assert!(nodes.iter().any(|n| n["app"] == json!(false) && n["module"].is_null()), "framework views");
+        let limits = r["limits"].as_array().expect("limits");
+        assert!(limits.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("modules: the app's own views"))));
+        assert!(!limits.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("names carry no module"))));
+
+        // A library that writes no list (built before #737), or one this side can't read: one row
+        // a name, as before.
+        for list in [None, Some("2\napp\tX\tRootView\n")] {
+            let app = FakeApp::start_with(&dir, 64, true, false, list);
+            let (summary, _) = measure(&Control::new(&dir, 64), Duration::ZERO, false, |_| {}).expect("measured");
+            app.finish();
+            assert!(!summary.modules);
+            let r = trace_result("a", &summary, 100);
+            assert!(r["nodes"].as_array().expect("nodes").iter().all(|n| n["module"].is_null() && n["app"].is_null()));
+            assert!(
+                r["limits"].as_array().expect("limits").iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("names carry no module")))
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
