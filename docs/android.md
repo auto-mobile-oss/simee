@@ -1219,8 +1219,13 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   device:
 
   ```bash
-  cargo run --release -p simee-core --example frame_trace -- --lane 2 /tmp/ft-emu-*.jsonl /tmp/ft-desktop-*.jsonl
+  cargo run --release -p simee-core --example frame_trace -- --lane 2 /tmp/ft-emu-<pid>.jsonl $(ls -t /tmp/ft-desktop-*.jsonl | head -1)
   ```
+
+  Name the one `emu` file of that lane's device: with two devices there are two, and the report
+  refuses both. The file is named by the emulator's pid: take the pid of the emulator running
+  the AVD the `lane N:` line names (for example from `ps`), since emu's own file doesn't carry
+  its AVD yet. A `--lane` the desktop's file has no records for is an error.
 
   The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
   share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the

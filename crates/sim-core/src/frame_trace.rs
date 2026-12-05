@@ -416,7 +416,8 @@ pub fn parse(text: &str) -> Result<Trace, String> {
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", n + 2))?;
         if let Some(lane) = v.get("lane_name").and_then(|l| l.as_u64()) {
             let device = v.get("device").and_then(|d| d.as_str()).ok_or_else(|| format!("line {}: no device", n + 2))?;
-            names.insert(lane as u16, device.to_owned());
+            let lane = u16::try_from(lane).map_err(|_| format!("line {}: lane {lane} is past u16", n + 2))?;
+            names.insert(lane, device.to_owned());
             continue;
         }
         let frame = v.get("frame").and_then(|f| f.as_u64()).ok_or_else(|| format!("line {}: no frame", n + 2))?;

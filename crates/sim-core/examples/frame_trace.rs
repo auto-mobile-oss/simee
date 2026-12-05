@@ -47,6 +47,11 @@ fn main() {
         std::process::exit(1);
     }
     if let Some(lane) = lane {
+        let present = traces.iter().any(|t| t.process != "emu" && t.records.iter().any(|r| r.lane == lane));
+        if !present {
+            eprintln!("frame_trace: no records on lane {lane} in the client files");
+            std::process::exit(1);
+        }
         traces = select_lane(traces, lane);
     }
     print!("{}", analyze(&traces).to_text());
