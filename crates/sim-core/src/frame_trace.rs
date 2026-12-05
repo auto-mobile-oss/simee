@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering, fence};
 
 /// Frames the ring keeps (about 68 s at 60 fps). A power of two.
 pub const CAPACITY: usize = 4096;
@@ -261,6 +261,48 @@ pub fn mark(frame: u64, stage: Stage) {
     }
 }
 
+/// Hands out lanes (see [`FrameTrace::mark_lane`]) to the clients of one process, 1 up: two
+/// devices' display clients in one desktop each stamp their own frames' stages, since their frame
+/// numbers overlap (each emulator counts from 1).
+///
+/// Past the seventh lane the numbers keep counting and the rings are shared: lane 8 stamps into
+/// lane 1's ring, under its own key. Clients that share a ring evict each other's frames, and two
+/// threads racing on one slot can rarely put a stage down to the other's lane, so a trace with
+/// more than seven lanes in a process (lanes are never reused) keeps fewer, less certain frames. After `u16::MAX`
+/// lanes the count starts again at 1 (never 0, the shared lane).
+#[derive(Debug)]
+pub struct Lanes(AtomicU16);
+
+impl Lanes {
+    pub const fn new() -> Lanes {
+        Lanes(AtomicU16::new(1))
+    }
+
+    /// The next lane, never 0.
+    pub fn next(&self) -> u16 {
+        loop {
+            let lane = self.0.fetch_add(1, Ordering::Relaxed);
+            if lane != 0 {
+                return lane;
+            }
+        }
+    }
+}
+
+impl Default for Lanes {
+    fn default() -> Lanes {
+        Lanes::new()
+    }
+}
+
+static CLIENT_LANES: Lanes = Lanes::new();
+
+/// A lane for one display client of this process (see [`Lanes`]): a client that stamps
+/// [`Stage::Recv`] to [`Stage::Shown`] takes one, once, and stamps them with [`mark_lane`].
+pub fn client_lane() -> u16 {
+    CLIENT_LANES.next()
+}
+
 /// The environment variable that turns the trace on: the path prefix of its files.
 pub const ENV: &str = "SIMEE_FRAME_TRACE";
 
@@ -310,6 +352,15 @@ pub struct Trace {
     pub process: String,
     pub pid: u32,
     pub records: Vec<Record>,
+}
+
+impl Trace {
+    /// The trace with one lane's records and the shared lane's: one device's client of several
+    /// in a desktop trace (see [`client_lane`]), to join with that device's `emu` trace.
+    pub fn only_lane(&self, lane: u16) -> Trace {
+        let records = self.records.iter().filter(|r| r.lane == lane || r.lane == 0).copied().collect();
+        Trace { process: self.process.clone(), pid: self.pid, records }
+    }
 }
 
 /// Reads a trace file's text.
@@ -753,6 +804,56 @@ mod tests {
         assert!(r.intervals.iter().all(|i| i.to != Stage::Sent && i.from != Stage::Sent), "{:?}", r.intervals);
         assert_eq!(r.frames, 1);
         assert_eq!(r.end_to_end.map(|d| d.max), Some(3 * ms), "post to recv still measures");
+    }
+
+    #[test]
+    fn client_lanes_are_distinct_never_shared_and_wrap_past_zero() {
+        let lanes = Lanes::new();
+        let got: Vec<u16> = (0..9).map(|_| lanes.next()).collect();
+        assert_eq!(got, (1..=9).collect::<Vec<u16>>());
+        let near_end = Lanes(AtomicU16::new(u16::MAX));
+        assert_eq!((near_end.next(), near_end.next()), (u16::MAX, 1), "0 is the shared lane, never handed out");
+        let (a, b) = (client_lane(), client_lane());
+        assert!(a != 0 && b != 0 && a != b, "{a} {b}");
+    }
+
+    #[test]
+    fn lanes_past_the_last_ring_share_it_but_never_mix_stamps() {
+        let t = FrameTrace::new(zero);
+        let lanes = Lanes::new();
+        let all: Vec<u16> = (0..REGIONS as u16).map(|_| lanes.next()).collect();
+        let (first, eighth) = (all[0], all[REGIONS - 1]);
+        t.mark_lane_at(first, 5, Stage::Recv, 100);
+        t.mark_lane_at(eighth, 5, Stage::Recv, 900);
+        t.mark_lane_at(eighth, 5, Stage::Ready, 950);
+        let s = t.snapshot();
+        assert_eq!(s.len(), 1, "the eighth client evicted the first's frame from their shared ring");
+        assert_eq!((s[0].lane, s[0].at[Stage::Recv as usize], s[0].at[Stage::Ready as usize]), (eighth, 900, 950));
+    }
+
+    #[test]
+    fn two_clients_stamping_one_frame_number_keep_their_own_times_and_runs() {
+        let ms = 1_000_000;
+        let t = FrameTrace::new(zero);
+        let lanes = Lanes::new();
+        let (a, b) = (lanes.next(), lanes.next());
+        // Two devices, both on their frame 5: device a's client is fast, b's slow.
+        for (lane, base, step) in [(a, 100 * ms, ms), (b, 200 * ms, 10 * ms)] {
+            for (i, stage) in [Stage::Recv, Stage::Ready, Stage::Handed, Stage::Shown].into_iter().enumerate() {
+                t.mark_lane_at(lane, 5, stage, base + i as u64 * step);
+            }
+        }
+        let s = t.snapshot();
+        assert_eq!(s.len(), 2, "one slot each");
+        let desktop = parse(&t.to_jsonl("desktop", 2)).expect("parses");
+        // All of a frame's client stages were stamped twice: none of them is measured mixed.
+        assert_eq!(analyze(std::slice::from_ref(&desktop)).frames, 0);
+        for (lane, step) in [(a, ms), (b, 10 * ms)] {
+            let r = analyze(&[desktop.only_lane(lane)]);
+            assert_eq!(r.frames, 1, "lane {lane}");
+            assert_eq!(r.end_to_end.map(|d| d.max), Some(3 * step), "lane {lane}");
+            assert!(r.intervals.iter().all(|i| i.dist.max == step), "lane {lane}: {:?}", r.intervals);
+        }
     }
 
     #[test]
