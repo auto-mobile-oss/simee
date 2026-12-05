@@ -12,6 +12,7 @@ pub mod clone;
 #[path = "clone_copy.rs"]
 pub mod clone;
 pub mod debug_boot;
+pub mod display_link;
 pub mod golden;
 pub mod gpu;
 mod ini;

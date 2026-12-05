@@ -30,7 +30,7 @@
 pub use sim_core::net::{UnixListener as Listener, UnixStream as Stream};
 
 #[cfg(windows)]
-pub use pipe::{Listener, Stream};
+pub use sim_winpipe::pipe::{Listener, Stream};
 
 /// Gives each read and write on `stream` at most `timeout` (none: as long as it takes). On
 /// Windows a pipe has no deadline, so this does nothing: a caller that needs one bounds the wait
@@ -78,139 +78,6 @@ fn socket_path_too_long(len: usize) -> String {
 #[cfg(windows)]
 pub fn check_socket_path(_: &std::path::Path) -> std::io::Result<()> {
     Ok(())
-}
-
-#[cfg(windows)]
-mod pipe {
-    use std::io::{self, Read, Write};
-    use std::os::windows::io::AsHandle as _;
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListener, PipeListenerOptions, pipe_mode};
-    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
-    use widestring::U16CString;
-
-    type Pipe = DuplexPipeStream<pipe_mode::Bytes>;
-
-    fn invalid(message: String) -> io::Error {
-        io::Error::new(io::ErrorKind::InvalidInput, message)
-    }
-
-    /// One connection. Clones share the pipe, as a socket's `try_clone` does: the serve loop
-    /// reads on one and writes on the other.
-    #[derive(Clone, Debug)]
-    pub struct Stream(Arc<Pipe>);
-
-    impl Stream {
-        /// Opens the pipe `path` names ([`sim_core::pipe::resolve`]) and checks its server. A pipe
-        /// nobody serves is `NotFound` at once; one whose server is busy waits for it, briefly; one
-        /// served by, or owned by, another account is `PermissionDenied`.
-        pub fn connect(path: impl AsRef<Path>) -> io::Result<Stream> {
-            let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
-            let handle = sim_winpipe::connect(&name, Duration::from_secs(5))?;
-            let pipe = Pipe::try_from(handle).map_err(io::Error::from)?;
-            let (server, ours) = (sim_winpipe::server_user_sid(pipe.as_handle())?, sim_winpipe::current_user_sid()?);
-            let owner = sim_winpipe::owner_sid(pipe.as_handle())?;
-            if owner != ours {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("the pipe {name} is owned by {owner}, not by this account ({ours}): nothing was sent"),
-                ));
-            }
-            if server != ours {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("the server on {name} runs as {server}, not as this account ({ours}): nothing was sent"),
-                ));
-            }
-            Ok(Stream(Arc::new(pipe)))
-        }
-
-        pub fn try_clone(&self) -> io::Result<Stream> {
-            Ok(self.clone())
-        }
-
-        /// The pipe, for the test that has its server impersonate the client.
-        #[cfg(test)]
-        pub(super) fn pipe(&self) -> &Pipe {
-            &self.0
-        }
-    }
-
-    /// A pipe whose other end closed reads as the end of the stream, as a socket's does.
-    fn eof(read: io::Result<usize>) -> io::Result<usize> {
-        match read {
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(0),
-            other => other,
-        }
-    }
-
-    impl Read for Stream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let mut pipe: &Pipe = &self.0;
-            eof(pipe.read(buf))
-        }
-    }
-
-    impl Write for Stream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let mut pipe: &Pipe = &self.0;
-            pipe.write(buf)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
-        }
-    }
-
-    /// The server's end: makes a pipe instance for each client that connects.
-    pub struct Listener(PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>);
-
-    impl Listener {
-        /// Creates the pipe `path` names, open to the account running this process and nobody
-        /// else. `AddrInUse` when a server already has the name.
-        pub fn bind(path: impl AsRef<Path>) -> io::Result<Listener> {
-            let sddl = sim_core::pipe::owner_only_sddl(&sim_winpipe::current_user_sid()?).map_err(io::Error::other)?;
-            Self::bind_with(path, &sddl)
-        }
-
-        /// `bind` with the security descriptor `sddl` instead of the owner-only one.
-        pub(super) fn bind_with(path: impl AsRef<Path>, sddl: &str) -> io::Result<Listener> {
-            let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
-            let sddl = U16CString::from_str(sddl).map_err(|e| io::Error::other(e.to_string()))?;
-            let listener = PipeListenerOptions::new()
-                .path(name)
-                .security_descriptor(Some(SecurityDescriptor::deserialize(&sddl)?))
-                .create_duplex::<pipe_mode::Bytes>()
-                .map_err(|e| match e.kind() {
-                    // `FILE_FLAG_FIRST_PIPE_INSTANCE` on a name that exists.
-                    io::ErrorKind::PermissionDenied => io::Error::new(io::ErrorKind::AddrInUse, format!("the pipe is in use: {e}")),
-                    _ => e,
-                })?;
-            Ok(Listener(listener))
-        }
-
-        /// Waits for a client.
-        pub fn accept(&self) -> io::Result<(Stream, ())> {
-            Ok((Stream(Arc::new(self.0.accept()?)), ()))
-        }
-
-        pub fn incoming(&self) -> Incoming<'_> {
-            Incoming(self)
-        }
-    }
-
-    pub struct Incoming<'a>(&'a Listener);
-
-    impl Iterator for Incoming<'_> {
-        type Item = io::Result<Stream>;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            Some(self.0.accept().map(|(stream, ())| stream))
-        }
-    }
 }
 
 /// An endpoint for a test: a socket path under the temp dir when it fits a `sockaddr_un` (104

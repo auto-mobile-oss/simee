@@ -1,11 +1,13 @@
 //! Live display and input for local front ends (the desktop app) over a unix socket at
-//! `<avd>/simee/display.sock`. The protocol (frame records one way, input lines the other) is
+//! `<avd>/simee/display.sock`, or on Windows an owner-only named pipe named from the AVD
+//! (`emu_avd::display_link`). The protocol (frame records one way, input lines the other) is
 //! `sim_core::stream`, shared with the clients that read it. A frame goes out when the guest posted
 //! a new one, at most every [`DEFAULT_INTERVAL`] (or what the client asked for with `fps <n>`),
 //! read back once however many clients and screenshots want it ([`FrameStore::latest`]).
 //!
 //! A client that sends `shm` gets its frames through a shared ring: POSIX shared memory
-//! (`/simee-<pid>-<n>`; a file in `<avd>/simee/` where the host has none) this process maps, writes each frame into (downscaled straight into its slot), and announces
+//! (`/simee-<pid>-<n>`; a file in `<avd>/simee/` where the host has none, as on Windows, where the
+//! file is mapped and the client reads it by position) this process maps, writes each frame into (downscaled straight into its slot), and announces
 //! with a 32-byte record; only that record crosses the socket. Other clients get the RGBA rows on
 //! the socket, as before.
 //!
@@ -20,8 +22,8 @@
 //! record saying how to turn them, so it turns them as it draws and nothing here turns them; any
 //! other client gets them turned upright ([`FrameStore::latest_upright`]). Touches are in pixels
 //! of the upright screen either way ([`FrameStore::to_scanout`]).
+use emu_avd::display_link::{self, Listener, Stream};
 use sim_core::hostfs::OpenOptionsExt;
-use sim_core::net::{UnixListener, UnixStream};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -49,17 +51,20 @@ const RING_SLOTS: u32 = 3;
 const MAX_LEASES: usize = 4;
 
 pub struct DisplayServer {
-    path: PathBuf,
+    /// The socket's path (a pipe on Windows has none to remove).
+    #[cfg(unix)]
+    endpoint: PathBuf,
+    /// `<avd>/simee/`, where the rings are.
+    dir: PathBuf,
 }
 
 impl Drop for DisplayServer {
     /// Removes the socket and this process's rings: streams still running when the emulator
     /// exits never drop theirs.
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(dir) = self.path.parent()
-            && let Ok(entries) = std::fs::read_dir(dir)
-        {
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.endpoint);
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
             let prefix = ring_prefix();
             for e in entries.flatten() {
                 let path = e.path();
@@ -90,9 +95,18 @@ pub fn start(
         }
     };
     remove_stale_rings(&dir);
-    let path = dir.join("display.sock");
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok()?;
+    let endpoint = display_link::endpoint(avd_dir);
+    // A socket file is stale after a crash; a pipe is gone with its server.
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&endpoint);
+    let listener = match Listener::bind(&endpoint) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("emu: display: can't serve {}: {e}", endpoint.display());
+            return None;
+        }
+    };
+    let ring_dir = dir.clone();
     std::thread::Builder::new()
         .name("display-server".into())
         .spawn(move || {
@@ -110,7 +124,11 @@ pub fn start(
             }
         })
         .ok()?;
-    Some(DisplayServer { path })
+    Some(DisplayServer {
+        #[cfg(unix)]
+        endpoint,
+        dir: ring_dir,
+    })
 }
 
 /// An experiment, off unless `EMU_FRAME_RT` is set: makes the calling frame thread real-time for
@@ -217,7 +235,7 @@ fn parse_fps(line: &str) -> Option<u32> {
     n.parse().ok().filter(|n| FPS.contains(n))
 }
 
-fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>, stop: Arc<AtomicBool>, dir: PathBuf) {
+fn client(conn: Stream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>, stop: Arc<AtomicBool>, dir: PathBuf) {
     let wants = Arc::new(Wants::default());
     // Frames go only to clients that ask (`hello`): input-only connections (one per API touch)
     // get no frame thread.
@@ -362,7 +380,7 @@ fn next_trace_lane() -> u16 {
     NEXT.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-fn frames(mut out: UnixStream, display: &FrameStore, wants: &Wants, stop: &AtomicBool, dir: &Path) {
+fn frames(mut out: Stream, display: &FrameStore, wants: &Wants, stop: &AtomicBool, dir: &Path) {
     let lane = next_trace_lane();
     let mut sent = 0u64;
     // The `hello` width the last frame went out for: a client that asks for another size of a
@@ -652,14 +670,13 @@ fn shared_frame(
 struct Ring {
     /// What the client is told: the shared memory name, or the file's path.
     path: PathBuf,
-    /// For a shared memory ring, the empty file in `simee/` that names it for [`remove_stale_rings`]
-    /// (macOS can't list shared memory), removed with it.
-    mark: Option<PathBuf>,
     map: SharedMap,
     layout: ring::Layout,
     next: u32,
     /// Its path has gone to the client.
     announced: bool,
+    /// Last, so it drops after `map`: Windows won't delete a file while it is mapped.
+    _remove: RemoveRing,
 }
 
 static RING_IDS: AtomicU64 = AtomicU64::new(0);
@@ -726,7 +743,7 @@ impl Ring {
         match made {
             Ok(mut map) => {
                 map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
-                Ok(Ring { path: PathBuf::from(name), mark: Some(mark), map, layout, next: 0, announced: false })
+                Ok(Ring::new(PathBuf::from(name), Some(mark), map, layout))
             }
             Err(e) => {
                 let _ = emu_hvf::shm::unlink(&name);
@@ -746,7 +763,7 @@ impl Ring {
         match ring {
             Ok(mut map) => {
                 map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
-                Ok(Ring { path, mark: None, map, layout, next: 0, announced: false })
+                Ok(Ring::new(path, None, map, layout))
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
@@ -778,6 +795,11 @@ impl Ring {
             at += n as u64;
         }
         Ok(())
+    }
+
+    fn new(path: PathBuf, mark: Option<PathBuf>, map: SharedMap, layout: ring::Layout) -> Ring {
+        let _remove = RemoveRing { path: path.clone(), mark };
+        Ring { path, map, layout, next: 0, announced: false, _remove }
     }
 
     fn fits(&self, len: u32) -> bool {
@@ -813,7 +835,15 @@ impl Ring {
     }
 }
 
-impl Drop for Ring {
+/// Removes a ring's file (or shared memory object and its mark) when it drops.
+struct RemoveRing {
+    path: PathBuf,
+    /// For a shared memory ring, the empty file in `simee/` that names it for [`remove_stale_rings`]
+    /// (macOS can't list shared memory), removed with it.
+    mark: Option<PathBuf>,
+}
+
+impl Drop for RemoveRing {
     fn drop(&mut self) {
         match &self.mark {
             Some(mark) => {
@@ -887,8 +917,12 @@ fn remove_stale_dev_shm(shm_dir: &Path) {
 #[cfg(all(test, unix))]
 mod frame_bench;
 
-// Unix only: the tests drive the server over real Unix sockets, which Windows has none of yet
-// (`sim_core::net`).
+// Windows: the server over its named pipe and file ring, with `sim-android`'s client.
+#[cfg(all(test, windows))]
+mod windows_tests;
+
+// Unix only: these drive the server over real Unix sockets, with read deadlines, `pair`s and
+// shared memory that Windows lacks; `windows_tests` has the cases that hold for its transport.
 #[cfg(all(test, unix))]
 mod tests {
     use std::sync::atomic::AtomicUsize;
@@ -896,6 +930,7 @@ mod tests {
     use emu_vmm::display::{DisplaySink, Readback};
     use emu_vmm::virtio::input::{EV_KEY, EV_REL, InputEvent, Kind, REL_WHEEL};
     use sim_android::display::{Display, Frames, read_frame};
+    use sim_core::net::UnixStream;
     use sim_core::pixels::downscale;
 
     use super::*;
@@ -1213,7 +1248,7 @@ mod tests {
         assert_eq!(mode(&ring.path), 0o600);
         // A shared memory ring has no file: its mark is empty and the object is the user's alone.
         let shm = Ring::create_shm(&dir, 100).expect("shm ring");
-        assert_eq!(mode(shm.mark.as_ref().expect("mark")), 0o600, "{:?}", shm.mark);
+        assert_eq!(mode(shm._remove.mark.as_ref().expect("mark")), 0o600, "{:?}", shm._remove.mark);
         stop.store(true, Ordering::Relaxed);
         drop((ring, shm, server));
         let _ = std::fs::remove_dir_all(avd);
@@ -1268,7 +1303,7 @@ mod tests {
         let (pid, n) = ring::parse_shm_name(&name).expect("a shared memory name");
         assert_eq!(pid, std::process::id());
         assert!(name.len() <= ring::SHM_NAME_MAX, "{name}");
-        let mark = ring.mark.clone().expect("mark");
+        let mark = ring._remove.mark.clone().expect("mark");
         assert_eq!(mark.file_name().and_then(|f| f.to_str()), Some(format!("frames-{pid}-{n}.shm").as_str()));
         assert_eq!(std::fs::metadata(&mark).expect("mark").len(), 0, "the mark holds nothing");
         assert!(emu_hvf::shm::open_read(&name).is_ok(), "the object exists");
@@ -1297,7 +1332,7 @@ mod tests {
         let dir = root.join("simee");
         for why in [std::io::ErrorKind::Unsupported, std::io::ErrorKind::StorageFull] {
             let ring = Ring::or_file(Err(why.into()), &dir, 100).expect("file ring");
-            assert!(ring.mark.is_none() && ring.path.starts_with(&dir), "{:?}", ring.path);
+            assert!(ring._remove.mark.is_none() && ring.path.starts_with(&dir), "{:?}", ring.path);
             assert!(ring.path.extension().is_some_and(|e| e == "ring"));
             assert!(ring.path.exists());
             drop(ring);
