@@ -243,7 +243,7 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 | `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/kaeawc/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
 | `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`) | Names (`__tick`, `_model`) aren't in the trace: `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)); not yet checked against a device |
-| `frames` | null | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([#736](https://github.com/kaeawc/simee/issues/736)) |
+| `frames` | null; `limits` says why | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
 | `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
@@ -252,6 +252,63 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 | `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/kaeawc/simee/issues/742)) |
 
 The desktop's Performance pane has no "UI updates" section yet: the pane is not on main.
+
+## Frames
+
+Why `frames` is null ([#736](https://github.com/kaeawc/simee/issues/736), checked 2026-12-05 on the
+code, without a device). AttributeGraph records when a view graph updated, not what Core Animation
+committed or the display showed. So `per_frame` groups the passes that begin within 8 ms of each
+other. That is a frame's worth of updating, not a drawn frame. Dividing the window by a refresh
+interval is no answer either: it assumes a display rate (60 or 120 Hz) and counts frames the app
+didn't draw.
+
+What would fill it is Core Animation's `Commit` signpost. `log stream --signpost --style ndjson` in
+the device shows one per committed transaction, with `machTimestamp`, `processID` and `threadID`
+(iOS 27.2 host check on #736: Commit to Commit median 16.7 ms, and stalls show as 33 ms and 83 ms
+gaps). The host side is built and tested on hand-written lines. `sim_core::signpost::commits` reads
+the lines, keeps one process's commits and converts mach ticks with a `Timebase`. `next_commit`
+assigns a pass to the commit that follows it. `ui_trace::trace_result_with` then fills `frames`
+with the commits inside the trace's span and keys `per_frame` by commit. The clocks join without an
+offset: the trace's seconds are `CLOCK_UPTIME_RAW`, which is `mach_absolute_time` scaled by the
+timebase.
+
+What is left, in order:
+
+1. Run the log stream from `ios.rs`'s `ui_updates` for the window: `log stream --signpost --style
+   ndjson --predicate` with `signpost::PREDICATE`, started in the device before `start`, read until
+   `stop` has its answer, then stopped. A pass is counted only inside the trace's span, so the
+   stream has to be attached before the trace begins. Waiting for its first line (the `Filtering
+   the log data` banner) before sending `start` is the likely gate. The gap between that line and
+   delivery is unmeasured.
+2. A host timebase. `sim-api` forbids `unsafe`, so `mach_timebase_info` belongs in
+   `sim-hostclock`, next to `mono_ns` (125/3 on Apple silicon, 1/1 on Intel). Or the inserted
+   library could report the app's timebase in a file of its own.
+3. Device checks before `frames` is published as drawn frames:
+   - The host check saw 578 commits in 8 s on the sample. That is 72/s against a 60 Hz display, so
+     some commits are not frames: transactions committed off the main thread, or with nothing to
+     draw. Keeping only the main thread's commits (`threadID` of the first commit at
+     launch, or the thread the library answers on) may close the gap. Until that is checked,
+     the field counts commits, and `limits` has to say so.
+   - Measure the in-device `log` process's CPU while it streams.
+   - Expect about 60 commits a second on the sample while `PulseDot` animates.
+
+Routes in the inserted library were considered and set aside. Each needs device research, and none
+counts commits honestly without it:
+
+- A run loop observer ordered after Core Animation's commit observer (order 2000000) fires on every
+  main run loop turn, including turns with nothing to commit. It counts turns, not frames.
+- A `CADisplayLink` counts display refreshes, not frames the app drew. It also wakes the main
+  thread every refresh, which changes what the window measures.
+- Interposing `CA::Transaction::commit` does not work: it is a call inside QuartzCore, and
+  `DYLD_INSERT_LIBRARIES` interposing only rebinds calls between images.
+- Interposing the signpost emit function does not help either. Core Animation emits only while
+  the signpost is enabled, which is while a `log stream` is attached, so the stream is needed
+  anyway.
+- `+[CATransaction addCommitHandler:forPhase:]` is private, registers for the current
+  transaction only, and was not tried.
+
+The frame monitor (#665, #667) counts what a device presented on the host, and would be a
+cross-check by time. It is not needed for the signpost route.
 
 ## Reproduce
 
