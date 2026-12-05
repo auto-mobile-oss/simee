@@ -119,6 +119,21 @@ hinge). An image can't boot another family's form factor, and the error says whi
 `emu` itself stays a drop-in for the SDK's `emulator` (`emu -avd <name>`, `make shim`); see
 [docs/android.md](android.md).
 
+## Tooling updates
+
+```bash
+simee tooling stage [--platform android|ios] [items...] [--yes]   # download updates; installs nothing
+simee tooling apply [--platform android|ios] [items...] [--no-prewarm] [--when idle] [--yes]
+simee tooling stage --platform ios ios:24B8118 --yes   # a simulator runtime, named by build (os:build)
+simee tooling apply --platform ios --no-prewarm        # add staged runtimes, skip the dyld cache build
+```
+
+`--platform` defaults to `android` (SDK packages). With `ios`, `items` are runtime builds
+(`ios:24B8118`, `tvos:24K122`); with none, `stage` takes every SDK pairing that is missing a runtime and
+`apply` every staged one. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
+normally runs, as the API's `prewarm: false`. See `tooling_stage` and `tooling_apply` in
+[docs/api.md](api.md).
+
 ## Both
 
 ```bash

@@ -142,6 +142,9 @@ pub struct StageArgs {
     /// The channel to follow for a package simee didn't install: stable (default), beta, dev or canary.
     #[arg(long)]
     pub channel: Option<String>,
+    /// `android` (default): SDK packages. `ios`: simulator runtimes, named by build (`ios:24B8118`).
+    #[arg(long, value_parser = ["android", "ios"], default_value = "android")]
+    pub platform: String,
     /// Answer the policy's prompt: a person already agreed.
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -160,6 +163,12 @@ pub struct ApplyArgs {
     /// How long `--when idle` waits, in seconds (default 3600, at most a day).
     #[arg(long)]
     pub wait_secs: Option<u64>,
+    /// `android` (default): SDK packages. `ios`: staged simulator runtimes (`ios:24B8118`).
+    #[arg(long, value_parser = ["android", "ios"], default_value = "android")]
+    pub platform: String,
+    /// iOS: skip building the new runtime's dyld shared cache after the add.
+    #[arg(long)]
+    pub no_prewarm: bool,
     /// Answer the policy's prompt: a person already agreed.
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -320,12 +329,23 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_xcode(&r, path.is_some() || unpin, out)?;
             }
         }
-        ToolingCmd::Stage(StageArgs { items, channel, yes, json }) => {
-            let params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
+        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, json }) => {
+            let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
+            if platform == "ios" {
+                params["platform"] = json!("ios");
+            }
             change("tooling_stage", params, yes, json, call, out, ask)?;
         }
-        ToolingCmd::Apply(ApplyArgs { items, when, wait_secs, yes, json }) => {
-            let params = json!({"items": (!items.is_empty()).then_some(items), "when": when, "wait_secs": wait_secs});
+        ToolingCmd::Apply(ApplyArgs { items, when, wait_secs, platform, no_prewarm, yes, json }) => {
+            let mut params = json!({"items": (!items.is_empty()).then_some(items), "when": when, "wait_secs": wait_secs});
+            if platform == "ios" {
+                params["platform"] = json!("ios");
+                if no_prewarm {
+                    params["prewarm"] = json!(false);
+                }
+            } else if no_prewarm {
+                return Err(anyhow::anyhow!("--no-prewarm is for iOS runtimes: add --platform ios"));
+            }
             change("tooling_apply", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Rollback(RollbackArgs { item, when, wait_secs, yes, json }) => {
@@ -1384,7 +1404,7 @@ mod tests {
         let mut out = Vec::new();
         let mut asked = Vec::new();
         run(
-            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, platform: "android".into(), yes: false, json: false }),
             &mut |m, p| {
                 calls.push((m.to_owned(), p.clone()));
                 Ok(if p["confirm"] == true { staged.clone() } else { ask_reply() })
@@ -1411,7 +1431,7 @@ mod tests {
         let mut calls = 0;
         let mut out = Vec::new();
         let e = run(
-            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, platform: "android".into(), yes: false, json: false }),
             &mut |_, _| {
                 calls += 1;
                 Ok(ask_reply())
@@ -1423,7 +1443,7 @@ mod tests {
         assert_eq!((e.to_string(), calls), ("not changed".to_owned(), 1));
         let mut out = Vec::new();
         run(
-            ToolingCmd::Apply(ApplyArgs { items: vec!["platform-tools".into()], when: Some("idle".into()), wait_secs: Some(60), yes: true, json: false }),
+            ToolingCmd::Apply(ApplyArgs { items: vec!["platform-tools".into()], when: Some("idle".into()), wait_secs: Some(60), platform: "android".into(), no_prewarm: false, yes: true, json: false }),
             &mut |m, p| {
                 assert_eq!(m, "tooling_apply");
                 assert_eq!((p["confirm"].clone(), p["when"].clone(), p["wait_secs"].clone()), (json!(true), json!("idle"), json!(60)));
@@ -1567,5 +1587,43 @@ mod tests {
         assert_eq!((calls[0].1["devices"].clone(), calls[0].1["confirm_all_devices"].clone()), (json!(["tv"]), json!(false)));
         assert!(out.starts_with("what a cleanup would remove changed\n"), "{out}");
         assert!(out.contains("plan token: 0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn platform_ios_and_no_prewarm_reach_the_methods_and_android_sends_neither() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            c: ToolingCmd,
+        }
+        let run_args = |args: &[&str]| {
+            let cli = Cli::try_parse_from(std::iter::once("t").chain(args.iter().copied()));
+            let Ok(cli) = cli else { return Err(cli.err().map(|e| e.to_string()).unwrap_or_default()) };
+            let mut seen = Vec::new();
+            let r = run(
+                cli.c,
+                &mut |m, p| {
+                    seen.push((m.to_owned(), p));
+                    Ok(json!({"results": []}))
+                },
+                &mut Vec::new(),
+                &mut |_| panic!("--yes asks nothing"),
+            );
+            r.map(|()| seen).map_err(|e| e.to_string())
+        };
+        let seen = run_args(&["stage", "--platform", "ios", "ios:24B8118", "-y"]).expect("stage");
+        assert_eq!(
+            (seen[0].0.as_str(), seen[0].1["platform"].clone(), seen[0].1["items"].clone()),
+            ("tooling_stage", json!("ios"), json!(["ios:24B8118"]))
+        );
+        let seen = run_args(&["apply", "--platform", "ios", "--no-prewarm", "-y"]).expect("apply");
+        assert_eq!((seen[0].1["platform"].clone(), seen[0].1["prewarm"].clone()), (json!("ios"), json!(false)));
+        let seen = run_args(&["apply", "--platform", "ios", "-y"]).expect("apply");
+        assert!(seen[0].1.get("prewarm").is_none());
+        let seen = run_args(&["apply", "-y"]).expect("apply");
+        assert!(seen[0].1.get("platform").is_none() && seen[0].1.get("prewarm").is_none());
+        assert!(run_args(&["apply", "--no-prewarm", "-y"]).expect_err("android").contains("--platform ios"));
+        assert!(run_args(&["stage", "--platform", "tvos"]).is_err());
     }
 }
