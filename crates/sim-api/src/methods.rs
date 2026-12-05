@@ -6022,6 +6022,16 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// The bundle methods are on both platforms (#421); the generated docs would follow a change
+    /// silently, so this pins it.
+    #[test]
+    fn the_bundle_methods_are_on_both_platforms() {
+        for method in ["export", "import"] {
+            assert!(METHODS.iter().any(|(m, ..)| *m == method), "{method} is in the table");
+            assert_eq!(platforms(method), Platform::ALL, "{method}");
+        }
+    }
+
     #[test]
     fn android_devices_export_to_bundles_and_import_under_new_names() {
         let (mut s, root) = short_android_session("bundle");
