@@ -113,6 +113,9 @@ pub struct Record {
     pub at: [u64; STAGES],
 }
 
+/// Rings a trace keeps: the shared lane's and seven streams' or clients'.
+const REGIONS: usize = 8;
+
 const LANE_SHIFT: u32 = 48;
 
 /// A slot's key: the lane above the frame number (frames never reach 2^48).
@@ -128,7 +131,8 @@ pub struct FrameTrace {
 
 impl FrameTrace {
     pub fn new(clock: fn() -> u64) -> FrameTrace {
-        let slots = (0..CAPACITY).map(|_| Slot { frame: AtomicU64::new(0), at: std::array::from_fn(|_| AtomicU64::new(0)) }).collect();
+        let slots =
+            (0..CAPACITY * REGIONS).map(|_| Slot { frame: AtomicU64::new(0), at: std::array::from_fn(|_| AtomicU64::new(0)) }).collect();
         FrameTrace { clock, slots }
     }
 
@@ -159,8 +163,10 @@ impl FrameTrace {
             return;
         }
         let frame = key(lane, frame);
-        // Lanes spread over the ring, so streams on the same frame don't evict each other.
-        let slot = &self.slots[(frame as usize).wrapping_add(usize::from(lane) * 509) & (CAPACITY - 1)];
+        // Each lane has its ring (lane 0 its own, lanes past [`REGIONS`] share), so a lane's
+        // frames never evict another's.
+        let region = if lane == 0 { 0 } else { 1 + (usize::from(lane) - 1) % (REGIONS - 1) };
+        let slot = &self.slots[region * CAPACITY + (frame as usize & (CAPACITY - 1))];
         if slot.frame.load(Ordering::Relaxed) != frame {
             // A new frame takes the slot of the one CAPACITY before it. Cleared before the new
             // number lands, so a reader that sees the number sees no older times.
@@ -711,6 +717,22 @@ mod tests {
         assert_eq!((s[1].lane, s[1].at[Stage::Sent as usize]), (2, 900));
         let back = parse(&t.to_jsonl("emu", 1)).expect("parses");
         assert_eq!(back.records, s, "lanes survive the file");
+    }
+
+    #[test]
+    fn lanes_never_evict_each_other_across_a_long_run() {
+        let t = FrameTrace::new(zero);
+        let frames = 3000u64;
+        for f in 1..=frames {
+            t.mark_lane_at(1, f, Stage::Sent, f);
+            t.mark_lane_at(2, f, Stage::Sent, f + 1);
+            t.mark_at(f, Stage::Post, f + 2);
+        }
+        let s = t.snapshot();
+        for lane in 0..3u16 {
+            assert_eq!(s.iter().filter(|r| r.lane == lane).count(), frames as usize, "lane {lane} lost frames");
+        }
+        assert!(s.iter().filter(|r| r.lane == 1).all(|r| r.at[Stage::Sent as usize] == r.frame));
     }
 
     #[test]
