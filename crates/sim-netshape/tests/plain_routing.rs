@@ -427,6 +427,24 @@ fn bytes_past_the_owed_responses_never_reach_the_client() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// The same, repeated: the client's pipelined next request reaches the proxy's client direction
+/// while the origin's bytes are still on their way to the client, and it must not close under them.
+#[test]
+fn a_forged_tail_never_closes_the_client_under_the_owed_response() {
+    const FORGED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nFORGED";
+    let (a, _, _) = origin_with("a", FORGED);
+    let (b, _) = origin("b");
+    let (p, dir) = proxy("forged-loop");
+    for round in 0..300 {
+        let mut c = TcpStream::connect(("127.0.0.1", p.port)).expect("proxy");
+        c.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        c.write_all(format!("{}{}", get(a, "/one"), get(b, "/two")).as_bytes()).expect("requests");
+        let mut buf = Vec::new();
+        assert_eq!(response(&mut c, &mut buf), "a/one", "round {round}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// A header name with whitespace before its colon (or a folded line) is refused, 400 and a close:
 /// the proxy and the origin could read it two ways.
 #[test]
