@@ -457,13 +457,20 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | Apple Watch | Crown press, Side button, Crown up / down |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
 | Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
-| Android phone | Back, Home, Recents, Power, Rotate |
+| Android phone | Back, Home, Recents, Power, Rotate, Android Auto |
 | Android tablet | the above, plus Stylus (the pointer becomes a pen: moving over the screen hovers, dragging draws) |
 | Android foldable | the above, plus Fold / Half open / Unfold (folded, the view takes the outer screen's shape) |
 | Wear OS watch (round screen) | Back, Home, Power, Rotary up / down |
 | Android TV | Back, Home, Power, D-pad and Select |
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
+
+The Android Auto button (a phone or foldable, as the inspector gates `car_start`, #1960) runs the
+head unit through `car_start` and shows its screen in the phone's place, as CarPlay does for an
+iPhone: the canvas reads the DHU's screenshots about eight times a second, a press and release on it
+is the head unit's `tap` (or `swipe` once it moved past a few pixels), in the head unit's pixels.
+Turning it off (`car_stop`), or the head unit exiting, brings the phone back. The 3D view and typing
+aren't routed to the head unit. Headless scene: `android-car`.
 
 A Vision Pro takes no touch: a click is a pinch where the pointer is, a drag a held pinch, and the
 gaze follows the pointer as it moves over the screen, so what a click would select lights up

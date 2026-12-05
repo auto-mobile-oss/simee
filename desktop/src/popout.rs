@@ -2208,7 +2208,9 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn controls(d: &DeviceInfo) -> Vec<crate::controls::Control> {
     crate::controls::for_device(d)
         .into_iter()
-        .filter(|c| !matches!(c.action, Action::ToggleStylus | Action::ToggleCarPlay | Action::ToggleView3d | Action::View3d(_)))
+        .filter(|c| {
+            !matches!(c.action, Action::ToggleStylus | Action::ToggleCarPlay | Action::ToggleCar | Action::ToggleView3d | Action::View3d(_))
+        })
         .collect()
 }
 

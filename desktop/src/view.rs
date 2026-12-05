@@ -903,12 +903,15 @@ pub fn screen(s: &State) -> El {
     // Under the 3D view the flat screen is only the scene's texture: square, so its corners hold
     // no stage color for the body's rounded screen to show.
     let scene = crate::scene::active(s).is_some();
-    let corners = if scene { 0.0 } else { screen_radius(s.shape, 10_000.0) };
+    let car = s.car_view();
+    let corners = if scene || car.is_some() { 0.0 } else { screen_radius(s.shape, 10_000.0) };
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
     if let Some(sc) = &s.screen {
         sc.mark_shown();
     }
     let device = match (&s.live, &s.screen) {
+        // The Android Auto head unit in the phone's place (#1960).
+        _ if car.is_some() => device.pixels_fit(&car.expect("checked").0, SurfaceFit::Fill),
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
         (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners, "device-pixels"),

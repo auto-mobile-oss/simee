@@ -113,11 +113,20 @@ pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
                 }
                 FormFactor::Auto => {}
             }
+            out.extend(android_auto(d));
         }
     }
     out.push(control("screenshot-button", &icons::CAMERA, "Screenshot", Action::Screenshot));
     out.push(control("shutdown-button", &icons::POWER, "Shut Down", Action::Shutdown));
     out
+}
+
+/// An Android phone's or foldable's Android Auto head unit, on and off (the API's `car_start` and
+/// `car_stop`): the view shows the head unit in the phone's place while it is on. Gated as the
+/// inspector gates `car_start`.
+fn android_auto(d: &DeviceInfo) -> Option<Control> {
+    let kind = sim_core::inspector::Kind::new(d.platform, d.form_factor);
+    sim_core::inspector::method(kind, "car_start").is_none().then(|| control("car-button", &icons::CAR, "Android Auto", Action::ToggleCar))
 }
 
 /// An iPhone Duo's hinge: folded (the outer screen), the book posture and open flat (the inner
@@ -218,7 +227,16 @@ mod tests {
         let android = |f| keys(Platform::Android, f);
         assert_eq!(
             android(FormFactor::Phone),
-            ["back-button", "home-button", "recents-button", "lock-button", "rotate-button", "screenshot-button", "shutdown-button"]
+            [
+                "back-button",
+                "home-button",
+                "recents-button",
+                "lock-button",
+                "rotate-button",
+                "car-button",
+                "screenshot-button",
+                "shutdown-button"
+            ]
         );
         assert_eq!(
             android(FormFactor::Tablet),
@@ -237,6 +255,7 @@ mod tests {
             "fold-closed",
             "fold-half",
             "fold-opened",
+            "car-button",
             "screenshot-button",
             "shutdown-button"
         ]));
@@ -316,6 +335,40 @@ mod tests {
         .find(|c| c.key == "carplay-button")
         .map(|c| c.action);
         assert_eq!(toggle, Some(Action::ToggleCarPlay));
+    }
+
+    /// Android Auto projects from an Android phone or foldable, as the inspector's `car_start`
+    /// has it; the toggle sits after the hinge and before Screenshot, where CarPlay's does.
+    #[test]
+    fn the_android_auto_toggle_shows_only_on_android_phones_and_foldables() {
+        let has = |p, f| keys(p, f).contains(&"car-button");
+        assert!(has(Platform::Android, FormFactor::Phone));
+        assert!(has(Platform::Android, FormFactor::Foldable));
+        for f in [FormFactor::Tablet, FormFactor::Watch, FormFactor::Tv, FormFactor::Vision, FormFactor::Auto] {
+            assert!(!has(Platform::Android, f), "{f:?}");
+        }
+        for f in [FormFactor::Phone, FormFactor::Foldable, FormFactor::Tablet] {
+            assert!(!has(Platform::Ios, f), "iOS has CarPlay instead: {f:?}");
+        }
+        assert_eq!(
+            keys(Platform::Android, FormFactor::Foldable),
+            [
+                "back-button",
+                "home-button",
+                "recents-button",
+                "lock-button",
+                "rotate-button",
+                "fold-closed",
+                "fold-half",
+                "fold-opened",
+                "car-button",
+                "screenshot-button",
+                "shutdown-button"
+            ]
+        );
+        let toggle =
+            for_device(&device(Platform::Android, FormFactor::Phone)).into_iter().find(|c| c.key == "car-button").map(|c| c.action);
+        assert_eq!(toggle, Some(Action::ToggleCar));
     }
 
     #[test]
