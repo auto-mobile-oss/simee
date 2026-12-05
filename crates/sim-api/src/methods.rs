@@ -6022,11 +6022,11 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// The bundle methods are on both platforms (#421); the generated docs would follow a change
+    /// The bundle methods (#421) and `fold`/`rotate` are on both platforms; the generated docs would follow a change
     /// silently, so this pins it.
     #[test]
     fn the_bundle_methods_are_on_both_platforms() {
-        for method in ["export", "import"] {
+        for method in ["export", "import", "fold", "rotate"] {
             assert!(METHODS.iter().any(|(m, ..)| *m == method), "{method} is in the table");
             assert_eq!(platforms(method), Platform::ALL, "{method}");
         }

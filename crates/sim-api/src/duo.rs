@@ -817,12 +817,4 @@ mod tests {
         assert!((Duration::from_millis(200)..Duration::from_secs(2)).contains(&took), "the quiet gap, not the deadline: {took:?}");
         assert_eq!(logged_angle(got.iter().map(String::as_str)), None, "no end line: `angle_source` is `requested`");
     }
-
-    #[test]
-    fn fold_and_rotate_are_on_both_platforms() {
-        for method in ["fold", "rotate"] {
-            assert!(crate::METHODS.iter().any(|(m, ..)| *m == method), "{method} is in the table");
-            assert_eq!(crate::platforms(method), sim_core::platform::Platform::ALL, "{method}");
-        }
-    }
 }
