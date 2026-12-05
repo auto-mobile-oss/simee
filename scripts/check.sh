@@ -178,10 +178,10 @@ if [[ $mode != quick ]]; then
   # DTLS backend; #1523). The desktop's step below takes it too. Both Mac architectures are linted
   # (the Intel one is CI's `lint-intel`, #240).
   for other in ${others[@]+"${others[@]}"}; do
-    no_sdk=()
     case $other in
       aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk") ;;
       x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86") ;;
+      *) no_sdk=() ;;
     esac
     if installed_target "$other"; then
       # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
