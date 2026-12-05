@@ -231,7 +231,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "tooling_pin",
         "item?, unpin?",
         "Hold an installed package back from updates and cleanup (#863), like a package manager's pin: a system image's id, \
-         `platform-tools` or `simee-renderer`. The SDK's own `emulator` package isn't managed, so isn't pinned. `unpin` releases it; \
+         `platform-tools`, `simee-renderer`, or an iOS runtime build as `<os>:<build>` (`ios:23A343`, also held back from stage and cleanup). The SDK's own `emulator` package isn't managed, so isn't pinned. `unpin` releases it; \
          with no `item` it lists the pins",
     ),
     (
