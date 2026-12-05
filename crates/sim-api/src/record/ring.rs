@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::clock::{ClockMap, GuestClock, Snapshot};
+use sim_core::clock::{ClockMap, GuestClock, MonotonicPair, Snapshot};
 use sim_core::device::DeviceState;
 use sim_core::fmp4;
 use sim_core::platform::Platform;
@@ -105,6 +105,8 @@ pub(super) struct DeviceRing {
     log_sources: Mutex<Vec<(String, String)>>,
     /// What the ring says of its logs: a source that couldn't start, the warnings lines raised.
     log_notes: Mutex<Vec<String>>,
+    /// What maps an Android guest's monotonic stamps: the adb pair read when logs started (#1043).
+    guest: Mutex<GuestClock>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -134,8 +136,15 @@ impl DeviceRing {
         lock(&self.held).ring.resize(window(settings.seconds), settings.bytes);
     }
 
-    /// Starts reading `sources` into the ring (or says why there are none).
-    fn start_logs(&self, sources: Result<Vec<LogSource>, String>) {
+    /// Starts reading `sources` into the ring (or says why there are none), their guest-stamped
+    /// lines mapped through `pair` (read first; an error is a note, and such lines are then
+    /// placed on arrival).
+    fn start_logs(&self, pair: Result<Option<MonotonicPair>, String>, sources: Result<Vec<LogSource>, String>) {
+        match pair {
+            Ok(Some(pair)) => lock(&self.guest).monotonic_pair = Some(pair),
+            Ok(None) => {}
+            Err(e) => self.log_note(format!("error: guest clock: {e}")),
+        }
         let sources = match sources {
             Ok(sources) => sources,
             Err(e) => return self.log_note(format!("error: logs: {e}")),
@@ -169,7 +178,7 @@ impl DeviceRing {
             return;
         }
         let wall = ClockMap::new(Snapshot { mono_ns: self.origin_mono_ns, unix_ns: self.origin_unix_ns });
-        let guest = GuestClock::default();
+        let guest = *lock(&self.guest);
         let mut held = lock(&self.held);
         for tap in taps.iter() {
             let mut sink = Tagged { ring: &mut held.ring, suffix: source_suffix(&tap.name) };
@@ -283,7 +292,7 @@ impl DeviceRing {
         });
         let mut notes = lock(&self.log_notes).clone();
         if settings.logs && lock(&self.logs).is_empty() {
-            notes.push("logs: no log source runs for this device (the live sources are #1043), so the ring holds no log lines".to_owned());
+            notes.push("logs: no log source runs for this device, so the ring holds no log lines".to_owned());
         }
         if cfg!(target_os = "linux") {
             notes.push(LINUX_NOTE.to_owned());
@@ -447,7 +456,10 @@ impl Recorders {
                     let was = r.settings().logs;
                     r.resize(settings);
                     match (was, settings.logs) {
-                        (false, true) => r.start_logs(self.log_sources_for(&target.udid, target.platform)),
+                        (false, true) => r.start_logs(
+                            self.guest_pair_for(&target.udid, target.platform),
+                            self.log_sources_for(&target.udid, target.platform),
+                        ),
                         (true, false) => r.stop_logs(),
                         _ => {}
                     }
@@ -505,6 +517,7 @@ impl Recorders {
             logs: Mutex::default(),
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
+            guest: Mutex::default(),
         });
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -535,7 +548,7 @@ impl Recorders {
         }
         self.watch_rotations(&target);
         if settings.logs {
-            ring.start_logs(self.log_sources_for(&target.udid, target.platform));
+            ring.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target.udid, target.platform));
         }
         Ok(ring.status())
     }
@@ -754,6 +767,7 @@ impl Recorders {
             logs: Mutex::default(),
             log_sources: Mutex::default(),
             log_notes: Mutex::default(),
+            guest: Mutex::default(),
         };
         self.rings().insert(device.into(), Arc::new(ring));
     }

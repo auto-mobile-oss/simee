@@ -164,6 +164,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
         ("resume", "let frozen guest time run again"),
         ("step", "move guest time forward, firing the timers due in order"),
         ("rate", "run guest time faster or slower than real time"),
+        ("vtimer", "the guest counter's offset from the host's, its frequency and the host timebase"),
     ];
     const ABOUT: &str = "allows you to freeze, step and change the rate of the guest's clock (simee)";
     let answer = |r: Result<sim_core::guest_time::Status, emu_vmm::clock::ClockError>| match r {
@@ -173,6 +174,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
     match words {
         [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
         ["status"] => format!("{}\r\nOK", clock.status().to_line()),
+        ["vtimer"] => vtimer(clock.vtimer(), sim_hostclock::mach_timebase()),
         ["freeze"] => answer(clock.freeze()),
         ["resume"] => answer(clock.resume()),
         ["rate"] => "KO: missing <rate> argument: clock rate <x>, from 0.001 to 1000 (1: real time)".into(),
@@ -189,6 +191,22 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
             Err(why) => format!("KO: {why}"),
         },
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
+    }
+}
+
+/// `clock vtimer` (#1043): the counter offset Hypervisor.framework runs the vCPUs with
+/// (`host_ticks = CNTVCT + offset_ticks`), the counter's frequency and the host's
+/// `mach_timebase_info`, as [`sim_core::clock::Vtimer::to_line`] prints them. Asked when needed
+/// rather than written to the running-instance file, because a `clock` change moves the offset.
+/// Where nothing programs an offset (KVM, software mode) the answer is a `KO` that says so: a
+/// recorder there relies on its adb pair alone.
+fn vtimer(bound: Option<(u64, u64)>, (numer, denom): (u32, u32)) -> String {
+    match bound {
+        Some((offset_ticks, cntfrq_hz)) => {
+            let v = sim_core::clock::Vtimer { offset_ticks, cntfrq_hz, timebase: sim_core::clock::Timebase { numer, denom } };
+            format!("{}\r\nOK", v.to_line())
+        }
+        None => "KO: no hypervisor counter offset: nothing programs the guest's counter here (KVM or software mode)".into(),
     }
 }
 
@@ -1907,6 +1925,24 @@ mod tests {
         }
         assert!(run(&info, "clock").ends_with("KO: missing sub-command"));
         assert!(run(&info, "clock rewind").ends_with("KO:  bad sub-command"));
+    }
+
+    #[test]
+    fn clock_vtimer_publishes_the_offset_when_bound_and_says_why_not_otherwise() {
+        use sim_core::clock::{Timebase, Vtimer};
+        // Unbound (KVM, software mode, this test's console): no offset to publish.
+        let info = console(FormFactor::Phone);
+        let unbound = run(&info, sim_core::clock::VTIMER_COMMAND);
+        assert!(unbound.starts_with("KO: no hypervisor counter offset"), "{unbound}");
+        assert_eq!(Vtimer::parse_line(&unbound), None);
+        assert!(run(&info, "clock").contains("vtimer"), "listed in the sub-command help");
+        // Bound: the line a recorder reads back.
+        let reply = super::vtimer(Some((123_456_789, 24_000_000)), (125, 3));
+        assert_eq!(reply, "offset_ticks=123456789 cntfrq_hz=24000000 timebase=125/3\r\nOK");
+        assert_eq!(
+            Vtimer::parse_line(&reply),
+            Some(Vtimer { offset_ticks: 123_456_789, cntfrq_hz: 24_000_000, timebase: Timebase { numer: 125, denom: 3 } })
+        );
     }
 
     #[test]

@@ -625,6 +625,20 @@ fn a_ring_with_logs_and_no_source_says_so() {
     assert!(armed["note"].as_str().unwrap().contains("logs: no log source runs for this device"), "{armed}");
 }
 
+#[test]
+fn a_ring_whose_guest_pair_cannot_be_read_says_so_and_a_pair_is_read_when_logs_start() {
+    let rig = Rig::new();
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err("adb: no device".into())
+    }));
+    let armed = rig.arm(10);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "read as the logs start");
+    assert!(armed["note"].as_str().unwrap().contains("error: guest clock: adb: no device"), "{armed}");
+}
+
 #[cfg(unix)]
 impl Rig {
     /// Waits until the ring holds `n` lines of `track`.

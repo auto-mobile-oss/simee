@@ -1126,6 +1126,11 @@ command for it): `clock status`, `clock freeze`, `clock resume`, `clock step <du
 `90s`, `250ms`, `1h30m`) and `clock rate <x>` (0.001 to 1000). Each answers with one line,
 `state=running|frozen rate=<x> guest_ns=<n> host_ns=<n> lead_ns=<n> applied=yes|no`
 (`sim_core::guest_time::Status`); a step first says `step substeps=<n> deadlines=<n>`.
+`clock vtimer` (#1043) answers `offset_ticks=<n> cntfrq_hz=<n> timebase=<numer>/<denom>`
+(`sim_core::clock::Vtimer`): the counter offset the vCPUs run with (`host_ticks = CNTVCT +
+offset_ticks`), which a `clock` change moves, so it is asked for rather than written to the
+running-instance file. Unbound (KVM, software mode) it is a `KO`: a recording there maps the
+guest's stamps by its adb pair alone.
 
 How it works (`crates/sim-core/src/guest_time.rs` is the model, `crates/emu-vmm/src/clock.rs`
 the runtime):
