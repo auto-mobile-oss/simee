@@ -1228,6 +1228,11 @@ pub fn empty_toolbar_scene(s: &mut State) {
     s.selected = None;
 }
 
+/// #2026: every scene's accessibility tree, audited (its own file; a module here so main.rs stays as is).
+#[cfg(test)]
+#[path = "a11y_audit.rs"]
+mod a11y_audit;
+
 /// Test support (#1541): what a full-window sheet looks like in pixels, painted from the frame's
 /// instances by Rune's CPU painter. The instance order alone (`panes`'
 /// `a_modal_scrim_dims_the_toggles`) doesn't say what reaches the screen; this does.

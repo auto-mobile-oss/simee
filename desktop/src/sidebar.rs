@@ -529,13 +529,16 @@ pub fn tab_bar<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32>
                 .frame_motion(tok::motion::GLIDE),
         );
     }
-    for p in &plan.tabs {
+    let shown = plan.tabs.len();
+    for (i, p) in plan.tabs.iter().enumerate() {
         let pane = p.pane;
         let on = pane == selected;
         let mut tab = row()
             .key(format!("sidebar-tab-{}", pane.id()))
             .role("tab")
             .label(pane.name())
+            // Its place among the tabs shown (#2026): UI Automation reads "3 of 8".
+            .position_in_set(i + 1, shown)
             .help(pane.help())
             // Focusable, so the group's arrows reach the tabs (#718); the group stays one Tab
             // stop, on the selected tab.
