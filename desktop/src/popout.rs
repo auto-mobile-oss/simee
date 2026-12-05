@@ -3717,6 +3717,9 @@ mod tests {
     /// #2055: a portrait phone's lock on macOS (420 by 848) has a minimum width above the title
     /// band's floor, so the floor never resizes a macOS pop-out: a 1-point change to the band's
     /// constants would otherwise start to.
+    // The lock's shape carries the build's `TITLE_H` (48 on Windows builds), so the macOS numbers
+    // only hold where the band is macOS' 40 pt.
+    #[cfg(not(windows))]
     #[test]
     fn the_macos_band_floor_never_applies_to_a_phones_lock() {
         let shape = aspect_for((1080, 2400), false).expect("a shape");
