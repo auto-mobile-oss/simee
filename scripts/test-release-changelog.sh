@@ -33,7 +33,9 @@ and move to a version at release.
 
 - Old.
 MD
-python3 "$here/release-changelog.py" 0.3.0 2026-12-01 "$work/CHANGELOG.md"
+# Name the fragments: with none named, release reads and deletes the working directory's changelog.d.
+mkdir "$work/no-fragments"
+python3 "$here/release-changelog.py" 0.3.0 2026-12-01 "$work/CHANGELOG.md" "$work/no-fragments"
 status=$?
 check "a CHANGELOG whose intro mentions the heading succeeds" "$(is test "$status" -eq 0)"
 expected="$work/expected.md"
@@ -56,7 +58,7 @@ MD
 check "only the heading line is split, the intro is untouched" "$(is diff -u "$expected" "$work/CHANGELOG.md")"
 
 printf '# Changelog\n\nSee "## [Unreleased]" below.\n' >"$work/none.md"
-python3 "$here/release-changelog.py" 0.3.0 2026-12-01 "$work/none.md" 2>/dev/null
+python3 "$here/release-changelog.py" 0.3.0 2026-12-01 "$work/none.md" "$work/no-fragments" 2>/dev/null
 check "a mention with no heading line is refused" "$(is test "$?" -ne 0)"
 
 # Fragments (#1767): changelog.d/*.md join the Unreleased entries by kind, in number order, and go.
