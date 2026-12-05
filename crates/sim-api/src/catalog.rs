@@ -513,7 +513,7 @@ mod tests {
     /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then
     /// it is `launch`'s class, which a read-only client can't call.
     #[test]
-    fn ui_updates_with_relaunch_is_launchs_class() {
+    fn ui_updates_with_relaunch_is_in_launch_class() {
         use serde_json::json;
         assert_eq!(call_effect("ui_updates", &json!({"app": "a"})), Some(Effect::Read));
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": false})), Some(Effect::Read));
