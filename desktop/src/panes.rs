@@ -1042,6 +1042,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.status = Some(w);
         changed = true;
     }
+    if !s.offline {
+        note_placement(t);
+    }
     if !s.offline
         && let Some((x, y)) = s.panes.check_position.take()
     {
@@ -1064,6 +1067,30 @@ pub fn in_title_bar((x, y): (i32, i32), d: &rune::Display) -> bool {
 thread_local! {
     /// The window, for its frame as it closes (on the UI thread, where `placement` is read).
     static WINDOW: RefCell<Option<rune::WindowHandle>> = const { RefCell::new(None) };
+    /// The window's frame as a poll last read it, and when: what closing saves on Windows, where
+    /// the window is already destroyed when `on_close` runs and reading it panics in winit
+    /// (`GetWindowRect`: invalid window handle; the Windows smoke job, #2071).
+    static LAST_PLACEMENT: std::cell::Cell<Option<(f64, rune::WindowPlacement)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How often a poll rereads the window's frame for [`LAST_PLACEMENT`] (seconds).
+const PLACEMENT_EVERY: f64 = 0.5;
+
+/// Rereads the window's frame into [`LAST_PLACEMENT`] at most every [`PLACEMENT_EVERY`].
+fn note_placement(t: f64) {
+    if LAST_PLACEMENT.get().is_some_and(|(at, _)| t - at < PLACEMENT_EVERY) {
+        return;
+    }
+    if let Some(p) = window_placement() {
+        LAST_PLACEMENT.set(Some((t, p)));
+    }
+}
+
+/// The frame closing saves: the window's own where it can still be read, the last poll's on
+/// Windows (see [`LAST_PLACEMENT`]).
+fn closing_placement(windows: bool) -> Option<rune::WindowPlacement> {
+    let last = LAST_PLACEMENT.get().map(|(_, p)| p);
+    if windows { last } else { window_placement().or(last) }
 }
 
 /// `App::on_window`: keeps the window's handle.
@@ -1123,7 +1150,7 @@ pub fn frame_of(p: &rune::WindowPlacement) -> Option<WindowFrame> {
 
 /// `App::on_close` and `App::on_quit`: notes the window's frame and writes the settings now.
 pub fn on_close(s: &mut State, _: &mut Tx) {
-    let placement = WINDOW.with(|cell| cell.borrow().as_ref().and_then(rune::WindowHandle::placement));
+    let placement = closing_placement(crate::host_terms::HOST == crate::host_terms::Host::Windows);
     if let Some(frame) = placement.as_ref().and_then(frame_of) {
         s.prefs.current.window = Some(frame);
     }
@@ -1199,6 +1226,26 @@ mod tests {
     use super::*;
     use rune::{Env, Key, Mods, Runtime};
 
+    /// #2071: on Windows the window is gone when `on_close` runs, so closing saves the frame the
+    /// last poll read and never asks the window; elsewhere it asks, and falls back to that frame.
+    #[test]
+    fn closing_saves_the_last_polled_frame_on_windows() {
+        set_test_placement(Some((900.0, 700.0)), (2880, 1800));
+        LAST_PLACEMENT.set(None);
+        note_placement(10.0);
+        let polled = LAST_PLACEMENT.get().map(|(_, p)| p.content_size);
+        assert_eq!(polled, Some((1800, 1400)), "a poll notes the frame");
+        // The window changes, then is destroyed: Windows saves what the poll saw.
+        set_test_placement(Some((500.0, 600.0)), (2880, 1800));
+        note_placement(10.2);
+        assert_eq!(LAST_PLACEMENT.get().map(|(_, p)| p.content_size), polled, "not reread within the interval");
+        assert_eq!(closing_placement(true).map(|p| p.content_size), polled);
+        // Elsewhere the live frame wins; with none, the poll's.
+        assert_eq!(closing_placement(false).map(|p| p.content_size), Some((1000, 1200)));
+        set_test_placement(None, (2880, 1800));
+        assert_eq!(closing_placement(false).map(|p| p.content_size), polled);
+        LAST_PLACEMENT.set(None);
+    }
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         runtime_with(scene, true)
     }
