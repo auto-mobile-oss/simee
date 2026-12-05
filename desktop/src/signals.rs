@@ -9,7 +9,7 @@
 //!
 //! On Windows (#2009) the console's Ctrl+C and Ctrl+Break do the same. The C runtime turns them
 //! into SIGINT and SIGBREAK, which `signal-hook`'s `flag` registers safely there (its iterator and
-//! self-pipe are unix only), so a thread looks at the flag every [`POLL`] and calls `quit`; a second
+//! self-pipe are unix only), so a thread looks at the flag every `POLL` and calls `quit`; a second
 //! press exits with 128 + its signal, as on unix. Windows' logoff, shutdown and Restart Manager
 //! (`WM_QUERYENDSESSION`, `WM_ENDSESSION`) need nothing here: Rune's own session window runs every
 //! window's `App::on_quit` for them. Closing the console window ends the process as before (the C

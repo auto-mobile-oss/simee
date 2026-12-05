@@ -4179,9 +4179,11 @@ mod tests {
     }
 
     /// The device of every `logs` call [`logcat_call`] answered.
+    #[cfg(unix)]
     static LOG_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// A stand-in for the API's `logs`: one line naming the device it was asked for.
+    #[cfg(unix)]
     fn logcat_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
         if method != "logs" {
             return Ok(serde_json::json!([]));
@@ -4192,6 +4194,7 @@ mod tests {
         Ok(serde_json::json!([line]))
     }
 
+    #[cfg(unix)]
     fn log_reads() -> usize {
         LOG_CALLS.lock().expect("calls").len()
     }
@@ -4234,15 +4237,18 @@ mod tests {
     }
 
     /// A stand-in resources API where every shutdown works.
+    #[cfg(unix)]
     fn shutdown_call(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!({}))
     }
 
     /// One where every shutdown is refused.
+    #[cfg(unix)]
     fn refusing_call(_: &mut sim_api::Session, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
         Err("device busy".into())
     }
 
+    #[cfg(unix)]
     fn with_api(rt: &mut Runtime<State>, call: crate::resources::Call) {
         rt.update(|s, _| {
             s.resources = crate::resources::Resources::with_call(call);
