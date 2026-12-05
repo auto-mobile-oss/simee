@@ -182,6 +182,7 @@ if [[ $mode != quick ]]; then
     case $other in
       aarch64-apple-darwin) no_sdk=(--config "$no_apple_sdk") ;;
       x86_64-apple-darwin) no_sdk=(--config "$no_apple_sdk_x86") ;;
+      *) ;;
     esac
     if installed_target "$other"; then
       # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
