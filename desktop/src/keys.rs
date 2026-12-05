@@ -18,8 +18,20 @@ pub enum KeyAction {
     Ignore,
 }
 
-fn plain(usage: u32) -> KeyAction {
-    KeyAction::Strokes(vec![KeyStroke { usage, shift: false }])
+/// A named key, with shift when the host holds it: Shift+arrow extends a selection, Shift+Tab goes back.
+fn named(usage: u32, shift: bool) -> KeyAction {
+    KeyAction::Strokes(vec![KeyStroke { usage, shift }])
+}
+
+/// Whether this press is ⌘V: the host's clipboard text is typed on the device ([`paste_strokes`]).
+pub fn is_paste(event: &KeyEvent) -> bool {
+    event.key == Key::Command('v') && !event.mods.alt && !event.mods.shift
+}
+
+/// The strokes that type pasted text: every character the US layout has a key for (a newline is
+/// Return), the rest skipped.
+pub fn paste_strokes(text: &str) -> Vec<KeyStroke> {
+    text.chars().filter_map(keystroke).collect()
 }
 
 /// Maps one host key press.
@@ -37,19 +49,19 @@ pub fn map(event: &KeyEvent) -> KeyAction {
             let strokes: Vec<KeyStroke> = text.chars().filter_map(keystroke).collect();
             if strokes.is_empty() { KeyAction::Ignore } else { KeyAction::Strokes(strokes) }
         }
-        Key::Enter => plain(KEY_RETURN),
-        Key::Backspace => plain(0x2a),
-        Key::Tab => plain(0x2b),
-        Key::Escape => plain(0x29),
-        Key::Delete => plain(0x4c),
-        Key::Right => plain(0x4f),
-        Key::Left => plain(0x50),
-        Key::Down => plain(0x51),
-        Key::Up => plain(0x52),
-        Key::Home => plain(0x4a),
-        Key::End => plain(0x4d),
-        Key::PageUp => plain(0x4b),
-        Key::PageDown => plain(0x4e),
+        Key::Enter => named(KEY_RETURN, event.mods.shift),
+        Key::Backspace => named(0x2a, event.mods.shift),
+        Key::Tab => named(0x2b, event.mods.shift),
+        Key::Escape => named(0x29, event.mods.shift),
+        Key::Delete => named(0x4c, event.mods.shift),
+        Key::Right => named(0x4f, event.mods.shift),
+        Key::Left => named(0x50, event.mods.shift),
+        Key::Down => named(0x51, event.mods.shift),
+        Key::Up => named(0x52, event.mods.shift),
+        Key::Home => named(0x4a, event.mods.shift),
+        Key::End => named(0x4d, event.mods.shift),
+        Key::PageUp => named(0x4b, event.mods.shift),
+        Key::PageDown => named(0x4e, event.mods.shift),
         _ => KeyAction::Ignore,
     }
 }
@@ -73,10 +85,43 @@ mod tests {
         );
     }
 
+    /// #1959: the keys the issue lists, as an Android field takes them: the number row and the
+    /// numpad (both arrive as digit text), every printable key, and the editing keys, with
+    /// shift kept on the named ones so Shift+arrows select.
+    #[test]
+    fn host_keys_become_the_strokes_an_android_field_takes() {
+        let text = |t: &str| match map(&ev(Key::Text(t.into()), false)) {
+            KeyAction::Strokes(s) => s,
+            other => panic!("{t:?}: {other:?}"),
+        };
+        let codes = |strokes: Vec<KeyStroke>| {
+            strokes.iter().map(|s| (sim_core::hid::linux_keycode(s.usage).expect("keycode"), s.shift)).collect::<Vec<_>>()
+        };
+        let digits: Vec<_> = "9235552418".chars().map(|c| text(&c.to_string())).collect();
+        assert!(digits.iter().all(|s| s.len() == 1 && !s[0].shift));
+        assert_eq!(codes(digits.concat()), [10, 3, 4, 6, 6, 6, 3, 5, 2, 9].map(|c| (c, false)));
+        let hello: Vec<_> = "hello, World!".chars().map(|c| text(&c.to_string())).collect();
+        assert_eq!(hello.iter().filter(|s| s[0].shift).count(), 2, "W and ! need shift");
+        assert_eq!(codes(hello.concat())[5], (51, false), "the comma is plain");
+        assert_eq!(map(&ev(Key::Backspace, false)), named(0x2a, false));
+        assert_eq!(map(&ev(Key::Tab, true)), named(0x2b, true), "Shift+Tab");
+        assert_eq!(map(&ev(Key::Left, true)), named(0x50, true), "Shift+← selects");
+        assert_eq!(map(&ev(Key::Enter, false)), named(KEY_RETURN, false));
+    }
+
+    #[test]
+    fn command_v_is_a_paste_and_types_what_has_a_key() {
+        assert!(is_paste(&ev(Key::Command('v'), false)));
+        assert!(!is_paste(&ev(Key::Command('v'), true)));
+        assert!(!is_paste(&ev(Key::Command('c'), false)));
+        let typed: Vec<u32> = paste_strokes("a1\né").iter().map(|s| s.usage).collect();
+        assert_eq!(typed, [0x04, 0x1e, KEY_RETURN], "é has no US key");
+    }
+
     #[test]
     fn named_keys_and_shortcuts() {
-        assert_eq!(map(&ev(Key::Enter, false)), plain(KEY_RETURN));
-        assert_eq!(map(&ev(Key::Left, false)), plain(0x50));
+        assert_eq!(map(&ev(Key::Enter, false)), named(KEY_RETURN, false));
+        assert_eq!(map(&ev(Key::Left, false)), named(0x50, false));
         assert_eq!(map(&ev(Key::Command('h'), true)), KeyAction::Home);
         assert_eq!(map(&ev(Key::Command('h'), false)), KeyAction::Ignore);
         assert_eq!(map(&ev(Key::Command('l'), false)), KeyAction::Lock);

@@ -5941,6 +5941,59 @@ mod tests {
         assert!(matches!(&rt.state.inputs[0], Input::Key(KeyAction::Strokes(s)) if s[0].usage == 0x04));
     }
 
+    /// #1959: a click on the screen moves the keyboard from the sidebar's search to the device,
+    /// so what is typed next reaches the device and not the query.
+    #[test]
+    fn a_click_on_the_screen_takes_the_keyboard_from_the_search() {
+        let mut rt = runtime(demo);
+        rt.on_key = Some(on_key);
+        rt.key(cmd('k'));
+        rt.frame(1.0 / 60.0);
+        for c in "iphone".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        assert!(rt.state.search.focused);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.search.text, "iphone", "the query is left alone");
+        assert_eq!(rt.state.inputs.len(), 10, "{:?}", rt.state.inputs);
+    }
+
+    /// #1959: host keys on the focused screen become the strokes sent to the device, in order:
+    /// the digits, shifted letters and punctuation, and the editing keys with their shift.
+    #[test]
+    fn host_typing_on_the_screen_queues_the_strokes_for_each_key() {
+        let mut rt = runtime(demo);
+        press(&mut rt, "device-screen");
+        rt.state.inputs.clear();
+        for c in "9235552418hello, World!".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        let mut shift_left = KeyEvent::from(Key::Left);
+        shift_left.mods.shift = true;
+        for k in [KeyEvent::from(Key::Backspace), KeyEvent::from(Key::Tab), shift_left, KeyEvent::from(Key::Enter)] {
+            rt.key(k);
+        }
+        rt.frame(1.0 / 60.0);
+        let strokes: Vec<_> = rt
+            .state
+            .inputs
+            .iter()
+            .flat_map(|i| match i {
+                Input::Key(KeyAction::Strokes(s)) => s.clone(),
+                other => panic!("not a keystroke: {other:?}"),
+            })
+            .collect();
+        let typed: String = "9235552418hello, World!".chars().collect();
+        assert_eq!(&strokes[..typed.len()], &typed.chars().map(|c| sim_core::hid::keystroke(c).unwrap()).collect::<Vec<_>>()[..]);
+        let editing: Vec<_> = strokes[typed.len()..].iter().map(|s| (s.usage, s.shift)).collect();
+        assert_eq!(editing, [(0x2a, false), (0x2b, false), (0x50, true), (sim_core::hid::KEY_RETURN, false)]);
+    }
+
     #[test]
     fn the_stylus_hovers_where_the_pointer_is_and_leaves_with_it() {
         let mut rt = runtime(demo);
