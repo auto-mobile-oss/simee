@@ -130,8 +130,8 @@ pub const MODULES_VERSION: &str = "1";
 /// writes at `stop` (`<pid>.modules`). One line a type after the version line, fields split by a
 /// tab: `app`, the module and the name (`Outer.Inner` for a nested type, generics left out), or
 /// `framework`, the module that declares it and a name SwiftUI also declares that one of the app's
-/// types has. That module is the declaring image's: `SwiftUI`, or `SwiftUICore` for a type declared
-/// there (where many of SwiftUI's own types live), never `SwiftUI` for both.
+/// types has. That module is the one the type's own metadata records: often `SwiftUICore` (where many
+/// of SwiftUI's own types live), or `SwiftUI` for a type recorded as SwiftUI's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modules {
     app: HashMap<String, String>,
