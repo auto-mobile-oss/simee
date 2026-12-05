@@ -69,10 +69,13 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
       # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain. Off in the
-      # workspace checks above (`--no-default-features`), so lint and test it here.
-      - run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
+      # workspace checks above (`--no-default-features`), so lint and test it here; they run even when
+      # an earlier check failed, so an unrelated red there does not hide this one.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
         env:
           CARGO_PROFILE_DEV_DEBUG: false
-      - run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
