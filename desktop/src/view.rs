@@ -1380,7 +1380,7 @@ mod tests {
 
     /// #251: a window run from a `--window-script` says so on its stage; a normal one doesn't.
     #[test]
-    fn a_scripted_window_is_labelled() {
+    fn a_scripted_window_is_labeled() {
         let mut rt = runtime(crate::demo, (1240.0, 870.0));
         settle(&mut rt);
         assert!(info(&rt, "scripted-note").is_none(), "an ordinary window has no note");

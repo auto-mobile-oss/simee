@@ -266,7 +266,7 @@ pub struct State {
     pub scan_error: bool,
     pub status: Option<String>,
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
-    /// expected to work and the stage says so ([`scripted_note`]).
+    /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
     pub debug: debug::Debug,
     /// The unix socket this window serves the API on.
