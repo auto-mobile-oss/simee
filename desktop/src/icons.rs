@@ -1,11 +1,137 @@
-//! The app's SVG icons: 24-point stroke glyphs tinted with `currentColor`.
+//! The app's SVG icons: 24-point stroke glyphs tinted with `currentColor`, and the Fluent set the
+//! Windows look draws in their place.
+//!
+//! Callers name an icon once (`&icons::HOME`). [`install`] picks the set: with the Windows look on,
+//! Rune's icon swap draws each name's entry in [`FLUENT`] instead, so no call site knows which set
+//! it gets. The macOS look installs no swap and is the set below, unchanged.
+//!
+//! The Fluent set is a vendored subset of Microsoft's Fluent UI System Icons (MIT,
+//! `assets/icons/fluent/LICENSE`): the 20-px Regular SVGs, each fill rewritten to `currentColor` so
+//! `.color()` tints it. One table, [`FLUENT`], maps a simee icon to its Fluent name, so a reviewer
+//! sees every mapping in one place; a test fails for an icon with no entry and for a file no entry
+//! uses. Glyphs simee draws itself (the mark, device outlines, the cube) are not in the table and
+//! draw as they are on every host.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use rune::Icon;
 
 macro_rules! icons {
     ($($name:ident = $id:literal, $body:literal;)*) => {
         $(pub static $name: Icon = Icon { name: concat!("simee-", $id), view: 24.0, body: $body };)*
+        /// Every icon's id, for the test that each has a Fluent counterpart.
+        #[cfg(test)]
+        const IDS: &[&str] = &[$($id),*];
     };
+}
+
+/// The Fluent counterpart of each icon: simee's id, then the Fluent UI System Icons name of
+/// `assets/icons/fluent/<name>.svg` (`ic_fluent_<name>_20_regular.svg` upstream; `_filled` names are the `_20_filled` files). Several icons may
+/// share one file. Filled weights for toggled states are not vendored yet: the toggles that would
+/// use them live in files other work is editing (docs/design/desktop-windows.md "Icons").
+macro_rules! fluent {
+    ($($id:literal => $file:literal;)*) => {
+        static FLUENT: &[(&str, Icon)] = &[$((
+            concat!("simee-", $id),
+            Icon::svg(concat!("fluent-", $file), include_str!(concat!("../assets/icons/fluent/", $file, ".svg"))),
+        ),)*];
+        /// The files the table names, for the test that none in the folder is unused.
+        #[cfg(test)]
+        const FILES: &[&str] = &[$($file),*];
+    };
+}
+
+fluent! {
+    "home" => "home";
+    "lock" => "lock_closed";
+    "moon" => "weather_moon";
+    "camera" => "camera";
+    "power" => "power";
+    "play" => "play";
+    "pause" => "pause";
+    "loop" => "arrow_repeat_all";
+    "refresh" => "arrow_sync";
+    "globe" => "globe";
+    "folder" => "folder";
+    "cpu" => "developer_board";
+    "terminal" => "window_console";
+    "trash" => "delete";
+    "close" => "dismiss";
+    "reveal" => "open";
+    "copy" => "copy";
+    "fingerprint" => "fingerprint";
+    "face" => "scan_person";
+    "bell" => "alert";
+    "key" => "key";
+    "alert" => "warning";
+    "pin" => "pin";
+    "signal" => "cellular_data_3";
+    "text-size" => "text_font_size";
+    "minus" => "subtract";
+    "plus" => "add";
+    "contrast" => "circle_half_fill";
+    "keyboard" => "keyboard";
+    "layers" => "layer";
+    "wifi-off" => "wifi_off";
+    "gauge" => "gauge";
+    "speaker-off" => "speaker_off";
+    "record" => "record";
+    "record-dot" => "circle_filled";
+    "stop" => "stop_filled";
+    "ring" => "target";
+    "back" => "arrow_left";
+    "recents" => "square";
+    "rotate" => "arrow_rotate_clockwise";
+    "fold-closed" => "phone";
+    "fold-half" => "phone_tablet";
+    "fold-open" => "tablet";
+    "crown-up" => "arrow_circle_up";
+    "crown-down" => "arrow_circle_down";
+    "chevron-up" => "chevron_up";
+    "chevron-down" => "chevron_down";
+    "chevron-left" => "chevron_left";
+    "chevron-right" => "chevron_right";
+    "select" => "radio_button";
+    "pen" => "edit";
+    "island" => "phone";
+    "face-on" => "phone";
+    "flip" => "flip_horizontal";
+    "car" => "vehicle_car";
+    "link" => "link";
+    "unlink" => "link_dismiss";
+    "wrench" => "wrench";
+    "preferences" => "text_bullet_list_square";
+    "sliders" => "options";
+    "database" => "database";
+    "certificate" => "certificate";
+    "memory" => "ram";
+    "search" => "search";
+    "star" => "star";
+    "eye" => "eye";
+    "eye-off" => "eye_off";
+    "export" => "arrow_export";
+    "sort" => "arrow_sort";
+    "recordings" => "video_clip";
+    "events" => "timeline";
+    "sidebar-left" => "panel_left";
+    "sidebar-right" => "panel_right";
+    "split-right" => "split_horizontal";
+    "split-down" => "split_vertical";
+    "gear" => "settings";
+    "tabs" => "tab_desktop";
+}
+
+/// The Fluent icon that draws in place of `icon`, or `None` for one simee draws itself.
+fn fluent_for(icon: &Icon) -> Option<&'static Icon> {
+    static BY_NAME: OnceLock<HashMap<&'static str, &'static Icon>> = OnceLock::new();
+    BY_NAME.get_or_init(|| FLUENT.iter().map(|(name, fluent)| (*name, fluent)).collect()).get(icon.name).copied()
+}
+
+/// Draws the Fluent set where `windows` is true and the app's own set otherwise. Called once, with
+/// the look the app starts in (`type_ramp::windows_look`).
+pub fn install(windows: bool) {
+    rune::text::set_icon_swap(windows.then_some(fluent_for as fn(&Icon) -> Option<&'static Icon>));
 }
 
 // Every body draws with stroke="currentColor" so `.color()` tints it.
@@ -174,3 +300,63 @@ pub static ALL: &[&Icon] = &[
     &EVENTS,
     &GEAR,
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_icon_has_a_fluent_counterpart() {
+        let have: BTreeSet<String> = FLUENT.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let missing: Vec<&str> = IDS.iter().copied().filter(|id| !have.contains(&format!("simee-{id}"))).collect();
+        assert!(missing.is_empty(), "icons with no Fluent entry in the `fluent!` table: {missing:?}");
+        let known: BTreeSet<String> = IDS.iter().map(|id| format!("simee-{id}")).collect();
+        let stray: Vec<&String> = have.difference(&known).collect();
+        assert!(stray.is_empty(), "`fluent!` entries for icons that don't exist: {stray:?}");
+    }
+
+    #[test]
+    fn the_swap_draws_each_listed_icon_as_its_fluent_entry() {
+        for icon in ALL {
+            let fluent = fluent_for(icon).unwrap_or_else(|| panic!("{} has no Fluent entry", icon.name));
+            assert!(fluent.name.starts_with("fluent-"), "{}", fluent.name);
+        }
+        assert_eq!(fluent_for(&HOME).unwrap().name, "fluent-home");
+    }
+
+    #[test]
+    fn simee_drawn_glyphs_are_left_alone() {
+        let own = Icon { name: "simee-the-mark", view: 24.0, body: "" };
+        assert!(fluent_for(&own).is_none());
+    }
+
+    #[test]
+    fn the_vendored_svgs_are_square_tintable_and_all_used() {
+        for (_, icon) in FLUENT {
+            assert_eq!(icon.view_box(), Some([0.0, 0.0, 20.0, 20.0]), "{}", icon.name);
+            assert!(icon.body.contains("currentColor"), "{} draws in a fixed color", icon.name);
+            assert!(!icon.body.contains("fill=\"#"), "{} has a literal fill", icon.name);
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/fluent");
+        let mut unused = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "svg") {
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                if !FILES.contains(&stem.as_str()) {
+                    unused.push(stem);
+                }
+            }
+        }
+        assert!(unused.is_empty(), "SVGs in assets/icons/fluent that no `fluent!` entry names: {unused:?}");
+    }
+
+    /// The macOS set draws by its own names; the swap is the only difference between looks.
+    #[test]
+    fn the_apps_own_icons_are_unchanged_without_the_swap() {
+        assert_eq!(HOME.name, "simee-home");
+        assert_eq!(HOME.view, 24.0);
+    }
+}
