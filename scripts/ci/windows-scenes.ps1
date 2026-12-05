@@ -5,7 +5,8 @@
 #   scripts/ci/windows-scenes.ps1 -Bin desktop\target\ci\simee-desktop.exe -Out scenes
 #
 # Rune picks the DX12 backend on Windows and falls back to the CPU adapter when no GPU is found,
-# so nothing needs setting to get WARP; a run that finds no adapter fails (`no GPU adapter`).
+# so nothing needs setting to get WARP; a run that finds no adapter exits non-zero
+# (`no GPU adapter`) and the scene fails.
 param(
   [Parameter(Mandatory)][string]$Bin,
   [Parameter(Mandatory)][string]$Out
