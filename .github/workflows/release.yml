@@ -116,6 +116,18 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }}
+      # The desktop is its own workspace (Rune), so it builds apart, and only for Windows here: the
+      # Scoop zip carries it for a Start menu shortcut (#2013). It has no `dist` profile: `release`.
+      - name: Cache the desktop's build
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the desktop (Windows)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
@@ -152,6 +164,8 @@ jobs:
           mkdir -p "dist/$name/emulator"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" "dist/$name/"
+          # The desktop's workspace has its own target directory.
+          cp "desktop/target/$TARGET/release/simee-desktop.exe" "dist/$name/"
           # simee starts emu as emulator/emu, as on the other targets; a zip has no hard links.
           cp "target/$TARGET/dist/emu.exe" "dist/$name/emulator/emu.exe"
           cd dist

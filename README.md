@@ -121,7 +121,7 @@ brew install kaeawc/tap/simee                 # macOS (Apple silicon) and Linux
 
 ```powershell
 scoop bucket add simee https://github.com/kaeawc/scoop-simee
-scoop install simee                           # Windows: Android devices only
+scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
 Or `cargo install simee simee-emu`, or download an archive from the
