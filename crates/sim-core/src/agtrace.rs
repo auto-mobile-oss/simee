@@ -172,11 +172,12 @@ impl Modules {
         self.framework.contains_key(head(name))
     }
 
-    /// Whether `value_type` names one of the app's types other than `except`.
+    /// Whether `value_type` names a type only the app declares, other than `except`: a name
+    /// SwiftUI declares too is no evidence of whose body it is.
     fn names_an_app_type(&self, value_type: &str, except: &str) -> bool {
         value_type
             .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-            .any(|token| !token.is_empty() && token != except && self.app.contains_key(token))
+            .any(|token| !token.is_empty() && token != except && self.app.contains_key(token) && !self.framework.contains_key(token))
     }
 }
 
@@ -197,7 +198,7 @@ fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules
             shared.entry(head(name)).or_default().push(*id);
         }
     }
-    // The ones whose body returns another of the app's types are the app's; where all or none do,
+    // The ones whose body returns another type only the app declares are the app's; where all or none do,
     // the rule can't tell, and all are taken for the app's (one row, as without the list).
     let mut framework: HashSet<u64> = HashSet::new();
     for (name, ids) in &shared {
@@ -1117,6 +1118,36 @@ mod tests {
         assert_eq!((plain.updates, plain.passes, plain.modules), (s.updates, s.passes, false));
         assert!(plain.views.iter().all(|v| v.module.is_none() && v.app.is_none()));
         assert_eq!(s.views.len(), plain.views.len() + 1);
+    }
+
+    #[test]
+    fn a_name_both_declare_is_no_evidence_so_the_rows_dont_swap() {
+        let mut t = Vec::new();
+        for (node, kind) in [(1, 1), (2, 2)] {
+            ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
+            ev(&mut t, BEGIN_NODE_UPDATE, Some(1.0), &[(3, node)]);
+            ev(&mut t, END_NODE_UPDATE, Some(1.001), &[(3, node)]);
+        }
+        let typed = |out: &mut Vec<u8>, id: u64, name: &str, value: &str| {
+            let mut p = Vec::new();
+            for (field, text) in [(2u64, name), (3, value)] {
+                put_varint(&mut p, field << 3 | 2);
+                put_varint(&mut p, text.len() as u64);
+                p.extend_from_slice(text.as_bytes());
+            }
+            put_varint(&mut p, 1 << 3);
+            put_varint(&mut p, id);
+            record(out, 3, &p);
+        };
+        // The app and SwiftUI both declare `Row` and `Label`. SwiftUI's `Label` body mentions
+        // `Row`; the app's returns only SwiftUI types. `Row` is declared by both, so it says
+        // nothing: one row, the app's, not two rows with the owners swapped.
+        typed(&mut t, 1, "StaticBody<ViewBodyAccessor<Label>, MainThreadFlags>", "ModifiedContent<Row, Padding>");
+        typed(&mut t, 2, "StaticBody<ViewBodyAccessor<Label>, MainThreadFlags>", "Text");
+        let m = Modules::parse("1\napp\tApp\tRow\napp\tApp\tLabel\nframework\tSwiftUI\tRow\nframework\tSwiftUI\tLabel\n").expect("list");
+        let s = summarize_with(Cursor::new(t), None, 1, Some(&m)).expect("summary");
+        let rows: Vec<_> = s.views.iter().map(|v| (v.name.as_str(), v.module.as_deref(), v.app, v.updates)).collect();
+        assert_eq!(rows, [("Label", Some("App"), Some(true), 2)]);
     }
 
     #[test]

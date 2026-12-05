@@ -141,7 +141,9 @@ the library writes it: at `stop`, before it answers, `<pid>.modules` lists the n
 every image inside the app's bundle (the directory of its executable: the app, its frameworks and
 dylibs), read from each image's `__swift5_types` and `__swift5_types2` (relative offsets to type
 context descriptors, the stable Swift ABI: name at +8, the parent chain up to the module), with
-nested types as `Outer.Inner`; then the types of SwiftUI's images that share a name with one of
+nested types as `Outer.Inner` (a type declared in `extension Outer` is listed as `Inner`: an
+extension's descriptor names its extended type only as a mangled name, not a parent context, so
+the parent isn't known without demangling; a known limit); then the types of SwiftUI's images that share a name with one of
 them. `sim_core::agtrace::Modules` reads it:
 
 ```
@@ -152,10 +154,12 @@ framework	SwiftUI	RootView
 ```
 
 A view whose name (generics left out) is the app's carries its module and `app: true`; every other
-view is a framework's (`app: false`, no module). A name both declare has one body node type for
+view is a framework's (`app: false`); its module is null, except the SwiftUI row of a shared name,
+which says `SwiftUI`. A name both declare has one body node type for
 each (on the sample, type 61 `DynamicBody<ViewBodyAccessor<RootView>>` is the app's and type 35
 `StaticBody<ViewBodyAccessor<RootView>>` SwiftUI's). Of those, the app's are the ones whose value
-type (what the body returns) names another of the app's types: the app's `RootView` returns a
+type (what the body returns) names a type only the app declares (a name SwiftUI declares too, such
+as `Row` or `Label` if both do, is no evidence, or the two rows could swap): the app's `RootView` returns a
 `TupleView` of `StaticHeader`, `CounterLabel` and so on, SwiftUI's a `ModifiedContent` of its own
 types. Where all or none do, the rule can't tell them apart and they stay one row, the app's. A
 `StaticBody` and a `DynamicBody` of one type have one value type, so they stay one row. On the
@@ -240,7 +244,7 @@ one entry); `exact: true`; `duration_ms` from the trace's own first and last eve
 | `file`, `line` | null | The trace has type names; `AG_TRACE=7` has stack frames that could be symbolicated for a debug build ([#734](https://github.com/kaeawc/simee/issues/734)) |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`) | Names (`__tick`, `_model`) aren't in the trace: `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)); not yet checked against a device |
 | `frames` | null | The trace has update passes, not drawn frames. `sim_core::signpost` and `ui_trace::trace_result_with` turn Core Animation `Commit` signposts into `frames` and commit-keyed `per_frame`, but `ui_updates` doesn't run `log stream` yet ([#736](https://github.com/kaeawc/simee/issues/736)) |
-| `module`, `app` | the app's types: their module and `true`; others: null and `false`; both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
+| `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
 | watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |
