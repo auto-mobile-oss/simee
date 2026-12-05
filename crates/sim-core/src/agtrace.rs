@@ -29,7 +29,10 @@
 //! no new input for a child that already existed: SwiftUI keeps no count of its own. A **cause**
 //! is a class: `@self` (a write inside the parent's evaluation), an external input (a write outside
 //! any body; the trace has the attribute's id, not the property's name) or observation. Both are
-//! `None` or empty at level 1, which has no such events.
+//! `None` or empty at level 1, which has no such events. A `43` comes before an external write and
+//! an observation's invalidation; it names the attribute again and is not needed. The external
+//! attribute is an `_External` node whose value type is `()`, so no type or property name can be
+//! read for it either: naming the property needs the app's code or Instruments (#735).
 //!
 //! Type names carry no module. The tracer in the app (`crates/sim-api/native/uitrace.c`) lists, at
 //! `stop`, the nominal types its own images declare with their modules (read from each image's
@@ -77,8 +80,9 @@ pub struct View {
     /// Parent evaluations that left an instance's input unchanged (`None`: the trace has no level
     /// 3 events).
     pub skips: Option<u64>,
-    /// What set the updates off, most frequent first, where the source reports it (an Instruments
-    /// export does; a trace file does not).
+    /// What set the updates off, most frequent first, where the source reports it: an Instruments
+    /// export names them; a level 3 trace gives their class (`@self (parent V)`, `external input
+    /// #id`, `observation`, `initial evaluation`), never the property, which it doesn't hold.
     pub causes: Vec<String>,
     /// The module that declares the type, for the app's own types (`None`: a framework's view, or
     /// the app's modules are not known).
@@ -947,6 +951,108 @@ mod tests {
         // A window leaves out the parent evaluations that began before it.
         let late = summarize_at(Cursor::new(detailed()), Some((10.25, 11.0)), 3).expect("summary");
         assert_eq!((late.skips, late.views.iter().find(|v| v.name == "Child").map(|v| v.skips)), (Some(1), Some(Some(1))));
+    }
+
+    /// The research note's sample app as the #735 host check saw it at level 3, rebuilt event by
+    /// event (synthetic: no level 3 device trace is checked in). `RootView` (100) is re-run by its
+    /// `@State` box (`_External` attribute 9112) and passes `CounterLabel` (130) its input inside its
+    /// own evaluation; `PublishedLabel` (110) is re-run by its model's publisher (22752);
+    /// `ObservedLabel` (120) by Observation. A `43` precedes each external write and invalidation,
+    /// as in the device's trace. One external write lands while a layout node (900) is updating,
+    /// which is no body; one `RootView` update has an external and a parent cause at once.
+    fn sample_causes() -> Vec<u8> {
+        const NAMED: u64 = 43;
+        let mut t = Vec::new();
+        let mut at = 1.0;
+        let mut stamp = || {
+            at += 0.001;
+            Some(at)
+        };
+        for (node, kind) in [(50, 5), (100, 1), (110, 2), (120, 3), (900, 9)] {
+            ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
+        }
+        ev(&mut t, INDIRECT_ADDED, None, &[(3, 301), (5, 100)]);
+        ev(&mut t, NODE_ADDED, None, &[(3, 130), (5, 4)]);
+        let body = |t: &mut Vec<u8>, stamp: &mut dyn FnMut() -> Option<f64>, node: u64, inside: &dyn Fn(&mut Vec<u8>)| {
+            ev(t, BEGIN_NODE_UPDATE, stamp(), &[(3, node)]);
+            inside(t);
+            ev(t, END_NODE_UPDATE, stamp(), &[(3, node)]);
+        };
+        let nothing = |_: &mut Vec<u8>| {};
+        let writes_counter = |t: &mut Vec<u8>| ev(t, INPUT_WRITTEN, None, &[(3, 130), (4, 5), (5, 1)]);
+        // First evaluations.
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        for node in [100, 130, 110, 120] {
+            body(&mut t, &mut stamp, node, &nothing);
+        }
+        ev(&mut t, END_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        // Ticks.
+        for _ in 0..3 {
+            ev(&mut t, NAMED, None, &[(3, 9112)]);
+            ev(&mut t, INPUT_WRITTEN, None, &[(3, 100), (4, 9112), (5, 1)]);
+            ev(&mut t, BEGIN_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+            body(&mut t, &mut stamp, 100, &writes_counter);
+            body(&mut t, &mut stamp, 130, &nothing);
+            ev(&mut t, END_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        }
+        // The model's publisher, then Observation, twice each.
+        for _ in 0..2 {
+            ev(&mut t, NAMED, None, &[(3, 22752)]);
+            ev(&mut t, INPUT_WRITTEN, None, &[(3, 110), (4, 22752), (5, 1)]);
+            ev(&mut t, NAMED, None, &[(3, 120)]);
+            ev(&mut t, OBSERVATION_INVALIDATED, None, &[(3, 120), (4, 1)]);
+            // An invalidation that isn't Observation's is no cause.
+            ev(&mut t, OBSERVATION_INVALIDATED, None, &[(3, 110), (4, 0)]);
+            ev(&mut t, BEGIN_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+            body(&mut t, &mut stamp, 110, &nothing);
+            body(&mut t, &mut stamp, 120, &nothing);
+            ev(&mut t, END_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        }
+        // An external write while layout runs is still outside any body.
+        body(&mut t, &mut stamp, 900, &|t: &mut Vec<u8>| {
+            ev(t, NAMED, None, &[(3, 9112)]);
+            ev(t, INPUT_WRITTEN, None, &[(3, 100), (4, 9112), (5, 1)]);
+        });
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        body(&mut t, &mut stamp, 100, &nothing);
+        ev(&mut t, END_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        // External and parent at once: the state changed, and the app's body passed a new input.
+        ev(&mut t, INPUT_WRITTEN, None, &[(3, 100), (4, 9112), (5, 1)]);
+        ev(&mut t, BEGIN_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        body(&mut t, &mut stamp, 50, &|t: &mut Vec<u8>| ev(t, INPUT_WRITTEN, None, &[(3, 100), (4, 3), (5, 1)]));
+        body(&mut t, &mut stamp, 100, &nothing);
+        ev(&mut t, END_SUBGRAPH_UPDATE, stamp(), &[(3, 5)]);
+        for (id, name) in [(1, "RootView"), (2, "PublishedLabel"), (3, "ObservedLabel"), (4, "CounterLabel"), (5, "AppRoot")] {
+            ty(&mut t, id, &format!("StaticBody<ViewBodyAccessor<{name}>, MainThreadFlags>"));
+        }
+        ty(&mut t, 9, "LayoutComputer");
+        t
+    }
+
+    #[test]
+    fn a_level_3_trace_classes_each_sample_views_cause_as_the_research_found() {
+        let s = summarize_at(Cursor::new(sample_causes()), None, 3).expect("summary");
+        let view = |name: &str| s.views.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("{name}: {:?}", s.views));
+        let causes = |name: &str| view(name).causes.clone();
+        // RootView: 3 ticks, the write during layout and the mixed update are external (5); the
+        // mixed one names its parent too; the first evaluation had nothing before it.
+        assert_eq!(view("RootView").updates, 6);
+        assert_eq!(causes("RootView"), ["external input #9112", "@self (parent AppRoot)", "initial evaluation"]);
+        assert_eq!(causes("PublishedLabel"), ["external input #22752", "initial evaluation"]);
+        assert_eq!(causes("ObservedLabel"), ["observation", "initial evaluation"]);
+        assert_eq!(causes("CounterLabel"), ["@self (parent RootView)", "initial evaluation"]);
+        // Three of RootView's six evaluations left CounterLabel's input alone.
+        assert_eq!(view("CounterLabel").skips, Some(3));
+        // A window after the first pass has no initial evaluations but AppRoot's, whose first is
+        // in it.
+        let late = summarize_at(Cursor::new(sample_causes()), Some((1.0095, 2.0)), 3).expect("summary");
+        let initial: Vec<_> =
+            late.views.iter().filter(|v| v.causes.iter().any(|c| c == "initial evaluation")).map(|v| v.name.as_str()).collect();
+        assert_eq!(initial, ["AppRoot"]);
+        assert_eq!(late.views.iter().find(|v| v.name == "ObservedLabel").map(|v| v.causes.clone()), Some(vec!["observation".to_owned()]));
+        // The same file read at level 1 names no causes.
+        let plain = summarize_at(Cursor::new(sample_causes()), None, 1).expect("summary");
+        assert!(plain.views.iter().all(|v| v.causes.is_empty()));
     }
 
     #[test]
