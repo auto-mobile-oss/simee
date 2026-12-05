@@ -11,8 +11,9 @@ allows this; the values are just undefined. Metal refuses to compile it, so Molt
 pipeline and the draw is lost. No MoltenVK setting and no gfxstream feature changes that.
 KosmicKrisp, Mesa's Vulkan on Metal, which the SDK ships beside MoltenVK, compiles the same
 pipeline. So emu ran these guests on KosmicKrisp (#476). On API 34, though, KosmicKrisp leaves
-the screen blank (#495, below), so emu now runs only API 35 on KosmicKrisp. API 34 is back on
-MoltenVK, with the #412 errors, until that is understood. API 36 and newer, and API 30 to 33,
+the screen blank (#495, below), so emu now runs only API 35 on KosmicKrisp. API 34 was put back on
+MoltenVK, with the #412 errors, until #1290 found the cause (the image's own ANGLE draws
+nothing on any host driver) and moved API 34 phones to the GLES encoder. API 36 and newer, and API 30 to 33,
 stay on MoltenVK.
 
 ## The log
@@ -187,38 +188,21 @@ again. API 35 stays on KosmicKrisp. `ANDROID_EMU_VK_ICD=kosmickrisp` still runs 
 for working on this. Google TV 34 and the Automotive and google-xr 34 images weren't checked.
 They draw their UI on the same stack, so they go back to MoltenVK with the phone.
 
-**Open question: why is API 34 blank on KosmicKrisp when API 35 draws?** It is not answered
-here. What the code says:
-
-- emu configures the two the same. `host_gpu_icd` (`apps/emu/src/instance.rs:1020`) treated API
-  34 and 35 alike. `guest_graphics` (`apps/emu/src/instance.rs:1187`) gives API 34 and 35 phones
-  only `androidboot.hardwareegl=angle`: no `hwui.renderer`, no `renderengine.backend` and no
-  `exposeN*` ANGLE overrides, because neither image advertises `VulkanVirtualQueue` or
-  `GuestAngle`. `renderer_features` (`crates/emu-vmm/src/machine.rs:147`) gives both the same
-  feature string, and both run the renderer without GL (`GuestVulkanOnly`,
-  `crates/emu-vmm/src/machine.rs:197`). So the difference is in the guest image: its ANGLE build,
-  its gfxstream Vulkan driver, or its SurfaceFlinger. API 35 hard-codes RenderEngine to
-  `skiaglthreaded`. API 34's RenderEngine backend comes from the image's own default, and it
-  wasn't read on the device.
-- Hypothesis (unverified): the frames are presented, but their contents never land in the color
-  buffers that both captures read. The guest's `screencap` reads a color buffer by DMA into
-  shared-slot host memory (`GlDirectMem` with `HasSharedSlotsHostMemoryAllocator`,
-  `crates/emu-vmm/src/machine.rs:148` and `:162`). The host frame comes from the direct Vulkan
-  readback. Both see a uniform buffer. That points at the memory the guest renders into (an
-  import or host-visible mapping that API 34's guest Vulkan driver uses and API 35's doesn't),
-  or at a pipeline that KosmicKrisp creates without error but draws nothing with. It does not
-  point at a compile error: KosmicKrisp logged none.
-- An extension or feature that API 34's ANGLE needs and KosmicKrisp doesn't expose is the other
-  candidate. ANGLE would then fall back to another path, or fail without a message. Nothing in
-  emu filters the extensions the host driver offers, so this would be KosmicKrisp's own list.
-
-To narrow it down on a device, run API 34 with `ANDROID_EMU_VK_ICD=kosmickrisp`, then:
-`EMU_RENDERER_GL=1`, to read host frames through GL instead of the direct Vulkan readback;
-`dumpsys SurfaceFlinger | grep -i renderengine` and `getprop ro.hardware.vulkan` on 34 against 35;
-`VK_LOADER_DEBUG=driver` together with KosmicKrisp's `MESA_DEBUG`/`MESA_VK_*` logging; and, when
-the guest GLES path is in doubt, a `screencap` of a single app that draws with plain GLES.
+**Answered (#1240, by #1290): API 34 is black on every host driver, not only KosmicKrisp.** The
+cause is the image's guest ANGLE, a 2024 build (2.1.24303), not the host's Vulkan driver. #1290
+ran the checks this note had planned on an API 34 phone: KosmicKrisp, lavapipe, `EMU_RENDERER_GL=1`
+and google-xr's ANGLE keys are all black, while google-xr 34, whose 2026 ANGLE asks for
+`GuestAngle`, draws with 0 #412 errors. The note's earlier hypotheses (a color-buffer memory path or
+an extension only KosmicKrisp lacks) were not what failed: emu configured API 34 and 35 the same on
+the host side, and the difference was in the guest. API 34 phones now default to the GLES encoder,
+which draws; see "2026-12-01: API 34 phones go to the GLES encoder (#1290)" below. API 34 therefore
+neither moves to KosmicKrisp nor stays on MoltenVK's refused pipelines. Not read on a device: API
+34's RenderEngine backend (`dumpsys SurfaceFlinger | grep -i renderengine`), which the answer
+doesn't need.
 
 ## Device check (on main, after merge)
+
+(Written before #1290: API 34 phones now take the GLES encoder, so the API 34 expectations below describe the MoltenVK path, reached with `EMU_GUEST_EGL=angle`.)
 
 After #495, steps 1 to 4 apply to API 35 only. On API 34, expect `Graphics Adapter Vendor`
 MoltenVK, no `host Vulkan is KosmicKrisp` line, the #412 `mvk-error` lines, and a home screen
