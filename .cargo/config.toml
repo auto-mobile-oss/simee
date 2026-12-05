@@ -20,6 +20,11 @@ runner = "scripts/sign-run.sh"
 # binary built for this target and run under Rosetta on Apple silicon signed like the native one.
 [target.x86_64-apple-darwin]
 runner = "scripts/sign-run.sh"
+# The CryptoKit shim (`str0m-apple-crypto`) links the Swift runtime as `@rpath/libswiftCore.dylib`,
+# and an x86_64 binary has no rpath to it, so dyld aborts at launch (#240). Every binary for this
+# target needs the system runtime's rpath, test binaries included (apps/simee/build.rs repeats it
+# for `simee`: a second rpath is a linker warning, not an error).
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
 # Windows: the C runtime is linked in, so `simee.exe` and `emu.exe` run without the Visual C++
 # redistributable installed. Hosts build with the same flags (no `--target`), so build scripts and
