@@ -510,6 +510,19 @@ pub(crate) fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], role
     let found = link::merge(each.iter().flatten().cloned())
         .into_iter()
         .find(|r| !r.is_tombstone() && r.kind == kind.as_str() && r.same_members(&ids));
+    if mechanism == link::BT_NETSIM
+        && let Some(i) = roles.iter().position(|r| *r == Role::Phone)
+        && let Some(g) = devs.iter().find(|d| d.glasses)
+    {
+        let merged = link::merge(each.iter().flatten().cloned());
+        if let Some(other) = link::glasses_phone_conflict(&merged, (devs[i].platform, &devs[i].id), (g.platform, &g.id)) {
+            let with = other.member_with_role(Role::Headset).map_or("other glasses", |m| m.device.as_str());
+            return Err(format!(
+                "{} is already linked to {with} ({}): a phone has one glasses link; `unlink` it first",
+                devs[i].name, other.id
+            ));
+        }
+    }
     // A member whose copy is missing or older (a write that failed) gets the winner back.
     let in_step = found.as_ref().is_some_and(|f| each.iter().all(|copy| copy.iter().any(|r| r.id == f.id && r.rev == f.rev)));
     let before = found.clone();
