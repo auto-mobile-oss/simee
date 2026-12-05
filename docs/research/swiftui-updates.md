@@ -102,6 +102,20 @@ kqueue, and otherwise does nothing: no thread, no timer. `ui_updates` asks it th
 app's `TMPDIR` (a simulator app's files are the host's), and the trace's own first and last
 timestamps are the window.
 
+**An app already running without the library** ([#738](https://github.com/kaeawc/simee/issues/738)).
+`ui_updates` refuses it and names the fix. `ui_updates {relaunch: true}` builds the library first
+(so a failed build leaves the app running), terminates the app, launches it again with the
+arguments it ran with and the libraries it had inserted (the shaper) plus the tracer, waits up to
+15 s for the new process's `<pid>.ready`, then measures. Its state is reset and the window starts
+right after launch, so the result carries `relaunched: true` and says so in `limits`. The rest of
+the old process's environment isn't carried (most of it is launchd's and the device's). Two other
+routes were checked on a device (2026-12-04) and not built: `launchctl setenv
+DYLD_INSERT_LIBRARIES <uitrace.dylib>` in the booted device makes every app launched afterwards
+load the library, with no reboot (system daemons too, 12 processes in about a minute; `launchctl
+unsetenv` undoes it), but the running app still needs a relaunch; and `lldb -p <pid>` calling
+`dlopen` loads it into the running app without a relaunch, stopping it about 2.7 s (one run), which
+fails for an app already under Xcode's debugger.
+
 Checked against the app's own counts between two of its reports inside such a trace (2.00 s):
 `CounterLabel` 8/8, `EighthLabel` 1/1, `ObservedLabel` 2/2, `PublishedLabel` 4/4, `PulseDot`
 120/120, `RootView` 8/8, `Row` 8/8, `Rows` 2/2. That capture, reduced, is the parser's test fixture.
