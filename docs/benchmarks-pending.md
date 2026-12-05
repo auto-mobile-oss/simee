@@ -317,5 +317,4 @@ conflict. Don't put tables, headings or text that depends on order here.
   saves per entry (settle time, idle CPU, `dumpsys meminfo` total PSS), applied to a clone of
   one golden against an unprofiled clone, median of 3 each. An entry that saves nothing
   measurable comes out of the profile.
-
 - Resident memory of Android display rings (#1680): every shm ring is now sized for a full-screen frame and fully touched, even for a client that asked for small frames. About 31 MB per client at 1080x2424 against about 3.5 MB before, as resident anonymous memory. Not measured: RSS of `emu` with 1, 4 and 8 display clients, small `hello` widths against full, to see what it costs farm density.
