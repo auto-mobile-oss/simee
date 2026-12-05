@@ -46,7 +46,7 @@ struct Unit {
 /// its pixels that size. The others give a density in `automotive.xml` (ldpi 120 for the 1080p
 /// landscape and portrait profiles, mdpi 160 for the large portrait); the ultrawide's 240 and
 /// CarPlay's 7.5 inch panel are estimates. Those rows are `Generic`.
-const UNITS: [Unit; 7] = [
+const UNITS: &[Unit] = &[
     Unit {
         id: "automotive_1024p_landscape",
         name: "Automotive (1024p landscape)",
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn every_row_draws_its_own_pixels_in_its_housing() {
-        for u in &UNITS {
+        for u in UNITS {
             let b = unit(u.id);
             assert_eq!(b.platform, u.platform);
             let s = &b.screens[0];

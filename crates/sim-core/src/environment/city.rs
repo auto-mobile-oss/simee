@@ -58,7 +58,7 @@ pub struct Streetlight {
 /// Two streetlights overhead, the ones a phone held at the reading angle mirrors: a white LED head
 /// nearby and an older sodium one further down the street. Their faces are about 1e5 cd/m² (a
 /// 6000 lm head's peak intensity over its lens); a radius is the lens's half width at that distance.
-pub const STREETLIGHTS: [Streetlight; 2] = [
+pub const STREETLIGHTS: &[Streetlight] = &[
     Streetlight { lamp: Lamp { direction: [0.06, 0.78, 0.62], kelvin: 4000.0, nits: 100_000.0, radius: 0.0125 }, distance_m: 12.0 },
     Streetlight { lamp: Lamp { direction: [-0.22, 0.62, 0.75], kelvin: 2100.0, nits: 60_000.0, radius: 0.0075 }, distance_m: 20.0 },
 ];

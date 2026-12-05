@@ -42,6 +42,8 @@ use super::pick::{Pick, Solid, Target};
 use super::{MARK, Placement};
 use crate::State;
 
+mod target;
+
 const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -551,62 +553,13 @@ pub struct Scene {
     adapter: Option<DeviceKey>,
 }
 
-impl Compositor<State> for Scene {
-    fn render(&mut self, f: &mut Frame<'_, State>) {
+/// The one compositor for every window the 3D view is drawn in (#1766): each window's own part,
+/// what its frame's scenes are, is its [`target::Target`] impl; the loop is [`Scene::render_jobs`].
+impl<S: target::Target> Compositor<S> for Scene {
+    fn render(&mut self, f: &mut Frame<'_, S>) {
         self.note_adapter(f);
-        let job = Job::from_state(&f.rt.state);
-        // An environment lights the glass (#1378): the window's device's for its scene, and each
-        // split pane's own device's for that pane's (#1460).
-        let env = super::environment::draw_of(&f.rt.state);
-        let panes: Vec<Lit> = crate::split_view::scenes(&f.rt.state)
-            .iter()
-            .filter_map(|p| {
-                let lit = if p.focused { env.clone() } else { super::pane_env::draw_for(&f.rt.state, &p.device) };
-                Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j, lit))
-            })
-            .collect();
-        // With the frame log on (#1384), the window's 3D view is metered with no environment too:
-        // the baseline. A pop-out's never is, so its frames don't mix into the window's.
-        let lit = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
-        let pinned = pinned(job.as_ref().and(env.as_ref()).into_iter().chain(panes.iter().filter_map(|(.., e)| e.as_ref())));
-        let metering = super::environment::Metering { govern: lit && !pinned, drawn: super::environment::drawn(&f.rt.state) };
-        let metered = frame_metered(lit, job.is_some(), super::environment::logging);
-        if !metered {
-            super::environment::unmetered();
-        }
-        self.render_jobs(f, job, panes, env, metered, metering);
-    }
-
-    fn draws_own(&self) -> bool {
-        self.drew
-    }
-
-    fn release_gpu(&mut self) {
-        self.gpu = None;
-        self.panes.clear();
-        self.drew = false;
-        self.adapter = None;
-    }
-}
-
-/// A pop-out's compositor (#1459): every 3D pane is a scene of its own; there is no window scene.
-impl Compositor<crate::popout::Window> for Scene {
-    fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
-        // Each pane lit by its own device's environment (#1460), at the quality the main window's
-        // governor holds; never metered (`metered`).
-        self.note_adapter(f);
-        let w = &f.rt.state;
-        let panes: Vec<Lit> = crate::popout::scenes(w)
-            .iter()
-            // Each pane's own device's case color (#1515).
-            .filter_map(|p| {
-                let body = crate::popout::drawn(w, p);
-                let detail = super::default_detail(&p.body);
-                Job::for_scene(p, detail, super::default_quality(&p.body, detail), body).map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
-            })
-            .collect();
-        let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, None, panes, None, metered, super::environment::Metering { govern: false, drawn: None });
+        let scenes = S::scenes(f);
+        self.render_jobs(f, scenes);
     }
 
     fn draws_own(&self) -> bool {
@@ -669,15 +622,8 @@ impl Scene {
     /// Draws the window's scene (`job`, the stage's own 3D view, lit by `env`) and each pane's
     /// (`panes`, by effect mark, each lit by its own) behind the UI, every scene's pass timed for
     /// the governor when the frame is `metered`.
-    fn render_jobs<S: 'static>(
-        &mut self,
-        f: &mut Frame<'_, S>,
-        job: Option<Job>,
-        panes: Vec<Lit>,
-        env: Option<super::environment::Draw>,
-        metered: bool,
-        metering: super::environment::Metering,
-    ) {
+    fn render_jobs<S: 'static>(&mut self, f: &mut Frame<'_, S>, scenes: target::Scenes) {
+        let target::Scenes { job, env, panes, metered, metering } = scenes;
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
         if job.is_none() {
@@ -1779,7 +1725,7 @@ mod tests {
         // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
         assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
         // The shader's struct holds as many vec4s as the environment packs.
-        assert!(SCENE_WGSL.contains(&format!("env: array<vec4f, {}>", super::super::environment::VEC4)));
+        assert!(SCENE_WGSL.contains(&format!("env: array<vec4f, {}>", super::super::environment::GLASS_VEC4)));
         // model, base, params.
         assert_eq!(DRAW_BYTES, 64 + 2 * 16);
         assert_eq!(bytes(&[1.0, -2.0]).len(), 8);

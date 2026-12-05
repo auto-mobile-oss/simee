@@ -57,7 +57,7 @@ const fn apple_watch(id: &'static str, name: &'static str, size: [f32; 3], px: (
         crown: 6.2,
         action: false,
         band: apple_band(size[1]),
-        colors: &colors::APPLE_WATCH_SERIES_10,
+        colors: colors::APPLE_WATCH_SERIES_10,
     }
 }
 
@@ -69,15 +69,15 @@ const fn apple_band(case_height: f32) -> f32 {
     if case_height <= 42.0 { 20.0 } else { 22.0 }
 }
 
-const WATCHES: [Watch; 10] = [
+const WATCHES: &[Watch] = &[
     apple_watch("Apple-Watch-Series-10-46mm", "Apple Watch Series 10 (46mm)", [39.0, 46.0, 9.7], (416, 496), 1220.0, 12.5),
     apple_watch("Apple-Watch-Series-10-42mm", "Apple Watch Series 10 (42mm)", [36.0, 42.0, 9.7], (374, 446), 989.0, 11.5),
     Watch {
-        colors: &colors::APPLE_WATCH_SERIES_11,
+        colors: colors::APPLE_WATCH_SERIES_11,
         ..apple_watch("Apple-Watch-Series-11-46mm", "Apple Watch Series 11 (46mm)", [39.0, 46.0, 9.7], (416, 496), 1220.0, 12.5)
     },
     Watch {
-        colors: &colors::APPLE_WATCH_SERIES_11,
+        colors: colors::APPLE_WATCH_SERIES_11,
         ..apple_watch("Apple-Watch-Series-11-42mm", "Apple Watch Series 11 (42mm)", [36.0, 42.0, 9.7], (374, 446), 989.0, 11.5)
     },
     Watch {
@@ -85,7 +85,7 @@ const WATCHES: [Watch; 10] = [
         bevel: 1.3,
         crown: 7.2,
         action: true,
-        colors: &colors::APPLE_WATCH_ULTRA,
+        colors: colors::APPLE_WATCH_ULTRA,
         ..apple_watch("Apple-Watch-Ultra-2-49mm", "Apple Watch Ultra 2 (49mm)", [44.0, 49.0, 14.4], (410, 502), 1185.0, 9.5)
     },
     // Ultra 3 (Apple tech specs: 49mm case as the Ultra 2's, 422x514 at 1245 mm²) and SE 3 (the
@@ -96,22 +96,22 @@ const WATCHES: [Watch; 10] = [
         bevel: 1.3,
         crown: 7.2,
         action: true,
-        colors: &colors::APPLE_WATCH_ULTRA,
+        colors: colors::APPLE_WATCH_ULTRA,
         ..apple_watch("Apple-Watch-Ultra-3-49mm", "Apple Watch Ultra 3 (49mm)", [44.0, 49.0, 14.4], (422, 514), 1245.0, 9.5)
     },
     Watch {
         bevel: 3.0,
-        colors: &colors::APPLE_WATCH_SE_3,
+        colors: colors::APPLE_WATCH_SE_3,
         ..apple_watch("Apple-Watch-SE-3-44mm", "Apple Watch SE 3 (44mm)", [38.0, 44.0, 10.7], (368, 448), 977.0, 11.5)
     },
     Watch {
         bevel: 3.0,
-        colors: &colors::APPLE_WATCH_SE_3,
+        colors: colors::APPLE_WATCH_SE_3,
         ..apple_watch("Apple-Watch-SE-3-40mm", "Apple Watch SE 3 (40mm)", [34.0, 40.0, 10.7], (324, 394), 759.0, 10.5)
     },
     Watch {
         bevel: 3.0,
-        colors: &colors::APPLE_WATCH_SE_2,
+        colors: colors::APPLE_WATCH_SE_2,
         ..apple_watch(
             "Apple-Watch-SE-44mm-2nd-generation",
             "Apple Watch SE (44mm) (2nd generation)",
@@ -123,7 +123,7 @@ const WATCHES: [Watch; 10] = [
     },
     Watch {
         bevel: 3.0,
-        colors: &colors::APPLE_WATCH_SE_2,
+        colors: colors::APPLE_WATCH_SE_2,
         ..apple_watch(
             "Apple-Watch-SE-40mm-2nd-generation",
             "Apple Watch SE (40mm) (2nd generation)",
@@ -148,7 +148,7 @@ pub(super) fn rows() -> Vec<Body> {
 /// simee infers a round screen unless the id has `square` or `rect`. The bands are estimates.
 type WearRow = (&'static str, &'static str, (u32, u32), bool, f32);
 
-const WEAR: [WearRow; 5] = [
+const WEAR: &[WearRow] = &[
     ("wearos_small_round", "Wear OS Small Round", (384, 384), true, 18.0),
     ("wearos_large_round", "Wear OS Large Round", (454, 454), true, 22.0),
     ("wearos_xl_round", "Wear OS XL Round", (480, 480), true, 22.0),
@@ -522,7 +522,7 @@ mod checks {
             .collect()
     }
 
-    const SDK_WEAR: [(&str, (u32, u32), bool); 5] = [
+    const SDK_WEAR: &[(&str, (u32, u32), bool)] = &[
         ("wearos_small_round", (384, 384), true),
         ("wearos_large_round", (454, 454), true),
         ("wearos_xl_round", (480, 480), true),
@@ -532,7 +532,7 @@ mod checks {
 
     #[test]
     fn sdk_wear_profiles_have_rows_that_match_the_screen_simee_reports() {
-        for (id, px, round) in SDK_WEAR {
+        for &(id, px, round) in SDK_WEAR {
             let b = get(id).unwrap_or_else(|| panic!("{id} has a row"));
             assert_eq!((b.platform, b.form_factor), (Platform::Android, FormFactor::Watch), "{id}");
             let s = &b.screens[0];
@@ -571,7 +571,7 @@ mod checks {
 
     #[test]
     fn round_wear_os_has_a_side_button_below_the_crown() {
-        for (id, _, round) in SDK_WEAR.into_iter().filter(|w| w.2) {
+        for &(id, _, round) in SDK_WEAR.iter().filter(|w| w.2) {
             let b = get(id).expect("row");
             assert!(round);
             let crown = b.crown.expect("crown");
@@ -710,31 +710,34 @@ mod tests {
     /// values with the change.
     #[test]
     fn watch_body_fingerprints() {
-        let got: Vec<(String, u64)> = watch_bodies().iter().map(|b| (b.id.clone(), fingerprint(b))).collect();
-        let want: Vec<(String, u64)> = PINS.iter().map(|&(id, f)| (id.to_owned(), f)).collect();
-        assert_eq!(got, want, "{got:#x?}");
+        assert!(PINS.windows(2).all(|w| w[0].0 < w[1].0), "PINS is sorted by id, one entry a line");
+        let bodies = watch_bodies();
+        let by_id: std::collections::HashMap<&str, u64> = bodies.iter().map(|b| (b.id.as_str(), fingerprint(b))).collect();
+        assert_eq!(by_id.len(), PINS.len(), "every watch body has one pin");
+        let got: Vec<(&str, u64)> = PINS.iter().map(|&(id, _)| (id, by_id.get(id).copied().unwrap_or_default())).collect();
+        assert_eq!(got, PINS, "{got:#x?}");
     }
 
-    const PINS: [(&str, u64); 20] = [
-        ("Apple-Watch-Series-10-46mm", 0x6e55ca2aeb70a987),
+    const PINS: &[(&str, u64)] = &[
+        ("Apple-Watch-SE-3-40mm", 0x892cda4125708188),
+        ("Apple-Watch-SE-3-44mm", 0xb26d9eee81c8b9e7),
+        ("Apple-Watch-SE-40mm-2nd-generation", 0xfee24c601e50efb2),
+        ("Apple-Watch-SE-44mm-2nd-generation", 0x4b1725b7662ea595),
         ("Apple-Watch-Series-10-42mm", 0x8daf3a3b9a4963ff),
-        ("Apple-Watch-Series-11-46mm", 0x8b89f3c952ce33c3),
+        ("Apple-Watch-Series-10-46mm", 0x6e55ca2aeb70a987),
         ("Apple-Watch-Series-11-42mm", 0x8b61caea5f6aa58f),
+        ("Apple-Watch-Series-11-46mm", 0x8b89f3c952ce33c3),
         ("Apple-Watch-Ultra-2-49mm", 0x56999b32b8dbaaec),
         ("Apple-Watch-Ultra-3-49mm", 0xba93cc4036d22239),
-        ("Apple-Watch-SE-3-44mm", 0xb26d9eee81c8b9e7),
-        ("Apple-Watch-SE-3-40mm", 0x892cda4125708188),
-        ("Apple-Watch-SE-44mm-2nd-generation", 0x4b1725b7662ea595),
-        ("Apple-Watch-SE-40mm-2nd-generation", 0xfee24c601e50efb2),
-        ("wearos_small_round", 0x568c0ef7d12dded6),
-        ("wearos_large_round", 0xf62bf60d11155869),
-        ("wearos_xl_round", 0x6b4060aa60922243),
-        ("wearos_square", 0xf2d8f6128ac382dd),
-        ("wearos_rect", 0x2d1e1f25dde9d175),
-        ("android-watch-454x454-320dpi-round", 0x3fb994af01792a90),
-        ("android-watch-454x454-320dpi-rectangle", 0x9c28c9edfa2dcb91),
-        ("android-watch-454x454-320dpi-rounded", 0x404b23c4ee681b9e),
         ("android-watch-384x384-320dpi-round", 0xd947398f9e82a17d),
+        ("android-watch-454x454-320dpi-rectangle", 0x9c28c9edfa2dcb91),
+        ("android-watch-454x454-320dpi-round", 0x3fb994af01792a90),
+        ("android-watch-454x454-320dpi-rounded", 0x404b23c4ee681b9e),
         ("ios-watch-416x496-2x-rounded", 0x3b5ed3b914672ce8),
+        ("wearos_large_round", 0xf62bf60d11155869),
+        ("wearos_rect", 0x2d1e1f25dde9d175),
+        ("wearos_small_round", 0x568c0ef7d12dded6),
+        ("wearos_square", 0xf2d8f6128ac382dd),
+        ("wearos_xl_round", 0x6b4060aa60922243),
     ];
 }

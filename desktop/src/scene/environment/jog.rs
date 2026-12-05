@@ -8,21 +8,21 @@ use sim_core::environment::{Gait, Hold, Quality, Resolved, Settings};
 use super::{scene_on, scene_with, verdict};
 use crate::State;
 
-/// Where the run's vec4s start in the frame uniform's `env`: after the night city's
-/// (environment_jog.wgsl's `JOG_AT`).
-pub const BASE: usize = super::city::BASE + super::city::VEC4;
-/// How many it takes: the trail's switch, shade, roll and distance, then the world's shift and
+/// The shared block's tag on a run (environment_jog.wgsl's `JOG_KIND`).
+pub const KIND: u32 = 4;
+/// How many of the shared block's vec4s it takes: the trail's switch, shade, roll and distance, then the world's shift and
 /// streak.
 pub const VEC4: usize = 2;
 /// Meters run wrap at this in the uniform, so the trail's texture keeps its precision (a multiple
 /// of the shade's 7 m spacing).
 pub(super) const RUN_WRAP: f32 = 3500.0;
 
-/// Writes the run into the uniform `u`, `seconds` into the motion (all zero without a gait).
+/// Tags the shared block and writes the run into it, `seconds` into the motion (nothing without a
+/// gait).
 pub fn pack(r: &Resolved, seconds: f32, u: &mut [f32]) {
     let Some(g) = r.motion.gait else { return };
     let t = r.motion.time(seconds);
-    let mut put = |i: usize, v: [f32; 4]| u[(BASE + i) * 4..(BASE + i) * 4 + 4].copy_from_slice(&v);
+    let mut put = super::block(u, KIND, VEC4);
     // A paused moment keeps its streak: the snapshot shows how the trail smears at that phase,
     // and the screen, never blurred, is what there is to inspect.
     let (shift, blur) = (g.world_shift(t), g.blur(t));
@@ -91,7 +91,7 @@ pub(super) fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{contrast_text, pack as pack_all};
+    use super::super::{EXTRA_AT as BASE, contrast_text, pack as pack_all};
     use super::*;
 
     fn resolved(s: Settings) -> Resolved {

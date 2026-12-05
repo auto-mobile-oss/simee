@@ -25,8 +25,14 @@ struct Frame {
     stage: vec4f,
     // The body's footprint on the floor: center x, center z, half width, half depth (world, mm).
     foot: vec4f,
-    // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
-    env: array<vec4f, 26>,
+    // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none. The
+    // glass's slots, which every environment shares.
+    env: array<vec4f, 14>,
+    // x: the KIND of the one environment whose block env_extra is (environment_<preset>.wgsl's
+    // `<PRESET>_KIND`), 0 for none; yzw zero.
+    env_kind: vec4u,
+    // That environment's own block: one preset applies at a time, so they share it (#1766).
+    env_extra: array<vec4f, 7>,
 }
 
 struct Draw {

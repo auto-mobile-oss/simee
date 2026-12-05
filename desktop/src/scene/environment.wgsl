@@ -18,14 +18,17 @@
 //  9-10, 11-12: two lamps: xyz direction, w angular radius; rgb radiance, w on
 //  13: x wetness (unused by the shader today), y intensity, z the share of reflected light the
 //      viewer's lenses pass (1 without polarized ones), w the share of the screen's own light they pass
-//  14: a canopy overhead (#1381, environment_forest.wgsl): x the share of the sky its leaves hide (0: none), y 1 / a
-//      sunfleck's diameter (1/m), z the wind's drift (m/s), w the walk's pace (m/s)
-//  15-21: the night city's lights (environment_city.wgsl)
-//  22 (JOG_AT): jogging (#1383, environment_jog.wgsl): x on, y the share of the sun's disk that reaches the glass (the trees'
-//      shade), z the world's roll behind the screen (radians), w meters run (wrapped)
-//  23: xy the world's shift behind the screen, zw the streak a frame's exposure leaves of it (both
-//      in heights of the backdrop)
-//  24-25: the highway drive (#1382), laid out in environment_highway.wgsl; zero elsewhere
+//
+// fr.env_kind.x tags fr.env_extra, the block of the one environment that packs its own (#1766):
+// one preset applies at a time, so they share it, each under its `<PRESET>_KIND` and laid out in its
+// own file. 0 is none. Each file's `<preset>_on()` reads its block only under its own tag:
+//  CITY_KIND: the night city's lights (#1380, environment_city.wgsl)
+//  FOREST_KIND: a canopy overhead (#1381, environment_forest.wgsl)
+//  HIGHWAY_KIND: the highway drive (#1382, environment_highway.wgsl)
+//  JOG_KIND: jogging (#1383, environment_jog.wgsl): 0: x on, y the share of the sun's disk that
+//      reaches the glass (the trees' shade), z the world's roll behind the screen (radians), w
+//      meters run (wrapped); 1: xy the world's shift behind the screen, zw the streak a frame's
+//      exposure leaves of it (both in heights of the backdrop)
 
 // The sun's disk as a Gaussian's sigma, radians (sim_core::environment::SUN_SIGMA).
 const SUN_SIGMA: f32 = 0.0023;
@@ -107,7 +110,7 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     let d = r;
     // Under a canopy the sun reaches only the glass in a gap's sunfleck (`forest_gap`).
     var gap = 1.0;
-    if (fr.env[14].x > 0.0) { gap = forest_gap(uv, fr.env[0].w, q); }
+    if (forest_on()) { gap = forest_gap(uv, fr.env[0].w, q); }
 
     // What each level sheds (docs/benchmarks.md "Desktop: environment effects"): low draws the
     // sky as a plain gradient, skips the viewer's silhouette and takes the sun's lobe only where
@@ -127,7 +130,7 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
         light += gap * sun_lux * fr.env[2].xyz * sun_halo(ang2, rough);
     }
     // In a car (#1382) the glass mirrors the cabin, and the sky and sun only through its windows.
-    if (fr.env[24].x > 0.5) { light = highway_cabin(light, d, q); }
+    if (highway_on()) { light = highway_cabin(light, d, q); }
     if (q >= 1.0) {
         for (var i = 0u; i < 2u; i++) {
             let dir = fr.env[9u + 2u * i];
@@ -139,14 +142,14 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
         }
     }
     // The night city's lights (#1380, environment_city.wgsl), at every level.
-    if (fr.env[CITY_AT].x > 0.0) { light += city_light(d, q, blur, fr.env[0].w); }
+    if (city_on()) { light += city_light(d, q, blur, fr.env[0].w); }
     // The viewer stands behind a face-on glass and hides what is there.
     var seen = 1.0;
     if (q >= 1.0) {
         seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize(vec3f(0.0, -0.25, 1.0))));
     }
     var c = shown * fr.env[13].w + fres * light * seen * fr.env[13].z / fr.env[5].w;
-    if (fr.env[14].x > 0.0) { c += forest_veil(n, gap); }
+    if (forest_on()) { c += forest_veil(n, gap); }
     // A knee at 0.8 rolls the sum off to white instead of clipping it.
     let over = max(c - vec3f(0.8), vec3f(0.0));
     return min(c, vec3f(0.8)) + 0.2 * (vec3f(1.0) - exp(-over / 0.2));

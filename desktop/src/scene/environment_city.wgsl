@@ -3,7 +3,7 @@
 // eye's bokeh, all of one size. Appended after environment.wgsl (gpu.rs `SCENE_WGSL`); every name
 // here starts with `city_`/`CITY_` so it never meets one of the other files'.
 //
-// fr.env from CITY_AT, in vec4s (scene/environment/city.rs `pack`):
+// fr.env_extra under CITY_KIND, in vec4s (scene/environment/city.rs `pack`):
 //  0: x on (0: no city, or its lights off), y a distant light's disc radius (rad), z the field's
 //     median luminance (cd/m²), w the share of the field's cells that hold a light
 //  1-4: the field's colors: rgb, w the cumulative share
@@ -11,7 +11,13 @@
 //     street's slots that hold a car
 //  6: x the near lane's lamps' elevation (rad), y how much higher the far lane's are, z a car's two
 //     lamps apart (rad), w which way the user faces (rad): the street turns with them
-const CITY_AT: u32 = 15u;
+// The shared block's tag for the city (scene/environment/city.rs `KIND`).
+const CITY_KIND: u32 = 1u;
+
+// Whether the city's lights are on: the shared block is the city's and its lights lit.
+fn city_on() -> bool {
+    return fr.env_kind.x == CITY_KIND && fr.env_extra[0].x > 0.0;
+}
 // A cell of the field is this many disc radii tall; a disc keeps inside its cell, so the one cell a
 // direction falls in is all it needs to look at.
 const CITY_CELL: f32 = 3.4;
@@ -56,7 +62,7 @@ fn city_disc_high(dist: f32, r: f32) -> vec3f {
 // elevation), discs of radius r. Low and medium draw a flat disc; medium makes a few of the
 // neon signs blink; high draws the rim and the colored fringe.
 fn city_field(p: vec2f, r: f32, q: f32, t: f32) -> vec3f {
-    let c = fr.env[CITY_AT];
+    let c = fr.env_extra[0];
     if (p.y < CITY_LOW || p.y > CITY_HIGH) { return vec3f(0.0); }
     // Rows of cells by elevation; each row's cells are as wide on the sky as they are tall.
     let size = CITY_CELL * r;
@@ -75,14 +81,14 @@ fn city_field(p: vec2f, r: f32, q: f32, t: f32) -> vec3f {
     if (dist > r * CITY_LCA.z) { return vec3f(0.0); }
     // Its color, from the palette's cumulative shares.
     let k = city_hash(id, 4);
-    var rgb = fr.env[CITY_AT + 1u].rgb;
-    if (k > fr.env[CITY_AT + 1u].w) { rgb = fr.env[CITY_AT + 2u].rgb; }
-    if (k > fr.env[CITY_AT + 2u].w) { rgb = fr.env[CITY_AT + 3u].rgb; }
-    if (k > fr.env[CITY_AT + 3u].w) { rgb = fr.env[CITY_AT + 4u].rgb; }
+    var rgb = fr.env_extra[1].rgb;
+    if (k > fr.env_extra[1].w) { rgb = fr.env_extra[2].rgb; }
+    if (k > fr.env_extra[2].w) { rgb = fr.env_extra[3].rgb; }
+    if (k > fr.env_extra[3].w) { rgb = fr.env_extra[4].rgb; }
     // Most are dim windows, a few far streetlights blaze: three decades round the median.
     var nits = c.z * exp2(9.0 * (city_hash(id, 5) - 0.62));
     // A quarter of the signs blink on a two-second cycle.
-    if (q >= 1.0 && k > fr.env[CITY_AT + 2u].w && city_hash(id, 6) < 0.25) {
+    if (q >= 1.0 && k > fr.env_extra[2].w && city_hash(id, 6) < 0.25) {
         nits *= step(0.35, fract(t * 0.5 + h * 7.0));
     }
     if (q >= 2.0) { return rgb * nits * city_disc_high(dist, r); }
@@ -92,8 +98,8 @@ fn city_field(p: vec2f, r: f32, q: f32, t: f32) -> vec3f {
 // Cars passing on the street: the near lane's headlights going right, the far lane's taillights
 // going left, each car a pair of discs. Medium and high.
 fn city_cars(p: vec2f, r: f32, t: f32) -> vec3f {
-    let car = fr.env[CITY_AT + 5u];
-    let st = fr.env[CITY_AT + 6u];
+    let car = fr.env_extra[5];
+    let st = fr.env_extra[6];
     if (car.w <= 0.0 || abs(p.y - st.x - 0.5 * st.y) > st.y + 2.0 * r) { return vec3f(0.0); }
     var sum = vec3f(0.0);
     for (var lane = 0u; lane < 2u; lane++) {
@@ -115,9 +121,9 @@ fn city_cars(p: vec2f, r: f32, t: f32) -> vec3f {
 // What the city's lights add to the light the glass mirrors in direction d (environment_glass),
 // at quality q, through a glass that blurs by `glass_blur`, `t` seconds in.
 fn city_light(d: vec3f, q: f32, glass_blur: f32, t: f32) -> vec3f {
-    let c = fr.env[CITY_AT];
+    let c = fr.env_extra[0];
     let r = sqrt(c.y * c.y + glass_blur * glass_blur);
-    let p = vec2f(atan2(d.x, d.z) - fr.env[CITY_AT + 6u].w, asin(clamp(d.y, -1.0, 1.0)));
+    let p = vec2f(atan2(d.x, d.z) - fr.env_extra[6].w, asin(clamp(d.y, -1.0, 1.0)));
     var l = city_field(p, r, q, t);
     if (q >= 1.0) { l += city_cars(p, r, t); }
     return l;

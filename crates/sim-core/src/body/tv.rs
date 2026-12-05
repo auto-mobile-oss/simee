@@ -54,13 +54,13 @@ struct Tv {
     px: (u32, u32),
 }
 
-const ANDROID: [Tv; 3] = [
+const ANDROID: &[Tv] = &[
     Tv { id: "tv_720p", name: "Television (720p)", px: (1280, 720) },
     Tv { id: "tv_1080p", name: "Television (1080p)", px: (1920, 1080) },
     Tv { id: "tv_4k", name: "Television (4K)", px: (3840, 2160) },
 ];
 
-const APPLE: [Tv; 2] = [
+const APPLE: &[Tv] = &[
     Tv { id: "Apple-TV-4K-3rd-generation-4K", name: "Apple TV 4K (3rd generation)", px: (3840, 2160) },
     Tv { id: "Apple-TV-4K-3rd-generation-1080p", name: "Apple TV 4K (3rd generation) (at 1080p)", px: (1920, 1080) },
 ];
