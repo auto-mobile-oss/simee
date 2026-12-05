@@ -18,8 +18,14 @@ tc = "nextest run -p simee-core"
 runner = "scripts/sign-run.sh"
 # Intel Macs have no hypervisor backend yet (`emu` says so and exits), but the same runner keeps a
 # binary built for this target and run under Rosetta on Apple silicon signed like the native one.
+# The Swift runtime that the WebRTC publisher's CryptoKit shim links as `@rpath/libswiftCore.dylib`
+# ships under `/usr/lib/swift`, and an x86_64 binary needs that rpath to load it. A package's build
+# script names it for that package's own targets only: `apps/simee/build.rs` does, for the published
+# CLI (which doesn't read this file), so every other x86_64 target that links the shim gets it here,
+# the test binaries of `simee-api` and `simee-mcp` among them (#240).
 [target.x86_64-apple-darwin]
 runner = "scripts/sign-run.sh"
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
 # Windows: the C runtime is linked in, so `simee.exe` and `emu.exe` run without the Visual C++
 # redistributable installed. Hosts build with the same flags (no `--target`), so build scripts and
