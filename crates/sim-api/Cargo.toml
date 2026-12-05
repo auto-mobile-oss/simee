@@ -68,6 +68,7 @@ sim-winpipe.workspace = true
 # The transport's tests have a pipe's server impersonate its client.
 [target.'cfg(windows)'.dev-dependencies]
 interprocess.workspace = true
+sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
 sim-android = { workspace = true, features = ["testing"] }

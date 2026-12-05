@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::io::AsHandle as _;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListener, PipeListenerOptions, pipe_mode};
@@ -32,6 +32,9 @@ struct Shared {
     pipe: Pipe,
     /// Set by [`Stream::shutdown`]: reads end and writes fail from then on.
     closed: AtomicBool,
+    /// Reads that passed the `closed` check and have not returned: [`Stream::shutdown`] cancels
+    /// until there are none, so a read about to block is not missed.
+    reading: AtomicUsize,
     /// [`Stream::set_read_timeout`], in milliseconds; 0 for none.
     read_timeout_ms: AtomicU64,
 }
@@ -49,7 +52,7 @@ impl std::fmt::Debug for Stream {
 
 impl Stream {
     fn new(pipe: Pipe) -> Stream {
-        Stream(Arc::new(Shared { pipe, closed: AtomicBool::new(false), read_timeout_ms: AtomicU64::new(0) }))
+        Stream(Arc::new(Shared { pipe, closed: AtomicBool::new(false), reading: AtomicUsize::new(0), read_timeout_ms: AtomicU64::new(0) }))
     }
 
     /// Opens the pipe `path` names ([`sim_core::pipe::resolve`]) and checks its server. A pipe
@@ -82,14 +85,23 @@ impl Stream {
 
     /// Ends the connection for every clone of this stream: reads return the end of the stream
     /// (one blocked on another thread is woken), writes fail, and the other end sees the pipe
-    /// close once the last clone drops. A read that has not yet blocked when this runs can still
-    /// wait for the other end.
-    pub fn shutdown(&self) -> io::Result<()> {
-        self.0.closed.store(true, Ordering::Release);
-        match crate::cancel_io(self.0.pipe.as_handle()) {
-            // Nothing was in flight.
-            Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NOT_FOUND as i32) => Ok(()),
-            other => other,
+    /// close once the last clone drops. The argument is a socket's `shutdown(how)`; a pipe ends
+    /// both directions. A read that is between its check and its wait when this runs is
+    /// cancelled by a later pass: this waits (at most 5 s) until no read is in flight.
+    pub fn shutdown(&self, _how: std::net::Shutdown) -> io::Result<()> {
+        self.0.closed.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match crate::cancel_io(self.0.pipe.as_handle()) {
+                // Nothing was in flight.
+                Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NOT_FOUND as i32) => {}
+                Err(e) => return Err(e),
+                Ok(()) => {}
+            }
+            if self.0.reading.load(Ordering::SeqCst) == 0 || std::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -132,6 +144,7 @@ impl Stream {
     }
 
     /// The pipe, for the test that has its server impersonate the client.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pipe(&self) -> &Pipe {
         &self.0.pipe
     }
@@ -148,7 +161,18 @@ fn eof(read: io::Result<usize>) -> io::Result<usize> {
 
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.0.closed.load(Ordering::Acquire) {
+        // Registered before the check: `shutdown` sets `closed`, then cancels until no read is
+        // registered, so a read either sees `closed` or is cancelled.
+        self.0.reading.fetch_add(1, Ordering::SeqCst);
+        let read = self.read_registered(buf);
+        self.0.reading.fetch_sub(1, Ordering::SeqCst);
+        read
+    }
+}
+
+impl Stream {
+    fn read_registered(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0.closed.load(Ordering::SeqCst) {
             return Ok(0);
         }
         match self.0.read_timeout_ms.load(Ordering::Acquire) {
@@ -183,11 +207,16 @@ impl Listener {
     /// else. `AddrInUse` when a server already has the name.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Listener> {
         let sddl = sim_core::pipe::owner_only_sddl(&crate::current_user_sid()?).map_err(io::Error::other)?;
-        Self::bind_with(path, &sddl)
+        Self::bind_sddl(path, &sddl)
     }
 
     /// `bind` with the security descriptor `sddl` instead of the owner-only one.
+    #[cfg(any(test, feature = "testing"))]
     pub fn bind_with(path: impl AsRef<Path>, sddl: &str) -> io::Result<Listener> {
+        Self::bind_sddl(path, sddl)
+    }
+
+    fn bind_sddl(path: impl AsRef<Path>, sddl: &str) -> io::Result<Listener> {
         let name = sim_core::pipe::resolve(path.as_ref().as_os_str()).map_err(invalid)?;
         let sddl = U16CString::from_str(sddl).map_err(|e| io::Error::other(e.to_string()))?;
         let listener = PipeListenerOptions::new()
@@ -275,6 +304,22 @@ mod tests {
         assert!(client.set_read_timeout(Some(Duration::ZERO)).is_err());
     }
 
+    /// A shutdown that lands as the other thread is about to block in its read must still end it:
+    /// many rounds with no sleep, so some land between the check and the wait.
+    #[test]
+    fn a_shutdown_racing_a_read_never_leaves_it_waiting() {
+        let path = name("race");
+        let listener = Listener::bind(&path).expect("bind");
+        for _ in 0..200 {
+            let client = Stream::connect(&path).expect("connect");
+            let (_held, ()) = listener.accept().expect("accept");
+            let mut reader = client.try_clone().expect("clone");
+            let reading = std::thread::spawn(move || reader.read(&mut [0u8; 1]));
+            client.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            assert_eq!(reading.join().expect("reader").expect("read"), 0);
+        }
+    }
+
     #[test]
     fn shutdown_wakes_a_read_blocked_on_another_clone() {
         let path = name("shutdown");
@@ -289,7 +334,7 @@ mod tests {
         // Long enough for the read to be waiting; the test passes either way if it isn't yet,
         // because a shut down stream reads as ended.
         std::thread::sleep(Duration::from_millis(200));
-        client.shutdown().expect("shutdown");
+        client.shutdown(std::net::Shutdown::Both).expect("shutdown");
         assert_eq!(reading.join().expect("reader").expect("read"), 0);
         let mut client = client;
         assert_eq!(client.write(b"x").expect_err("closed").kind(), io::ErrorKind::BrokenPipe);

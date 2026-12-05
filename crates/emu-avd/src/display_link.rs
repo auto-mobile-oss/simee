@@ -26,14 +26,7 @@ pub fn endpoint(avd_dir: &Path) -> PathBuf {
 /// Ends a connection for every handle on it, waking a read blocked on another: `shutdown(Both)`
 /// on a socket, [`Stream::shutdown`] on a pipe.
 pub fn shutdown(stream: &Stream) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        stream.shutdown(std::net::Shutdown::Both)
-    }
-    #[cfg(windows)]
-    {
-        stream.shutdown()
-    }
+    stream.shutdown(std::net::Shutdown::Both)
 }
 
 /// Gives each read on `stream` at most `timeout`: `set_read_timeout` on a socket, a watchdog on a
@@ -50,7 +43,9 @@ mod tests {
 
     #[test]
     fn the_endpoint_serves_a_line_and_answers_it() {
-        let dir = std::env::temp_dir().join(format!("emu-avd-display-link-{}.avd", std::process::id()));
+        // Under /tmp on unix: the socket path must fit a unix socket address (104 bytes on macOS).
+        let root = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+        let dir = root.join(format!("emu-avd-dl-{}.avd", std::process::id()));
         std::fs::create_dir_all(crate::state_dir(&dir)).expect("dir");
         let endpoint = endpoint(&dir);
         #[cfg(windows)]

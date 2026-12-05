@@ -670,9 +670,6 @@ fn shared_frame(
 struct Ring {
     /// What the client is told: the shared memory name, or the file's path.
     path: PathBuf,
-    /// For a shared memory ring, the empty file in `simee/` that names it for [`remove_stale_rings`]
-    /// (macOS can't list shared memory), removed with it.
-    mark: Option<PathBuf>,
     map: SharedMap,
     layout: ring::Layout,
     next: u32,
@@ -801,8 +798,8 @@ impl Ring {
     }
 
     fn new(path: PathBuf, mark: Option<PathBuf>, map: SharedMap, layout: ring::Layout) -> Ring {
-        let _remove = RemoveRing { path: path.clone(), mark: mark.clone() };
-        Ring { path, mark, map, layout, next: 0, announced: false, _remove }
+        let _remove = RemoveRing { path: path.clone(), mark };
+        Ring { path, map, layout, next: 0, announced: false, _remove }
     }
 
     fn fits(&self, len: u32) -> bool {
@@ -841,6 +838,8 @@ impl Ring {
 /// Removes a ring's file (or shared memory object and its mark) when it drops.
 struct RemoveRing {
     path: PathBuf,
+    /// For a shared memory ring, the empty file in `simee/` that names it for [`remove_stale_rings`]
+    /// (macOS can't list shared memory), removed with it.
     mark: Option<PathBuf>,
 }
 
@@ -1249,7 +1248,7 @@ mod tests {
         assert_eq!(mode(&ring.path), 0o600);
         // A shared memory ring has no file: its mark is empty and the object is the user's alone.
         let shm = Ring::create_shm(&dir, 100).expect("shm ring");
-        assert_eq!(mode(shm.mark.as_ref().expect("mark")), 0o600, "{:?}", shm.mark);
+        assert_eq!(mode(shm._remove.mark.as_ref().expect("mark")), 0o600, "{:?}", shm._remove.mark);
         stop.store(true, Ordering::Relaxed);
         drop((ring, shm, server));
         let _ = std::fs::remove_dir_all(avd);
@@ -1304,7 +1303,7 @@ mod tests {
         let (pid, n) = ring::parse_shm_name(&name).expect("a shared memory name");
         assert_eq!(pid, std::process::id());
         assert!(name.len() <= ring::SHM_NAME_MAX, "{name}");
-        let mark = ring.mark.clone().expect("mark");
+        let mark = ring._remove.mark.clone().expect("mark");
         assert_eq!(mark.file_name().and_then(|f| f.to_str()), Some(format!("frames-{pid}-{n}.shm").as_str()));
         assert_eq!(std::fs::metadata(&mark).expect("mark").len(), 0, "the mark holds nothing");
         assert!(emu_hvf::shm::open_read(&name).is_ok(), "the object exists");
@@ -1333,7 +1332,7 @@ mod tests {
         let dir = root.join("simee");
         for why in [std::io::ErrorKind::Unsupported, std::io::ErrorKind::StorageFull] {
             let ring = Ring::or_file(Err(why.into()), &dir, 100).expect("file ring");
-            assert!(ring.mark.is_none() && ring.path.starts_with(&dir), "{:?}", ring.path);
+            assert!(ring._remove.mark.is_none() && ring.path.starts_with(&dir), "{:?}", ring.path);
             assert!(ring.path.extension().is_some_and(|e| e == "ring"));
             assert!(ring.path.exists());
             drop(ring);

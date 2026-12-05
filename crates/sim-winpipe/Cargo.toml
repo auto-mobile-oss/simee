@@ -15,6 +15,10 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 [lib]
 doctest = false
 
+[features]
+# `Listener::bind_with` and `Stream::pipe`, for `sim-api`'s transport tests.
+testing = []
+
 [target.'cfg(windows)'.dependencies]
 interprocess.workspace = true
 sim-core.workspace = true
