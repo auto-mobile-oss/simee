@@ -316,7 +316,14 @@ pub fn band(s: &State) -> Option<El> {
     let cell = |key: String| {
         row().key(key).role("menuitem").h(28.0).px(10.0).center_y().radius(radius::SM).focusable(true).tab_index(-1).hover(t.hover)
     };
-    let band = row().key("menubar").role("menubar").label("Menu bar").min_w(0.0).center_y().on_key(bar_key);
+    // Focus leaving the bar (a press elsewhere) with no menu open takes its keyboard state along.
+    let band = row().key("menubar").role("menubar").label("Menu bar").min_w(0.0).center_y().on_key(bar_key).on_focus_within_change(
+        |s: &mut State, within: bool, _: &mut Tx| {
+            if !within && s.panes.bar.open.is_none() {
+                leave(s);
+            }
+        },
+    );
     if compact(s) {
         let on = bar.open.is_some() || bar.focused.is_some();
         let button = cell(BUTTON_KEY.to_owned())
@@ -541,17 +548,45 @@ fn alt_alone(k: &KeyEvent) -> Option<bool> {
     }
 }
 
+/// Every key the window's root sees first (its key preview, before the focused element's own
+/// handler): any key but a modifier cancels the Alt tap, so Alt+V typed into a focused device or
+/// field never focuses the bar on Alt's release. It takes nothing.
+pub fn preview(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+    if !matches!(k.key, Key::Modifier { .. }) {
+        s.panes.bar.alt = false;
+    }
+    false
+}
+
+/// Whether a menu, sheet, form, the palette or Settings is up over the window: the bar's keys then
+/// do nothing, as its menu would open beneath them.
+fn covered(s: &State) -> bool {
+    use crate::registry::{ViewCx, ViewSlot, views};
+    let cx = ViewCx { t: rune::tok::theme(s.dark), live: true, stage_w: None };
+    s.panes.toolbar_menu
+        || s.sidebar.menu
+        || s.admission.sheet.is_some()
+        || [ViewSlot::WindowMenu, ViewSlot::WindowOverlay].into_iter().any(|slot| !views(slot, s, &cx).is_empty())
+}
+
 /// The window's keys for the bar (from `panes::on_key`): Alt alone and F10 focus it, Alt+letter
 /// opens a menu, and while a title has focus [`bar_key`]'s keys. Every modifier pressed on its own
-/// stops here: nothing else in the window asked for them.
+/// stops here: nothing else in the window asked for them. None of them do anything while
+/// something is up over the window ([`covered`]).
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if !shown(s) {
         return false;
     }
+    // Focus went elsewhere with no menu open: the bar no longer has the keyboard.
+    if s.panes.bar.open.is_none() && s.panes.bar.focused.is_some() && !tx.focus_within("menubar") {
+        leave(s);
+    }
+    // Alt's release completes a tap only while the window has focus: the release Rune sends for a
+    // held key when the window loses it (Alt+Tab) comes after `State::focused` went false.
     if let Some(pressed) = alt_alone(k) {
         if pressed {
-            s.panes.bar.alt = !k.mods.ctrl && !k.mods.cmd && !k.mods.shift;
-        } else if std::mem::take(&mut s.panes.bar.alt) {
+            s.panes.bar.alt = !k.mods.ctrl && !k.mods.cmd && !k.mods.shift && s.focused;
+        } else if std::mem::take(&mut s.panes.bar.alt) && s.focused && !covered(s) {
             toggle_focus(s, tx);
         }
         return true;
@@ -561,11 +596,16 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     s.panes.bar.alt = false;
-    if crate::shortcut_label::matches("f10", k) {
+    let f10 = crate::shortcut_label::matches("f10", k);
+    let menu = alt_letter(k).and_then(menu_for);
+    if (f10 || menu.is_some()) && covered(s) {
+        return false;
+    }
+    if f10 {
         toggle_focus(s, tx);
         return true;
     }
-    if let Some(i) = alt_letter(k).and_then(menu_for) {
+    if let Some(i) = menu {
         open_menu(s, i, true);
         return true;
     }
@@ -631,7 +671,7 @@ fn menu_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(pressed) = alt_alone(k) {
         if pressed {
             s.panes.bar.alt = !k.mods.ctrl && !k.mods.cmd && !k.mods.shift;
-        } else if std::mem::take(&mut s.panes.bar.alt) {
+        } else if std::mem::take(&mut s.panes.bar.alt) && s.focused {
             leave(s);
             tx.blur();
         }
@@ -939,5 +979,99 @@ mod tests {
         assert_eq!(rt.state.panes.bar.focused, None);
         assert_eq!(rt.state.panes.bar.open, None);
         assert!(rt.find(MENU_KEY).is_none());
+    }
+
+    fn focused_key(rt: &Runtime<State>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    /// Alt+V typed into the focused device is the device's: Alt's release doesn't focus the bar.
+    #[test]
+    fn an_alt_chord_a_focused_device_takes_leaves_the_bar_alone() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        press(&mut rt, "device-screen");
+        assert_eq!(focused_key(&rt).as_deref(), Some("device-screen"));
+        let alt_mods = Mods { alt: true, ..Mods::default() };
+        key(&mut rt, Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: true }, alt_mods);
+        let (k, m) = alt('v');
+        key(&mut rt, k, m);
+        assert_eq!(rt.state.panes.bar.open, None, "the device took Alt+V");
+        key(&mut rt, Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: false }, Mods::default());
+        assert_eq!(rt.state.panes.bar.focused, None, "Alt's release after a chord focuses nothing");
+        assert_eq!(focused_key(&rt).as_deref(), Some("device-screen"), "the device keeps focus");
+    }
+
+    /// Alt held as the window loses focus (Alt+Tab): the release Rune sends then focuses nothing.
+    #[test]
+    fn alt_released_by_focus_loss_leaves_the_bar_alone() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        let alt_mods = Mods { alt: true, ..Mods::default() };
+        rt.physical_input(rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::AltLeft,
+            mods: alt_mods,
+            pressed: true,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        });
+        settle(&mut rt);
+        // What main's `on_focus` does as the window deactivates, before Rune releases held keys.
+        rt.state.focused = false;
+        rt.window_focus(false);
+        settle(&mut rt);
+        assert_eq!(rt.state.panes.bar.focused, None);
+        assert!(!rt.state.panes.bar.cues);
+    }
+
+    /// F10, then a press elsewhere: the bar lets go, and Space and letters aren't its own.
+    #[test]
+    fn focus_leaving_the_bar_gives_its_keys_back() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        key(&mut rt, Key::Function(10), Mods::default());
+        assert_eq!(rt.state.panes.bar.focused, Some(0));
+        press(&mut rt, "device-screen");
+        assert_ne!(focused_key(&rt).as_deref(), Some("menubar-title-file"));
+        assert_eq!(rt.state.panes.bar.focused, None, "the bar let go with focus");
+        assert!(!rt.state.panes.bar.cues, "its access keys no longer underlined");
+        // Whatever has focus now (or nothing), Space and a menu's letter open nothing.
+        key(&mut rt, Key::Text(" ".into()), Mods::default());
+        key(&mut rt, Key::Text("v".into()), Mods::default());
+        assert_eq!(rt.state.panes.bar.open, None);
+        // Stale state with focus elsewhere (no focus change heard) is dropped on the next key the
+        // window hears (F5: the device passes it on).
+        rt.state.panes.bar.focused = Some(0);
+        rt.state.panes.bar.cues = true;
+        key(&mut rt, Key::Function(5), Mods::default());
+        assert_eq!(rt.state.panes.bar.focused, None);
+        key(&mut rt, Key::Text(" ".into()), Mods::default());
+        assert_eq!(rt.state.panes.bar.open, None, "Space isn't the bar's");
+    }
+
+    /// With a confirmation sheet, the palette or the new-device form up, F10, Alt and Alt+V do
+    /// nothing to the bar.
+    #[test]
+    fn the_bar_ignores_its_keys_under_a_sheet_or_the_palette() {
+        let _h = as_host(Host::Windows);
+        fn confirm(s: &mut State) {
+            let (udid, name) = (s.devices[0].udid.clone(), s.devices[0].name.clone());
+            s.device_menu.confirm = Some(crate::device_menu::Confirm { udid, name, pick: Pick::Erase });
+        }
+        for open in [confirm as fn(&mut State), crate::palette::open, crate::new_device::open] {
+            let mut rt = window(crate::demo, WIDE);
+            open(&mut rt.state);
+            settle(&mut rt);
+            assert!(covered(&rt.state), "something is up over the window");
+            key(&mut rt, Key::Function(10), Mods::default());
+            assert_eq!(rt.state.panes.bar.focused, None, "F10");
+            alt_tap(&mut rt);
+            assert_eq!(rt.state.panes.bar.focused, None, "Alt");
+            let (k, m) = alt('v');
+            key(&mut rt, k, m);
+            assert_eq!(rt.state.panes.bar.open, None, "Alt+V");
+            assert!(rt.find(MENU_KEY).is_none());
+        }
     }
 }
