@@ -2008,6 +2008,11 @@ mod events_hook {
         let mark = feeder.mark();
         for x in 10..13 {
             assert!(tap(x) < ms(100), "the hook never waits for the owner");
+            if x == 10 {
+                // A stalled host: the feeder's first send fails, after `owner::call`'s ~500 ms of
+                // retries, before the next line. That failure must not forget b's route.
+                std::thread::sleep(ms(700));
+            }
         }
         assert_eq!(feeder.mark(), mark + 3, "b still routed the three lines to a");
         let settled = Instant::now();
