@@ -63,7 +63,8 @@ mod tests {
         BufReader::new(&mut client).read_line(&mut answer).expect("answer");
         assert_eq!(answer, "got hello\n");
         server.join().expect("server");
-        shutdown(&client).expect("shutdown");
+        // The server has hung up: a socket answers `NotConnected` on macOS. It must not panic.
+        let _ = shutdown(&client);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
