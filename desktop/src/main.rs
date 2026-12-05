@@ -2591,14 +2591,27 @@ fn toggle_car(s: &mut State) {
     let (job_slot, id) = (slot.clone(), udid.clone());
     let accepted = s.run_job(&udid.clone(), if on { "Starting Android Auto…" } else { "Stopping Android Auto…" }, move || {
         let find = android::lookup(backend.clone(), udid.clone());
-        car_job(call, &udid, on, || find().and_then(|d| d.head_unit()).is_ok_and(|h| h.is_some()))?;
-        if on {
-            let Ok(generation) = generation_rx.recv() else { return Ok(()) };
+        let running = || find().and_then(|d| d.head_unit()).is_ok_and(|h| h.is_some());
+        if !on {
+            return car_job(call, &udid, on, running);
+        }
+        // Sent the moment `run_job` takes the job (a refused one never runs).
+        let Ok(generation) = generation_rx.recv() else { return Ok(()) };
+        let started = car_job(call, &udid, on, running).and_then(|()| car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker));
+        match started {
             // Dropped, ending its poller, when the window moved on while the head unit started:
             // the head unit keeps running, for the next press to attach to.
-            job_slot.show_started(generation, car::Car::poll(&udid, android::lookup(backend, udid.clone()), waker)?);
+            Ok(car) => {
+                job_slot.show_started(generation, car);
+                Ok(())
+            }
+            // No start wanted any more, so the next press starts again; the status line shows
+            // the error (#1984).
+            Err(e) => {
+                job_slot.start_failed(generation);
+                Err(e)
+            }
         }
-        Ok(())
     });
     if on && accepted {
         let _ = generation_tx.send(slot.begin(&id));
@@ -5220,6 +5233,39 @@ mod tests {
         HOLD.store(false, Ordering::SeqCst);
         finish_jobs(&mut s);
         assert!(!s.car.shows("pixel_9"), "the cancelled start shows nothing");
+        s.status = None;
+        toggle_car(&mut s);
+        assert_eq!(s.jobs.label("pixel_9"), Some("Starting Android Auto…"), "the next press starts");
+        finish_jobs(&mut s);
+        assert!(s.car.shows("pixel_9"), "and shows the head unit");
+        assert_eq!(STARTS.load(Ordering::SeqCst), 2);
+    }
+
+    /// #1984: a start whose `car_start` fails shows the error and leaves no start wanted, so the
+    /// next press starts a head unit (not "cancelled").
+    #[test]
+    fn a_failed_start_shows_its_error_and_the_next_press_starts_again() {
+        static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        static STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn api(_: &mut sim_api::Session, method: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+            if method == "car_start" {
+                STARTS.fetch_add(1, Ordering::SeqCst);
+                if FAIL.load(Ordering::SeqCst) {
+                    return Err("the head unit did not start".into());
+                }
+            }
+            Ok(serde_json::Value::Null)
+        }
+        let mut s = init();
+        s.api = api;
+        s.offline = false;
+        s.selected = Some("pixel_9".into());
+        s.android_backend = Some(sim_android::Android::default());
+        toggle_car(&mut s);
+        finish_jobs(&mut s);
+        assert!(s.status.as_deref().is_some_and(|m| m.ends_with("the head unit did not start")), "{:?}", s.status);
+        assert!(!s.car.starting("pixel_9") && !s.car.shows("pixel_9"), "the failed start wants nothing");
+        FAIL.store(false, Ordering::SeqCst);
         s.status = None;
         toggle_car(&mut s);
         assert_eq!(s.jobs.label("pixel_9"), Some("Starting Android Auto…"), "the next press starts");
