@@ -880,6 +880,10 @@ mod tests {
         let control = Control::new(&dir, 52);
         let why = measure(&control, Duration::ZERO, false, |_| panic!("no window")).expect_err("refused");
         assert_eq!(why, "a ui_updates window is already open on this app (pid 52) in another simee process: ask again when it ends");
+        // Unlock explicitly, as `Window`'s drop does (#749): a child another test forks meanwhile
+        // (`a_dropped_window_unlocks_while_a_child_holds_its_descriptor`) holds a copy of this
+        // open file description until it execs, and a close alone would not release the lock.
+        other.unlock().expect("the other process lets go");
         drop(other);
         measure(&control, Duration::ZERO, false, |_| {}).expect("once the other process let go");
         assert_eq!(app.finish(), ["start", "stop"]);
