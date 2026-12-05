@@ -445,6 +445,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `reclaim`
   - `storage_mark`
   - `tooling_setup_plan`
+  - `tooling_xcode`
   - `tooling_setup`
   - `tooling_policy`
   - `tooling_pin`
