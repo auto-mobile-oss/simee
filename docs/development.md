@@ -560,6 +560,27 @@ and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled 
 `simee-mac`. Check them all with
 `gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
 
+**Stopping a runner (drain first).** Stopping a runner service ends the job it is running: the
+listener logs `Received Ctrl-C signal` and `Runner will be shutdown for UserCancelled`, the step's
+process gets SIGINT and then SIGTERM (exit 143), no step is marked failed, and the job log is
+never uploaded (`gh api repos/kaeawc/simee/actions/jobs/<id>/logs` answers 404 BlobNotFound). Two
+runners stopped in the same second took down `lint-test` and `emu-desktop` that way (#1662). So
+before `./svc.sh stop`, `launchctl bootout`, a runner update, a logout, a reboot or closing the
+laptop:
+
+1. Set `SIMEE_MAC_POOL_ENABLED` to `false` (`gh variable set SIMEE_MAC_POOL_ENABLED --repo
+   kaeawc/simee --body false`), so new runs route hosted. A run reads it once, when it starts.
+2. Wait until the runner is idle: `pgrep -f Runner.Worker` prints nothing, or
+   `gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`
+   shows `false` for the runner. Stop each runner only then.
+3. Afterwards, set the variable back to `true` once the runners are online again.
+
+Never stop runners by killing processes by name. The advisory `mac-runner-lost` job
+(`scripts/ci/mac-runner-lost.sh`) warns in its log and summary when a job that ran on a
+`simee-mac` runner ended failed or cancelled with no failed step, the sign of a runner stopped
+mid-job. It also stays quiet when a hosted job of the run was cancelled, which means someone
+cancelled the run. It never cancels anything and always passes; rerun the job.
+
 **Removing a runner.** `./svc.sh stop && ./svc.sh uninstall`, then
 `./config.sh remove --token <token>` with a removal token
 (`gh api -X POST repos/kaeawc/simee/actions/runners/remove-token --jq .token`), then delete its
