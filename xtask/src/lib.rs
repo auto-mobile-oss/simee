@@ -219,6 +219,8 @@ const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) 
 /// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
 /// CryptoKit shim for no DTLS backend). Nothing shipped sets it.
 const NO_APPLE_SDK: &str = "target.aarch64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
+/// [`NO_APPLE_SDK`] for the Intel Mac target (#240).
+const NO_APPLE_SDK_X86: &str = "target.x86_64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
 /// What a macOS cross-lint from Linux prints about [`NO_APPLE_SDK`].
 const NO_APPLE_SDK_NOTE: &str = "with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit";
 /// The C compiler for the desktop's macOS cross-lint: clang assembles psm's `.s` with no SDK.
@@ -314,12 +316,12 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     if mode != Mode::Quick {
         // The other platform's code, type-checked from here when its std is installed.
-        let other = match host.os.as_str() {
-            "linux" => Some("aarch64-apple-darwin"),
-            "macos" => Some("x86_64-unknown-linux-gnu"),
-            _ => None,
+        let others: &[&str] = match host.os.as_str() {
+            "linux" => &["aarch64-apple-darwin", "x86_64-apple-darwin"],
+            "macos" => &["x86_64-unknown-linux-gnu"],
+            _ => &[],
         };
-        if let Some(target) = other {
+        for &target in others {
             let label = format!("clippy ({target})");
             if have.targets.iter().any(|t| t == target) {
                 // Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS,
@@ -329,7 +331,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 let mut args = vec!["clippy", "--target", target, "--no-default-features"];
                 if host.os == "linux" {
                     steps.push(note(&label, NO_APPLE_SDK_NOTE));
-                    args.extend(["--config", NO_APPLE_SDK]);
+                    args.extend(["--config", if target == "x86_64-apple-darwin" { NO_APPLE_SDK_X86 } else { NO_APPLE_SDK }]);
                 }
                 args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
                 steps.push(step(&label, "cargo", &args));
@@ -597,7 +599,7 @@ mod tests {
             bash: true,
             python: true,
             nextest: true,
-            targets: vec!["aarch64-apple-darwin".into(), WINDOWS_TARGET.into(), WASM_TARGET.into()],
+            targets: vec!["aarch64-apple-darwin".into(), "x86_64-apple-darwin".into(), WINDOWS_TARGET.into(), WASM_TARGET.into()],
             xwin: true,
             clang: true,
         }
@@ -727,6 +729,7 @@ mod tests {
                 _ => None,
             })
         };
+        let on_linux_all = plan(Mode::Changed, &linux(), &linux_have, &files(&["a.rs"]));
         let notes = |steps: &[Planned]| steps.iter().filter(|s| matches!(s, Planned::Note { .. })).count();
         assert!(
             cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| a.iter().any(|a| a == "--no-default-features")),
@@ -746,6 +749,12 @@ mod tests {
         assert!(cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| has_cfg(&a)));
         assert!(cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| !has_cfg(&a)));
         assert!(NO_APPLE_SDK.contains("simee_no_apple_sdk"), "the cfg the manifests name");
+        // The Intel Mac target is linted beside Apple silicon's, with its own cfg (#240).
+        let intel = cross_args(&on_linux_all, "clippy (x86_64-apple-darwin)").expect("the Intel Mac clippy");
+        assert!(intel.iter().any(|a| a == "--no-default-features"));
+        assert!(intel.windows(2).any(|w| w[0] == "--config" && w[1] == NO_APPLE_SDK_X86));
+        assert!(NO_APPLE_SDK_X86.contains("x86_64-apple-darwin"));
+        assert!(!labels(&plan(Mode::Changed, &mac, &mac_have, &files(&["a.rs"]))).contains(&"clippy (x86_64-apple-darwin)"));
     }
 
     /// #1557: from Linux the desktop's macOS code is type-checked too (clang assembles psm), and
