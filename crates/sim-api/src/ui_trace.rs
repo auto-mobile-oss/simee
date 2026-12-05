@@ -69,7 +69,7 @@ const TRACE_LIMITS: &[&str] = &["no source locations: a trace has type names onl
 /// What a window's rows say about modules: the app's tracer listed its types, or it didn't.
 fn module_limit(summary: &Summary) -> &'static str {
     if summary.modules {
-        "modules: the app's own views carry their module (`app: true`), every other view is a framework's (`app: false`, module null); a name the app and SwiftUI both declare is two rows where the app's body returns another of the app's types, else one row, the app's"
+        "modules: the app's own views carry their module (`app: true`), every other view is a framework's (`app: false`); module is null except on the SwiftUI row of a name the app and SwiftUI both declare (module \"SwiftUI\"); such a name is two rows where the app's body returns a type only the app declares, else one row, the app's; a type declared in an `extension` is listed as `Inner`, not `Outer.Inner`"
     } else {
         "names carry no module: types of one name (an app's and SwiftUI's own) are one row; launch the app again with ui_trace for a tracer that lists the app's modules"
     }
