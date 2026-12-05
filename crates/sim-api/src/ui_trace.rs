@@ -377,6 +377,7 @@ pub fn measure(
 }
 
 /// [`measure`] at a trace `level` ([`Control::start_at`]).
+#[cfg(test)]
 pub fn measure_at(
     control: &Control,
     level: u32,
@@ -384,7 +385,22 @@ pub fn measure_at(
     keep: bool,
     wait: impl FnOnce(Duration),
 ) -> Result<(Summary, Option<RawTrace>), String> {
+    measure_around(control, level, window, keep, wait, || ()).map(|(summary, raw, ())| (summary, raw))
+}
+
+/// A trace window (`measure_at`) with `before_start` run once the window is open on the app and
+/// before its trace starts: a window refused for another one open never runs it. What it returns
+/// is handed back.
+fn measure_around<T>(
+    control: &Control,
+    level: u32,
+    window: Duration,
+    keep: bool,
+    wait: impl FnOnce(Duration),
+    before_start: impl FnOnce() -> T,
+) -> Result<(Summary, Option<RawTrace>, T), String> {
     let _open = control.open()?;
+    let around = before_start();
     control.start_at(level)?;
     wait(window);
     let trace = control.stop()?;
@@ -401,12 +417,12 @@ pub fn measure_at(
     };
     if !keep {
         let _ = fs::remove_file(&trace);
-        return Ok((summary, None));
+        return Ok((summary, None, around));
     }
     let name = trace.file_name().map_or_else(|| "trace.ag-trace".into(), |n| n.to_string_lossy().into_owned());
     let kept = trace.with_file_name(format!("kept-{name}"));
     let path = if fs::rename(&trace, &kept).is_ok() { kept } else { trace };
-    Ok((summary, Some(RawTrace::new(path.clone(), path))))
+    Ok((summary, Some(RawTrace::new(path.clone(), path)), around))
 }
 
 /// A running in-device `log stream` (`signpost::log_args`): its output, and how to stop it.
@@ -445,6 +461,9 @@ pub struct Attached {
     lines: Arc<Mutex<String>>,
     events: mpsc::Receiver<StreamEvent>,
     stop: Option<Box<dyn FnOnce() + Send>>,
+    /// The output ended on its own: `log` is gone, and its pid may be another process's by now,
+    /// so it is never signaled after this.
+    ended: bool,
 }
 
 impl Attached {
@@ -477,7 +496,7 @@ impl Attached {
             }
             let _ = tx.send(StreamEvent::Ended);
         });
-        let mut attached = Self { lines, events, stop: Some(stop) };
+        let mut attached = Self { lines, events, stop: Some(stop), ended: false };
         if let Err(e) = read {
             attached.halt();
             return Err(format!("can't read `log stream`: {e}"));
@@ -485,6 +504,7 @@ impl Attached {
         match attached.events.recv_timeout(ready) {
             Ok(StreamEvent::Ready) => Ok(attached),
             Ok(StreamEvent::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                attached.ended = true;
                 attached.halt();
                 Err("`log stream` ended before it printed anything".into())
             }
@@ -495,8 +515,24 @@ impl Attached {
         }
     }
 
+    /// Notes an end the reader already reported, without waiting.
+    fn note_end(&mut self) {
+        while !self.ended {
+            match self.events.try_recv() {
+                Ok(StreamEvent::Ready) => {}
+                Ok(StreamEvent::Ended) | Err(mpsc::TryRecvError::Disconnected) => self.ended = true,
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+    }
+
+    /// Stops the stream once, unless its output has ended: then the stop is dropped unrun.
     fn halt(&mut self) {
-        if let Some(stop) = self.stop.take() {
+        self.note_end();
+        let stop = self.stop.take();
+        if let Some(stop) = stop
+            && !self.ended
+        {
             stop();
         }
     }
@@ -508,7 +544,13 @@ impl Attached {
         self.halt();
         let deadline = Instant::now() + drain;
         // An output still open past `drain` has given what the window needs by now.
-        while let Ok(StreamEvent::Ready) = self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {}
+        while !self.ended {
+            match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(StreamEvent::Ready) => {}
+                Ok(StreamEvent::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => self.ended = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
         std::mem::take(&mut *self.lines.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -522,10 +564,12 @@ impl Drop for Attached {
 /// A window's summary, its kept trace, and its commits or why it has none.
 pub type Measured = (Summary, Option<RawTrace>, Result<Vec<f64>, String>);
 
-/// [`measure_at`] with the app's Core Animation `Commit` signposts: `open` starts the device's
-/// `log stream` for process `pid` before the trace does, and the stream is read until the trace
-/// has stopped. The commits are seconds on the trace's clock (`timebase` converts the stream's
-/// mach ticks), or why there are none: a stream that fails leaves the window as it was.
+/// A trace window (`measure_at`) with the app's Core Animation `Commit` signposts: `open` starts
+/// the device's `log stream` for process `pid` once the window is open on the app and before the
+/// trace starts, and the stream is read until the trace has stopped. The commits are seconds on the trace's
+/// clock (`clock` converts the stream's continuous mach ticks), or why there are none: a stream
+/// that fails leaves the window as it was. A window refused for another one open never starts
+/// the stream; one refused by the app (no SwiftUI) has started it, and stops it.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_with_commits(
     control: &Control,
@@ -534,13 +578,13 @@ pub fn measure_with_commits(
     keep: bool,
     wait: impl FnOnce(Duration),
     pid: u32,
-    timebase: signpost::Timebase,
+    clock: signpost::StreamClock,
     times: StreamTimes,
     open: impl FnOnce() -> Result<LogStream, String>,
 ) -> Result<Measured, String> {
-    let attached = open().and_then(|stream| Attached::attach(stream, times.ready));
-    let (summary, raw) = measure_at(control, level, window, keep, wait)?;
-    let commits = attached.map(|a| a.finish(times.grace, times.drain)).map(|text| signpost::commits(&text, Some(pid), timebase));
+    let attach = || open().and_then(|stream| Attached::attach(stream, times.ready));
+    let (summary, raw, attached) = measure_around(control, level, window, keep, wait, attach)?;
+    let commits = attached.map(|a| a.finish(times.grace, times.drain)).map(|text| signpost::commits(&text, Some(pid), clock));
     Ok((summary, raw, commits))
 }
 
@@ -1236,7 +1280,7 @@ mod tests {
     }
 
     const QUICK: StreamTimes = StreamTimes { ready: Duration::from_secs(5), grace: Duration::ZERO, drain: Duration::from_secs(5) };
-    const NS: signpost::Timebase = signpost::Timebase { numer: 1, denom: 1 };
+    const NS: signpost::StreamClock = signpost::StreamClock { timebase: signpost::Timebase { numer: 1, denom: 1 }, slept_ns: 0 };
 
     /// The stream is attached before the trace starts and stopped after it ends; its commits of
     /// the app inside the trace's span become `frames`, called commits in `limits`.
@@ -1308,11 +1352,18 @@ mod tests {
         );
         assert!(!limits.contains(&COMMITS_LIMIT));
 
-        // Ends before its first line: an empty stream whose writer is already gone.
+        // Ends before its first line: an empty stream whose writer is already gone. Its `log` is
+        // gone too, so it isn't signaled: the pid may be another process's.
         let (reader, writer) = std::io::pipe().expect("pipe");
         drop(writer);
-        let ended = Attached::attach(LogStream { reader: Box::new(reader), stop: Box::new(|| {}) }, Duration::from_secs(5));
+        let signaled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = signaled.clone();
+        let stop = Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let ended = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5));
         assert!(ended.err().is_some_and(|e| e.contains("ended before")));
+        assert_eq!(signaled.load(Ordering::SeqCst), 0);
 
         // Silent: stopped after `ready`.
         let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1339,6 +1390,97 @@ mod tests {
         assert_eq!(stopped.load(Ordering::SeqCst), 1);
         no_swiftui.finish();
         assert_eq!(app.finish(), ["start", "stop"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stream whose output ends during the window (the device's `log` exited) is never signaled
+    /// afterwards, at `finish` or on drop: its pid may be another process's by then. What it said
+    /// before it ended is kept.
+    #[test]
+    fn a_stream_that_ended_is_never_stopped() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        writeln!(writer, "Filtering the log data").expect("write");
+        writeln!(writer, "{}", commit_line(74, 1_000)).expect("write");
+        let signaled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = signaled.clone();
+        let stop = Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let attached = Attached::attach(LogStream { reader: Box::new(reader), stop }, Duration::from_secs(5)).expect("attached");
+        drop(writer);
+        // The grace lets the reader see the end before the stop would be sent.
+        let text = attached.finish(Duration::from_millis(200), Duration::from_secs(5));
+        assert_eq!(signaled.load(Ordering::SeqCst), 0);
+        assert_eq!(signpost::commits(&text, Some(74), NS).len(), 1);
+    }
+
+    /// A window refused because another is open on the app never starts the stream (nor waits
+    /// for it to be ready).
+    #[test]
+    fn a_window_refused_for_another_never_starts_the_stream() {
+        let dir = temp("signposts-busy");
+        fs::create_dir_all(&dir).expect("dir");
+        let control = Control::new(&dir, 75);
+        let held = control.open().expect("first window");
+        let opened = std::sync::atomic::AtomicBool::new(false);
+        let refused = measure_with_commits(
+            &control,
+            1,
+            Duration::ZERO,
+            false,
+            |_| {},
+            75,
+            NS,
+            QUICK,
+            || {
+                opened.store(true, Ordering::SeqCst);
+                Err("not asked".into())
+            },
+        );
+        assert!(refused.err().is_some_and(|e| e.contains("already open")));
+        assert!(!opened.load(Ordering::SeqCst));
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The window's stream clock carries the host's sleep: commits stamped on the continuous
+    /// clock, 20 hours ahead of the trace's, still land in the window and count as frames.
+    #[test]
+    fn commits_after_a_host_sleep_land_in_the_window() {
+        let dir = temp("signposts-slept");
+        let app = FakeApp::start(&dir, 76, true, false);
+        let span = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
+        let (first, last) = (span.first_s.expect("first"), span.last_s.expect("last"));
+        let slept_ns: u64 = 71_642_615_561_542;
+        // Apple silicon's timebase: 24 MHz ticks of the continuous clock.
+        let timebase = signpost::Timebase { numer: 125, denom: 3 };
+        let ticks = |uptime_s: f64| ((uptime_s * 1e9 + slept_ns as f64) * 3.0 / 125.0).round() as u64;
+        let lines =
+            ["Filtering the log data".to_owned(), commit_line(76, ticks(first + 0.001)), commit_line(76, ticks((first + last) / 2.0))];
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let clock = signpost::StreamClock { timebase, slept_ns };
+        let (summary, _, commits) = measure_with_commits(
+            &Control::new(&dir, 76),
+            1,
+            Duration::ZERO,
+            false,
+            |_| {},
+            76,
+            clock,
+            QUICK,
+            || Ok(fake_stream(&lines, &stopped)),
+        )
+        .expect("measured");
+        let commits = commits.expect("commits");
+        let r = trace_result_signposts("a", &summary, 3, &Ok(commits.clone()));
+        assert_eq!(r["frames"].as_u64(), Some(2), "{commits:?} vs [{first}, {last}]");
+        // Read as uptime ticks (the clock before #736's fix), they are all past the trace.
+        let unshifted = signpost::StreamClock { timebase, slept_ns: 0 };
+        let text = lines.join("\n");
+        let r = trace_result_signposts("a", &summary, 3, &Ok(signpost::commits(&text, Some(76), unshifted)));
+        assert_eq!(r["frames"].as_u64(), Some(0));
+        app.finish();
         let _ = fs::remove_dir_all(&dir);
     }
 

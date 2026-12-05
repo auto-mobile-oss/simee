@@ -3,7 +3,9 @@
 //! `Instant` is opaque across processes and emu is a separate process, so the recorder reads
 //! this instead. Its own crate so `sim-core` stays free of FFI and the front ends read the clock
 //! without linking the hypervisor crate; the callers hand [`mono_ns`] to `sim_core::clock`.
-//! [`mach_timebase`] converts mach ticks (a log's `machTimestamp`) to that clock.
+//! [`mach_timebase`] converts mach ticks to nanoseconds, and [`continuous_offset_ns`] moves a
+//! stamp on the continuous clock (a log's `machTimestamp`, which counts the host's sleep) onto
+//! [`mono_ns`]'s.
 
 /// The host's monotonic clock in nanoseconds, comparable across processes on this boot.
 ///
@@ -66,6 +68,40 @@ pub fn mach_timebase() -> (u32, u32) {
     (1, 1)
 }
 
+/// The host's continuous clock in nanoseconds: [`mono_ns`]'s count plus the time the host has
+/// slept since boot.
+///
+/// - macOS: `CLOCK_MONOTONIC_RAW` (`mach_continuous_time` in nanoseconds), the clock `log`
+///   stamps `machTimestamp` with: on a host that has slept, a stream's stamps match it, not
+///   `CLOCK_UPTIME_RAW`.
+/// - Elsewhere: [`mono_ns`], so [`continuous_offset_ns`] is 0.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn mach_continuous_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a live, writable `timespec` for the call, and `CLOCK_MONOTONIC_RAW` is a
+    // valid clock id on every macOS this builds for (10.12 and later), so the call cannot fail.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut ts) };
+    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mach_continuous_ns() -> u64 {
+    mono_ns()
+}
+
+/// How far the continuous clock ([`mach_continuous_ns`]) is ahead of [`mono_ns`]'s, in
+/// nanoseconds: the time the host has slept since boot. Subtracting it from a continuous stamp
+/// gives the uptime clock's. The two are read back to back, the uptime clock on either side of
+/// the continuous one, so the error is half a read (well under a microsecond); the offset only
+/// changes when the host sleeps.
+pub fn continuous_offset_ns() -> u64 {
+    let before = mono_ns();
+    let continuous = mach_continuous_ns();
+    let after = mono_ns();
+    continuous.saturating_sub(before + after.saturating_sub(before) / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +126,19 @@ mod tests {
         } else if cfg!(not(target_os = "macos")) {
             assert_eq!((numer, denom), (1, 1));
         }
+    }
+
+    #[test]
+    fn the_continuous_clock_is_ahead_by_a_steady_offset() {
+        let offset = continuous_offset_ns();
+        let (a, c) = (mono_ns(), mach_continuous_ns());
+        // The continuous clock never trails the uptime one (it counts sleep on top), and the
+        // offset holds while the host is awake: a later reading agrees to well under a second.
+        assert!(c + 1_000_000 >= a + offset && c <= a + offset + 1_000_000, "{a} {c} {offset}");
+        if cfg!(not(target_os = "macos")) {
+            assert_eq!(offset, 0);
+        }
+        assert!(continuous_offset_ns().abs_diff(offset) < 1_000_000);
     }
 
     #[test]

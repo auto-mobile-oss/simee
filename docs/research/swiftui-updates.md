@@ -266,11 +266,20 @@ What would fill it is Core Animation's `Commit` signpost. `log stream --signpost
 the device shows one per committed transaction, with `machTimestamp`, `processID` and `threadID`
 (iOS 27.2 host check on #736: Commit to Commit median 16.7 ms, and stalls show as 33 ms and 83 ms
 gaps). The host side is tested on hand-written lines. `sim_core::signpost::commits` reads
-the lines, keeps one process's commits and converts mach ticks with a `Timebase`. `next_commit`
+the lines, keeps one process's commits and converts mach ticks with a `StreamClock`. `next_commit`
 assigns a pass to the commit that follows it. `ui_trace::trace_result_with` then fills `frames`
-with the commits inside the trace's span and keys `per_frame` by commit. The clocks join without an
-offset: the trace's seconds are `CLOCK_UPTIME_RAW`, which is `mach_absolute_time` scaled by the
-timebase.
+with the commits inside the trace's span and keys `per_frame` by commit.
+
+The clocks don't join without an offset. The trace's seconds are `CLOCK_UPTIME_RAW`
+(`mach_absolute_time`, stopped while the host sleeps), but `log`'s `machTimestamp` is mach
+continuous time, which counts sleep. A host check on 2026-12-05 (`log stream --style ndjson
+--signpost` for 2 s on an Apple silicon Mac that had slept since boot): all 1,983 stamps, times
+125/3, fell inside the `CLOCK_MONOTONIC_RAW` readings taken around the stream and none inside the
+`CLOCK_UPTIME_RAW` ones; the two clocks were 71,642 s apart. Without the offset every commit lands
+20 hours past the trace and `frames` is 0. So `StreamClock` subtracts the continuous clock's lead,
+`sim_hostclock::continuous_offset_ns` (`CLOCK_MONOTONIC_RAW` read between two `CLOCK_UPTIME_RAW`
+reads), read just before the window opens. A host sleep during the window moves it; such a window's
+trace is unreliable anyway.
 
 Wired on 2026-12-05, without a device. `ios.rs`'s `ui_updates` starts `log stream --signpost
 --style ndjson --predicate` with `signpost::predicate(pid)` (`PREDICATE` and `processID == pid`)
@@ -278,6 +287,9 @@ through `Device::exec_stream`, before `start`. `ui_trace::measure_with_commits` 
 the stream's first line (the `Filtering the log data` banner) before sending `start`, reads on for
 250 ms after `stop` answered, then signals the stream and waits up to 5 s for its output to end.
 The host timebase is `sim_hostclock::mach_timebase` (`mach_timebase_info`; `(1, 1)` off macOS).
+The stream is started only once the app's window lock is held, so a window refused because
+another is open doesn't start it; a window the app refuses (no SwiftUI) has started it and stops it.
+A stream whose output ended on its own is never signaled afterwards: its pid may be reused.
 A stream that fails to start, ends at once or prints nothing leaves the window as it was: `frames`
 null and the reason in `limits`. A stream that delivered no commit of the app gives `frames` 0, and
 `limits` says it may be the stream. Tested on fake stream output (`ui_trace`'s tests).
