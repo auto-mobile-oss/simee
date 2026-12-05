@@ -13,6 +13,10 @@ pub const KIND: u32 = 4;
 /// How many of the shared block's vec4s it takes: the trail's switch, shade, roll and distance, then the world's shift and
 /// streak.
 pub const VEC4: usize = 2;
+/// The samples the trail's streak takes at low, medium and high (environment_jog.wgsl's
+/// `JOG_TAPS_*`).
+#[cfg(test)]
+pub(super) const TAPS: [u32; 3] = [1, 4, 8];
 /// Meters run wrap at this in the uniform, so the trail's texture keeps its precision (a multiple
 /// of the shade's 7 m spacing).
 pub(super) const RUN_WRAP: f32 = 3500.0;

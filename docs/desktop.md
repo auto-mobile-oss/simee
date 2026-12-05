@@ -726,7 +726,11 @@ sky, the viewer, lamps and drops on the glass; `high` makes the drops slide and 
 scatter halo (#1480): dirt, the coating and the pane's micro-roughness send a small share of the sun
 into a wide tail that the Gaussian lobe can't draw, so on `high` the glare lifts the blacks around
 the glint, in daylight too (a test checks that medium and high differ in the
-`environment-medium` and `environment-glare` snapshots). The Fresnel term is
+`environment-medium` and `environment-glare` snapshots). Behind the device, the backdrop takes 1,
+6 and 12 samples of the blur at low, medium and high (a runner's trail 1, 4 and 8 along its
+streak), and a lit night city draws its street's lights at low, adds the cars at medium and the
+farther blocks' lights at high, so every environment costs more at each level than the one below;
+a test counts each level's backdrop work for every preset and checks the shader's counts (#1480). The Fresnel term is
 Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
 e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
 when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
