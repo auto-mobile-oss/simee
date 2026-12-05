@@ -19,6 +19,10 @@ use rune::{Color, Cx, SystemAccent, SystemContrast};
 
 use crate::State;
 
+/// This build runs on Windows and draws its look by default. Unit tests keep the macOS look on
+/// every host, so their color assertions mean one thing; a test asks for Windows' with [`Look::Windows`].
+const HOST_IS_WINDOWS: bool = cfg!(windows) && !cfg!(test);
+
 /// Which host's look the window draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look {
@@ -46,7 +50,7 @@ impl Look {
 
     /// Whether this is the Windows look.
     pub fn is_windows(self) -> bool {
-        self == Look::Windows || cfg!(windows)
+        self == Look::Windows || HOST_IS_WINDOWS
     }
 }
 
@@ -160,7 +164,7 @@ impl HostLook {
         let windows = look.is_windows();
         // The window follows the system's light or dark live where the Windows look is the host's
         // own; a scene (`app_dark`) and the macOS look keep the app's own choice.
-        let dark = if cfg!(windows) && look != Look::Windows { sys.dark } else { app_dark };
+        let dark = if HOST_IS_WINDOWS && look != Look::Windows { sys.dark } else { app_dark };
         let contrast = if windows { forced_contrast.or(sys.contrast) } else { None };
         let mica = windows && contrast.is_none() && !sys.reduced_transparency && sys.backdrop;
         let system_accent = (sys.accent != SystemAccent::DEFAULT.accent(sys.dark)).then_some(sys.accent);
@@ -317,7 +321,7 @@ pub fn configure(app: rune::App<State>, opened_at: Option<rune::WindowOptions>) 
 /// is dark or light as Windows says, so what reads `State::dark` (the pop-outs, the overlays)
 /// follows it. `dark` is `Cx::system_dark()` as the last view read it ([`begin_frame`]).
 pub fn follow_system(s: &mut State) -> bool {
-    if !cfg!(windows) || look_of(s) == Look::Windows {
+    if !HOST_IS_WINDOWS || look_of(s) == Look::Windows {
         return false;
     }
     let dark = current().dark;
@@ -385,9 +389,6 @@ mod tests {
     fn the_macos_look_is_runes_theme_unchanged() {
         for dark in [true, false] {
             let h = HostLook::new(Look::Host, dark);
-            if cfg!(windows) {
-                continue;
-            }
             assert_eq!(h.theme().bg, tok::theme(dark).bg);
             assert_eq!(h.theme().card, tok::theme(dark).card);
             assert_eq!(h.accent(), tok::accent(0, true));
