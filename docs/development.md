@@ -383,6 +383,35 @@ in a config while another branch owns it carries a TODO naming that branch: drop
 when it merges.
 
 
+## Seeding a new worktree's target
+
+Each worktree builds into its own `target/`, so its first build repeats every dependency
+(`desktop/`'s takes minutes). A single shared `CARGO_TARGET_DIR` is no answer: cargo locks the whole
+directory, and workspace crates of different checkouts overwrite each other's artifacts.
+`scripts/worktree-init.sh` (#1771) seeds a new worktree from a donor checkout instead:
+
+```bash
+git worktree add ../wt -b work/x
+scripts/worktree-init.sh ../wt                    # donor: the main checkout
+scripts/worktree-init.sh ../wt --from ../other    # donor: another worktree of this repository
+scripts/worktree-init.sh ../wt --dry-run          # say what would be cloned
+```
+
+For the root workspace and for `desktop/`, it clones the donor's `target/debug/{deps,build,.fingerprint}`
+with `cp -c` (APFS clonefile: no extra disk until a file changes; `incremental/` is left out), then
+removes every workspace member's `.fingerprint/<name>-<hash>` and `build/<name>-<hash>` (names from
+`cargo metadata --no-deps --offline`). The strip is required: cargo trusts mtimes for path crates, so
+a cloned member fingerprint newer than the new checkout's sources reports `Fresh` and skips a real
+edit. Registry and git dependencies stay Fresh, so only the workspace's own crates rebuild.
+
+It refuses a worktree that already has a `target/` (seed only right after `git worktree add`, never
+a used or moved tree), a donor of another repository, and the donor itself. Off macOS, or where
+`cp -c` can't clone, it seeds nothing and exits 0; it never falls back to a full copy. A seed from a
+different toolchain or `Cargo.lock` is safe: cargo rebuilds what no longer matches. The test is
+`scripts/test-worktree-init.sh` (fake `uname`, `cp` and `cargo`, so it runs on any host with bash);
+it isn't wired into CI or `scripts/check.sh` yet. Timings are smoke runs only, listed under
+[not yet measured](benchmarks.md#not-yet-measured).
+
 ## Recovering a corrupted target dir
 
 A truncated `.rmeta`, an interrupted incremental build or a full disk leaves a target dir that fails
