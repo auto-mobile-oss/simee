@@ -558,6 +558,10 @@ pub(crate) struct Record {
     /// the person installed stays theirs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub android_manual: bool,
+    /// Android: the CA was declared through emu's system image (#713), so off withdraws the
+    /// declaration (the guest drops it at its next boot).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_image: bool,
     /// The host port of the proxy it pointed the device at.
     #[serde(default)]
     pub proxy_port: Option<u16>,
@@ -590,6 +594,7 @@ impl Record {
             android_boot: old.android_boot,
             android_user_names: old.android_user_names,
             android_manual: old.android_manual,
+            android_image: old.android_image,
             device_proxy: old.device_proxy,
             ..Record::default()
         }
