@@ -4014,7 +4014,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simee-android"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "png 0.18.1",
@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "simee-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "interprocess",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "simee-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4068,7 +4068,7 @@ dependencies = [
 
 [[package]]
 name = "simee-bundle"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "lz4_flex",
@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "simee-camera"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2 0.6.2",
  "font8x8",
@@ -4099,7 +4099,7 @@ dependencies = [
 
 [[package]]
 name = "simee-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "simee-coresim"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -4129,7 +4129,7 @@ dependencies = [
 
 [[package]]
 name = "simee-debug"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
 ]
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-avd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "lz4_flex",
  "rustix 1.1.6",
@@ -4173,11 +4173,11 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-ext4"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "simee-emu-hvf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4186,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "roxmltree 0.21.2",
  "serde",
@@ -4200,7 +4200,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sparse"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4208,7 +4208,7 @@ dependencies = [
 
 [[package]]
 name = "simee-encode"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "simee-android",
  "simee-core",
@@ -4217,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "simee-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -4227,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "simee-hostclock"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rustix 1.1.6",
@@ -4235,7 +4235,7 @@ dependencies = [
 
 [[package]]
 name = "simee-netshape"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4251,14 +4251,14 @@ dependencies = [
 
 [[package]]
 name = "simee-rtc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "str0m",
 ]
 
 [[package]]
 name = "simee-winpipe"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
