@@ -1442,14 +1442,14 @@ mod tests {
         assert_eq!(Store::default_root(env(vec![])), None);
     }
 
-    /// #2014: on Windows the store sits beside the state directory, under `%LOCALAPPDATA%`; the
-    /// two variables still move it, and the home directory is the last resort.
     #[test]
     fn the_missing_root_message_names_the_hosts_variables() {
         assert!(no_root_message(true).contains("LOCALAPPDATA or USERPROFILE"));
         assert!(no_root_message(false).contains("HOME") && !no_root_message(false).contains("USERPROFILE"));
     }
 
+    /// #2014: on Windows the store sits beside the state directory, under `%LOCALAPPDATA%`; the
+    /// two variables still move it, and the home directory is the last resort.
     #[test]
     fn the_default_root_on_windows() {
         let local = std::env::temp_dir().join("local-l");
