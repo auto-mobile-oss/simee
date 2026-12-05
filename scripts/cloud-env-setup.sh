@@ -12,6 +12,11 @@
 #     (openh264), libxkbcommon/wayland/X11 (Rune's windowing), Vulkan loader + Mesa lavapipe (wgpu
 #     renders headless on the CPU: no GPU in the container), fontconfig/freetype, ALSA, udev
 #   - then warms the cargo caches for the root workspace, desktop/ and website/
+#   - for 10 GB, 3.8 GiB VMs (#1769): zip, unzip, ffmpeg, jq 1.7 or later, cargo-xwin with the Windows
+#     std target, the wasm target and Chrome for Testing (scripts/chrome-fetch.sh), then a warm
+#     build under scripts/low-disk.sh's settings and a self-check that lists every required tool.
+#     Capture a Hive snapshot from the result and workers start with the toolchain and warm
+#     dependencies (docs/development.md "Cloud and Hive workers"). SIMEE_SETUP_WARM=0 skips the warm build.
 # It does not install Android SDK images or emulators: cloud containers have no KVM, so device work
 # stays on the owner's Mac (issues labeled needs-local:*).
 set -uo pipefail
@@ -40,7 +45,7 @@ ACTIONLINT_SHA_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805af
 
 step "system packages"
 PKGS=(
-  build-essential pkg-config clang cmake nasm git curl ca-certificates unzip xz-utils jq
+  build-essential pkg-config clang cmake nasm git curl ca-certificates zip unzip xz-utils jq ffmpeg
   python3 python3-venv
   libssl-dev
   # Rune / wgpu / winit on Linux (desktop/), and headless rendering on the CPU
@@ -57,7 +62,24 @@ if ! $SUDO apt-get install -y --no-install-recommends "${PKGS[@]}" >/tmp/apt.log
     warn "some system packages failed to install (see /tmp/apt.log)"
 fi
 
+# scripts/check.sh's mac-pool test needs jq 1.7 or later (Ubuntu 24.04 ships 1.7.1).
+jq_ok() { jq --version 2>/dev/null | sed 's/^jq-//' | awk -F. '$1 > 1 || ($1 == 1 && $2 >= 7) { ok = 1 } END { exit !ok }'; }
+if ! jq_ok; then
+  JQ_ARCH=amd64
+  [ "$ARCH" = aarch64 ] && JQ_ARCH=arm64
+  if curl -fsSL --retry 3 -o /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-$JQ_ARCH"; then
+    $SUDO install -m 0755 /tmp/jq /usr/local/bin/jq || warn "jq install failed"
+  else
+    warn "jq 1.7 or later download failed"
+  fi
+fi
+
 step "rust (rust-toolchain.toml)"
+# Put rustup and cargo under /workspaces when it exists: only files there survive a VM sleep.
+if [ -z "${RUSTUP_HOME:-}" ] && [ -d /workspaces ] && [ -w /workspaces ]; then
+  export RUSTUP_HOME=/workspaces/.simee-toolchain/rustup CARGO_HOME=/workspaces/.simee-toolchain/cargo
+  mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
+fi
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$CARGO_HOME/bin/rustup" ]; then
   curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none ||
@@ -73,7 +95,7 @@ rustup default "$CHANNEL" >/dev/null 2>&1 || true
 # Other-platform std targets: check.sh type-checks macOS code from Linux with clippy when the
 # aarch64-apple-darwin std is installed; the Linux targets cover both container architectures;
 # wasm32-unknown-unknown is the website's, which check.sh checks sim-core for (#1604).
-for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-unknown-unknown; do
+for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-unknown-unknown x86_64-pc-windows-msvc; do
   rustup target add --toolchain "$CHANNEL" "$t" >/dev/null 2>&1 || warn "rustup target $t failed"
 done
 rustc --version && cargo --version
@@ -93,6 +115,7 @@ binstall() {
 binstall cargo-nextest || warn "cargo-nextest install failed"
 binstall cargo-llvm-cov || warn "cargo-llvm-cov install failed"
 binstall "typos-cli@$TYPOS_V" || warn "typos install failed"
+binstall cargo-xwin || warn "cargo-xwin install failed (check.sh skips the Windows clippy)"
 binstall lychee || warn "lychee install failed (lint.sh will skip it)"
 
 step "script and workflow linters (lint.sh)"
@@ -155,14 +178,17 @@ if ! grep -q '# >>> simee env >>>' "$HOME/.bashrc" 2>/dev/null; then
   cat >>"$HOME/.bashrc" <<'EOF'
 # >>> simee env >>>
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
-export PATH="$HOME/.cargo/bin:$HOME/.venvs/simee-lint/bin:$HOME/.local/bin:$PATH"
-# Small container: keep cargo and nextest from starving the session.
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc)}"
+export RUSTUP_HOME="${RUSTUP_HOME:-@RUSTUP_HOME@}" CARGO_HOME="${CARGO_HOME:-@CARGO_HOME@}"
+export PATH="$CARGO_HOME/bin:$HOME/.venvs/simee-lint/bin:$HOME/.local/bin:$PATH"
+# Small container: scripts/low-disk.sh sets incremental off, no debuginfo and a job count that
+# fits the RAM when the disk is short; nextest threads follow the CPUs.
+[ -x scripts/low-disk.sh ] && eval "$(scripts/low-disk.sh env)"
 export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$(nproc)}"
 # wgpu picks the software Vulkan driver; no display server.
 export WGPU_BACKEND=vulkan
 # <<< simee env <<<
 EOF
+  sed -i "s|@RUSTUP_HOME@|$RUSTUP_HOME|; s|@CARGO_HOME@|$CARGO_HOME|" "$HOME/.bashrc"
 fi
 
 step "warm the cargo caches"
@@ -170,24 +196,54 @@ cd "$REPO" || {
   warn "repo not found at $REPO"
   exit 0
 }
-if [ -f Cargo.toml ]; then
+# A 10 GB disk cannot hold incremental output or debuginfo for every target: warm under the
+# low-disk settings (#1769) so the snapshot holds dependencies, not caches check.sh would drop.
+if [ -f Cargo.toml ] && [ "${SIMEE_SETUP_WARM:-1}" != 0 ]; then
+  export SIMEE_LOW_DISK="${SIMEE_LOW_DISK:-1}"
   cargo fetch --locked >/dev/null 2>&1 || warn "cargo fetch (root) failed"
-  # A debug build of the whole workspace plus its test binaries, so the first gate a session runs
-  # compiles only what it changed. --keep-going: one crate that needs macOS must not stop the rest.
-  cargo test --workspace --no-run --locked --keep-going >/tmp/warm-root.log 2>&1 ||
+  # --keep-going: one crate that needs macOS must not stop the rest.
+  scripts/low-disk.sh run -- cargo build --workspace --locked --keep-going >/tmp/warm-root.log 2>&1 ||
     warn "root workspace warm build had errors (see /tmp/warm-root.log)"
-  cargo clippy --workspace --all-targets --locked --keep-going >/tmp/warm-clippy.log 2>&1 ||
-    warn "root clippy warm-up had errors (see /tmp/warm-clippy.log)"
+  scripts/low-disk.sh run -- cargo nextest run --workspace --no-run --locked >/tmp/warm-nextest.log 2>&1 ||
+    warn "nextest warm build had errors (see /tmp/warm-nextest.log)"
+  scripts/low-disk.sh prune
 fi
 for ws in desktop website; do
   if [ -f "$ws/Cargo.toml" ]; then
-    (cd "$ws" && cargo fetch --locked >/dev/null 2>&1 && cargo test --no-run --locked >"/tmp/warm-$ws.log" 2>&1) ||
-      warn "$ws warm build had errors (see /tmp/warm-$ws.log)"
+    (cd "$ws" && cargo fetch --locked >/dev/null 2>&1) || warn "$ws fetch failed"
   fi
 done
 
-step "versions"
-for t in rustc cargo cargo-nextest typos shellcheck shfmt actionlint yamllint lychee nasm; do
-  printf '  %-14s %s\n' "$t" "$({ "$t" --version 2>/dev/null || "$t" -version 2>/dev/null; } | head -1 || echo missing)"
+step "chrome for testing"
+CHROME_BIN="$(scripts/chrome-fetch.sh 2>/tmp/chrome-fetch.log)" || warn "chrome-fetch failed (see /tmp/chrome-fetch.log)"
+
+step "self-check: tools scripts/check.sh needs"
+missing=0
+for t in rustc cargo cargo-nextest cargo-xwin typos shellcheck shfmt actionlint yamllint nasm jq zip unzip ffmpeg clang; do
+  if command -v "$t" >/dev/null 2>&1; then
+    printf '  %-14s %s\n' "$t" "$({ "$t" --version 2>/dev/null || "$t" -version 2>/dev/null; } | head -1)"
+  else
+    printf '  %-14s MISSING\n' "$t"
+    missing=1
+  fi
 done
+jq_ok || {
+  echo "  jq             older than 1.7"
+  missing=1
+}
+for t in wasm32-unknown-unknown x86_64-pc-windows-msvc aarch64-apple-darwin; do
+  if rustup target list --installed 2>/dev/null | grep -qx "$t"; then
+    echo "  target         $t"
+  else
+    echo "  target         $t MISSING"
+    missing=1
+  fi
+done
+if [ -x "${CHROME_BIN:-}" ]; then
+  echo "  chrome         $CHROME_BIN"
+else
+  echo "  chrome         MISSING"
+  missing=1
+fi
+[ "$missing" = 0 ] || warn "self-check: something above is missing; check.sh may skip or fail a step"
 step "done"
