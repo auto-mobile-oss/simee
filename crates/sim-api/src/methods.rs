@@ -326,7 +326,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_play",
-        "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device?, devices?, dry_run?, stop?, status?; iOS: set?",
+        "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device?, devices?, dry_run?, stop?, status?",
         "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
          flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
          (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \

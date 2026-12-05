@@ -29,6 +29,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The 3D view's scene: state of this process (#156).
     "scene_get",
     "scene_set",
+    // A scripted run of that scene: its steps are `scene_set` calls, and a run that touches a device goes through `fold` (#254).
+    "scene_play",
     // The farm's ceiling: a file on the host (#207).
     "farm_ceiling",
     // The performance store: files on the host, keyed by device id (#664).
