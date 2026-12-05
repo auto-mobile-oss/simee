@@ -937,17 +937,24 @@ fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
+/// What attempt `i` of `n` may take: `per_addr` so a dead address gives way to the next, but the
+/// last address, with nothing behind it, gets all the time left (a slow upstream with one
+/// address still has the full dial budget).
+fn attempt_timeout(i: usize, n: usize, per_addr: Duration, left: Duration) -> Duration {
+    if i + 1 == n { left } else { per_addr.min(left) }
+}
+
 /// Tries each address in turn, `per_addr` at most for one and `total` for all, and returns the
 /// first connection. The error is the last attempt's.
 fn connect_any(addrs: &[SocketAddr], per_addr: Duration, total: Duration) -> io::Result<TcpStream> {
     let deadline = Instant::now() + total;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
-    for addr in addrs {
+    for (i, addr) in addrs.iter().enumerate() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
-        match TcpStream::connect_timeout(addr, per_addr.min(left)) {
+        match TcpStream::connect_timeout(addr, attempt_timeout(i, addrs.len(), per_addr, left)) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
         }
@@ -2056,6 +2063,16 @@ mod tests {
         assert!(connect_any(&[addr, addr], Duration::from_secs(1), Duration::from_secs(5)).is_err());
         let e = connect_any(&[], Duration::from_secs(1), Duration::from_secs(5)).expect_err("none");
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// Only an address with another behind it is capped; the last one gets what is left.
+    #[test]
+    fn the_last_address_gets_the_remaining_budget() {
+        let (per, left) = (Duration::from_secs(3), Duration::from_secs(14));
+        assert_eq!(attempt_timeout(0, 1, per, left), left);
+        assert_eq!(attempt_timeout(0, 2, per, left), per);
+        assert_eq!(attempt_timeout(1, 2, per, left), left);
+        assert_eq!(attempt_timeout(0, 2, per, Duration::from_secs(1)), Duration::from_secs(1));
     }
 
     /// Families alternate, the first resolved leading, each family's order kept.
