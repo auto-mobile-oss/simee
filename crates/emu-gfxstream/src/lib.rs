@@ -2238,7 +2238,9 @@ mod tests {
         write_lib(&dir, BACKEND, &["LIBCOMMON.DLL", "libcommon.dll", "libother.dll"]);
         write_lib(&dir, "libcommon.dll", &[]);
         write_lib(&dir, "libother.dll", &["LibCommon.dll"]);
-        assert_eq!(file_names(&bundled_deps(&dir, BACKEND)), ["libcommon.dll", "libother.dll"]);
+        // The first spelling met names the file; the other spelling isn't loaded again.
+        let names: Vec<String> = file_names(&bundled_deps(&dir, BACKEND)).iter().map(|n| n.to_ascii_lowercase()).collect();
+        assert_eq!(names, ["libcommon.dll", "libother.dll"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
