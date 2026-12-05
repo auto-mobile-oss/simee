@@ -604,6 +604,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-queue-watchdog.sh
 
+  # Advisory: once the macOS jobs are done, says (a warning and the job summary) if one that ran
+  # on a simee-mac runner ended with no failed step, the sign of a runner stopped mid-job
+  # (scripts/ci/mac-runner-lost.sh, #1662). It never cancels anything, always passes, and `ci-ok`
+  # doesn't wait for it.
+  mac-runner-lost:
+    needs: [mac-route, lint-test, emu-desktop]
+    if: always() && (needs.mac-route.outputs.mac_lint_test == 'self-hosted' || needs.mac-route.outputs.mac_emu_desktop == 'self-hosted')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/mac-runner-lost.sh
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-runner-lost.sh
+
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
   desktop-linux:

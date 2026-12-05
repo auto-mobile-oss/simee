@@ -198,6 +198,59 @@ jobs_page "$(job 'evil %0A::error::x' queued 2026-11-29T09:00:00Z self-hosted si
 watch
 check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::error::x' <<<"$out")"
 
+# --- mac-runner-lost.sh ---
+
+rjob() { # name conclusion runner labels-json steps-json
+  printf '{"id":1,"name":"%s","status":"completed","conclusion":"%s","runner_name":"%s","labels":%s,"steps":%s}' "$1" "$2" "$3" "$4" "$5"
+}
+mac_labels='["self-hosted","simee-mac"]'
+ok_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"cancelled"}]'
+failed_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"failure"}]'
+lost() {
+  rm -f "$work/summary" "$FAKE_GH_LOG"
+  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=kaeawc/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
+    GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" "$@" bash "$here/mac-runner-lost.sh" 2>&1)
+  status=$?
+}
+page() {
+  local IFS=,
+  printf '{"total_count":%d,"jobs":[%s]}\n' "$#" "$*" >"$work/jobs.json"
+}
+
+page "$(rjob lint-test failure simee-mac-1 "$mac_labels" "$ok_steps")" "$(rjob fmt success GitHub-Actions-1 '["ubuntu-latest"]' "$ok_steps")"
+lost
+check "a Mac job that failed with no failed step is reported" "$(is grep -q '^::warning title=Self-hosted Mac runner::lint-test on simee-mac-1 ended failure with no failed step' <<<"$out")"
+check "the report goes to the summary and exits 0" "$(is test "$status" -eq 0 -a "$(grep -c 'lint-test on simee-mac-1' "$work/summary")" = 1)"
+check "it reads this run attempt's jobs" "$(is grep -q 'actions/runs/42/attempts/2/jobs' "$FAKE_GH_LOG")"
+
+page "$(rjob emu-desktop cancelled simee-mac-2 "$mac_labels" "$ok_steps")" "$(rjob fmt success GitHub-Actions-1 '["ubuntu-latest"]' "$ok_steps")"
+lost
+check "a cancelled Mac job in a run nobody cancelled is reported" "$(is grep -q 'emu-desktop on simee-mac-2 ended cancelled' <<<"$out")"
+
+page "$(rjob emu-desktop cancelled simee-mac-2 "$mac_labels" "$ok_steps")" "$(rjob fmt cancelled GitHub-Actions-1 '["ubuntu-latest"]' "$ok_steps")"
+lost
+check "a cancelled run (a hosted job cancelled too) reports nothing" "$(is test "$status" -eq 0 -a -z "$(grep '::warning' <<<"$out")")"
+
+page "$(rjob lint-test failure simee-mac-1 "$mac_labels" "$failed_steps")" "$(rjob emu-desktop success simee-mac-2 "$mac_labels" "$ok_steps")"
+lost
+check "a real step failure and a success report nothing" "$(is test "$status" -eq 0 -a -z "$(grep '::warning' <<<"$out")")"
+
+page "$(rjob lint-test failure other-runner '["self-hosted","kvm-arm64"]' '["self-hosted","kvm-arm64"]' "$ok_steps")"
+lost
+check "another self-hosted runner's job is not reported" "$(is test -z "$(grep '::warning' <<<"$out")")"
+
+echo 'garbage' >"$work/jobs.json"
+lost
+check "an unreadable answer warns and exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
+lost GH_TOKEN=
+check "no token: warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
+FAKE_GH_FAIL=1 lost
+check "a failed API call warns, exits 0" "$(is test "$status" -eq 0 -a -n "$(grep 'not checked' <<<"$out")")"
+
+page "$(rjob 'evil %0A::error::x' failure simee-mac-1 "$mac_labels" "$ok_steps")"
+lost
+check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::error::x' <<<"$out")"
+
 # --- self-hosted-mac.sh ---
 
 shm="$here/self-hosted-mac.sh"
@@ -347,6 +400,9 @@ refs=$(grep -oE '(steps|needs)\.[a-z_-]+\.outputs\.[a-z_]+' <<<"$outputs" | sort
 check "ci.yml: the mac_* outputs read only the route step (and changes' lint)" "$(is test "$refs" = 'needs.changes.outputs.lint steps.route.outputs.emu_desktop steps.route.outputs.emu_desktop_alone steps.route.outputs.lint_test ')"
 check "ci.yml: no mac_* output reads the scope step" "$(is test -z "$(grep 'steps.scope' <<<"$outputs")")"
 check "ci.yml: both macOS jobs read the gated outputs" "$(is test "$(grep -cE "runs-on: \\$\\{\\{ needs.mac-route.outputs.mac_(lint_test|emu_desktop) == 'self-hosted'" "$ci")" = 2)"
+lost_job=$(job mac-runner-lost)
+check "ci.yml: mac-runner-lost runs the script after both macOS jobs, even when they fail" "$(is test "$(grep -cE 'needs: \[mac-route, lint-test, emu-desktop\]|if: always\(\)|^        run: bash scripts/ci/mac-runner-lost.sh$' <<<"$lost_job")" = 3)"
+check "ci.yml: ci-ok doesn't wait for mac-runner-lost" "$(is test -z "$(grep 'mac-runner-lost' <<<"$(job ci-ok)")")"
 check "ci.yml: ci-ok waits for mac-route" "$(is grep -qE '^    needs: \[changes, mac-route,' <<<"$(job ci-ok)")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
