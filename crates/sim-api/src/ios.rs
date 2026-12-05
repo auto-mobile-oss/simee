@@ -2155,6 +2155,38 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
+/// `InvertColorsEnabled` in the device's `com.apple.Accessibility` domain, through its own
+/// `defaults`; every other field answers unavailable with its reason.
+fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
+    use sim_core::accessibility as a;
+    struct Defaults<'a>(&'a Device);
+    impl a::Exec for Defaults<'_> {
+        fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+            let out = self.read(argv)?;
+            if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
+        }
+
+        fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+            let (program, args) = argv.split_first().ok_or("an empty command")?;
+            let out = self.0.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+            Ok(format!("{}{}", out.stdout, out.stderr))
+        }
+    }
+    if let Some(req) = &req {
+        // Refused before the device is asked anything, as on Android.
+        a::check(sim_core::platform::Platform::Ios, 0, req)?;
+    }
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: `accessibility` runs the device's own defaults".into());
+    }
+    let mut sh = Defaults(d);
+    match req {
+        Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
+        None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
+    }
+}
+
 /// `keyboard_layout` (#1244): the hardware keyboard's layout through the device's own `defaults`
 /// (`sim_core::keyboard_layout::apply`), what it had kept for `restore` in the device's data
 /// directory, then the Darwin notification the keyboard rereads its preferences on and the switch
@@ -4009,6 +4041,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
+        // The display accommodations by one set of names on both platforms (#674).
+        "accessibility" => accessibility(&s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
+        "accessibility_reset" => accessibility(&s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
         "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),

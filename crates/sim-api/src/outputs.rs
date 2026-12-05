@@ -587,6 +587,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
     ),
     ("increase_contrast", "null"),
+    (
+        "accessibility",
+        "{fields: {*: {supported: boolean|string, needs_relaunch: boolean, rendered_in_captures: boolean|null, note: string|null, \
+         value?: string|boolean|number|null}}, commands: [string]}",
+    ),
+    (
+        "accessibility_reset",
+        "{fields: {*: {supported: boolean|string, needs_relaunch: boolean, rendered_in_captures: boolean|null, note: string|null, \
+         value?: string|boolean|number|null}}, commands: [string]}",
+    ),
     ("dynamic_island", "null"),
     ("backlight", "null"),
     ("keyboard_language", "null"),

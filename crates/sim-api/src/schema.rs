@@ -175,6 +175,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // car_start (#437)
         "resolution" => Str,
         "dpi" => Int,
+        // accessibility (#674): a size name or index, a filter name, and the on/off fields.
+        "text_size" => Doc,
+        "color_filter" => Str,
+        "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
