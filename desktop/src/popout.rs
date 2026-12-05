@@ -41,7 +41,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{AppSpec, Cx, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, SurfaceFit, Tx, Waker, col, el, icon, row, text};
+use rune::{AppSpec, Cx, Drag, El, Icon, KeyEvent, NativeSurface, Phase, Pixels, SurfaceFit, Tx, Waker, col, el, icon, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::{Button, Direction};
@@ -1497,7 +1497,7 @@ fn menu(frame_rate: bool) -> Vec<MenuEntry<Window>> {
             id: "popout-pop-in",
             title: "Pop Back In".to_owned(),
             menu: Some("View"),
-            shortcut: "cmd+shift+o".to_owned(),
+            shortcut: crate::shortcut_label::POP_OUT.spelling().to_owned(),
             checked: false,
             action: |w: &mut Window, tx: &mut Tx| {
                 w.actions.push(Action::PopIn(w.udid().unwrap_or_default().to_owned()));
@@ -1508,7 +1508,7 @@ fn menu(frame_rate: bool) -> Vec<MenuEntry<Window>> {
             id: "popout-frame-rate",
             title: "Frame Rate".to_owned(),
             menu: Some("View"),
-            shortcut: "cmd+alt+f".to_owned(),
+            shortcut: crate::panes::ViewItem::FrameRate.chord(),
             checked: frame_rate,
             action: |w: &mut Window, tx: &mut Tx| {
                 w.frame_rate = !w.frame_rate;
@@ -1979,7 +1979,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn is_toggle(k: &KeyEvent) -> bool {
-    k.key == Key::Command('o') && k.mods.shift && !k.mods.alt
+    crate::shortcut_label::POP_OUT.matches(k)
 }
 
 /// Headless scene: the demo with its iPhone out in a window of its own, still selected, so the
@@ -2164,6 +2164,13 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::split_view::on_key(w, k, tx) {
         return true;
     }
+    // Ctrl+W closes it on Windows, as a document window there closes (#2015); it hands the device
+    // back as its close button does. macOS's ⌘W is the window's own.
+    if crate::shortcut_label::host() == crate::host_terms::Host::Windows && crate::shortcut_label::CLOSE_WINDOW.matches(k) {
+        w.give_back();
+        tx.close_window();
+        return true;
+    }
     let pane = match crate::panes::ViewItem::for_key(k) {
         Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
         Some(crate::panes::ViewItem::Inspector) => {
@@ -2277,12 +2284,12 @@ impl Bar {
             }
             // The focused pane's 3D toggle (#1459); dimmed with the reason without the compositor.
             let press = if crate::scene::supported() { Press::View3d } else { Press::Dimmed(FLAT) };
-            tools.push(Tool { key: "view3d-button".into(), glyph: &crate::view::CUBE, label: crate::view::VIEW3D_LABEL.into(), press });
+            tools.push(Tool { key: "view3d-button".into(), glyph: &crate::view::CUBE, label: crate::view::view3d_label(), press });
         }
         tools.push(Tool {
             key: "popin-button".into(),
             glyph: &icons::RECENTS,
-            label: "Pop back in (⌘⇧O)".into(),
+            label: format!("Pop back in ({})", crate::shortcut_label::POP_OUT.label()),
             press: Press::Action(Action::PopIn(d.info.udid.clone())),
         });
         // The window's own sidebar (#662).
@@ -2319,8 +2326,10 @@ impl Bar {
             .map(|c| match &c.press {
                 Press::Action(a) => button(&c.key, c.glyph, &c.label, a.clone(), t),
                 Press::Dimmed(why) => crate::view::toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
-                Press::Sidebar => crate::panes::glyph_toggle(&c.key, c.glyph, &c.label, "⌘⌥I", w.panel.open, t)
-                    .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
+                Press::Sidebar => {
+                    crate::panes::glyph_toggle(&c.key, c.glyph, &c.label, &crate::panes::ViewItem::Inspector.shortcut(), w.panel.open, t)
+                        .on_press(|w: &mut Window| w.panel.open = !w.panel.open)
+                }
                 Press::View3d => crate::view::toggle_button(&c.key, c.glyph, &c.label, w.split.tree.focused().view3d, None, t)
                     .on_press(|w: &mut Window| w.split.tree.focused_mut().view3d ^= true),
             })
@@ -2585,9 +2594,11 @@ fn sidebar(w: &Window, tabs_w: Option<f32>, t: Theme) -> El {
     let pane = w.panel.pane;
     let body = match pane.pane().popout {
         Some(body) => body(w, t),
-        None => {
-            crate::sidebar::no_device(pane, &format!("{} is the main window's: pop the device back in (⌘⇧O) to see it", pane.name()), t)
-        }
+        None => crate::sidebar::no_device(
+            pane,
+            &format!("{} is the main window's: pop the device back in ({}) to see it", pane.name(), crate::shortcut_label::POP_OUT.label()),
+            t,
+        ),
     };
     col()
         .key("popout-sidebar")
@@ -3211,7 +3222,7 @@ pub static MAIN_SCENES: &[crate::Scene] = &[("popped", scene)];
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Mods, Runtime};
+    use rune::{Env, Key, Mods, Runtime};
     use std::sync::{Arc, Mutex};
 
     fn cmd_shift(c: char) -> KeyEvent {
@@ -3890,7 +3901,7 @@ mod tests {
         let row = |id, title: &str, key: &str, checked| (id, title.to_owned(), Some("View"), key.to_owned(), checked);
         assert_eq!(
             rows(false),
-            [row("popout-pop-in", "Pop Back In", "cmd+shift+o", false), row("popout-frame-rate", "Frame Rate", "cmd+alt+f", false)]
+            [row("popout-pop-in", "Pop Back In", "mod+shift+o", false), row("popout-frame-rate", "Frame Rate", "mod+alt+f", false)]
         );
         assert!(rows(true)[1].4, "Frame Rate is checked while the HUD is on");
         menu(true).iter().for_each(|e| drop(e.item()));
@@ -3965,6 +3976,21 @@ mod tests {
         let info = main.state.devices.iter().find(|d| d.udid == "pixel_9").unwrap();
         assert_eq!(info.state, DeviceState::Booted, "still running");
         assert!(main.state.actions.iter().all(|a| *a != Action::Shutdown));
+    }
+
+    /// #2015: Ctrl+W closes a pop-out on Windows and returns its device, as its close button does.
+    #[test]
+    fn on_windows_ctrl_w_closes_a_pop_out() {
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut win = take_window(&mut main, "pixel_9");
+        win.key(KeyEvent { key: Key::Command('w'), mods: Mods { cmd: true, ..Mods::default() } });
+        win.frame(1.0 / 60.0);
+        assert!(win.state.device.is_none(), "it gave the device back");
+        main.frame(1.0 / 60.0);
+        assert!(!main.state.popouts.is_open("pixel_9"), "the device is back");
+        assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
     }
 
     /// Two devices out at once, each in its own window; ⌘⇧O pops the main window's out, and in

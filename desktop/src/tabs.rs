@@ -196,7 +196,8 @@ pub fn drop(s: &mut State, udid: &str, at: [f32; 2]) -> bool {
 /// while the tabs show. The View menu's Tabs Layout (⌘⌥T) does the same.
 pub fn layout_switch(s: &State, t: Theme) -> El {
     let on = s.layout == crate::layouts::Layout::Tabs;
-    crate::view::toggle_button("layout-switch", &crate::icons::TABS, "Tabs layout (⌘⌥T)", on, None, t)
+    let label = format!("Tabs layout ({})", crate::panes::ViewItem::TabsLayout.shortcut());
+    crate::view::toggle_button("layout-switch", &crate::icons::TABS, &label, on, None, t)
         .on_press(|s: &mut State| crate::layouts::toggle_tabs(s))
 }
 

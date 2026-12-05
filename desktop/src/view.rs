@@ -98,8 +98,10 @@ pub static MORE: Icon = Icon {
     body: r#"<g fill="currentColor"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></g>"#,
 };
 
-/// What the 3D view's toggle says.
-pub const VIEW3D_LABEL: &str = "3D view (⌘3)";
+/// What the 3D view's toggle says: "3D view (⌘3)", Ctrl+3 on Windows.
+pub fn view3d_label() -> String {
+    format!("3D view ({})", crate::shortcut_label::VIEW3D.label())
+}
 
 /// A toggle for a toolbar or a column's top area: pressed (the accent fill, and `checked` for
 /// assistive technology) while `on`. With a reason it can't be used (`why`), it's dimmed, takes
@@ -133,7 +135,7 @@ pub fn view3d_button(s: &State, t: Theme) -> El {
     } else {
         None
     };
-    let b = toggle_button("view3d-button", &CUBE, VIEW3D_LABEL, crate::scene::active(s).is_some(), why, t);
+    let b = toggle_button("view3d-button", &CUBE, &view3d_label(), crate::scene::active(s).is_some(), why, t);
     if why.is_some() { b } else { b.on_press(|s: &mut State| s.actions.push(Action::ToggleView3d)) }
 }
 
@@ -228,14 +230,14 @@ impl Toolbar {
             tools.push(Tool {
                 key: "face-on-button".into(),
                 glyph: &icons::FACE_ON,
-                label: "Face on (⌘0)".into(),
+                label: format!("Face on ({})", crate::shortcut_label::FACE_ON.label()),
                 action: Action::View3d(Command::FaceOn),
                 why: None,
             });
             tools.push(Tool {
                 key: "flip-button".into(),
                 glyph: &icons::FLIP,
-                label: "Flip (⌘F)".into(),
+                label: format!("Flip ({})", crate::shortcut_label::FLIP.label()),
                 action: Action::View3d(Command::Flip),
                 why: None,
             });
@@ -378,7 +380,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
         .key(crate::list::SEARCH_KEY)
         .label("Search devices")
         .single_line()
-        .placeholder("Search devices (⌘K)", t.text_secondary)
+        .placeholder(format!("Search devices ({})", crate::shortcut_label::SEARCH.label()), t.text_secondary)
         .color(t.text)
         .grow(1.0)
         .min_w(0.0)
@@ -424,13 +426,13 @@ struct NavItem<'a> {
     key: &'a str,
     glyph: &'static Icon,
     label: &'a str,
-    hint: Option<&'a str>,
+    hint: Option<String>,
     help: &'a str,
 }
 
 /// A navigation line: pressed (the selection's tint, and `checked`) while `on`.
 fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
-    let hint = item.hint.map(|h| text(h.to_owned()).font(type_::MONO_CAPTION).color(t.text_secondary));
+    let hint = item.hint.map(|h| text(h).font(type_::MONO_CAPTION).color(t.text_secondary));
     let mut b = row()
         .key(item.key.to_owned())
         .role("button")
@@ -454,11 +456,17 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 }
 
 /// What the Resources toggle's tooltip says.
-pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the device list (⌘⌥R)";
+pub fn resources_help() -> String {
+    format!("Show or hide host and device resources in the device list ({})", crate::panes::ViewItem::Resources.shortcut())
+}
 
 /// What the left pane's Settings entry says (#1370).
-pub const SETTINGS_HELP: &str =
-    "Settings for this host and every device: screenshots, layout, Android ports, the tooling policy, the API (⌘,)";
+pub fn settings_help() -> String {
+    format!(
+        "Settings for this host and every device: screenshots, layout, Android ports, the tooling policy, the API ({})",
+        crate::shortcut_label::SETTINGS.label()
+    )
+}
 
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
 /// - **Resources** (performance): resource mode's toggle. It turns the list above it into
@@ -480,7 +488,13 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
 /// The bottom group's Resources toggle ([`sidebar_bottom`]).
 pub fn resources_entry(s: &State, t: Theme) -> El {
     nav_item(
-        NavItem { key: "resources-toggle", glyph: &icons::GAUGE, label: "Resources", hint: Some("⌘⌥R"), help: RESOURCES_HELP },
+        NavItem {
+            key: "resources-toggle",
+            glyph: &icons::GAUGE,
+            label: "Resources",
+            hint: Some(crate::panes::ViewItem::Resources.shortcut()),
+            help: &resources_help(),
+        },
         crate::panes::ViewItem::Resources.on(s),
         s,
         t,
@@ -516,7 +530,13 @@ pub fn api_status(s: &State, t: Theme) -> El {
 /// and every device (#1370), in the Settings window.
 pub fn settings_entry(s: &State, t: Theme) -> El {
     nav_item(
-        NavItem { key: "settings-toggle", glyph: &icons::GEAR, label: "Settings", hint: Some("⌘,"), help: SETTINGS_HELP },
+        NavItem {
+            key: "settings-toggle",
+            glyph: &icons::GEAR,
+            label: "Settings",
+            hint: Some(crate::shortcut_label::SETTINGS.label()),
+            help: &settings_help(),
+        },
         s.settings_ui.is_open(),
         s,
         t,
@@ -849,6 +869,11 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::split_view::on_key(s, k, tx) {
         return true;
     }
+    // On Windows the keys the window binds that `keys::map` would also type: Alt and a digit
+    // (the sidebar's panes), Ctrl and Tab (the tabs), F11 (#2015). AltGr is Ctrl+Alt: not these.
+    if windows_window_key(k) && (crate::panes::on_key(s, k, tx) || crate::sidebar::on_key(s, k, tx)) {
+        return true;
+    }
     // A Vision Pro in Look around walks and turns with the keys (`vision_nav`).
     if crate::vision_nav::key(s, k) {
         tx.request_poll();
@@ -868,6 +893,23 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         s.inputs.push(Input::Key(action));
     }
     handled
+}
+
+/// Whether `k` is one of Windows' own window shortcuts that the device would otherwise be sent:
+/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, or F11. False off Windows, so
+/// macOS's Option+letter and every other host's keys still reach the device.
+fn windows_window_key(k: &KeyEvent) -> bool {
+    use rune::Key;
+    if crate::shortcut_label::host() != crate::host_terms::Host::Windows {
+        return false;
+    }
+    let m = k.mods;
+    match &k.key {
+        Key::Text(t) => m.alt && !m.ctrl && !m.cmd && !m.logo && !m.shift && t.len() == 1 && t.chars().all(|c| c.is_ascii_digit()),
+        Key::Tab => (m.ctrl || m.cmd) && !m.alt && !m.logo,
+        Key::Function(11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
+        _ => false,
+    }
 }
 
 /// The stage's padding round the screen, points: the band a drag from the bezel starts in.
@@ -1286,6 +1328,70 @@ mod tests {
         }
     }
 
+    /// The window with the demo's device on the stage and its screen focused, `layout` as given.
+    fn focused_screen(layout: crate::layouts::Layout) -> Runtime<State> {
+        let mut s = crate::init();
+        s.layout = layout;
+        crate::demo(&mut s);
+        let mut rt = Runtime::new(s, crate::admission::view, (1240.0, 870.0), Env::new(true, 2.0));
+        // No poll: it would drain `inputs`, which these tests read.
+        rt.on_key = Some(crate::on_key);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus("device-screen", false));
+        settle(&mut rt);
+        rt
+    }
+
+    fn press_key(rt: &mut Runtime<State>, key: Key, mods: rune::Mods) {
+        rt.state.inputs.clear();
+        rt.key(KeyEvent { key, mods });
+        settle(rt);
+    }
+
+    /// #2015: on Windows, with the device screen focused, Alt+2 picks the sidebar's second pane
+    /// and Ctrl+Tab, Ctrl+Shift+Tab step the tabs, and the device is sent nothing.
+    #[test]
+    fn on_windows_alt_digit_and_ctrl_tab_reach_the_window_not_the_device() {
+        use rune::Mods;
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut rt = focused_screen(crate::layouts::Layout::Tabs);
+        let second = crate::sidebar::PaneId::ALL.into_iter().find(|p| p.digit() == Some('2')).unwrap();
+        assert_ne!(crate::sidebar::selected(&rt.state), second);
+        press_key(&mut rt, Key::Text("2".into()), Mods { alt: true, ..Mods::default() });
+        assert_eq!(crate::sidebar::selected(&rt.state), second, "Alt+2 switches the pane");
+        assert!(rt.state.inputs.is_empty(), "nothing typed on the device: {:?}", rt.state.inputs);
+
+        let ids: Vec<String> = crate::tabs::tabs(&rt.state).into_iter().map(|t| t.id).collect();
+        assert!(ids.len() > 1, "the demo has tabs");
+        crate::tabs::open(&mut rt.state, &ids[0]);
+        press_key(&mut rt, Key::Tab, Mods { cmd: true, ..Mods::default() });
+        assert_eq!(rt.state.prefs.current.open_tab.as_deref(), Some(ids[1].as_str()), "Ctrl+Tab steps on");
+        assert!(rt.state.inputs.is_empty(), "no Tab sent: {:?}", rt.state.inputs);
+        press_key(&mut rt, Key::Tab, Mods { cmd: true, shift: true, ..Mods::default() });
+        assert_eq!(rt.state.prefs.current.open_tab.as_deref(), Some(ids[0].as_str()), "Ctrl+Shift+Tab steps back");
+        assert!(rt.state.inputs.is_empty(), "no Tab sent: {:?}", rt.state.inputs);
+    }
+
+    /// AltGr is Ctrl+Alt on Windows: its text is the device's.
+    #[test]
+    fn on_windows_altgr_text_still_types_on_the_device() {
+        use rune::Mods;
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut rt = focused_screen(crate::layouts::Layout::Rail);
+        press_key(&mut rt, Key::Text("@".into()), Mods { cmd: true, ctrl: true, alt: true, ..Mods::default() });
+        assert!(!rt.state.inputs.is_empty(), "AltGr+Q's @ reaches the device");
+    }
+
+    /// macOS: Option+E's text is the device's, and Option and a digit is not a pane shortcut.
+    #[test]
+    fn on_macos_option_text_still_types_on_the_device() {
+        use rune::Mods;
+        let _mac = crate::shortcut_label::as_host(crate::host_terms::Host::Macos);
+        let mut rt = focused_screen(crate::layouts::Layout::Rail);
+        press_key(&mut rt, Key::Text("e".into()), Mods { alt: true, ..Mods::default() });
+        assert!(!rt.state.inputs.is_empty(), "⌥e reaches the device");
+    }
+
     fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
         let mut s = crate::init();
         scene(&mut s);
@@ -1568,7 +1674,7 @@ mod tests {
         rt.update(|s, _| s.scene.view3d.supported = true);
         settle(&mut rt);
         let b = info(&rt, "view3d-button").expect("the 3D toggle");
-        assert_eq!(b.help.as_deref(), Some(VIEW3D_LABEL));
+        assert_eq!(b.help, Some(view3d_label()));
         assert_ne!(b.fill, tok::accent(0, true), "off: not pressed");
         press(&mut rt, "view3d-button");
         assert!(rt.state.scene.view3d.on && rt.find("scene-3d").is_some());
@@ -1704,7 +1810,7 @@ mod tests {
         assert!(crate::scene::body_for(&rt.state).is_none(), "the scene's device has no body");
         let b = info(&rt, "view3d-button").expect("shown, so the view stays discoverable");
         assert_eq!(b.help.as_deref(), Some(crate::scene::NO_BODY.as_str()));
-        assert_eq!(b.label.as_deref(), Some(VIEW3D_LABEL));
+        assert_eq!(b.label, Some(view3d_label()));
         rt.poll = None;
         press(&mut rt, "view3d-button");
         assert!(rt.state.actions.is_empty() && !rt.state.scene.view3d.on, "a press does nothing");

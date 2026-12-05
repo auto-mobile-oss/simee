@@ -109,7 +109,7 @@ pub struct Item {
     /// Drawn in red: it destroys something (after a confirmation).
     pub destructive: bool,
     /// A shortcut that does the same outside the menu.
-    pub shortcut: Option<&'static str>,
+    pub shortcut: Option<String>,
 }
 
 impl Item {
@@ -169,7 +169,7 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
         .then(|| format!("Boot {} to open it in its own window", crate::list::display_name(d)));
     let mut own = Item::new(Pick::OwnWindow, "New Window", 'n').why(own_why);
     own.checked = f.popped;
-    own.shortcut = Some("⌘⇧O");
+    own.shortcut = Some(crate::shortcut_label::POP_OUT.label());
     // A pane of the main window's stage beside the focused one (#1458); not while it's out.
     let split_why = f.popped.then(|| format!("Pop {} back in to show it in a pane", crate::list::display_name(d)));
     let right = Item::new(Pick::SplitRight, "Split Right", 'p').why(split_why.clone());
@@ -819,7 +819,7 @@ fn line(i: &Item, udid: &str, nested: bool, dark: bool, t: Theme) -> El {
         .child(rune::icon(i.pick.icon(), 15.0).color(color))
         .child(text(i.label.clone()).font(type_::LABEL).color(color).grow(1.0).min_w(0.0).truncate())
         .children(mark)
-        .children(i.shortcut.map(|k| hint(k.to_owned(), t)))
+        .children(i.shortcut.clone().map(|k| hint(k, t)))
         .child(hint(i.letter.to_ascii_uppercase().to_string(), t));
     // Another of the menu's lines under the pointer closes Open In's submenu.
     let line = if nested {

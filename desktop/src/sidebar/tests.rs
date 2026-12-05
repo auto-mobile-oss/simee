@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::settings::{Settings, Store};
-use rune::{Env, Mods, Runtime};
+use rune::{Env, Key, Mods, Runtime};
 
 fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
     let mut s = crate::init();

@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use rune::tok::Theme;
-use rune::{Anim, Color, Cursor, Curve, Drag, Easing, Edge, El, Key, KeyEvent, Phase, Transition, Tx, el, row};
+use rune::{Anim, Color, Cursor, Curve, Drag, Easing, Edge, El, KeyEvent, Phase, Transition, Tx, el, row};
 
 use crate::State;
 use crate::settings::{Pane, Settings, Store, WindowFrame};
@@ -697,8 +697,43 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
 /// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the sidebar's resource mode, ⌘⌥F the
 /// framerate HUD, ⌘⌥T the tabs layout; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if windows_key(s, k, tx) {
+        return true;
+    }
     let Some(item) = ViewItem::for_key(k) else { return false };
     sliding(s, tx, |s| item.perform(s, Cause::Key));
+    tx.request_poll();
+    true
+}
+
+/// Windows' own conventions (#2015), which macOS answers natively or not at all: F11 toggles
+/// full screen; Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs.
+fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    use crate::shortcut_label::{host, matches};
+    if host() != crate::host_terms::Host::Windows {
+        return false;
+    }
+    if matches("f11", k) {
+        tx.toggle_full_screen();
+        return true;
+    }
+    let step = if matches("mod+tab", k) {
+        1
+    } else if matches("mod+shift+tab", k) {
+        -1
+    } else {
+        return false;
+    };
+    if s.layout != crate::layouts::Layout::Tabs {
+        return false;
+    }
+    let tabs = crate::tabs::tabs(s);
+    if tabs.is_empty() {
+        return true;
+    }
+    let at = tabs.iter().position(|t| s.prefs.current.open_tab.as_deref() == Some(t.id.as_str())).unwrap_or(0);
+    let next = (at as isize + step).rem_euclid(tabs.len() as isize) as usize;
+    crate::tabs::open(s, &tabs[next].id);
     tx.request_poll();
     true
 }
@@ -731,12 +766,27 @@ impl ViewItem {
         ViewItem::TabsLayout,
     ];
 
-    /// Its shortcut as macOS writes it: "⌘⌥S".
+    /// Its shortcut as the host writes it: "⌘⌥S", "Ctrl+Shift+S" on Windows.
     pub fn shortcut(self) -> String {
-        format!("⌘⌥{}", self.key().to_ascii_uppercase())
+        crate::shortcut_label::label(&self.chord())
     }
 
-    /// The key of its ⌘⌥ chord.
+    /// Its chord in Rune's spelling: ⌘⌥ and its letter on macOS, Ctrl+Shift and its Windows
+    /// letter on Windows (#2015: Ctrl+Alt is AltGr there).
+    pub fn chord(self) -> String {
+        crate::shortcut_label::view_toggle(self.key(), self.windows_key())
+    }
+
+    /// The letter of its Ctrl+Shift chord on Windows: macOS's, but Resources' is U, as
+    /// Ctrl+Shift+R is Record.
+    pub fn windows_key(self) -> char {
+        match self {
+            ViewItem::Resources => 'u',
+            other => other.key(),
+        }
+    }
+
+    /// The key of its ⌘⌥ chord (macOS).
     pub fn key(self) -> char {
         match self {
             ViewItem::Sidebar => 's',
@@ -749,11 +799,7 @@ impl ViewItem {
     }
 
     pub fn for_key(k: &KeyEvent) -> Option<ViewItem> {
-        let Key::Command(c) = k.key else { return None };
-        if !k.mods.alt || k.mods.shift {
-            return None;
-        }
-        ViewItem::ALL.into_iter().find(|a| a.key() == c)
+        ViewItem::ALL.into_iter().find(|a| crate::shortcut_label::matches(&a.chord(), k))
     }
 
     pub fn id(self) -> &'static str {
@@ -823,7 +869,7 @@ pub struct MenuEntry<S> {
     pub title: String,
     /// Its top-level menu: `Some("View")`, or `None` for the app menu (after About).
     pub menu: Option<&'static str>,
-    /// Its key equivalent as Rune parses it: "cmd+alt+s".
+    /// Its key equivalent as Rune parses it: "mod+alt+s".
     pub shortcut: String,
     pub checked: bool,
     pub action: fn(&mut S, &mut Tx),
@@ -852,7 +898,7 @@ pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
         id: a.id(),
         title: a.title(s).to_owned(),
         menu: Some("View"),
-        shortcut: format!("cmd+alt+{}", a.key()),
+        shortcut: a.chord(),
         checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s),
         action,
     };
@@ -875,7 +921,7 @@ pub fn app_menu() -> Vec<MenuEntry<State>> {
         id: "app-settings",
         title: format!("{}…", crate::settings_window::TITLE),
         menu: None,
-        shortcut: "cmd+comma".to_owned(),
+        shortcut: crate::shortcut_label::SETTINGS.spelling().to_owned(),
         checked: false,
         action: crate::settings_window::open,
     }]
@@ -1121,7 +1167,7 @@ pub static SCENES: &[crate::Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Mods, Runtime};
+    use rune::{Env, Key, Mods, Runtime};
 
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         runtime_with(scene, true)
@@ -1398,7 +1444,7 @@ mod tests {
         let mut rt = runtime(crate::demo);
         let rows =
             |rt: &Runtime<State>| menu(&rt.state).into_iter().map(|e| (e.id, e.title, e.menu, e.shortcut, e.checked)).collect::<Vec<_>>();
-        let row = |id, title: &str, key, checked| (id, title.to_owned(), Some("View"), format!("cmd+alt+{key}"), checked);
+        let row = |id, title: &str, key, checked| (id, title.to_owned(), Some("View"), format!("mod+alt+{key}"), checked);
         assert_eq!(
             rows(&rt),
             [
@@ -1423,7 +1469,7 @@ mod tests {
         let app = app_menu();
         assert_eq!(
             app.iter().map(|e| (e.id, e.title.as_str(), e.menu, e.shortcut.as_str(), e.checked)).collect::<Vec<_>>(),
-            [("app-settings", "Settings…", None, "cmd+comma", false)]
+            [("app-settings", "Settings…", None, "mod+comma", false)]
         );
         for entry in menu(&rt.state).iter().chain(&app) {
             let _ = entry.item();
@@ -1895,6 +1941,65 @@ mod tests {
                 assert_eq!(quad_under(&rt, key), None, "{key} (dark: {dark}): nothing under it at rest, closed");
             }
         }
+    }
+
+    /// #2015: on Windows the View toggles are Ctrl+Shift and macOS's letter (Resources' is U, as
+    /// Ctrl+Shift+R records); Ctrl+Alt, which AltGr sends, does nothing; the tooltips say so in
+    /// words, and nothing on screen draws a macOS glyph.
+    #[test]
+    fn on_windows_the_toggles_are_ctrl_shift_and_no_string_draws_a_mac_glyph() {
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let ctrl_shift = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        let mut rt = runtime(crate::demo);
+        let words = |rt: &Runtime<State>, k: &str| help(rt, k).replace(['\u{1f}', '\u{1e}'], " ");
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List Ctrl+Shift+S");
+        assert_eq!(words(&rt, "inspector-toggle"), "Hide Panel Ctrl+Shift+I");
+        for c in ['s', 'i', 'l', 'n', 'r', 'u', 'f', 't'] {
+            assert_eq!(ViewItem::for_key(&cmd_alt(c)), None, "Ctrl+Alt+{c} is AltGr's");
+        }
+        assert_eq!(ViewItem::for_key(&ctrl_shift('u')), Some(ViewItem::Resources));
+        assert_eq!(ViewItem::for_key(&ctrl_shift('r')), None, "Ctrl+Shift+R is Record");
+        assert_eq!(ViewItem::for_key(&ctrl_shift('l')), Some(ViewItem::Data(PaneId::Logs)));
+        rt.key(cmd_alt('s'));
+        settle(&mut rt);
+        assert!(rt.state.prefs.current.sidebar.visible, "Ctrl+Alt+S changes nothing");
+        rt.key(ctrl_shift('s'));
+        settle(&mut rt);
+        assert!(!rt.state.prefs.current.sidebar.visible, "Ctrl+Shift+S hides the sidebar");
+        assert_eq!(words(&rt, "sidebar-toggle"), "Show Device List Ctrl+Shift+S");
+        rt.key(ctrl_shift('s'));
+        settle(&mut rt);
+        assert_eq!(
+            menu(&rt.state).iter().map(|e| e.shortcut.as_str()).collect::<Vec<_>>(),
+            ["mod+shift+s", "mod+shift+i", "mod+shift+u", "mod+shift+l", "mod+shift+n", "mod+shift+f", "mod+shift+t"]
+        );
+        for e in rt.elements() {
+            for s in [&e.label, &e.help, &e.text].into_iter().flatten() {
+                assert!(!s.contains(['⌘', '⌥', '⇧', '⌃']), "{:?} draws {s:?} on Windows", e.key);
+            }
+        }
+    }
+
+    /// #2015: Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs on Windows, round
+    /// at the ends; macOS binds neither.
+    #[test]
+    fn on_windows_ctrl_tab_steps_through_the_tabs() {
+        let ctrl_tab = |shift| KeyEvent { key: Key::Tab, mods: Mods { cmd: true, shift, ..Mods::default() } };
+        let mut rt = runtime_in(crate::demo, false, crate::layouts::Layout::Tabs);
+        let ids: Vec<String> = crate::tabs::tabs(&rt.state).into_iter().map(|t| t.id).collect();
+        assert!(ids.len() > 1, "the demo has tabs: {ids:?}");
+        crate::tabs::open(&mut rt.state, &ids[0]);
+        rt.key(ctrl_tab(false));
+        settle(&mut rt);
+        assert_eq!(rt.state.prefs.current.open_tab.as_deref(), Some(ids[0].as_str()), "macOS binds no Ctrl+Tab");
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        rt.key(ctrl_tab(false));
+        settle(&mut rt);
+        assert_eq!(rt.state.prefs.current.open_tab.as_deref(), Some(ids[1].as_str()));
+        rt.key(ctrl_tab(true));
+        rt.key(ctrl_tab(true));
+        settle(&mut rt);
+        assert_eq!(rt.state.prefs.current.open_tab.as_deref(), ids.last().map(String::as_str), "round past the first");
     }
 
     /// #846: the tooltips say what a press does, then the shortcut, as macOS's "Hide Sidebar ⌘B".

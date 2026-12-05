@@ -1177,7 +1177,15 @@ fn general<W: Host>(m: &Model, t: Theme) -> El {
         ];
         c.push(match &m.shots_error {
             Some(e) => error("screenshot-dir-error", e),
-            None => note("screenshot-dir-note", "Where ⌘S saves the screen. Empty is the Desktop; Return saves.", t),
+            None => note(
+                "screenshot-dir-note",
+                format!(
+                    "Where {} saves the screen. Empty is the Desktop; {} saves.",
+                    crate::shortcut_label::SCREENSHOT.label(),
+                    crate::shortcut_label::label("return")
+                ),
+                t,
+            ),
         });
         c
     };

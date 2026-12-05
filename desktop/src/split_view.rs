@@ -50,8 +50,8 @@ use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
-    Align, Chord, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el,
-    row, text,
+    Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
+    text,
 };
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
@@ -60,6 +60,7 @@ use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 use crate::popout::Popped;
+use crate::shortcut_label::{self, CLOSE_PANE, SPLIT_DOWN, SPLIT_RIGHT};
 use crate::split::{self, Axis, Edge, Node, Pane, PaneId, Pose, Tree, Zone};
 use crate::{Action, State, android, icons, work};
 
@@ -1001,22 +1002,23 @@ fn room(sv: &SplitView) -> [f32; 4] {
 }
 
 /// ⌘D splits right, ⌘⇧D below; ⌘⌥W closes the focused pane; ⌘⌥ and an arrow focuses the pane that
-/// way, with ⇧ swaps with it. The same in every window. Matched as chords, where ⌘ is the platform's
+/// way, with ⇧ swaps with it. On Windows, Ctrl+Shift+W closes, Alt and an arrow focuses and
+/// Alt+Shift swaps ([`shortcut_label`]: Ctrl+Alt is AltGr there). The same in every window. Matched as chords, where ⌘ is the platform's
 /// primary key: off macOS that is Ctrl, and a key event reports `ctrl` with `cmd`, so comparing the
 /// flags (`cmd && !ctrl`) never matched there, from a keyboard or a script (#1547).
 pub fn on_key<S: Host>(s: &mut S, k: &KeyEvent, tx: &mut Tx) -> bool {
-    let is = |spec: &str| Chord::parse(spec).expect("a valid chord").matches_tx(k, tx);
+    let is = |spec: &str| shortcut_label::matches_tx(spec, k, tx);
     let focus = s.sv().tree.focus;
     let split = s.sv().tree.is_split();
-    let done = if is("mod+d") || is("mod+shift+d") {
+    let done = if is(SPLIT_RIGHT.spelling()) || is(SPLIT_DOWN.spelling()) {
         s.split_pane(focus, if k.mods.shift { Edge::Bottom } else { Edge::Right });
         true
-    } else if split && is("mod+alt+w") {
+    } else if split && is(CLOSE_PANE.spelling()) {
         s.close_pane(focus);
         true
     } else if let Some((edge, name)) = arrow(&k.key).filter(|_| split) {
-        let swap = is(&format!("mod+alt+shift+{name}"));
-        if !swap && !is(&format!("mod+alt+{name}")) {
+        let swap = is(&shortcut_label::swap_pane(name));
+        if !swap && !is(&shortcut_label::focus_pane(name)) {
             return false;
         }
         if let Some(to) = s.sv().tree.neighbor(focus, edge, room(s.sv())) {
@@ -1489,14 +1491,24 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
             .truncate()
     });
     let split_right = fit.split_right.then(|| {
-        title_button(format!("pane-split-right-{id}"), &icons::SPLIT_RIGHT, "Split Right (⌘D)", false, t, move |s: &mut S| {
-            s.split_pane(id, Edge::Right)
-        })
+        title_button(
+            format!("pane-split-right-{id}"),
+            &icons::SPLIT_RIGHT,
+            &format!("Split Right ({})", SPLIT_RIGHT.label()),
+            false,
+            t,
+            move |s: &mut S| s.split_pane(id, Edge::Right),
+        )
     });
     let split_down = fit.split_down.then(|| {
-        title_button(format!("pane-split-down-{id}"), &icons::SPLIT_DOWN, "Split Below (⌘⇧D)", false, t, move |s: &mut S| {
-            s.split_pane(id, Edge::Bottom)
-        })
+        title_button(
+            format!("pane-split-down-{id}"),
+            &icons::SPLIT_DOWN,
+            &format!("Split Below ({})", SPLIT_DOWN.label()),
+            false,
+            t,
+            move |s: &mut S| s.split_pane(id, Edge::Bottom),
+        )
     });
     let ((pad_l, pad_r), gap) = fit.padding();
     let menu = fit.menu.then(|| {
@@ -1538,7 +1550,14 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
         .children(split_down)
         .children(menu)
         .children(fit.close.then(|| {
-            title_button(format!("pane-close-{id}"), &icons::CLOSE, "Close Pane (⌘⌥W)", false, t, move |s: &mut S| s.close_pane(id))
+            title_button(
+                format!("pane-close-{id}"),
+                &icons::CLOSE,
+                &format!("Close Pane ({})", CLOSE_PANE.label()),
+                false,
+                t,
+                move |s: &mut S| s.close_pane(id),
+            )
         }))
 }
 
@@ -1809,8 +1828,18 @@ pub fn menu<S: Host>(s: &S, t: Theme) -> Option<El> {
             .child(el().w_full().h(1.0).my(3.0).fill(t.separator));
     }
     card = card
-        .child(item("pane-menu-split-right".into(), "Split Right  ⌘D".into(), true, Box::new(move |s| s.split_pane(id, Edge::Right))))
-        .child(item("pane-menu-split-down".into(), "Split Below  ⌘⇧D".into(), true, Box::new(move |s| s.split_pane(id, Edge::Bottom))))
+        .child(item(
+            "pane-menu-split-right".into(),
+            format!("Split Right  {}", SPLIT_RIGHT.label()),
+            true,
+            Box::new(move |s| s.split_pane(id, Edge::Right)),
+        ))
+        .child(item(
+            "pane-menu-split-down".into(),
+            format!("Split Below  {}", SPLIT_DOWN.label()),
+            true,
+            Box::new(move |s| s.split_pane(id, Edge::Bottom)),
+        ))
         .child(item(
             "pane-menu-3d".into(),
             if p.view3d { "Show in 2D".into() } else { "Show in 3D".into() },
@@ -1853,7 +1882,7 @@ pub fn menu<S: Host>(s: &S, t: Theme) -> Option<El> {
     let can_close = sv.tree.is_split();
     Some(card.child(el().w_full().h(1.0).my(3.0).fill(t.separator)).child(item(
         "pane-menu-close".into(),
-        "Close Pane  ⌘⌥W".into(),
+        format!("Close Pane  {}", CLOSE_PANE.label()),
         can_close,
         Box::new(move |s| s.close_pane(id)),
     )))
@@ -2363,6 +2392,36 @@ mod tests {
         key(&mut rt, Key::Command('w'), false, true);
         assert_eq!(rt.state.split.tree.len(), 1);
         assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN), "one pane is the default, not saved");
+    }
+
+    /// #2015: on Windows Ctrl+Shift+W closes the focused pane and Alt and an arrow moves the
+    /// focus, as Windows Terminal's do; Ctrl+Alt, which AltGr sends, does neither. The pane's
+    /// buttons and menu say so in words.
+    #[test]
+    fn on_windows_panes_close_with_ctrl_shift_w_and_focus_with_alt_arrows() {
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        let alt = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(KeyEvent { key, mods: Mods { alt: true, ..Mods::default() } });
+            settle(rt);
+        };
+        key(&mut rt, Key::Command('d'), false, false);
+        key(&mut rt, Key::Command('d'), true, false);
+        assert_eq!(rt.state.split.tree.len(), 3, "Ctrl+D and Ctrl+Shift+D split");
+        let help = rt.elements().into_iter().filter_map(|e| e.help.or(e.label)).filter(|h| h.contains("Close Pane")).collect::<Vec<_>>();
+        assert!(!help.is_empty() && help.iter().all(|h| h.contains("Ctrl+Shift+W") && !h.contains('⌘')), "{help:?}");
+        let focus = rt.state.split.tree.focus;
+        key(&mut rt, Key::Up, false, true);
+        assert_eq!(rt.state.split.tree.focus, focus, "Ctrl+Alt+Up is AltGr's");
+        alt(&mut rt, Key::Up);
+        assert_ne!(rt.state.split.tree.focus, focus, "Alt+Up focuses the pane above");
+        key(&mut rt, Key::Command('w'), false, true);
+        assert_eq!(rt.state.split.tree.len(), 3, "Ctrl+Alt+W closes nothing");
+        key(&mut rt, Key::Command('w'), true, false);
+        assert_eq!(rt.state.split.tree.len(), 2, "Ctrl+Shift+W closes the focused pane");
     }
 
     /// ⌘ as this platform's keyboard (and a `--script`'s `"cmd": true`) reports it: with `logo` on

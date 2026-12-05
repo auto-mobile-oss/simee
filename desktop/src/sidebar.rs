@@ -28,7 +28,7 @@
 //! adding a pane is a row here and a [`PaneId`].
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, Icon, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sim_core::platform::Platform;
 
@@ -134,10 +134,12 @@ impl PaneId {
         }
     }
 
-    /// Its shortcuts: `⌘⌥2, ⌘⌥L`.
+    /// Its shortcuts as the host writes them: `⌘⌥2, ⌘⌥L`; `Alt+2, Ctrl+Shift+L` on Windows.
     pub fn shortcuts(self) -> String {
-        let chord = |c: char| format!("⌘⌥{}", c.to_ascii_uppercase());
-        self.digit().into_iter().chain(self.letter()).map(chord).collect::<Vec<_>>().join(", ")
+        use crate::shortcut_label::{label, sidebar_pane, view_toggle};
+        let digit = self.digit().map(sidebar_pane);
+        let letter = self.letter().map(|c| view_toggle(c, c));
+        digit.into_iter().chain(letter).map(|c| label(&c)).collect::<Vec<_>>().join(", ")
     }
 
     /// What its tab and buttons say: "Logs (⌘⌥2, ⌘⌥L)".
@@ -371,14 +373,10 @@ pub fn toggle(s: &mut State, pane: PaneId, cause: Cause) {
     }
 }
 
-/// The pane ⌘⌥`key` picks: a digit by its place. (L and N, Logs and Network, are the View menu's,
+/// The pane ⌘⌥`key` picks (Alt and the key on Windows): a digit by its place. (L and N, Logs and Network, are the View menu's,
 /// [`crate::panes::ViewItem`].)
 pub fn for_key(k: &KeyEvent) -> Option<PaneId> {
-    let Key::Command(c) = k.key else { return None };
-    if !k.mods.alt || k.mods.shift {
-        return None;
-    }
-    PaneId::ALL.into_iter().find(|p| p.digit() == Some(c))
+    PaneId::ALL.into_iter().find(|p| p.digit().is_some_and(|d| crate::shortcut_label::matches(&crate::shortcut_label::sidebar_pane(d), k)))
 }
 
 /// ⌘⌥1…⌘⌥9 select a pane and show the sidebar.
