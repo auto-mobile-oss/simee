@@ -207,7 +207,7 @@ process exits.
 | `Composer.setTracer` (`CompositionTracer.traceEventStart(key, dirty1, dirty2, info)`) | Rejected as the source of counts: it reports bodies that ran, never a skip; it needs a tracer object, so a dex loaded by a native agent anyway; and R8 strips the `info` strings (the release dex has none) |
 | `CompositionObserver` / `RecomposeScopeObserver` | Rejected: experimental, changed between runtime versions, sees invalidated scopes and not parent-driven skips |
 | JDWP from the host (the debugger protocol, no agent) | Rejected: the same gate as an agent (ART's JDWP is a JVMTI agent), a round trip per event, and `adb jdwp` did not return on this guest |
-| ART method tracing | A separate source, `method_trace` (#723): it agrees on the counts and adds time per composable, at a much higher cost |
+| ART method tracing | A separate method, `method_trace` (#723, [compose-method-trace.md](compose-method-trace.md)): it agrees on the counts and adds time per composable, at a much higher cost |
 
 ## In simee
 

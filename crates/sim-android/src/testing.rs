@@ -1753,6 +1753,21 @@ case "$1 $2" in
 esac
 "#;
 
+/// A fake adb for `method_trace` (`crate::method_trace`) that answers from files beside it: `pidof` from `pid`, `am profile start` with the
+/// text of `start-said`, and `exec-out cat` with the file `trace`. Calls go to `adb.log`.
+pub const FAKE_METHOD_TRACE_ADB: &str = r#"d="$(dirname "$0")"
+echo "$*" >> "$d/adb.log"
+[ "$1" = "-s" ] && shift 2
+case "$1 $2" in
+  "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
+  "shell am profile start "*) if [ -e "$d/start-said" ]; then cat "$d/start-said"; fi;;
+  "shell am profile stop "*) ;;
+  "exec-out cat "*) [ -e "$d/trace" ] && cat "$d/trace" || { echo "cat: No such file or directory" >&2; exit 1; };;
+  "shell rm -f "*) ;;
+  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
 const COMPOSE_START: &str =
     "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
 const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";

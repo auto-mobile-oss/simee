@@ -1225,6 +1225,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          keep_trace keeps the raw .ag-trace or .trace in it too (trace_file)",
     ),
     (
+        "method_trace",
+        "device, app, duration_s?(3), top?(30)",
+        "ART method tracing of a running Android app over a window of duration_s (at most 8; the caller drives the app meanwhile): \
+         every method entry counted, so the calls are exact, with each method's wall time (total and self), CPU time and \
+         threads. composables lists the Compose functions (methods that take the compiler's Composer) by calls, methods \
+         every method by total time, threads each thread's calls. The app must be debuggable or have <profileable \
+         android:shell=\"true\"/>; any other writes an empty trace and the call says so. A traced app writes about 25 to \
+         30 MB a second, read back over adb and dropped (nothing is kept), and runs slower while it is traced; calls \
+         include a composable's skipped runs. Android only; the exact version of ui_updates' counts, with time",
+    ),
+    (
         "containers",
         "device, sizes?; iOS: set?; Android: root?",
         "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
@@ -2077,6 +2088,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // ART method tracing of one app (#723).
+    "method_trace",
     "console",
     "battery",
     "cellular",

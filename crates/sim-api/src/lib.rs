@@ -29,6 +29,7 @@ mod android_locale;
 mod android_logs;
 mod android_media;
 mod android_mem;
+mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_settings;
