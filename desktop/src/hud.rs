@@ -278,7 +278,7 @@ pub fn scene_android(s: &mut crate::State) {
 /// `--scene hud-3d`: the HUD over the 3D view, in the stage's corner and not on the model.
 pub fn scene_3d(s: &mut crate::State) {
     scene(s);
-    s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+    s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
 }
 
 /// A console error cut to what fits the HUD's line: a stock emulator, an old emu, or the first

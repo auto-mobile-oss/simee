@@ -1261,7 +1261,7 @@ mod tests {
 
     fn in_3d(s: &mut State) {
         scene(s);
-        s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+        s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
     }
 
     fn click(rt: &mut Runtime<State>, key: &str) {
@@ -1351,7 +1351,7 @@ mod tests {
     fn the_3d_view_draws_the_same_overlays_on_its_screen_texture() {
         let flat = window(scene);
         let rt = window(in_3d);
-        assert!(shown(&rt.state) && rt.state.view3d.on);
+        assert!(shown(&rt.state) && rt.state.scene.view3d.on);
         // The flat screen element is the scene's texture, and the layers are its children.
         let screen = info(&rt, "device-screen").expect("the screen").rect;
         let inside = |r: [f32; 4]| r[0] >= screen[0] - 1.0 && r[1] >= screen[1] - 1.0 && r[0] + r[2] <= screen[0] + screen[2] + 1.0;
@@ -1373,7 +1373,7 @@ mod tests {
     fn the_3d_views_pointer_measures_and_picks_through_the_projection() {
         let mut rt = window(|s| {
             crate::demo(s);
-            s.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+            s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
         });
         // The poll would take the queued touches: leave them to read.
         rt.poll = None;

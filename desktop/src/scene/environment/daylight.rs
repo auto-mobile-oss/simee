@@ -87,5 +87,5 @@ pub fn medium_scene(s: &mut State) {
 /// measured on (`--frames`).
 pub fn moving_scene(s: &mut State) {
     scene_with(s, Settings { name: "daylight".into(), time_of_day: Some(16.2), heading: Some(31.0), ..Settings::default() });
-    s.envfx.started = Some(Instant::now());
+    s.scene.envfx.started = Some(Instant::now());
 }

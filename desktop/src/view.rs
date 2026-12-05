@@ -126,7 +126,7 @@ pub fn toggle_button(key: &str, glyph: &'static Icon, label: &str, on: bool, why
 /// the reason where it can't (no compositor, a device with no body). A press is ⌘3's
 /// [`Action::ToggleView3d`], so the status line and the view agree whichever was used.
 pub fn view3d_button(s: &State, t: Theme) -> El {
-    let why = if !s.view3d.supported {
+    let why = if !s.scene.view3d.supported {
         Some(crate::scene::UNAVAILABLE)
     } else if crate::scene::body_for(s).is_none() {
         Some(crate::scene::NO_BODY.as_str())
@@ -1017,7 +1017,7 @@ pub fn screen(s: &State) -> El {
         .child(down("margin-bottom"));
     // The slot takes the pointer, so it takes focus too (a click on the 3D view must not
     // blur the screen) and the screen's keys.
-    stage.child(crate::scene::slot(inset, ratio, bleed, &s.view3d.view).focusable(true).on_key(device_key))
+    stage.child(crate::scene::slot(inset, ratio, bleed, &s.scene.view3d.view).focusable(true).on_key(device_key))
 }
 
 /// A car head unit's flat screen set in the same even bezel of black glass its 3D body has
@@ -1149,8 +1149,8 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
 /// minimum window width (`--size 1000x560`) the ones that don't fit are in the overflow menu.
 pub fn crowded_toolbar_scene(s: &mut State) {
     crate::android_scene(s);
-    s.view3d.supported = true;
-    s.view3d.on = true;
+    s.scene.view3d.supported = true;
+    s.scene.view3d.on = true;
 }
 
 /// The headless `toolbar-empty` scene: no device selected; the panes' toggles are there.
@@ -1559,19 +1559,19 @@ mod tests {
     #[test]
     fn the_3d_button_toggles_the_view_like_cmd_3() {
         let mut rt = runtime(crate::android_scene, (1340.0, 870.0));
-        rt.update(|s, _| s.view3d.supported = true);
+        rt.update(|s, _| s.scene.view3d.supported = true);
         settle(&mut rt);
         let b = info(&rt, "view3d-button").expect("the 3D toggle");
         assert_eq!(b.help.as_deref(), Some(VIEW3D_LABEL));
         assert_ne!(b.fill, tok::accent(0, true), "off: not pressed");
         press(&mut rt, "view3d-button");
-        assert!(rt.state.view3d.on && rt.find("scene-3d").is_some());
+        assert!(rt.state.scene.view3d.on && rt.find("scene-3d").is_some());
         assert_eq!(rt.state.status.as_deref(), Some(crate::scene::ON), "as ⌘3 says");
         assert_eq!(info(&rt, "view3d-button").map(|e| e.fill), Some(tok::accent(0, true)), "pressed while on");
         assert!(rt.find("face-on-button").is_some() && rt.find("flip-button").is_some());
         rt.key(KeyEvent { key: Key::Command('3'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } });
         settle(&mut rt);
-        assert!(!rt.state.view3d.on, "⌘3 turns off what the button turned on");
+        assert!(!rt.state.scene.view3d.on, "⌘3 turns off what the button turned on");
         assert_ne!(info(&rt, "view3d-button").map(|e| e.fill), Some(tok::accent(0, true)));
     }
 
@@ -1593,7 +1593,7 @@ mod tests {
             for size in [(1240.0, 870.0), (2000.0, 760.0), (1000.0, 560.0)] {
                 let mut rt = runtime(scene, size);
                 let flat = rt.presented("device-screen").expect("the flat screen").0;
-                rt.update(|s, _| s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
+                rt.update(|s, _| s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
                 settle(&mut rt);
                 let what = format!("{name} at {size:?}");
                 let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
@@ -1610,7 +1610,7 @@ mod tests {
                 if name == "turned" && size == (2000.0, 760.0) {
                     assert!(screen[3] < flat[3] - 4.0, "{what}: the landscape phone makes room for its bezel");
                 }
-                rt.update(|s, _| s.view3d.on = false);
+                rt.update(|s, _| s.scene.view3d.on = false);
                 settle(&mut rt);
                 assert_eq!(rt.presented("device-screen").map(|p| p.0), Some(flat), "{what}: 3D off, the flat view's own size");
             }
@@ -1647,7 +1647,7 @@ mod tests {
             let what = format!("at {size:?}");
             let mut rt = runtime(crate::scene::carplay_pair_scene, size);
             assert!(rt.find("companion-screen").is_none(), "{what}: flat, the window shows the iPhone alone");
-            rt.update(|s, _| s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
+            rt.update(|s, _| s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() });
             settle(&mut rt);
             let (slot, _) = rt.presented("scene-3d").unwrap_or_else(|| panic!("{what}: the 3D slot"));
             let (phone, _) = rt.presented("device-screen").unwrap_or_else(|| panic!("{what}: the phone's screen"));
@@ -1675,7 +1675,7 @@ mod tests {
             assert!(rt.find("companion-screen").is_none(), "{what}: no head unit, no second screen");
         }
         let mut rt = runtime(crate::scene::carplay_pair_scene, (1240.0, 870.0));
-        rt.update(|s, _| s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() });
+        rt.update(|s, _| s.scene.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() });
         settle(&mut rt);
         assert!(rt.find("companion-screen").is_none(), "with 3D off there is no second screen");
     }
@@ -1692,7 +1692,7 @@ mod tests {
                 d.device_type_id = "com.example.NoSuchDevice".into();
                 d.form_factor = None;
             });
-            s.view3d.supported = true;
+            s.scene.view3d.supported = true;
         }
         let mut rt = runtime(bodiless, (1240.0, 870.0));
         assert!(crate::scene::body_for(&rt.state).is_none(), "the scene's device has no body");
@@ -1701,10 +1701,10 @@ mod tests {
         assert_eq!(b.label.as_deref(), Some(VIEW3D_LABEL));
         rt.poll = None;
         press(&mut rt, "view3d-button");
-        assert!(rt.state.actions.is_empty() && !rt.state.view3d.on, "a press does nothing");
+        assert!(rt.state.actions.is_empty() && !rt.state.scene.view3d.on, "a press does nothing");
         // No compositor (live Rust editing): the same, with that reason.
         let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
-        rt.update(|s, _| s.view3d.supported = false);
+        rt.update(|s, _| s.scene.view3d.supported = false);
         settle(&mut rt);
         assert_eq!(info(&rt, "view3d-button").and_then(|e| e.help).as_deref(), Some(crate::scene::UNAVAILABLE));
     }

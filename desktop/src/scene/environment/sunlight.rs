@@ -68,23 +68,23 @@ mod tests {
 
     #[test]
     fn the_contrast_line_comes_back_when_the_3d_view_is_toggled_or_sunlight_is_set_with_it_off() {
-        let has = |s: &State| s.envfx.hud.is_some() && s.envfx.readout.is_some();
+        let has = |s: &State| s.scene.envfx.hud.is_some() && s.scene.envfx.readout.is_some();
         let mut s = crate::init();
         sunlight_noon_scene(&mut s);
-        s.envfx.hud = None;
+        s.scene.envfx.hud = None;
         assert!(sample(&mut s, 10.0) && has(&s), "shown at once");
-        s.view3d.on = false;
+        s.scene.view3d.on = false;
         assert!(sample(&mut s, 11.0), "hiding the view clears the HUD");
-        assert!(s.envfx.hud.is_none() && s.envfx.readout.is_some(), "the held readout is kept");
-        s.view3d.on = true;
+        assert!(s.scene.envfx.hud.is_none() && s.scene.envfx.readout.is_some(), "the held readout is kept");
+        s.scene.view3d.on = true;
         assert!(sample(&mut s, 12.0) && has(&s), "toggled back on: the contrast line returns");
         assert!(hud(&s, None).is_some());
         // Settings set while the view is off: the readout waits for the view.
-        s.view3d.on = false;
+        s.scene.view3d.on = false;
         let _ = sample(&mut s, 13.0);
-        s.envfx.fix(&sunlight(12.0, |v| v.tilt = Some(35.0)));
-        s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-        s.view3d.on = true;
+        s.scene.envfx.fix(&sunlight(12.0, |v| v.tilt = Some(35.0)));
+        s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+        s.scene.view3d.on = true;
         let _ = sample(&mut s, 14.0);
         assert!(has(&s));
     }

@@ -315,7 +315,7 @@ fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
 
 /// The quality the state's environment draws at and whether it is pinned; none with no environment.
 pub fn drawn(s: &State) -> Option<(Quality, bool)> {
-    s.envfx.resolved.as_ref().map(|r| (quality(r), r.quality.is_some()))
+    s.scene.envfx.resolved.as_ref().map(|r| (quality(r), r.quality.is_some()))
 }
 
 /// The frame log (#1384): `SIMEE_FRAME_LOG=<file>` writes a JSON line for every metered frame
@@ -496,30 +496,30 @@ fn hud_sample(r: &Resolved) -> (String, bool) {
 /// frames while the pose moves. Returns whether the window needs a redraw.
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if !s.envfx.fixed && t - s.envfx.checked >= CHECK {
-        s.envfx.checked = t;
+    if !s.scene.envfx.fixed && t - s.scene.envfx.checked >= CHECK {
+        s.scene.envfx.checked = t;
         let device = s.selected.clone();
         let store = crate::state_dir::get().map(|d| Store::at(d.join("environment")));
         let stamp = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.modified(d));
-        if device != s.envfx.device || stamp != s.envfx.stamp {
+        if device != s.scene.envfx.device || stamp != s.scene.envfx.stamp {
             let settings = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.read(d).ok().flatten());
             // A runner's hold follows the device when the settings don't name one: a watch on the wrist.
             let form = crate::scene::body_for(s).map_or(sim_core::form_factor::FormFactor::Phone, |b| b.form_factor);
             let resolved = settings.and_then(|v| v.resolve_as(form).ok().flatten());
             // Looking at another device, or a file that holds the same thing, changes nothing drawn.
-            changed = resolved != s.envfx.resolved;
+            changed = resolved != s.scene.envfx.resolved;
             // A new environment, one on or off, or another device starts the governor over.
-            if changed || device != s.envfx.device {
+            if changed || device != s.scene.envfx.device {
                 reset_meter();
-                s.envfx.hud_at = f64::NEG_INFINITY;
+                s.scene.envfx.hud_at = f64::NEG_INFINITY;
             }
             if changed {
-                s.envfx.started = resolved.as_ref().map(|r| resumed_from(s.envfx.resolved.as_ref(), r));
-                s.envfx.still_at = s.envfx.still_at.map(|_| clock(s));
+                s.scene.envfx.started = resolved.as_ref().map(|r| resumed_from(s.scene.envfx.resolved.as_ref(), r));
+                s.scene.envfx.still_at = s.scene.envfx.still_at.map(|_| clock(s));
             }
-            s.envfx.readout = resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-            s.envfx.resolved = resolved;
-            (s.envfx.device, s.envfx.stamp) = (device, stamp);
+            s.scene.envfx.readout = resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+            s.scene.envfx.resolved = resolved;
+            (s.scene.envfx.device, s.scene.envfx.stamp) = (device, stamp);
         }
     }
     hold_for_reduced_motion(s);
@@ -548,7 +548,7 @@ fn resumed_from(old: Option<&Resolved>, new: &Resolved) -> Instant {
 }
 
 fn showing(s: &State) -> bool {
-    s.view3d.on && s.view3d.supported && s.envfx.resolved.is_some()
+    s.scene.view3d.on && s.scene.view3d.supported && s.scene.envfx.resolved.is_some()
 }
 
 /// The HUD's sampling, apart from the window's wake-ups: whether the view needs a rebuild (a
@@ -556,26 +556,26 @@ fn showing(s: &State) -> bool {
 fn sample(s: &mut State, t: f64) -> bool {
     let mut changed = false;
     if showing(s) {
-        if t - s.envfx.hud_at >= HUD_EVERY {
-            s.envfx.hud_at = t;
-            let (text, ok) = match s.envfx.resolved.as_ref().map(hud_sample) {
+        if t - s.scene.envfx.hud_at >= HUD_EVERY {
+            s.scene.envfx.hud_at = t;
+            let (text, ok) = match s.scene.envfx.resolved.as_ref().map(hud_sample) {
                 Some((text, ok)) => (Some(text), ok),
                 None => (None, true),
             };
             let seconds = elapsed(s);
-            changed |= text != s.envfx.hud || ok != s.envfx.hud_ok;
-            s.envfx.hud = text;
-            s.envfx.hud_ok = ok;
+            changed |= text != s.scene.envfx.hud || ok != s.scene.envfx.hud_ok;
+            s.scene.envfx.hud = text;
+            s.scene.envfx.hud_ok = ok;
             // A held pose never changes the readout: it is built when the settings change (in
             // `poll`) and kept across the view being off, and only a moving pose rebuilds it, so
             // the steady case allocates nothing here.
             if running(s) {
-                let readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, seconds));
-                changed |= readout != s.envfx.readout;
-                s.envfx.readout = readout;
+                let readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, seconds));
+                changed |= readout != s.scene.envfx.readout;
+                s.scene.envfx.readout = readout;
             }
         }
-    } else if s.envfx.hud.take().is_some() {
+    } else if s.scene.envfx.hud.take().is_some() {
         changed = true;
     }
     changed
@@ -607,29 +607,29 @@ impl Draw {
 /// Seconds the pose motion has run, as the state's clock says: a headless scene's pinned moment, or
 /// under reduced motion the moment it stands still at.
 pub fn elapsed(s: &State) -> f32 {
-    s.envfx.pinned_at.or(s.envfx.still_at).unwrap_or_else(|| clock(s))
+    s.scene.envfx.pinned_at.or(s.scene.envfx.still_at).unwrap_or_else(|| clock(s))
 }
 
 /// Seconds since the motion started, whatever holds it.
 fn clock(s: &State) -> f32 {
-    s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32())
+    s.scene.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32())
 }
 
 /// The view tells the environment whether the window asks for reduced motion.
 pub fn note_reduced_motion(s: &State, on: bool) {
-    s.envfx.reduced.store(on, Ordering::Relaxed);
+    s.scene.envfx.reduced.store(on, Ordering::Relaxed);
     s.split.envs.note_reduced_motion(on);
 }
 
 /// Reduced motion holds every environment's motion (a hand's sway, a walk, a run) still where it
 /// is, as a pause does, and lets it carry on from there when it is turned off.
 fn hold_for_reduced_motion(s: &mut State) {
-    match (s.envfx.reduced.load(Ordering::Relaxed), s.envfx.still_at) {
-        (true, None) => s.envfx.still_at = Some(clock(s)),
+    match (s.scene.envfx.reduced.load(Ordering::Relaxed), s.scene.envfx.still_at) {
+        (true, None) => s.scene.envfx.still_at = Some(clock(s)),
         (false, Some(t)) => {
             let now = Instant::now();
-            s.envfx.started = Some(now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now));
-            s.envfx.still_at = None;
+            s.scene.envfx.started = Some(now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now));
+            s.scene.envfx.still_at = None;
         }
         _ => {}
     }
@@ -637,12 +637,12 @@ fn hold_for_reduced_motion(s: &mut State) {
 
 /// Whether the motion is running: it moves, and neither a pause nor reduced motion holds it.
 fn running(s: &State) -> bool {
-    s.envfx.still_at.is_none() && s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves())
+    s.scene.envfx.still_at.is_none() && s.scene.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves())
 }
 
 /// The environment the state draws now (`seconds` of pose motion into it).
 pub fn draw_of(s: &State) -> Option<Draw> {
-    let r = s.envfx.resolved.as_ref()?;
+    let r = s.scene.envfx.resolved.as_ref()?;
     Some(pack(r, quality(r), elapsed(s)))
 }
 
@@ -715,12 +715,12 @@ pub fn hud_layout(room: Option<f32>) -> (f32, bool) {
 /// The frame-time HUD over the stage's bottom-left corner, while an environment is on in the 3D
 /// view: inert, in words and a color that read over any stage.
 pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
-    let line = s.envfx.hud.as_ref()?;
-    let r = s.envfx.resolved.as_ref()?;
+    let line = s.scene.envfx.hud.as_ref()?;
+    let r = s.scene.envfx.resolved.as_ref()?;
     let (max_w, stacked) = hud_layout(room);
     let bottom = super::hud_bottom(s);
     let bottom = if stacked { crate::record::INSET.max(bottom) + BAR_HEIGHT + STACK_GAP } else { bottom };
-    let tone = if s.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
+    let tone = if s.scene.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
     Some(
         col()
             .key(HUD_KEY)
@@ -737,7 +737,8 @@ pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
             .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE).wrap())
             .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone).wrap())
             .children(
-                s.envfx
+                s.scene
+                    .envfx
                     .readout
                     .as_ref()
                     .map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE).wrap()),
@@ -764,17 +765,17 @@ pub fn bench_scene(s: &mut State) {
         }
     };
     crate::demo(s);
-    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
+    s.scene.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.scene.view3d.view = super::View::new(super::Preset::ThreeQuarter);
     crate::split_view::bench_panes(s, devices);
-    s.envfx.fix(&settings);
+    s.scene.envfx.fix(&settings);
     // Each split pane is lit by its own device's environment (#1460): the same one on every phone.
     let others: Vec<String> = s.devices.iter().filter(|d| d.udid.starts_with("bench-")).map(|d| d.udid.clone()).collect();
     for udid in others {
         super::pane_env::fix(s, &udid, &settings);
     }
-    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-    s.envfx.started = s.envfx.resolved.is_some().then(Instant::now);
+    s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+    s.scene.envfx.started = s.scene.envfx.resolved.is_some().then(Instant::now);
 }
 
 /// `SIMEE_ENVIRONMENT`'s settings: `off`, or the saved settings' JSON, checked as the API checks
@@ -811,12 +812,12 @@ fn scene_with(s: &mut State, settings: Settings) {
 
 fn scene_on(s: &mut State, select: fn(&mut State), settings: Settings) {
     select(s);
-    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
-    s.envfx.fix(&settings);
-    s.envfx.set_hud("still · snapshot");
-    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-    s.envfx.started = None;
+    s.scene.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.scene.view3d.view = super::View::new(super::Preset::ThreeQuarter);
+    s.scene.envfx.fix(&settings);
+    s.scene.envfx.set_hud("still · snapshot");
+    s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+    s.scene.envfx.started = None;
 }
 
 /// The environment scenes over the 3D view's glass (#1378): direct sunlight (#1379), night city lights (#1380), a forest hike (#1381), a highway drive (#1382) and jogging on a trail (#1383).
@@ -1160,9 +1161,9 @@ mod tests {
         let _turn = serial();
         reset_meter();
         let mut s = crate::init();
-        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(s.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.scene.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+        assert!(s.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
         let mut tx = Tx::default();
         assert!(poll(&mut s, 10.0, &mut tx), "the first sample puts words in the HUD");
         let mut rebuilds = 0;
@@ -1181,8 +1182,8 @@ mod tests {
     fn a_swaying_frame_allocates_nothing_between_hud_samples() {
         let _turn = serial();
         let mut s = crate::init();
-        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.scene.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
         const FRAMES: u32 = 50;
         let wakes = allocation_counter::measure(|| {
             for _ in 0..FRAMES {
@@ -1349,10 +1350,10 @@ mod tests {
         let _turn = serial();
         reset_meter();
         let mut s = crate::init();
-        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.envfx.fix(&Settings { name: "jogging".into(), ..Settings::default() });
-        s.envfx.started = Some(Instant::now());
-        assert!(s.envfx.resolved().is_some_and(|r| r.motion.moves()), "the run moves");
+        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.scene.envfx.fix(&Settings { name: "jogging".into(), ..Settings::default() });
+        s.scene.envfx.started = Some(Instant::now());
+        assert!(s.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the run moves");
         let mut tx = Tx::default();
         let _ = poll(&mut s, 10.0, &mut tx);
         let mut rebuilds = 0;
@@ -1369,9 +1370,9 @@ mod tests {
         let _turn = serial();
         for name in ["jogging", "forest", "daylight"] {
             let mut s = crate::init();
-            s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-            s.envfx.fix(&Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() });
-            s.envfx.started = Instant::now().checked_sub(Duration::from_secs(2));
+            s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+            s.scene.envfx.fix(&Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() });
+            s.scene.envfx.started = Instant::now().checked_sub(Duration::from_secs(2));
             let mut tx = Tx::default();
             note_reduced_motion(&s, true);
             let _ = poll(&mut s, 10.0, &mut tx);
@@ -1396,10 +1397,10 @@ mod tests {
         jogging_moving_scene(&mut s);
         let mut rt = rune::Runtime::new(s, crate::view::view, (1340.0, 870.0), rune::Env::new(true, 2.0));
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.envfx.reduced.load(Ordering::Relaxed));
+        assert!(!rt.state.scene.envfx.reduced.load(Ordering::Relaxed));
         rt.set_system_reduced_motion(true);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.envfx.reduced.load(Ordering::Relaxed));
+        assert!(rt.state.scene.envfx.reduced.load(Ordering::Relaxed));
     }
 
     #[test]
