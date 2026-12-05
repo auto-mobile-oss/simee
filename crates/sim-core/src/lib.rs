@@ -134,6 +134,7 @@ pub mod screenshot;
 pub mod scroll;
 pub mod segment;
 pub mod shot;
+pub mod signpost;
 pub mod stopping;
 pub mod storage;
 pub mod storage_page;
