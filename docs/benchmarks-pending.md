@@ -1,0 +1,317 @@
+# Not yet measured
+
+Claims that would belong in the README once someone runs them. Each is a bullet paragraph naming
+its issue, what to run and under which protocol; a claim leaves this list when a row for it enters
+a table in [benchmarks.md](benchmarks.md), in the same PR.
+
+This file is a pure list of independent bullets and `.gitattributes` merges it with `merge=union`,
+so a PR adds its bullet anywhere in the list (the end is fine) and two PRs adding bullets never
+conflict. Don't put tables, headings or text that depends on order here.
+
+- iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
+
+- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
+  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
+  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
+  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
+  TLS origin, median of 3 rounds under the quiet-host protocol:
+  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
+  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
+  so nothing is published and there is no row yet.
+
+- App-start timing (#166, [method](benchmarks.md#methods-app-start-timing)): `startup_time`'s cold, warm and
+  hot medians for a test app with a known main-thread startup cost, on an AVD and a simulator,
+  against a manual measurement (`am start -W` by hand and logcat's `Displayed` line; a screen
+  recording's frame timestamps on iOS), under the quiet-host protocol. The method and its unit
+  tests exist; the only runs are smoke numbers on a loaded host (2026-12-04), so no row is
+  published.
+
+- The recorder and the always-on ring (#1059): the serve process's host CPU and resident memory
+  (the recorder and its shared encoder live there), frame pacing (`frames` p95 interval, long
+  frames), bytes per minute and the ring's fill, and `record_ring` / `record_start` /
+  `record_stop` latency, each arm (off, ring, ring without log taps, take at `max_size` 1280 and
+  at full size) idle and while swiping, against the same device with recording off, median of 3,
+  under the quiet-host protocol: `scripts/bench/record.sh --device <booted device> [--device-pid <emu or
+  simulator pid>]` (`--dry-run` prints the arms). The script exists and its arguments are tested
+  (`scripts/bench/test-record.sh`); no run has been made, so there are no numbers and the ring
+  stays off by default. Also not run, and not in the script yet: density under `farm_ceiling` with
+  N ringed devices, settle time of a device recording from boot, concurrent VideoToolbox sessions,
+  seek latency on segments and WebM at 1 s and 2 s GOPs, event-to-frame skew, transcode cost,
+  owner forwarding and the capture proxy, and OpenH264 cost per ringed device on Linux.
+
+- The shared encoder (#1039): one `sim_encode::hub::Hub` serving a stream, a recorder and the ring
+  against an encoder per consumer, on the same synthetic screen: encoder sessions, encode calls,
+  process CPU, and each consumer's frame pacing (gap between access units, share of gaps over 1.5
+  frames, units lost). Only ungated smoke runs exist (2026-12-04, a 4 vCPU Linux VM, 3 s per arm:
+  nothing is published). The macOS VideoToolbox arm and the end-to-end `stream_start` latency rows
+  of "Encode cost" with and without the hub are the local gate in #1039 and not run yet. Under the
+  quiet-host protocol, 3 rounds: `scripts/bench/hub.sh --consumers "1 3"` (`--dry-run` prints the
+  plan).
+
+- iOS app preferences through the in-device observer (#178, #235): `prefs_write` of each type to
+  the running test app having it, and an in-app `UserDefaults` write to the `prefs_watch` event,
+  under the quiet-host protocol: `python3 -I scripts/bench/ios-api.py --suite prefs-app`. Only an
+  ungated smoke run exists (2026-12-04), so nothing is published yet.
+
+- The Android memory tools (#698): `mem_vmmap`, `mem_meminfo`, `mem_leaks` and `mem_heap` on a
+  small debuggable app, each call's wall time, output size and how long the app is paused (from the
+  device's log: libmemunreachable's thread collection, ART's `hprof: heap dump completed … in`),
+  median of 3 rounds of 3 calls: `python3 -I scripts/bench/android-mem.py --device <avd> --serial
+  emulator-<port> --bundle <package>`, on a google_apis image. The 2026-12-03 run on an M3 Max
+  (API 36) was refused by the quiet gate (other lanes' emulators and simulators were running), so
+  its numbers stay out of the tables; it was the whole method's first run, not a result.
+
+- Android app lifecycle (#157): `install`, `launch` (cold, and `restart: false` on the running
+  app), `open_url`, `terminate` and `uninstall` through `simee serve` against `adb install` and
+  `am`/`pm` (`am start -W -S`, `am force-stop`), median of 3 cycles per round, 3 rounds, on an
+  emu-booted API 36 `google_apis` phone: `python3 -I scripts/bench/android-lifecycle.py --device
+  <avd> --serial emulator-<port>`. It builds its test app in a temporary directory from
+  `scripts/bench/android-lifecycle-app/` with the SDK's tools. Not run under the quiet-host
+  protocol yet, so there are no values. A smoke run on 2026-12-04 put every simee call near 350 to
+  400 ms (the floor is an adb spawn); that is not a result.
+
+- Android `prefs_watch` latency (#179): from a debuggable app's SharedPreferences `apply()` and its
+  DataStore `edit` to the feed's event, median and p90 of 20 writes 1.3 s apart, 3 rounds, on an
+  emu-booted API 36 `google_apis` phone. Guest write times come from the app's log, mapped onto the
+  host clock through the tightest of 9 bracketed `adb shell date` reads. The 2026-12-04 run on an
+  M3 Max was refused by the quiet gate (other lanes' emulators and a simulator were running, and the
+  host was on battery), so its numbers stay out of the tables; the feed missed none of the 120
+  writes. Run it with `python3 -I scripts/bench/android-prefs.py --device <avd> --serial
+  emulator-<port>` (it builds and installs the test app in `scripts/bench/android-prefs-app/`, whose
+  DataStore is a stand-in writing the same `.preferences_pb` file, as the real library is a Maven
+  download); it also times `prefs_write` until the relaunched app has the value. Then
+  `python3 -I scripts/bench/summarize.py check <result.json>`. Not yet run on a quiet host.
+
+- An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
+  in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
+  CoreSimulatorService) with the stream unfiltered against filtered, on a settled device and during
+  a boot, under the quiet-host protocol, median of 3. The issue's own reading (unfiltered, idle:
+  about 0.8% of a core) is from one run; written on a Linux VM with no simulator, so nothing was run.
+
+- The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
+  writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
+  frame-interval p99 while swiping, and the time to the first frame after a rotation, median of 5,
+  before and after. Linux tests cover naming, cleanup, fallback and that a turn makes no new ring;
+  no timing was taken.
+
+- Software-lite as the default of a headless software-mode boot (#1655): idle host CPU (240 to 300 s
+  after `sys.boot_completed`) and boot time with the default against `-profile full`, median of 3,
+  on the Linux bench host with QEMU 11.1 and an x86_64 phone image (`scripts/bench/software-profile.sh`,
+  the `default` and `shipped` arms, run `emu -no-window` against an AVD made without a profile). The
+  change was written on a 4-vCPU Linux VM with no `/dev/kvm`, QEMU or system image, so nothing was
+  run; the 2026-11-28 rows above are the profile's own numbers (0.53 against 0.59 cores idle).
+- `simee storage` on a Mac with dozens of simulators and AVDs and a few runtimes and Xcodes (#1546):
+  wall time before and after the parallel size walk, cold and warm, under the quiet-host protocol.
+  The issue's report was 18.1 s for about 84 items on a loaded host (load about 5), not a gated run.
+  Only a smoke run of the walk alone exists, which is not publishable: a 4-vCPU Linux VM (Hive
+  worker), no quiet gate, 3 rounds, median, page cache dropped for cold, 8 workers,
+  `SIMEE_SIZER_BENCH_DIR=<dir> cargo test -p simee-api --release --lib sizer::tests::bench -- --ignored --nocapture`.
+  A generated Android lane tree (47 AVDs, 12 images, 2 goldens, 3 renderer revisions, plus the
+  SDK's `emulator` and `platform-tools`, which `storage` no longer walks): 0.152 s to 0.037 s cold,
+  0.086 s to 0.006 s warm. One 200,000-file tree (an Xcode's or a runtime's shape): 1.98 s to
+  0.58 s cold, 0.45 s to 0.12 s warm. On a Mac the Xcode walks `storage` used to make and no longer
+  makes, and the simctl calls now run beside the Android scan, are not in this run.
+
+- Software mode with the patched QEMU (`scripts/qemu-build.sh`, #1654): boot to `sys.boot_completed`, idle host
+  CPU and launcher swipes with the PCID soft TLB banks, against the stock build of the same release, on an
+  x86_64 Linux host without KVM, under the quiet-host protocol. Only a small Linux guest was run
+  (process ping-pong 4.6k to 15.0k round trips a second, boot and idle level;
+  [research/tcg-jump-cache.md](research/tcg-jump-cache.md)), on one 4-vCPU worker with too little disk for
+  an Android image. Not a row until the Android image has been booted on both builds, median of 3.
+
+- The desktop grid's thumbnails at 30 and 100 devices (#1351): the window's resident memory and CPU
+  with the grid shown against the rail, on a Mac with that many simulators and AVDs, under the
+  quiet-host protocol. By design the cache holds at most 24 MB of thumbnails and the one capture
+  worker takes at most four a second, but neither cost has been measured on devices yet.
+
+- netsimd's idle cost per device (#435): CPU and resident memory of a group's netsimd with two idle
+  emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
+  quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
+  (load above 100).
+- SurfaceFlinger's RenderEngine on Skia GL against Skia on Vulkan (#1476): API 36 and 37 phones
+  went back to the image's `skiaglthreaded` because Glasses Core's BGRA buffers abort the Vulkan one.
+  `scripts/android-jank.sh` janky frames and p90, and emu's CPU, on one phone with
+  `debug.renderengine.backend` each way, under the quiet-host protocol. Not run. Rows measured on
+  API 36 and newer between 2026-11-25 (Vulkan RenderEngine landed) and this change ran RenderEngine
+  on Vulkan: the launcher-swipe jank and CPU rows of the vCPU kick and Metal shader cache sections
+  (2026-11-26), and possibly the Frame pacing headline row (2026-11-25). Re-run them on the GL
+  RenderEngine before quoting them again.
+
+- Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
+  pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
+  queries, #1479, is how to read it; `scripts/bench/environment.sh` measures both) under the
+  quiet-host protocol.
+- Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
+  environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
+  level with the frame-time HUD and the governor's steps, under the quiet-host protocol. The
+  benchmark exists (`scripts/bench/environment.sh`, "The environment benchmark" above) and has not
+  been run on a Mac; only the Linux lavapipe smoke runs above exist, and they can't show a
+  shader's cost (see their notes). 4 and 9 devices (`--devices "4 9"`) are unmeasured too.
+- Jogging at 60 fps or more (#1383): the `jogging-moving` scene (the trail backdrop, 1, 4 or 8
+  samples by quality, and the glass) on an Apple M1 at the default window, frame time and GPU time
+  p50 and p95 at each quality level, under the quiet-host protocol (`scripts/bench/environment.sh
+  --environments jogging`). Not run on a Mac yet.
+- Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
+  scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
+  a Mac yet.
+- Four 3D panes in split view on an Apple M1 (#1460): frame time p50 and p95, and the HUD's summed
+  GPU time, of the `split-3d-4` (four unlit 3D panes) and `split-3d-4-env` (each lit by its own
+  device's environment) scenes against `hud-3d` (one 3D view) at the default window, with the
+  governor's steps, under the quiet-host protocol. Only a Linux lavapipe smoke run exists
+  ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and lavapipe's frame CPU
+  can't show a shader's or a pass's GPU cost.
+- The highway drive's cost per quality level (#1382): the `highway-day`, `highway-night` and
+  `highway-rain` scenes (a CarPlay head unit in its cabin, the road drawn in the windshield) and
+  `highway-mount` (a phone), each at low, medium and high (`render_quality`), GPU time from the HUD's `gpu`
+  figure and frame time p50 and p95 on an Apple M1 under the quiet-host protocol. The windshield's
+  road is the new per-pixel work; the glass adds the cabin mask. Not run on a Mac yet.
+
+- Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
+  `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,
+  4 vCPUs). Not a table row: a hosted runner is a shared VM that can't pass the quiet-host gate
+  (its load sits at 1.9 to 2.2 on 4 CPUs after the settle step against the gate's 0.5 per CPU), so
+  the workflow runs with `--no-quiet-gate` and `summarize.py check` calls every run not
+  publishable. The latest run (2026-11-30, AMD EPYC 7763 runner, 5 rounds, run 46449233445) is an
+  artifact and a regression signal only, labeled "GitHub runner": 34.6 s cold and 18.1 s warm to
+  `sys.boot_completed`, 2204 MB PSS, 5.8% of one core idle. For a comparison against the stock
+  emulator that does enter a table, see "Android: software mode on KVM". The nightly history is on
+  the `bench-data` branch (docs/research/linux-kvm-bench.md).
+
+- `mem_heap {retained: true}` on a real app's dump (#700): wall time and peak RSS against the dump's
+  size and object count, under the quiet-host protocol. Only a synthetic smoke run exists, which is
+  not publishable: a generated heap of a tree with random cross links, a 4-core Linux VM, a busy
+  host, one run, `OBJECTS=<n> cargo test -p simee-core --release --lib hprof::graph::tests::scale -- --ignored --nocapture`:
+  2 million objects (50 MB dump) in 1.9 s, 8 million (200 MB) in 11 s, which is about 1.4 µs per
+  object and slightly super-linear, as resolving each reference is a binary search over the sorted
+  ids. The graph's memory was estimated then at 80 bytes per object and 12 per reference (750 MB for
+  the 8 million; 88 per object since leak paths record each object's place in the file) and the analysis refuses a dump needing over 2 GiB.
+
+- The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
+  bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
+  quiet-host protocol. Only a spike run on a busy shared host exists
+  ([research/camera-feed-v2.md](research/camera-feed-v2.md)), which is not publishable.
+- Per-pane cost of a split device canvas (#843, docs/research/split-screen.md): host CPU and GPU per live pane for 1, 4, 9 and 16 panes of mixed iOS and Android devices, focused vs unfocused panes (lower fps) and parked hidden panes, with frame pacing, under the quiet-host protocol. The research doc's figures are estimates.
+
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
+- What `ui_updates` costs the app it measures, per source (#1241): the SwiftUI tracer
+  (`launch {ui_trace}`, `source: "trace"`), the Compose trace source and the Compose inspector.
+  The app's CPU and frame rate or frame time with the source off, idle or after its window, and
+  recording; the trace bytes per second (iOS: the kept `.ag-trace`; the Android result carries no
+  capture size); and the call's wall time beyond its window. Both scripts are written and
+  smoke-tested for their plan and call helper only (`scripts/bench/test-ui-updates.sh`); neither has
+  run on a device under the quiet-host protocol, so there is no row. iOS (a Mac):
+  `scripts/bench/ui-updates-ios.sh --rounds 3`; Android (an Apple silicon Mac or a KVM host, after
+  `gradle assemble` in `docs/research/compose-trace/sample`): `scripts/bench/ui-updates-android.sh
+  --rounds 3`; each result goes through `python3 -I scripts/bench/summarize.py check <result.json>`
+  before a row is written. SwiftUI trace level 3 (skips and causes, #733, #735) is not in the iOS
+  script, since `ui_updates` starts level 1. The figures in
+  [research/swiftui-updates.md](research/swiftui-updates.md) (host load 35 to 130),
+  [research/compose-trace.md](research/compose-trace.md) "Overhead" (one trace section 0.7 µs under
+  capture against 0.02 µs without; per-composable tracing +3% to +37% on the median recomposition
+  pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
+  3.6 µs per event) were taken on busy hosts and are not publishable rows.
+
+- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
+  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
+  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+  least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
+  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
+- Build and test times on a Claude Code cloud session (#454): `scripts/bench/cargo-host.sh --rounds 3`
+  ran only on a Hive worker (see [Cloud agent hosts](benchmarks.md#cloud-agent-hosts)).
+
+- Software mode on a cloud agent host (#454) as a publishable result: the Claude Code cloud
+  session's two runs of `scripts/bench/cloud-host.sh` were noisy (see
+  [Cloud agent hosts](benchmarks.md#cloud-agent-hosts)), and the Hive worker's predates the quiet-host
+  protocol. Its sub-10 ms and guest-decided measures (`simee screenshot`, `adb exec-out screencap`)
+  need either more calls per round or a budget fitted to a quiet run (#451), not more rounds.
+
+- The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
+  under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
+  time under the quiet-host protocol. Only the hot path's microbenchmark exists
+  (`cargo test -p simee-core --release --lib frames::tests::record_cost -- --ignored --nocapture`),
+  which is not a farm number.
+
+- CPU an NV12 webcam linked to an Android camera saves with planar frames (#680): emu's CPU while
+  the guest's camera app streams from a real NV12 webcam, planar against the BGRA round trip, under
+  the quiet-host protocol. Only the host-only `hal` arms of `scripts/bench/camera.sh` (a synthetic
+  1280x720 NV12 webcam into NV21 at 640x480, the HAL's work without a guest) have run, as a smoke
+  run on a busy shared Linux VM, which is not publishable.
+- CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
+  uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
+  (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").
+- Where a cold-cache boot's other 3.4 s over a warm one goes (renderer init is 1.2 s of its
+  4.6 s): likely the guest's own pipelines compiling through MoltenVK, which
+  `-provision-renderer`'s guest-less warm-up can't reach.
+- Whether a farm's guest shaders, which share emu's per-bundle Metal cache (`dev.simee.emu`), push ANGLE's shader library out of it, so renderer init goes cold again on a busy farm.
+- First boot of a fresh install with and without `emu -provision-renderer`'s renderer warm-up,
+  launch to `sys.boot_completed` on a quiet host (only the renderer init itself is measured,
+  at load 180 to 210). Each round needs a temporary `ANDROID_HOME` and so a 420.6 MB download of
+  the emulator package (`-provision-renderer -dry-run`), which wasn't run without the owner's
+  go-ahead; the host load was also 15 to 17, not under 16.
+
+- What `connections` with `bytes` costs (#649) on a quiet host. Only a smoke measurement from the
+  review of #688 (2026-11-29, a Mac with a booted emulator, API 36, not a quiet-host run, so not
+  publishable): the `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...` spawn it adds on iOS takes
+  26 ms wall and 0.02 s CPU for one pid, 34 ms and 0.03 s for four, on top of the 2.5 ms,
+  spawn-free call in the introspection table above; the desktop's Network requests stream asks
+  every 2 seconds, about 1.5% of a core per window with the stream in front. On Android `ss -tine`
+  as root adds about 0.00 s inside the one adb call. iOS `opened` (the kernel's flow statistics,
+  read in-process with no spawn) adds one NetworkStatistics query: 0.9 to 5.3 ms for the host's
+  129 to 192 TCP sources in a smoke probe (2026-11-30, M3 Max, not a quiet-host run).
+- The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
+  second NIC joined to a segment of two and of four members, against the same AVD with none, on a
+  quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then
+  `ps -o time,rss` over 60 s as `scripts/net-bench.sh idle` does). Only the relay's thread
+  wakeups are pinned (a test: zero while idle); no guest has run it.
+- First boot with and without interrupt kicks at a 1-minute load under 8: three more runs per arm (two `none` runs and three `targeted` runs are published), and the `targeted` default below macOS 26 has no measurement on that macOS.
+- `simee screenshot` against `xcrun simctl io screenshot` on a quiet host (the run above had load
+  13-69).
+- iOS boot and settle on a quiet host (the runs above had other load).
+- Time per automation step (tap, then screenshot) through the socket API against `adb` on the SDK
+  emulator (`simctl` has no tap).
+- Host Spotlight indexing of simulator data: `mdfind` lists 13,858 items under one booted-once
+  device's directory (6,562 files), so the host's `mds_stores` indexes what devices write. What
+  excluding `~/Library/Developer/CoreSimulator` from Spotlight saves a farm needs a change to the
+  host's Spotlight privacy settings to measure.
+- Host CPU of an MCP client subscribed to a booted device's `screen`, `logs` and `processes`
+  resources, on iOS and Android, at the default pace and at `SIMEE_MCP_SCREEN_FPS=10`, against the
+  same device read by polling `screenshot` from the client.
+- Time per automation step through `simee mcp` (a `tools/call` of `tap`, then `screenshot`) against
+  the socket API and the CLI on the same device.
+- A 10 ms `button` hold for the iPhone's side, Siri, Apple Pay, Action and volume buttons and on
+  Apple TV (the Siri Remote's keys) and Apple Watch, which all keep 80 ms.
+- The iOS 10 ms tap and 3 ms key gap on what the test app doesn't have (measured only on a UIKit
+  button, a SwiftUI button, a WKWebView link, a table row and a UITextField): Safari's toolbar and
+  address bar, SpringBoard alerts, Control Center, the software keyboard's keys, UISwitch and
+  UISlider, launching an app from its home-screen icon, and typing into a WKWebView field or a
+  secure text field.
+- iPad `pointer … --to` drag latency on a quiet host, and `pointer` timing and placement on
+  iOS 26.5 since #122 (clicks on 27.2 are under "iPad `pointer` click").
+- Host CPU of an idle booted device, emu against the SDK emulator, on API 31 and newer.
+- API 30 warm boots against stock (first boots and idle host CPU of API 29 and 30 are
+  [above](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu)), and API 29 and 30 idle host CPU after
+  the AutoMobile harness.
+- Network throughput and latency through emu's NAT against the SDK emulator's slirp.
+- Host CPU of an idle booted device with and without the virtio-snd card (`EMU_VIRTIO_SND=0`),
+  median of 3 boots each on the same host and day (an earlier sample on API 36 showed no
+  difference, but its boots and command weren't recorded).
+- Host CPU of an idle booted device with and without Wi-Fi (`EMU_VIRTIO_WIFI=1` and `0`), median
+  of 3 boots each on a quiet host: the AP beacons ten times a second, and Wi-Fi stays off by
+  default until this is measured (#836; two unrecorded samples on a loaded host suggested a few
+  percent of a core more).
+- A farm of SDK emulators on the same host, to compare with the emu farm above.
+- Linux KVM (arm64 host): emu against the SDK emulator on the same host and day, median of at
+  least 3 cold boots to `sys.boot_completed`, idle host CPU, RSS per device, launcher frame
+  pacing (`scripts/android-jank.sh`) and screenshot/tap latency
+  ([#54](https://github.com/kaeawc/simee/issues/54)). Owed on arm64 KVM hardware: GitHub's
+  hosted arm64 runners have no `/dev/kvm`, and `scripts/kvm-smoke.sh` without `--native` runs
+  KVM inside an emulated machine, so its times aren't comparable to anything.
+- Android `settle` (#420): time from `boot` to settled on an API 34 and an API 36 phone, cold
+  and from a golden, and the guest's idle CPU it settles at; and what the Android `slim` profile
+  saves per entry (settle time, idle CPU, `dumpsys meminfo` total PSS), applied to a clone of
+  one golden against an unprofiled clone, median of 3 each. An entry that saves nothing
+  measurable comes out of the profile.

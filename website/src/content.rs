@@ -26,6 +26,7 @@ macro_rules! doc {
 pub const DOCS: &[Doc] = &[
     doc!("Start", "comparison"),
     doc!("Start", "benchmarks"),
+    doc!("Start", "benchmarks-pending"),
     doc!("Use", "cli"),
     doc!("Use", "api"),
     doc!("Use", "mcp"),

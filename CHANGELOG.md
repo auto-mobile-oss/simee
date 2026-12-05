@@ -1,8 +1,9 @@
 # Changelog
 
 Notable changes to simee. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-and versions follow [Semantic Versioning](https://semver.org/). Add entries under
-`## [Unreleased]`; `scripts/release.sh` moves them under the new version.
+and versions follow [Semantic Versioning](https://semver.org/). Don't edit this file in a
+change: add a fragment under [changelog.d/](changelog.d/README.md), and `scripts/release.sh`
+moves the fragments, and any entries already under `## [Unreleased]`, under the new version.
 
 ## [Unreleased]
 
