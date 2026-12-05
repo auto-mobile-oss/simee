@@ -222,7 +222,7 @@ fn bundle_is_a_known_format_and_recording_export_has_its_own_format_enum() {
     let schema = crate::schema::input_schema("recording_export").unwrap();
     assert_eq!(schema["properties"]["format"]["enum"], json!(["har", "perfetto", "automobile_plan", "webm", "bundle"]), "{schema}");
     let shot = crate::schema::input_schema("screenshot").unwrap();
-    assert_eq!(shot["properties"]["format"]["enum"], json!(["png", "jpeg"]), "screenshot's `format` is its own");
+    assert_eq!(shot["properties"]["format"]["enum"], json!(["png", "jpeg", "raw"]), "screenshot's `format` is its own");
 }
 
 /// Gives the fixture's recording a directory attachment: a nested file, an empty directory, and

@@ -5,7 +5,9 @@
 //! no SimulatorKit. [`choose`] takes what was found (the caller probes the filesystem, see
 //! [`crate::xcode_host`]) and picks one, with the reason, so every place that needs Xcode agrees.
 //!
-//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then the `xcode-select` link and
+//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then simee's own pin (a developer
+//! directory saved with `tooling_xcode`, used when it still has SimulatorKit, passed over when it
+//! doesn't); then the `xcode-select` link and
 //! `xcode-select -p`, when they have SimulatorKit; then the newest installed Xcode that has it.
 //! Equal versions break the tie the same way `scripts/xcode-env.sh` does: the app without "beta" in
 //! its name (`Xcode.app`, `Xcode-27.2.0.app`) beats `Xcode-beta.app`, then the lexically smaller path.
@@ -17,6 +19,9 @@ use crate::support::Version;
 pub enum Source {
     /// The `DEVELOPER_DIR` environment variable.
     Env,
+    /// The developer directory simee's own pin names (`tooling_xcode`): simee and its children use
+    /// it without `xcode-select` or `DEVELOPER_DIR` changing for anyone else.
+    Pinned,
     /// The directory `/var/db/xcode_select_link` names.
     Link,
     /// What `xcode-select -p` prints.
@@ -30,6 +35,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Env => "DEVELOPER_DIR",
+            Source::Pinned => "simee pin",
             Source::Link => "xcode-select",
             Source::XcodeSelect => "xcode-select -p",
             Source::Installed => "installed Xcode",
@@ -78,6 +84,8 @@ pub fn choose(candidates: &[Candidate]) -> Option<Choice> {
     if let Some(c) = candidates.iter().find(|c| c.source == Source::Env) {
         return Some(Choice { dir: c.dir.clone(), source: Source::Env, version: c.version, reason: "DEVELOPER_DIR is set".to_owned() });
     }
+    // The pin is a preference, not an order: a pinned Xcode that was removed or lost its SimulatorKit
+    // is reported and passed over, as a dangling link is.
     let skipped = |upto: &Candidate| -> String {
         let passed: Vec<String> = candidates
             .iter()
@@ -153,6 +161,29 @@ mod tests {
         let cs = [c(CLT, Source::Env, true, false, None), c(X27, Source::Installed, true, true, Some((27, 2, 0)))];
         let got = choose(&cs).unwrap();
         assert_eq!((got.dir.as_str(), got.source), (CLT, Source::Env));
+    }
+
+    #[test]
+    fn the_pin_beats_the_link_and_a_newer_installed_xcode_but_not_the_environment() {
+        let pin = c(X26, Source::Pinned, true, true, Some((26, 6, 0)));
+        let cs = [pin.clone(), c(X27, Source::Link, true, true, Some((27, 2, 0))), c(X27, Source::Installed, true, true, Some((27, 2, 0)))];
+        let got = choose(&cs).unwrap();
+        assert_eq!((got.dir.as_str(), got.source), (X26, Source::Pinned));
+        assert_eq!(got.reason, format!("simee pin names {X26}"));
+        let cs = [c(CLT, Source::Env, true, false, None), pin];
+        assert_eq!(choose(&cs).unwrap().source, Source::Env);
+    }
+
+    #[test]
+    fn a_missing_or_kitless_pin_is_passed_over_never_an_error() {
+        for (exists, kit) in [(false, false), (true, false)] {
+            let cs = [c(X26, Source::Pinned, exists, kit, None), c(X27, Source::Link, true, true, Some((27, 2, 0)))];
+            let got = choose(&cs).unwrap();
+            assert_eq!((got.dir.as_str(), got.source), (X27, Source::Link));
+            assert!(got.reason.contains(&format!("simee pin {X26} (")), "{}", got.reason);
+        }
+        let msg = not_found(&[c(X26, Source::Pinned, false, false, None)]);
+        assert!(msg.contains(&format!("simee pin {X26} (missing)")), "{msg}");
     }
 
     #[test]

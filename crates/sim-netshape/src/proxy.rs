@@ -35,7 +35,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -919,13 +919,55 @@ pub(crate) fn dial_host(host: &str) -> &str {
     if host == EMULATOR_HOST_ALIAS { "127.0.0.1" } else { host }
 }
 
+/// The longest a dial takes in all, across every address.
+const DIAL_TOTAL: Duration = Duration::from_secs(15);
+/// The longest one address gets before the next is tried.
+const DIAL_PER_ADDR: Duration = Duration::from_secs(3);
+
+/// Orders resolved addresses as RFC 8305 asks: the families alternate, starting with the first
+/// one resolved, so an unreachable family doesn't hold up every address behind it.
+fn interleave(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let first_is_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+    let (mut a, mut b): (VecDeque<_>, VecDeque<_>) = addrs.into_iter().partition(|x| x.is_ipv6() == first_is_v6);
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    while !a.is_empty() || !b.is_empty() {
+        out.extend(a.pop_front());
+        out.extend(b.pop_front());
+    }
+    out
+}
+
+/// What attempt `i` of `n` may take: `per_addr` so a dead address gives way to the next, but the
+/// last address, with nothing behind it, gets all the time left (a slow upstream with one
+/// address still has the full dial budget).
+fn attempt_timeout(i: usize, n: usize, per_addr: Duration, left: Duration) -> Duration {
+    if i + 1 == n { left } else { per_addr.min(left) }
+}
+
+/// Tries each address in turn, `per_addr` at most for one and `total` for all, and returns the
+/// first connection. The error is the last attempt's.
+fn connect_any(addrs: &[SocketAddr], per_addr: Duration, total: Duration) -> io::Result<TcpStream> {
+    let deadline = Instant::now() + total;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for (i, addr) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(addr, attempt_timeout(i, addrs.len(), per_addr, left)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 /// Connects to `host:port`, with the emulator's host alias dialed on the host's loopback
-/// (`dial_host`).
+/// (`dial_host`). Every resolved address is tried, so one dead address (an unreachable IPv6
+/// route, a stale DNS record) costs `DIAL_PER_ADDR`, not the whole dial (#1863).
 pub(crate) fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
-    (dial_host(host), port).to_socket_addrs().and_then(|mut addrs| {
-        let addr = addrs.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
-        TcpStream::connect_timeout(&addr, Duration::from_secs(15))
-    })
+    let addrs = interleave((dial_host(host), port).to_socket_addrs()?.collect());
+    connect_any(&addrs, DIAL_PER_ADDR, DIAL_TOTAL)
 }
 
 /// Applies the host's profile, connects upstream, answers the client and tunnels (or, with
@@ -1998,6 +2040,48 @@ mod tests {
         assert!(flows[0].bytes_down >= 20_000);
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A dead address first, then a live one: the dial reaches the live one (#1863).
+    #[test]
+    fn connect_any_falls_back_to_the_next_address() {
+        let dead = TcpListener::bind("127.0.0.1:0").expect("dead");
+        let dead_addr = dead.local_addr().expect("addr");
+        drop(dead);
+        let live = TcpListener::bind("127.0.0.1:0").expect("live");
+        let live_addr = live.local_addr().expect("addr");
+        let s = connect_any(&[dead_addr, live_addr], Duration::from_secs(1), Duration::from_secs(5)).expect("connect");
+        assert_eq!(s.peer_addr().expect("peer"), live_addr);
+    }
+
+    /// With every address dead the dial fails with the last error, and with none it says so.
+    #[test]
+    fn connect_any_fails_when_no_address_answers() {
+        let dead = TcpListener::bind("127.0.0.1:0").expect("dead");
+        let addr = dead.local_addr().expect("addr");
+        drop(dead);
+        assert!(connect_any(&[addr, addr], Duration::from_secs(1), Duration::from_secs(5)).is_err());
+        let e = connect_any(&[], Duration::from_secs(1), Duration::from_secs(5)).expect_err("none");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// Only an address with another behind it is capped; the last one gets what is left.
+    #[test]
+    fn the_last_address_gets_the_remaining_budget() {
+        let (per, left) = (Duration::from_secs(3), Duration::from_secs(14));
+        assert_eq!(attempt_timeout(0, 1, per, left), left);
+        assert_eq!(attempt_timeout(0, 2, per, left), per);
+        assert_eq!(attempt_timeout(1, 2, per, left), left);
+        assert_eq!(attempt_timeout(0, 2, per, Duration::from_secs(1)), Duration::from_secs(1));
+    }
+
+    /// Families alternate, the first resolved leading, each family's order kept.
+    #[test]
+    fn interleave_alternates_families() {
+        let a = |s: &str| s.parse::<SocketAddr>().expect("addr");
+        let got = interleave(vec![a("[::1]:1"), a("[::2]:1"), a("1.1.1.1:1"), a("2.2.2.2:1")]);
+        assert_eq!(got, vec![a("[::1]:1"), a("1.1.1.1:1"), a("[::2]:1"), a("2.2.2.2:1")]);
+        assert!(interleave(vec![]).is_empty());
     }
 
     /// The emulator's host alias is dialed on the host's loopback; other names are untouched.

@@ -141,6 +141,7 @@ pub mod segment;
 pub mod shot;
 pub mod signpost;
 pub mod startup;
+pub mod state_dir;
 pub mod stopping;
 pub mod storage;
 pub mod storage_page;

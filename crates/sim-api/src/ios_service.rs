@@ -24,6 +24,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "storage_mark",
     // Guided Apple setup (#1357): Homebrew, xcodes and xcodebuild in subprocesses.
     "tooling_setup_plan",
+    "tooling_xcode",
     "tooling_setup",
     "admission_check",
     // The 3D view's scene: state of this process (#156).

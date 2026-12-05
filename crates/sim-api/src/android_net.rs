@@ -382,12 +382,30 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         let sha = sim_netshape::inspect::pem_sha256(pem).ok_or("the simee CA's certificate can't be read")?;
         let manual = match crate::params::str_param(p, "trust") {
             None => false,
-            Some("manual") => true,
-            Some(other) => return Err(format!("`trust` takes \"manual\" (on an image without root), not `{other}`")),
+            Some("manual" | "image") => crate::params::str_param(p, "trust") == Some("manual"),
+            Some(other) => {
+                return Err(format!(
+                    "`trust` takes \"manual\" (on an image without root) or \"image\" (through emu's image), not `{other}`"
+                ));
+            }
+        };
+        // Through emu's image (#713): asked for, or the default for an AVD simee's emu runs whose
+        // image has no root (a Play Store image) and that wasn't asked for the manual path.
+        let avd_dir = d.running.as_ref().filter(|r| r.simee).and(d.avd.as_ref()).map(|a| a.dir.clone());
+        let image_dir = match (crate::params::str_param(p, "trust"), avd_dir) {
+            (Some("image"), None) => {
+                return Err("`trust: \"image\"` needs an AVD simee's emu runs (the stock emulator never reads the declaration)".into());
+            }
+            (Some("image"), dir) => dir,
+            (None, Some(dir)) if !adb.ca_listing()?.root => Some(dir),
+            _ => None,
         };
         // Which stores, and which files in them, before anything changes: refused here without
-        // root unless manual.
-        let trust = adb.plan_inspection_ca(pem, manual)?;
+        // root unless manual. Through the image there is nothing to plan: emu writes it at boot.
+        let trust = match image_dir {
+            Some(_) => None,
+            None => Some(adb.plan_inspection_ca(pem, manual)?),
+        };
         let key = key(d);
         let path = sim_netshape::write_profile(&format!("android-{}", d.info.udid), &Profile::default())?;
         let port = crate::inspect::with_proxies(|m| -> Result<u16, String> {
@@ -412,21 +430,28 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             rec.android_names.clear();
             rec.android_boot = boot.clone();
         }
-        if let Some(n) = &trust.system {
-            rec.add_android_name(n);
+        if let Some(t) = &trust {
+            if let Some(n) = &t.system {
+                rec.add_android_name(n);
+            }
+            if let Some(n) = &t.user {
+                rec.add_android_user_name(n);
+            }
+            rec.android_manual |= manual && t.plan == sim_core::ca_trust::AndroidPlan::Manual;
+            rec.trust_note = t.plan.note();
+        } else {
+            rec.android_image = true;
+            rec.trust_note = Some(sim_android::inspect::IMAGE_TRUST_NOTE.into());
         }
-        if let Some(n) = &trust.user {
-            rec.add_android_user_name(n);
-        }
-        rec.android_manual |= manual && trust.plan == sim_core::ca_trust::AndroidPlan::Manual;
-        rec.trust_note = trust.plan.note();
         rec.proxy_port = Some(port);
         rec.guest_proxy = Some(guest.clone());
         let undo = |trusted: bool| {
-            if trusted {
-                let (system, user): (Vec<String>, Vec<String>) =
-                    (trust.system.iter().cloned().collect(), trust.user.iter().cloned().collect());
+            if let (true, Some(t)) = (trusted, &trust) {
+                let (system, user): (Vec<String>, Vec<String>) = (t.system.iter().cloned().collect(), t.user.iter().cloned().collect());
                 let _ = adb.distrust_inspection_ca(&system, &user, std::slice::from_ref(&sha), &boot, rec.android_manual);
+            }
+            if let (true, Some(dir)) = (trusted, &image_dir) {
+                let _ = sim_android::inspect::distrust_through_image(dir, std::slice::from_ref(&sha));
             }
             crate::inspect::with_proxies(|m| m.remove(&key));
             crate::inspect::set_owned(&key, false);
@@ -438,7 +463,12 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             undo(false);
             return Err(e);
         }
-        if let Err(e) = adb.trust_inspection_ca(&trust, pem) {
+        let trusted = match (&trust, &image_dir) {
+            (Some(t), _) => adb.trust_inspection_ca(t, pem),
+            (None, Some(dir)) => sim_android::inspect::trust_through_image(dir, pem).map(|_| ()),
+            (None, None) => Err("no way to trust the simee CA".into()),
+        };
+        if let Err(e) = trusted {
             // A partial install (a mount, then a failure) is undone as well.
             undo(true);
             return Err(e);
@@ -449,7 +479,11 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             return Err(e);
         }
         let mut out = json!({"inspecting": true, "proxy_port": port, "guest_proxy": guest,
-            "ca": crate::inspect::ca_info(&ca), "trust": trust.plan.summary(), "body_limit": limit});
+            "ca": crate::inspect::ca_info(&ca), "trust": trust.as_ref().map_or_else(|| "image: emu's system store at each boot".to_owned(), |t| t.plan.summary()),
+            "body_limit": limit});
+        if image_dir.is_some() {
+            out["reboot_required"] = true.into();
+        }
         if let Some(note) = &rec.trust_note {
             out["trust_note"] = note.clone().into();
         }
@@ -501,6 +535,18 @@ fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
             false
         }
     };
+    // Through emu's image (#713): the declaration goes, whatever the record says (withdrawing
+    // what isn't there is nothing); the guest drops the CA at its next boot.
+    let (removed, image_withdrawn) = match &d.avd {
+        Some(avd) => match sim_android::inspect::distrust_through_image(&avd.dir, &shas) {
+            Ok(w) => (removed || w, w),
+            Err(e) => {
+                failures.push(e);
+                (removed, false)
+            }
+        },
+        None => (removed, false),
+    };
     crate::inspect::with_proxies(|m| m.remove(&key));
     crate::inspect::set_owned(&key, false);
     // On a failure the record stays as it was: removing is safe to run again.
@@ -513,6 +559,9 @@ fn inspect_off(android: &Android, d: &Device) -> Result<Value, String> {
                 "recovered": rec.is_some() && !was});
             if manual {
                 out["note"] = sim_core::ca_trust::manual_off_note().into();
+            }
+            if image_withdrawn {
+                out["reboot_required"] = true.into();
             }
             Ok(out)
         }
@@ -538,7 +587,8 @@ fn inspect_state(android: &Android, d: &Device) -> Value {
     v["stale"]["guest_proxy"] = current.filter(|c| rec.as_ref().and_then(|r| r.guest_proxy.as_ref()) == Some(c)).into();
     let shas = crate::inspect::known_shas(rec.as_ref());
     let (system, user) = rec.map(|r| (r.android_names, r.android_user_names)).unwrap_or_default();
-    v["stale"]["trusted"] = adb.trusts_inspection_ca(&system, &user, &shas).unwrap_or(false).into();
+    let image = d.avd.as_ref().is_some_and(|a| sim_android::inspect::image_trusts(&a.dir, &shas));
+    v["stale"]["trusted"] = (image || adb.trusts_inspection_ca(&system, &user, &shas).unwrap_or(false)).into();
     v
 }
 
@@ -698,13 +748,13 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// An image without `su` (google_play) can't take a CA in any store: by default inspection is
+    /// Under the stock emulator, an image without `su` (google_play) can't take a CA in any store: by default inspection is
     /// refused with what to do and nothing changes; `trust: "manual"` leaves the certificate for
     /// the person to install, says how while on, and off says the installed CA stays (#873).
     #[cfg(feature = "inspect")]
     #[test]
     fn network_inspect_on_an_image_without_root_is_refused_unless_manual() {
-        let (mut s, root, adb, _emulator) = session_named("inspect-noroot", Emu::Simee, "unrooted");
+        let (mut s, root, adb, _emulator) = session_named("inspect-noroot", Emu::Stock, "unrooted");
         let run = |s: &mut Session, method: &str, p: Value| run_on(s, "unrooted", method, p);
         adb.no_root();
         let err = run(&mut s, "network_inspect", json!({"on": true})).expect_err("no su");
@@ -725,6 +775,49 @@ mod tests {
         assert_eq!(off["ca_removed"], json!(false), "{off}");
         assert!(off["note"].as_str().is_some_and(|n| n.contains("stays trusted until you remove it")), "{off}");
         assert!(!adb.ca_offered() && adb.http_proxy().is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// An AVD simee's emu runs whose image has no root (google_play) is trusted through emu's
+    /// image (#713): the CA is declared in the AVD's directory, nothing is written to the guest's
+    /// stores, the answer says to reboot, and off withdraws it.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn network_inspect_without_root_declares_the_ca_through_the_image_and_off_withdraws_it() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-image", Emu::Simee, "imaged");
+        let run = |s: &mut Session, method: &str, p: Value| run_on(s, "imaged", method, p);
+        let avd_dir = s.android.backend().device("imaged").expect("device").avd.as_ref().expect("avd").dir.clone();
+        let sha = sim_netshape::inspect::pem_sha256(crate::inspect::ca().expect("ca").pem()).expect("sha");
+        adb.no_root();
+        let on = run(&mut s, "network_inspect", json!({"on": true})).expect("on");
+        assert!(sim_android::inspect::image_trusts(&avd_dir, std::slice::from_ref(&sha)), "declared: {on}");
+        assert_eq!(on["reboot_required"], json!(true), "{on}");
+        assert!(on["trust_note"].as_str().is_some_and(|n| n.contains("next boot")), "{on}");
+        assert!(!adb.ca_trusted() && !adb.ca_offered() && adb.http_proxy().is_some(), "the guest's stores are untouched");
+        assert!(crate::inspect::read_record("android:imaged").is_some_and(|r| r.android_image));
+        let off = run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        assert_eq!((off["ca_removed"].clone(), off["reboot_required"].clone()), (json!(true), json!(true)), "{off}");
+        assert!(!sim_android::inspect::image_trusts(&avd_dir, std::slice::from_ref(&sha)) && adb.http_proxy().is_none());
+        // The manual path stays available, and declares nothing.
+        let manual = run(&mut s, "network_inspect", json!({"on": true, "trust": "manual"})).expect("manual");
+        assert!(manual.get("reboot_required").is_none() && !sim_android::inspect::image_trusts(&avd_dir, &[sha]), "{manual}");
+        run(&mut s, "network_inspect", json!({"on": false})).expect("off");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `trust: "image"` on a rooted AVD declares too (and leaves the guest's stores alone); the
+    /// stock emulator never reads the declaration, so it is refused there.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn trust_image_is_asked_for_and_refused_under_the_stock_emulator() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-image-rooted", Emu::Simee, "imagedroot");
+        let on = run_on(&mut s, "imagedroot", "network_inspect", json!({"on": true, "trust": "image"})).expect("on");
+        assert!(on["trust"].as_str().is_some_and(|t| t.starts_with("image")) && !adb.ca_trusted(), "{on}");
+        run_on(&mut s, "imagedroot", "network_inspect", json!({"on": false})).expect("off");
+        std::fs::remove_dir_all(root).ok();
+        let (mut s, root, _adb, _emulator) = session_named("inspect-image-stock", Emu::Stock, "imagedstock");
+        let err = run_on(&mut s, "imagedstock", "network_inspect", json!({"on": true, "trust": "image"})).expect_err("stock");
+        assert!(err.contains("simee's emu"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 
