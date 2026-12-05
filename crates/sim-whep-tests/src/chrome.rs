@@ -36,9 +36,14 @@ const MAC_APPS: [&str; 2] = [
 ///   addresses, not `<uuid>.local` names the media server can't resolve.
 /// - the three `--disable-*` timers and backgrounding flags: a window nobody looks at keeps
 ///   decoding and drawing at full rate.
-const FLAGS: [&str; 13] = [
+/// - `--use-mock-keychain`: on macOS a navigation loads the profile's cookies, whose key Chrome
+///   reads from the login keychain ("Chrome for Testing Safe Storage"); with nobody to answer the
+///   keychain's prompt (a CI runner, a headless run) the request waits forever and the tab stays
+///   on `about:blank` (#2053). Ignored elsewhere.
+const FLAGS: [&str; 14] = [
     "--headless=new",
     "--no-sandbox",
+    "--use-mock-keychain",
     "--no-first-run",
     "--no-default-browser-check",
     "--autoplay-policy=no-user-gesture-required",
