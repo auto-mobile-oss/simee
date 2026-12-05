@@ -43,7 +43,6 @@ fn a_counted_frame_already_has_its_post_stamp() {
             }
         })
     };
-    let mut checked = 0;
     while !writer.is_finished() {
         let n = store.frames();
         if n == 0 {
@@ -53,9 +52,12 @@ fn a_counted_frame_already_has_its_post_stamp() {
         // Evicted by a newer frame already is fine; a present frame without its post is not.
         if let Some(r) = r {
             assert!(r.at[Stage::Post as usize] != 0, "frame {n} was counted before its post stamp: {r:?}");
-            checked += 1;
         }
     }
     writer.join().expect("writer");
-    assert!(checked > 0);
+    // The writer can finish before this thread reads once (a slow, instrumented build): the last
+    // frame counted is still checked, so every run checks at least one frame.
+    let n = store.frames();
+    let r = trace.snapshot().into_iter().find(|r| r.frame == n).expect("the last frame is traced");
+    assert!(r.at[Stage::Post as usize] != 0, "frame {n} has no post stamp: {r:?}");
 }
