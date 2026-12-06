@@ -120,6 +120,33 @@ fn a_web_views_content_hangs_under_its_host_with_the_web_content_pid() {
 }
 
 #[test]
+fn a_web_text_field_with_native_focus_is_not_input_focus() {
+    // The web fixture's "Learn more" link, turned into a text field that keeps the page's native focus
+    // and has no editing trait: a form on a page where nothing is being edited.
+    fn retype(v: &mut Value) -> bool {
+        if v.get("label") == Some(&json!("Learn more")) {
+            assert_eq!(v["native_focus"], json!(true));
+            v["type"] = json!(kind::TEXT_FIELD);
+            v["label"] = json!("Email");
+            return true;
+        }
+        match v {
+            Value::Object(m) => m.values_mut().any(retype),
+            Value::Array(a) => a.iter_mut().any(retype),
+            _ => false,
+        }
+    }
+    let mut fixture: Value = serde_json::from_str(WEB).expect("json");
+    assert!(retype(&mut fixture), "the link in the fixture");
+    let json = fixture.to_string();
+    let o = observe(&json);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    let f = labeled(safari, "Email").expect("the field");
+    assert_eq!((f.role, f.focused), (Role::TextField, Some(false)));
+    assert_eq!(o.focus.as_ref().and_then(|f| f.key.as_deref()), None);
+}
+
+#[test]
 fn a_window_that_reports_pixels_is_not_scaled_again() {
     let o = observe(WEB);
     let root = o.windows.iter().find(|w| w.class.as_deref() == Some("UIRootSceneWindow")).expect("root scene window");

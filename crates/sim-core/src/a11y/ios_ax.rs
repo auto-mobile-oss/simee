@@ -503,10 +503,11 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String) -> A11yNode {
     n.value = raw.value.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);
     n.bounds = raw.frame.and_then(|f| bounds(f, scale));
-    // Input focus: the element being edited, or a text field that says it has native focus. Native
-    // focus alone isn't input focus: a web page marks its heading, paragraphs and links with it.
-    let native_focus = truthy(raw.native_focus.as_ref());
-    let editing = traits & trait_bit::IS_EDITING != 0 || (role == Role::TextField && native_focus);
+    // Input focus is the element being edited (the editing trait), nothing else. Native focus isn't
+    // input focus: a web page marks its heading, paragraphs, links and text fields with it whether or
+    // not anything is being edited, and the field being edited can have it false. It stays a native
+    // field.
+    let editing = traits & trait_bit::IS_EDITING != 0;
     if raw.traits.is_some() {
         n.enabled = Some(traits & trait_bit::NOT_ENABLED == 0);
         n.selected = Some(traits & trait_bit::SELECTED != 0);
@@ -547,7 +548,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String) -> A11yNode {
         native.insert("window_context".into(), json!(c));
     }
     if raw.native_focus.is_some() {
-        native.insert("native_focus".into(), json!(native_focus));
+        native.insert("native_focus".into(), json!(truthy(raw.native_focus.as_ref())));
     }
     if let Some(v) = raw.interactive.as_ref() {
         native.insert("user_interaction_enabled".into(), json!(truthy(Some(v))));

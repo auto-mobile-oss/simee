@@ -376,9 +376,10 @@ static NSDictionary *observe(NSDictionary *req) {
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
     BOOL enabledNow = NO;
     if (!AppAxEnabled()) {
+        // Marked first, so a stop that lands between the two still turns it back off.
+        gEnabledByUs = YES;
         SetAppAxEnabled(1);
         enabledNow = YES;
-        gEnabledByUs = YES;
     }
     NSMutableArray *processes = [NSMutableArray array];
     NSMutableSet *done = [NSMutableSet set];
@@ -487,6 +488,21 @@ int main(int argc, char **argv) {
             unlink(gSocketPath);
             _exit(0);
         });
+        // A device shutdown or a plain kill sends SIGTERM (or SIGINT, SIGHUP): put the setting back
+        // then too. Only SIGKILL skips it.
+        static dispatch_source_t stops[3];
+        int sigs[3] = {SIGTERM, SIGINT, SIGHUP};
+        for (int i = 0; i < 3; i++) {
+            signal(sigs[i], SIG_IGN);
+            stops[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)sigs[i], 0,
+                                              dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+            dispatch_source_set_event_handler(stops[i], ^{
+                restore();
+                unlink(gSocketPath);
+                _exit(0);
+            });
+            dispatch_resume(stops[i]);
+        }
         printf("ready\n");
         for (;;) {
             int c = accept(s, NULL, NULL);
