@@ -49,6 +49,37 @@ pub struct Rule {
     pub rewrite_response: Option<ResponseRewrite>,
 }
 
+/// Reads header fields written as a list of `[name, value]` pairs (order and duplicates kept) or
+/// as an object of name to value (in the object's order).
+fn header_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+    use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("headers: a list of [name, value] pairs or an object of name to value")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(p) = a.next_element::<(String, String)>()? {
+                out.push(p);
+            }
+            Ok(out)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(p) = a.next_entry::<String, String>()? {
+                out.push(p);
+            }
+            Ok(out)
+        }
+        fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+            Err(E::custom("headers: a list of [name, value] pairs or an object of name to value"))
+        }
+    }
+    d.deserialize_any(V)
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -71,7 +102,7 @@ pub struct Match {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub query: Vec<(String, String)>,
     /// Header fields that must be present, each with a value matching its pattern (`*`: any).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "header_fields")]
     pub headers: Vec<(String, String)>,
 }
 
@@ -88,7 +119,7 @@ pub struct Respond {
     #[serde(default = "ok")]
     pub status: u16,
     /// Header fields as `[name, value]` pairs; the length is simee's to set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "header_fields")]
     pub headers: Vec<(String, String)>,
     /// The body: a string as it is, any other JSON value as JSON (and `application/json` unless
     /// `headers` name a type).
@@ -111,7 +142,7 @@ pub struct RequestRewrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Header fields to set, replacing any of the same name.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "header_fields")]
     pub set_headers: Vec<(String, String)>,
     /// Header fields to remove.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -124,7 +155,7 @@ pub struct RequestRewrite {
 pub struct ResponseRewrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "header_fields")]
     pub set_headers: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove_headers: Vec<String>,
@@ -614,6 +645,32 @@ mod tests {
 
     fn req<'a>(method: &'a str, host: &'a str, target: &'a str, headers: &'a [(String, String)]) -> Request<'a> {
         Request { method, host, target, headers }
+    }
+
+    #[test]
+    fn headers_take_pairs_or_an_object() {
+        let pairs =
+            Rules::parse(&json!([{"id": "a", "respond": {"headers": [["content-type", "text/html"], ["x-a", "1"]]}}]).to_string(), None)
+                .expect("parses");
+        let object =
+            Rules::parse(&json!([{"id": "a", "respond": {"headers": {"content-type": "text/html", "x-a": "1"}}}]).to_string(), None)
+                .expect("parses");
+        assert_eq!(pairs, object);
+        let dup =
+            Rules::parse(&json!([{"id": "a", "respond": {"headers": [["set-cookie", "a=1"], ["set-cookie", "b=2"]]}}]).to_string(), None)
+                .expect("parses");
+        assert_eq!(dup.rules[0].respond.as_ref().expect("parses").headers.len(), 2);
+        let both = Rules::parse(
+            &json!([{"id": "b", "match": {"headers": {"x": "*"}}, "rewrite_request": {"set_headers": {"y": "1"}}, "rewrite_response": {"set_headers": {"z": "2"}}}]).to_string(), None,
+        )
+        .expect("parses");
+        assert_eq!(both.rules[0].when.headers, [("x".to_owned(), "*".to_owned())]);
+        for bad in [json!("x"), json!(5)] {
+            let e = Rules::parse(&json!([{"id": "a", "respond": {"headers": bad}}]).to_string(), None).expect_err("refused");
+            assert!(e.contains("headers: a list of [name, value] pairs or an object of name to value"), "{e}");
+        }
+        let text = serde_json::to_string(&pairs.rules[0]).expect("parses");
+        assert!(text.contains(r#""headers":[["content-type","text/html"],["x-a","1"]]"#), "{text}");
     }
 
     #[test]
