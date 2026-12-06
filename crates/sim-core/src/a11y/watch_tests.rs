@@ -351,3 +351,58 @@ fn pokes_reach_only_the_devices_watchers_while_subscribed() {
     assert!(rx.try_recv().is_err());
     drop(other);
 }
+
+#[test]
+fn causes_go_on_the_wire_with_their_source_and_count() {
+    let mut causes = Causes::default();
+    causes.add(Cause::simee("tap"));
+    causes.add(Cause::accessibility(1021, None, Some(812)));
+    causes.add(Cause::simee("tap"));
+    causes.add(Cause::Retry);
+    assert_eq!(
+        causes.to_wire(),
+        vec![
+            json!({"source": "simee", "method": "tap", "count": 2}),
+            json!({"source": "accessibility", "notification": 1021, "name": "app_switched", "pid": 812, "count": 1}),
+            json!({"source": "retry", "count": 1}),
+        ]
+    );
+    let mut many = Causes::default();
+    for n in 0..(Causes::MAX as u32 + 3) {
+        many.add(Cause::accessibility(n, None, None));
+    }
+    assert_eq!(many.to_wire().last(), Some(&json!({"source": "more", "count": 3})));
+}
+
+#[test]
+fn a_failed_read_is_retried_with_backoff_until_it_gives_up_and_a_good_read_resets() {
+    let t0 = Instant::now();
+    let mut retry = Retry::default();
+    retry.after_read(t0, false);
+    assert_eq!(retry.due(), None, "a good read schedules nothing");
+    retry.after_read(t0, true);
+    assert_eq!(retry.due(), Some(t0 + Retry::FIRST));
+    assert!(!retry.take(t0), "not before it is due");
+    assert!(retry.take(t0 + Retry::FIRST));
+    assert_eq!(retry.due(), None, "taken once");
+    // Backing off: 0.5 s, 1 s, 2 s, 4 s, 4 s...
+    let mut at = t0 + Retry::FIRST;
+    let mut steps = Vec::new();
+    loop {
+        retry.after_read(at, true);
+        let Some(next) = retry.due() else { break };
+        steps.push(next - at);
+        assert!(retry.take(next));
+        at = next;
+    }
+    assert_eq!(steps[..4], [Duration::from_secs(1), Duration::from_secs(2), Retry::MAX_STEP, Retry::MAX_STEP]);
+    assert!(
+        at - t0 >= Retry::GIVE_UP && at - t0 <= Retry::GIVE_UP + Retry::MAX_STEP,
+        "the last read is the first past GIVE_UP; gave up {:?} after the first failure",
+        at - t0
+    );
+    // A good read starts it over.
+    retry.after_read(at, false);
+    retry.after_read(at, true);
+    assert_eq!(retry.due(), Some(at + Retry::FIRST));
+}

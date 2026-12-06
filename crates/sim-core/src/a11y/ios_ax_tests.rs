@@ -277,3 +277,54 @@ fn an_observation_says_whether_automation_mode_was_on() {
     assert_eq!(with(Value::Null), None);
     assert_eq!(observe(KEYBOARD).automation, None);
 }
+
+/// A read of SpringBoard (pid 1) and the apps `apps` (pid, bundle), in that order, one window each.
+fn apps_on_screen(apps: &[(i32, &str)]) -> Observation {
+    let window = |label: &str| {
+        format!(
+            r#"{{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":[{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}"#
+        )
+    };
+    let mut processes = vec![format!(r#"{{"pid":1,"bundle":"com.apple.springboard","role":"springboard","tree":{}}}"#, window("home"))];
+    for (pid, bundle) in apps {
+        processes.push(format!(r#"{{"pid":{pid},"bundle":"{bundle}","role":"app","tree":{}}}"#, window(bundle)));
+    }
+    observe(&format!(r#"{{"t":"observe","v":1,"ms":1,"processes":[{}]}}"#, processes.join(",")))
+}
+
+fn pids(o: &Observation) -> Vec<i32> {
+    o.windows.iter().map(|w| w.pid).collect()
+}
+
+#[test]
+fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
+    let mut order = AppOrder::default();
+    let mut one = apps_on_screen(&[(10, "a.settings")]);
+    order.apply(&mut one);
+    assert_eq!(pids(&one), [1, 10]);
+    // Safari comes on screen while Settings is still there (an app switch), listed after it.
+    let mut both = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    order.apply(&mut both);
+    assert_eq!(pids(&both), [1, 11, 10], "SpringBoard keeps its place; Safari is in front");
+    let focus = both.focus.as_ref().expect("focus");
+    assert_eq!(both.windows[focus.window].pid, 11, "the frontmost app's window has the focus");
+    assert!(both.windows[focus.window].focused && !both.windows[2].focused);
+    // Listed the other way around next time, the order holds.
+    let mut again = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut again);
+    assert_eq!(pids(&again), [1, 11, 10]);
+    // Settings leaves the screen, then comes back: it is the newest again.
+    let mut alone = apps_on_screen(&[(11, "a.safari")]);
+    order.apply(&mut alone);
+    let mut back = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut back);
+    assert_eq!(pids(&back), [1, 10, 11]);
+}
+
+#[test]
+fn without_history_the_helpers_order_stands() {
+    let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    let before = o.clone();
+    AppOrder::default().apply(&mut o);
+    assert_eq!(o, before);
+}

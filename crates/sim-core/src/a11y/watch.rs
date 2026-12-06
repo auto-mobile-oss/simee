@@ -44,6 +44,8 @@ pub enum Cause {
         #[serde(skip_serializing_if = "Option::is_none")]
         pid: Option<i32>,
     },
+    /// A read again after one in which a process couldn't be read ([`Retry`]).
+    Retry,
 }
 
 impl Cause {
@@ -126,6 +128,65 @@ impl Causes {
 
     pub fn is_empty(&self) -> bool {
         self.causes.is_empty() && self.dropped == 0
+    }
+
+    /// The causes as a diff frame's `causes` (`wire::DiffFrame::causes`): each with its `source`
+    /// and `count`, and the ones past [`Causes::MAX`] as one `{"source": "more", "count": n}`.
+    pub fn to_wire(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self.causes.iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
+        if self.dropped > 0 {
+            out.push(json!({"source": "more", "count": self.dropped}));
+        }
+        out
+    }
+}
+
+/// When to read again after a read in which a process couldn't be read (an app or SpringBoard
+/// whose accessibility server isn't loaded yet, right after boot or launch). The watch keeps that
+/// process's last good windows ([`keep_failed`]); without this, it would read it again only at the
+/// next trigger, which a static screen never sends. The retries back off from
+/// [`Retry::FIRST`] to [`Retry::MAX_STEP`] and stop [`Retry::GIVE_UP`] after the first failed read
+/// in a row (a process that never answers costs a bounded number of reads); a good read resets
+/// them. An idle screen whose reads succeed still gets no read at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Retry {
+    since: Option<Instant>,
+    step: Duration,
+    next: Option<Instant>,
+}
+
+impl Retry {
+    pub const FIRST: Duration = Duration::from_millis(500);
+    pub const MAX_STEP: Duration = Duration::from_secs(4);
+    pub const GIVE_UP: Duration = Duration::from_secs(30);
+
+    /// A read ended at `now`; `failed` when a process in it couldn't be read.
+    pub fn after_read(&mut self, now: Instant, failed: bool) {
+        if !failed {
+            *self = Self::default();
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= Self::GIVE_UP {
+            self.next = None;
+            return;
+        }
+        self.step = if self.step.is_zero() { Self::FIRST } else { (self.step * 2).min(Self::MAX_STEP) };
+        self.next = Some(now + self.step);
+    }
+
+    /// When the next retry is due, if one is.
+    pub fn due(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// Whether a retry is due at `now`; it is taken (the next comes after the read it causes).
+    pub fn take(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|at| at <= now) {
+            self.next = None;
+            return true;
+        }
+        false
     }
 }
 
