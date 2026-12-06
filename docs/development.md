@@ -618,8 +618,12 @@ dependencies (#1768). The rules:
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
-  entry beside the old one. `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix
-  (the key without its two hashes, on main's ref) it keeps the newest entry. It has to run after
+  entry beside the old one; a toolchain or Chrome pin change does the same to the
+  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries.
+  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix (rust-cache's key without
+  its two hashes, rustup's host, Chrome's OS and arch, on main's ref) it keeps the most recently
+  created entry. Created, not last used: a pull request on the old lockfile restores the old
+  entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
   `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml` and
   `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
@@ -638,7 +642,8 @@ dependencies (#1768). The rules:
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
-  build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop. Add an
+  build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop, and
+  `release.yml`'s desktop builds run every few days, at a version bump. Add an
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
   `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
@@ -646,10 +651,15 @@ dependencies (#1768). The rules:
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
-  usage and the largest entries, warns past 8 GB and fails past 9.5 GB. Run them by hand with
+  usage, the bytes per ref and the largest entries, warns past 8 GB and fails past 9.5 GB. Both
+  read the entry list through `scripts/ci/cache-list.sh`, page by page (`gh api --paginate` can
+  stop after the first page). `cache-usage.sh` sums that list rather than asking
+  `actions/cache/usage`, which is refreshed only every few minutes: measured right after the
+  prune, it can still count the entries just deleted (it read 12.73 GB on 2026-12-06 after a
+  Rune bump changed every desktop key). Run them by hand with
   `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`; give
-  `cache-prune.sh` a saved `gh api 'repos/kaeawc/simee/actions/caches?per_page=100'` answer to see
-  what it would delete without deleting.
+  either script a saved `GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-list.sh` answer to see
+  what it would count or delete without deleting.
 
 ## Self-hosted macOS runners
 
