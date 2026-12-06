@@ -121,6 +121,7 @@ pub struct Instance {
     pub clock: std::sync::Arc<emu_vmm::clock::GuestClock>,
     /// The whole-system profiler (#186): the console's `profile` runs it, the machine binds it to
     /// each boot's vCPUs.
+    #[cfg_attr(not(hv), allow(dead_code))]
     pub profiler: std::sync::Arc<emu_vmm::profile::hub::Hub>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
