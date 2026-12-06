@@ -4614,7 +4614,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// `last` other than `<n>s|m|h|d`, a `predicate` the stream doesn't carry and a device whose boots
 /// can't be told apart are answered by `log show`, as without `stream`. When every recent reader
 /// asks for the same `predicate`, the stream carries it (`log stream --predicate`), so the device
-/// filters. Windows are cut at each line's own timestamp, as `log show` cuts them. The stream
+/// filters. An explicit `stream: false` stops the device's kept stream and answers `{stream_stopped:
+/// true, lines}`. Windows are cut at each line's own timestamp, as `log show` cuts them. The stream
 /// doesn't carry everything `log show` does (iOS 27.2): launchd_sim's lines (0 of 271 over an app
 /// launch and terminate; 48 of 396 lines, 12%, in 28 s of a settled device), signpost state dumps
 /// (`Sd`) and `Last log repeated` lines (with launchd_sim's, 195 of 18,476 lines, 1%, in 12 s of a
@@ -4623,6 +4624,8 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (last, predicate, stream) = log_options(p)?;
     let device = s.device(p)?;
     let source = DeviceLog(&device);
+    // An explicit `stream: false` stops this device's kept stream (#139); the read then goes to `log show`.
+    let stopped = crate::ios_logs::stops_stream(opt_bool(p, "stream")?) && LOG_STREAMS.stop(&device.udid());
     let streamed = if stream {
         let key = BootKey::of(device.state() == DeviceState::Booted, None, device.last_booted_at());
         LOG_STREAMS.window(&device.udid(), key, last, predicate, &source)
@@ -4633,7 +4636,7 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
         Some(lines) => lines,
         None => source.show(last, predicate)?,
     };
-    Ok(lines.into_iter().map(Value::String).collect())
+    Ok(crate::ios_logs::answer(lines, stopped))
 }
 
 /// `frame_stats` (#676): the app's frames from Core Animation's commit signposts, read through

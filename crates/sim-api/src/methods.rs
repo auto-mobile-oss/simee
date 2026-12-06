@@ -1159,7 +1159,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "logs",
         "device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream",
+         min_level (V..F). stream: one kept stream (iOS: stream false stops it and answers {stream_stopped, lines})",
     ),
     (
         "processes",
