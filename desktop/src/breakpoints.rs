@@ -325,6 +325,8 @@ pub struct Paused {
     pub editor: Option<Editor>,
     /// The hold a release was sent for, until it answers.
     pub releasing: Option<String>,
+    /// The hold a drop was sent for (a 502 edit): its answer says "dropped", not "edited".
+    dropping: Option<String>,
     /// The next poll lists what is held again.
     stale: bool,
     /// The next poll releases this hold, with this edit.
@@ -366,6 +368,7 @@ impl Paused {
         self.editor = None;
         self.error = None;
         self.releasing = None;
+        self.dropping = None;
         self.want_release = None;
     }
 
@@ -380,6 +383,7 @@ impl Paused {
     pub fn release(&mut self, id: &str, edit: Option<Value>) {
         self.notice = None;
         self.releasing = Some(id.to_owned());
+        self.dropping = None;
         self.want_release = Some((id.to_owned(), edit));
     }
 
@@ -392,6 +396,7 @@ impl Paused {
     pub fn drop_hold(&mut self, id: &str) {
         if let Some(stage) = self.holds.iter().find(|h| h.id == id).map(|h| h.stage) {
             self.release(id, Some(dropped(stage)));
+            self.dropping = Some(id.to_owned());
         }
     }
 
@@ -421,7 +426,14 @@ impl Paused {
     /// `network_release`'s answer: the form on it closes, and what is held is listed again.
     pub fn released(&mut self, v: &Value) {
         let id = v["released"].as_str().unwrap_or("the hold");
-        let how = if v["edited"] == true { "edited" } else { "as it was" };
+        let was_dropped = self.dropping.take().is_some_and(|d| d == id);
+        let how = if was_dropped {
+            "dropped"
+        } else if v["edited"] == true {
+            "edited"
+        } else {
+            "as it was"
+        };
         self.notice = Some(format!("{id} let go, {how}"));
         if self.editor.as_ref().is_some_and(|e| e.hold.id == id) {
             self.editor = None;
@@ -786,6 +798,18 @@ mod tests {
         assert_eq!(p.notice.as_deref(), Some("p1 let go, as it was"));
         assert!(p.releasing.is_none() && p.holds.len() == 1);
         assert!(p.take_list_request() && !p.take_list_request());
+    }
+
+    #[test]
+    fn a_dropped_hold_says_dropped_and_an_edited_one_still_says_edited() {
+        let mut p = listed();
+        p.drop_hold("p1");
+        assert!(p.take_release_request().is_some());
+        p.released(&json!({"released": "p1", "edited": true}));
+        assert_eq!(p.notice.as_deref(), Some("p1 let go, dropped"));
+        p.release("p2", Some(json!({"rewrite_response": {"status": 503}})));
+        p.released(&json!({"released": "p2", "edited": true}));
+        assert_eq!(p.notice.as_deref(), Some("p2 let go, edited"));
     }
 
     #[test]
