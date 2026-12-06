@@ -21,6 +21,25 @@ pub fn check_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The most bytes of UTF-8 an Android app can read off the guest clipboard: the app's paste
+/// fetches the whole clip in one binder reply (`IClipboard.getPrimaryClip`), which must fit the
+/// process's binder buffer (1 MiB less two pages, 1,040,384 bytes) with the reply's header and
+/// whatever else is in flight. Above it the guest holds the clip, but every app that reads it
+/// (the app pasting, and on API 30 and 35 Gboard as soon as it looks) dies with a failed binder
+/// transaction. Measured on API 30, 35 and 36 (#1420): 1,040,000 bytes pasted; 1,048,576 killed
+/// the app. 1,000,000 leaves room for the header and other transactions.
+pub const ANDROID_APP_READ_MAX: usize = 1_000_000;
+
+/// The warning for an Android `clipboard_set` of `len` bytes, when apps can't read that much
+/// ([`ANDROID_APP_READ_MAX`]); `None` when they can. The text is set either way.
+pub fn android_size_warning(len: usize) -> Option<String> {
+    (len > ANDROID_APP_READ_MAX).then(|| {
+        format!(
+            "the clipboard holds all {len} bytes, but an Android app reads a clip in one binder transaction, so pasting more than about {ANDROID_APP_READ_MAX} bytes kills the app that reads it (and on some images the keyboard); set less to paste it"
+        )
+    })
+}
+
 /// The console command that reads the guest clipboard byte-exact.
 pub const ANDROID_GET: &str = "clipboard get-hex";
 
@@ -173,6 +192,14 @@ mod tests {
         assert_eq!(check_text(&"a".repeat(MAX_BYTES)), Ok(()));
         let err = check_text(&"a".repeat(MAX_BYTES + 1)).expect_err("over");
         assert!(err.contains(&MAX_BYTES.to_string()), "{err}");
+    }
+
+    #[test]
+    fn a_clip_too_big_for_an_app_to_read_is_set_with_a_warning() {
+        assert_eq!(android_size_warning(0), None);
+        assert_eq!(android_size_warning(ANDROID_APP_READ_MAX), None);
+        let w = android_size_warning(1 << 20).expect("1 MiB");
+        assert!(w.contains("1048576 bytes") && w.contains(&ANDROID_APP_READ_MAX.to_string()), "{w}");
     }
 
     #[test]
