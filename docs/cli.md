@@ -119,6 +119,47 @@ hinge). An image can't boot another family's form factor, and the error says whi
 `emu` itself stays a drop-in for the SDK's `emulator` (`emu -avd <name>`, `make shim`); see
 [docs/android.md](android.md).
 
+## Desktop
+
+```bash
+simee ui                       # open the desktop window of this simee's version
+simee ui --path                # print which desktop would run and where it came from; runs nothing
+simee ui --update [--yes]      # download this version's desktop again
+simee ui -- --scene demo       # arguments after `--` go to the desktop
+```
+
+`ui` (`desktop` is a hidden alias) isn't an API method: it opens a window on the machine the CLI
+runs on. It runs the first desktop it finds, in this order:
+
+1. Beside `simee` (`simee.app` or `simee-desktop` on macOS, `simee-desktop.exe` on Windows,
+   `simee-desktop` on Linux), also beside the file a symlinked `simee` points at. Scoop's shim
+   runs the real `apps/simee/current/simee.exe`, so its `simee-desktop.exe` is found here, as is
+   the desktop in an unpacked Linux tarball.
+2. In the package's prefix: Homebrew's `bin/simee` resolves into `Cellar/simee/<v>/bin/`, and the
+   formula's `Cellar/simee/<v>/simee.app` (or `libexec/simee.app`) is found there.
+3. On macOS, `/Applications/simee.app`, then `~/Applications/simee.app` (a cask, or a drag from
+   the dmg). Only the first two are taken to match the CLI's version: when this app's
+   `CFBundleShortVersionString` differs, a one-line note says so and it opens anyway. Nothing is
+   downloaded over it.
+4. One fetched earlier into `<state dir>/desktop/<version>/`.
+5. Else the release's build for this version (`simee-desktop-v<version>-<target>.tar.gz`, `.zip`
+   on Windows, from the `v<version>` GitHub release), the fallback for cargo and tarball
+   installs.
+
+The download uses the host's own `curl` and `tar`, is checked against the release's `.sha256`
+and is unpacked in a temporary folder before it is renamed into place, so a half-done download
+never runs; when two run at once, the second runs the first one's copy. The first download goes
+through the tooling policy's download class as `simee-desktop` at the version (`simee tooling
+policy`): `ask` prompts on a terminal, and without one it refuses and names `simee ui --yes`;
+`never` and a pin refuse; a `tooling.json` that doesn't read asks and says why. `--update`
+replaces only the fetched copy: a desktop installed by a package manager or in Applications still
+runs. On macOS the app opens through `open` (with `-n` and `--args` only when there are arguments
+to pass, so a running app otherwise comes to the front); elsewhere the desktop starts in its own
+process group and the command returns. Releases are built for Apple silicon and Intel Macs,
+x86_64 Linux and x86_64 Windows. A file curl downloads carries no quarantine or Mark of the Web,
+so Gatekeeper and SmartScreen don't check it; its integrity rests on the release's SHA-256,
+fetched over HTTPS.
+
 ## Tooling updates
 
 ```bash

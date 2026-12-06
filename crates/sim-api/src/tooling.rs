@@ -278,6 +278,30 @@ pub fn update_hint() -> Option<String> {
     check::hint(&crate::state_dir()?)
 }
 
+/// The tooling policy's answer to downloading `id` at `revision` outside the API (`simee
+/// desktop`'s fetch, #2082): a pin or `never` refuses, and `auto` goes ahead only with a lock
+/// naming that exact revision, as for `tooling_stage`. No state directory asks; a policy or lock
+/// file that doesn't read asks with why as the note, so a broken file meant to say `never` warns
+/// rather than quietly allowing.
+pub fn download_decision(id: &str, revision: &str) -> sim_core::tooling_policy::Decision {
+    match state_dir() {
+        Ok(state) => download_decision_in(&state, id, revision),
+        Err(_) => sim_core::tooling_policy::Decision::Ask(None),
+    }
+}
+
+fn download_decision_in(state: &Path, id: &str, revision: &str) -> sim_core::tooling_policy::Decision {
+    use sim_core::tooling_policy::{Action, Class, Decision};
+    let rules = change::Rules::read(state);
+    match rules.decide(None, &Action { class: Class::Download, id, revision: Some(revision), in_use: None, unreferenced: false }) {
+        Decision::Ask(note) => Decision::Ask(match (rules.problem, note) {
+            (Some(p), Some(n)) => Some(format!("{p}; {n}")),
+            (p, n) => p.or(n),
+        }),
+        d => d,
+    }
+}
+
 /// The state directory the policy and pins live in.
 fn state_dir() -> Result<PathBuf, String> {
     crate::state_dir()
