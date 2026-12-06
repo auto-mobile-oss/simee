@@ -158,7 +158,7 @@ context descriptors, the stable Swift ABI: name at +8, the parent chain up to th
 nested types as `Outer.Inner` (a type declared in `extension Outer` is listed as `Inner`: an
 extension's descriptor names its extended type only as a mangled name, not a parent context, so
 the parent isn't known without demangling; a known limit); then the types of SwiftUI's images that share a name with one of
-them. `sim_core::agtrace::Modules` reads it:
+them. `sim_core::agtrace::Modules` reads it (the format; the sample's real list is below):
 
 ```
 1
@@ -176,9 +176,24 @@ type (what the body returns) names a type only the app declares (a name SwiftUI 
 as `Row` or `Label` if both do, is no evidence, or the two rows could swap): the app's `RootView` returns a
 `TupleView` of `StaticHeader`, `CounterLabel` and so on, SwiftUI's a `ModifiedContent` of its own
 types. Where all or none do, the rule can't tell them apart and they stay one row, the app's. A
-`StaticBody` and a `DynamicBody` of one type have one value type, so they stay one row. On the
-launch fixture with a module list written by hand from the sample's source, `RootView` becomes the
-app's 8 (what the app counted) and SwiftUI's 1.
+`StaticBody` and a `DynamicBody` of one type have one value type, so they stay one row.
+
+**On a simulator** (iOS 27.2, debug build, 2026-12-05): the list the tracer wrote for the sample has
+no `framework` line, and one line that isn't the app's (`app __C WritingOptions`, the imported
+`JSONSerialization.WritingOptions`; the reader drops module `__C`). SwiftUI declares no top-level
+`RootView`: its `RootView`s are nested (`TabItem.RootView`, `MainMenuItemHost.RootView`,
+`_TestApp.RootView`, UIKit's `ToolbarVisualProvider.RootView`), the tracer lists them as
+`Outer.RootView`, and the trace names a nested type by its own name alone, so type 35 prints as
+`RootView` with no list entry to match. Two body types of one whole name with different value types
+are two types, so the value-type rule splits them unlisted too, the framework's row with module null.
+On the launch fixture with that captured list, `RootView` is the app's 8 (what the app counted) and
+the framework's 1. A `ui_updates` window can't show that split on the sample: type 35 is evaluated
+once, at launch, before the tracer's `start` (with `relaunch: true` too). Over a window of the
+running app the rows match the app's own counts between two of its reports (4.0 s: `CounterLabel`
+16/16, `RootView` 16/16, `PulseDot` 232/232, `PublishedLabel` 8/8, `Row` 7/7, `ObservedLabel` 4/4,
+`Rows` 4/4, `EighthLabel` 2/2), every one `app: true` in module `UpdatesSample`, and SwiftUI's views
+`app: false`. The same nesting means an app's nested view (`Outer.Inner`, `Inner` in the trace)
+finds no list entry and is classed a framework's: not yet handled.
 
 Checked on the host, not on a simulator: the library inserted into a macOS SwiftUI program lists
 its types (a nested and a private one included) and SwiftUI's `Text` and `EmptyView` for the
@@ -258,7 +273,7 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 | `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function, a body in a constrained extension or another module's extension, and a name two of the app's types share (two files' private types of one name included); only types with a SwiftUI `View` conformance count | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/kaeawc/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
 | `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`, `initial evaluation`) | Names (`__tick`, `_model`, `\Observed.value`) aren't in the trace: an external input is an `_External` node of value type `()`, and an observation invalidates the body itself, with no key path; `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)). A host check (iPhone 17, iOS 27.2, 12 s of the sample app at `AG_TRACE=3`) classed every view's updates the way `_printChanges` did, with a separate reader; simee's decoder is tested on a synthetic trace of the same event sequences, and has not yet read a device's level 3 trace |
 | `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
-| `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart. Not yet checked on a simulator; no `app_only` filter yet |
+| `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart, listed or not (SwiftUI's nested `RootView`s aren't). Checked on an iOS 27.2 simulator ([Modules](#modules)); an app's nested view is classed a framework's; no `app_only` filter yet |
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
 | watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |

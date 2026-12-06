@@ -135,6 +135,9 @@ pub struct Summary {
 /// The format version on a module list's first line.
 pub const MODULES_VERSION: &str = "1";
 
+/// The module Swift gives the types the Clang importer makes.
+const CLANG_IMPORTED: &str = "__C";
+
 /// The nominal types an app's own images declare, by name, with their modules: what the tracer
 /// writes at `stop` (`<pid>.modules`). One line a type after the version line, fields split by a
 /// tab: `app`, the module and the name (`Outer.Inner` for a nested type, generics left out), or
@@ -160,7 +163,9 @@ impl Modules {
             let (Some(class), Some(module), Some(name), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
                 continue;
             };
-            if module.is_empty() || name.is_empty() {
+            // `__C` is the Clang importer's: an imported C or Objective-C type the app's binary
+            // lists (the sample's `JSONSerialization.WritingOptions`), the SDK's, not the app's.
+            if module.is_empty() || name.is_empty() || module == CLANG_IMPORTED {
                 continue;
             }
             let into = match class {
@@ -202,18 +207,24 @@ type Origin = (Option<String>, Option<bool>);
 
 /// Classes every body node type by `modules`.
 fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules: &Modules) -> HashMap<u64, Origin> {
-    // The body types of each name the app and a framework both declare.
+    // The body types of each of the app's names: by name without generics where a framework
+    // declares it too, by the whole name otherwise. The tracer lists a framework's type only where
+    // its full name is one of the app's, but the trace names a nested type by its own name alone:
+    // SwiftUI's `RootView`s are all nested (`TabItem.RootView`, `MainMenuItemHost.RootView`, checked
+    // on iOS 27.2) and unlisted, yet print as `RootView`. Two body types of one whole name with
+    // different value types are two types (a type's static and dynamic bodies return one value), so
+    // the rule below tells them apart unlisted too, the framework's with no module.
     let mut shared: HashMap<&str, Vec<u64>> = HashMap::new();
     for (id, name) in bodies {
-        if modules.app_module(name).is_some() && modules.shared(name) {
-            shared.entry(head(name)).or_default().push(*id);
+        if modules.app_module(name).is_some() {
+            shared.entry(if modules.shared(name) { head(name) } else { name.as_str() }).or_default().push(*id);
         }
     }
     // The ones whose body returns another type only the app declares are the app's; where all or none do,
     // the rule can't tell, and all are taken for the app's (one row, as without the list).
     let mut framework: HashSet<u64> = HashSet::new();
     for (name, ids) in &shared {
-        let apps: Vec<bool> = ids.iter().map(|id| values.get(id).is_some_and(|v| modules.names_an_app_type(v, name))).collect();
+        let apps: Vec<bool> = ids.iter().map(|id| values.get(id).is_some_and(|v| modules.names_an_app_type(v, head(name)))).collect();
         if apps.iter().any(|a| *a) && !apps.iter().all(|a| *a) {
             framework.extend(ids.iter().zip(&apps).filter(|(_, a)| !**a).map(|(id, _)| *id));
         }
@@ -1255,8 +1266,10 @@ mod tests {
         assert_eq!(s.views.iter().map(|v| (v.name.as_str(), v.updates)).collect::<Vec<_>>(), [("New", 2), ("Old", 1)]);
     }
 
-    /// The module list the tracer would write for the sample app, written by hand from
-    /// `UpdatesSample.swift` (a synthetic sidecar in the documented format: no device wrote it).
+    /// The module list the tracer wrote for the sample app (debug build) on an iOS 27.2 simulator,
+    /// at the `stop` of a `ui_updates` window (2026-12-05). It has no `framework` line: SwiftUI's
+    /// `RootView`s are nested types (`TabItem.RootView` and others), so none has the app's full
+    /// name. And it lists `__C WritingOptions`, the imported `JSONSerialization.WritingOptions`.
     const SAMPLE_MODULES: &str = include_str!("../testdata/agtrace-updates-sample-ios27.2.modules");
 
     #[test]
@@ -1266,8 +1279,11 @@ mod tests {
         assert!(s.modules);
         let rows =
             |name: &str| s.views.iter().filter(|v| v.name == name).map(|v| (v.module.as_deref(), v.app, v.updates)).collect::<Vec<_>>();
-        // The app counted 8; SwiftUI's own `RootView` is the ninth, a row of its own now.
-        assert_eq!(rows("RootView"), [(Some("UpdatesSample"), Some(true), 8), (Some("SwiftUI"), Some(false), 1)]);
+        // The app counted 8; SwiftUI's own `RootView` is the ninth, a row of its own now. The list
+        // names no framework type of that name (SwiftUI's is nested), so its module is unknown.
+        assert_eq!(rows("RootView"), [(Some("UpdatesSample"), Some(true), 8), (None, Some(false), 1)]);
+        // The Clang importer's types are not the app's.
+        assert_eq!((modules.app_module("WritingOptions"), modules.app_module("Probe")), (None, Some("UpdatesSample")));
         for (name, updates) in SAMPLE_COUNTS.iter().filter(|(n, _)| *n != "RootView") {
             assert_eq!(rows(name), [(Some("UpdatesSample"), Some(true), *updates)], "{name}");
         }
@@ -1312,12 +1328,58 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_module_list_and_refuses_another_version() {
-        let m = Modules::parse("1\napp\tA\tRow\napp\tA\tOuter.Inner\nframework\tSwiftUI\tRow\nbogus line\napp\t\tX\nother\tB\tY\n")
-            .expect("version 1");
+    fn an_unlisted_framework_type_of_the_apps_name_splits_only_by_its_whole_name() {
+        let mut t = Vec::new();
+        for (node, kind) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)] {
+            ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
+            ev(&mut t, BEGIN_NODE_UPDATE, Some(1.0), &[(3, node)]);
+            ev(&mut t, END_NODE_UPDATE, Some(1.001), &[(3, node)]);
+        }
+        let typed = |out: &mut Vec<u8>, id: u64, name: &str, value: &str| {
+            let mut p = Vec::new();
+            for (field, text) in [(2u64, name), (3, value)] {
+                put_varint(&mut p, field << 3 | 2);
+                put_varint(&mut p, text.len() as u64);
+                p.extend_from_slice(text.as_bytes());
+            }
+            put_varint(&mut p, 1 << 3);
+            put_varint(&mut p, id);
+            record(out, 3, &p);
+        };
+        // `Root`: the app's body returns its `Header`; a framework's nested `Root`, which the list
+        // doesn't name, returns its own types: two rows. `Card<…>`: one generic type of the app's,
+        // two instances returning different values (one with the app's `Header`): one type, so it
+        // isn't split even though one value names an app type and the other doesn't.
+        typed(&mut t, 1, "StaticBody<ViewBodyAccessor<Root>, MainThreadFlags>", "VStack<Header>");
+        typed(&mut t, 2, "StaticBody<ViewBodyAccessor<Root>, MainThreadFlags>", "ModifiedContent<Content, Padding>");
+        typed(&mut t, 3, "StaticBody<ViewBodyAccessor<Card<Header>>, MainThreadFlags>", "VStack<Header>");
+        typed(&mut t, 4, "StaticBody<ViewBodyAccessor<Card<Text>>, MainThreadFlags>", "VStack<Text>");
+        typed(&mut t, 5, "StaticBody<ViewBodyAccessor<Header>, MainThreadFlags>", "Text");
+        let m = Modules::parse("1\napp\tApp\tRoot\napp\tApp\tCard\napp\tApp\tHeader\n").expect("list");
+        let s = summarize_with(Cursor::new(t), None, 1, Some(&m)).expect("summary");
+        let mut rows: Vec<_> = s.views.iter().map(|v| (v.name.as_str(), v.module.as_deref(), v.app, v.updates)).collect();
+        rows.sort_unstable();
         assert_eq!(
-            (m.app_module("Row<Text>"), m.app_module("Outer.Inner"), m.app_module("X"), m.app_module("Y")),
-            (Some("A"), Some("A"), None, None)
+            rows,
+            [
+                ("Card<Header>", Some("App"), Some(true), 1),
+                ("Card<Text>", Some("App"), Some(true), 1),
+                ("Header", Some("App"), Some(true), 1),
+                ("Root", None, Some(false), 1),
+                ("Root", Some("App"), Some(true), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_a_module_list_and_refuses_another_version() {
+        let m = Modules::parse(
+            "1\napp\tA\tRow\napp\tA\tOuter.Inner\nframework\tSwiftUI\tRow\nbogus line\napp\t\tX\nother\tB\tY\napp\t__C\tZ\n",
+        )
+        .expect("version 1");
+        assert_eq!(
+            (m.app_module("Row<Text>"), m.app_module("Outer.Inner"), m.app_module("X"), m.app_module("Y"), m.app_module("Z")),
+            (Some("A"), Some("A"), None, None, None)
         );
         assert!(m.shared("Row") && !m.shared("Outer.Inner"));
         assert_eq!((Modules::parse("2\napp\tA\tRow\n"), Modules::parse("")), (None, None));
