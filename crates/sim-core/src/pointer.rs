@@ -26,6 +26,13 @@
 //! time (the pointer hides) and relaunching the app don't move it, and its error doesn't add up:
 //! 120 calls to random points after one homing all landed within 0.32 pt on iOS 27.2 (2026-11-27).
 //! A last report of 0.31 pt (an overrun of 0.16 pt) did add up, to 0.78 pt within 80 calls.
+//!
+//! Every simee process (a server, the desktop, a CLI call) keeps its own record of where it left
+//! the pointer, and the pointer is one per device: a process that moved on from its own record
+//! after another process had moved the pointer would land off by the other's move. So each one
+//! marks the device as its own ([`Mover`], in a file all of them share) before it moves the
+//! pointer, and moves on from its record only while the mark is still the one it wrote; any other
+//! mark homes first ([`HeldPointer::start`]).
 
 use std::time::Duration;
 
@@ -110,6 +117,35 @@ pub enum Held {
     Lost,
 }
 
+/// Which process last moved a device's pointer, and which of its moves that was: the mark a
+/// process writes (in a file every simee process shares) before it moves the pointer. A process
+/// that finds a mark other than the last one it wrote knows another process moved the pointer
+/// since, so where it left the pointer is no longer where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mover {
+    /// The process's own token: unique per process, not only per PID (a PID is reused).
+    pub owner: u64,
+    /// Counts every move of the device's pointer, by any process.
+    pub seq: u64,
+}
+
+impl Mover {
+    /// The mark process `owner` writes before it moves the pointer, after the `last` one read.
+    pub fn next(last: Option<Mover>, owner: u64) -> Self {
+        Self { owner, seq: last.map_or(1, |m| m.seq.wrapping_add(1)) }
+    }
+
+    /// A mark as [`Mover::render`] writes it; `None` for anything else (a missing or torn file).
+    pub fn parse(s: &str) -> Option<Self> {
+        let (owner, seq) = s.trim().split_once(' ')?;
+        Some(Self { owner: owner.parse().ok()?, seq: seq.parse().ok()? })
+    }
+
+    pub fn render(self) -> String {
+        format!("{} {}\n", self.owner, self.seq)
+    }
+}
+
 /// A device's [`Held`] state and where its pointer is, kept for the boot they were made in: a
 /// reboot lets every button go and puts the pointer back where simee can't see it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -117,6 +153,8 @@ pub struct HeldPointer {
     boot: Option<BootKey>,
     held: Held,
     place: Option<Place>,
+    /// The mark this process wrote for the move that left the pointer at `place`.
+    mover: Option<Mover>,
 }
 
 /// Where the last call left the pointer: the point, how many calls have moved it since it was
@@ -137,27 +175,39 @@ impl HeldPointer {
 
     /// Where a call in `boot` moves the pointer from, or `None` to home it first: where a held
     /// button keeps it (a drag never homes), else where the last call in this boot left it,
-    /// unless a call failed since, the device turned (the caller's [`Epoch`]: its count of rotations and
+    /// unless a call failed since, another process moved the pointer since (`last`, the device's
+    /// [`Mover`] mark as read now, isn't the one this process wrote; an unreadable mark counts as
+    /// another's), the device turned (the caller's [`Epoch`]: its count of rotations and
     /// folds, or the interface orientation, changed: the screen's axes did), or [`REHOME_EVERY`] calls have moved it since it
     /// was last homed.
-    pub fn start(&self, boot: Option<BootKey>, epoch: impl Into<Epoch>) -> Option<Point> {
+    pub fn start(&self, boot: Option<BootKey>, epoch: impl Into<Epoch>, last: Option<Mover>) -> Option<Point> {
         if let Held::Down { at, .. } = self.get(boot) {
             return Some(at);
         }
-        let place = self.place.filter(|_| boot.is_some() && boot == self.boot)?;
+        let place = self.place.filter(|_| boot.is_some() && boot == self.boot && last.is_some() && last == self.mover)?;
         (place.epoch == epoch.into() && place.moves < REHOME_EVERY).then_some(place.at)
     }
 
     /// Records what a call left held in `boot` and where it left the pointer (`at`; `None` when
     /// that isn't known for sure, so the next call homes: [`lands_at`], a stalled run), having
-    /// homed it first (`homed`) or moved on from [`HeldPointer::start`], under `epoch`.
-    pub fn set(&mut self, boot: Option<BootKey>, held: Held, at: Option<Point>, homed: bool, epoch: impl Into<Epoch>) {
+    /// homed it first (`homed`) or moved on from [`HeldPointer::start`], under `epoch`, with the
+    /// [`Mover`] mark it wrote before it moved the pointer (`None`: none was written, so the next
+    /// call homes).
+    pub fn set(
+        &mut self,
+        boot: Option<BootKey>,
+        held: Held,
+        at: Option<Point>,
+        homed: bool,
+        epoch: impl Into<Epoch>,
+        mover: Option<Mover>,
+    ) {
         let epoch = epoch.into();
         let moves = match self.place.filter(|_| !homed && boot == self.boot) {
             Some(place) => place.moves + 1,
             None => 0,
         };
-        *self = Self { boot, held, place: at.map(|at| Place { at, moves, epoch }) };
+        *self = Self { boot, held, place: at.map(|at| Place { at, moves, epoch }), mover };
     }
 
     /// Records a call that failed in `boot`: what it held is lost when anything was or may have
@@ -165,7 +215,7 @@ impl HeldPointer {
     /// is is unknown.
     pub fn failed(&mut self, boot: Option<BootKey>, before: Held, pressing: bool) {
         let held = if pressing || before != Held::Nothing { Held::Lost } else { Held::Nothing };
-        *self = Self { boot, held, place: None };
+        *self = Self { boot, held, place: None, mover: None };
     }
 }
 
@@ -302,6 +352,9 @@ mod tests {
     use super::*;
     use crate::hid::Orientation;
 
+    /// The mark this process wrote for its last move, and still the device's.
+    const MINE: Option<Mover> = Some(Mover { owner: 1, seq: 1 });
+
     fn sum(moves: &[(f64, f64)]) -> (f64, f64) {
         moves.iter().fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy))
     }
@@ -437,7 +490,7 @@ mod tests {
         let reboot = BootKey::of(true, Some(3), None);
         let mut state = HeldPointer::default();
         assert_eq!(state.get(boot), Held::Nothing);
-        state.set(boot, down, Some(Point::new(10.0, 20.0)), true, 0);
+        state.set(boot, down, Some(Point::new(10.0, 20.0)), true, 0, MINE);
         assert_eq!(state.get(boot), down);
         assert_eq!(state.get(reboot), Held::Nothing, "a reboot lets go");
         assert_eq!(state.get(None), Held::Nothing, "a boot that can't be told apart keeps nothing");
@@ -457,34 +510,34 @@ mod tests {
         let reboot = BootKey::of(true, Some(3), None);
         let (a, b) = (Point::new(100.0, 200.0), Point::new(300.0, 50.0));
         let mut state = HeldPointer::default();
-        assert_eq!(state.start(boot, 0), None, "nothing known: home");
-        state.set(boot, Held::Nothing, Some(a), true, 0);
-        assert_eq!(state.start(boot, 0), Some(a));
-        state.set(boot, Held::Nothing, Some(b), false, 0);
-        assert_eq!(state.start(boot, 0), Some(b), "a later call moves on from the last one");
-        assert_eq!(state.start(reboot, 0), None, "a reboot puts the pointer where simee can't see it");
-        assert_eq!(state.start(None, 0), None, "a boot that can't be told apart keeps nothing");
-        assert_eq!(state.start(boot, 1), None, "a rotation turned the screen's axes");
-        assert_eq!(state.start(boot, Epoch::new(0, Some(Orientation::LandscapeLeft))), None, "so did one made by another process");
+        assert_eq!(state.start(boot, 0, MINE), None, "nothing known: home");
+        state.set(boot, Held::Nothing, Some(a), true, 0, MINE);
+        assert_eq!(state.start(boot, 0, MINE), Some(a));
+        state.set(boot, Held::Nothing, Some(b), false, 0, MINE);
+        assert_eq!(state.start(boot, 0, MINE), Some(b), "a later call moves on from the last one");
+        assert_eq!(state.start(reboot, 0, MINE), None, "a reboot puts the pointer where simee can't see it");
+        assert_eq!(state.start(None, 0, MINE), None, "a boot that can't be told apart keeps nothing");
+        assert_eq!(state.start(boot, 1, MINE), None, "a rotation turned the screen's axes");
+        assert_eq!(state.start(boot, Epoch::new(0, Some(Orientation::LandscapeLeft)), MINE), None, "so did one made by another process");
 
         state.failed(boot, Held::Nothing, false);
-        assert_eq!(state.start(boot, 0), None, "a failed call may have left it anywhere");
-        state.set(boot, Held::Nothing, Some(a), true, 0);
-        state.set(boot, Held::Nothing, None, false, 0);
-        assert_eq!(state.start(boot, 0), None, "a call that can't say where it left the pointer");
+        assert_eq!(state.start(boot, 0, MINE), None, "a failed call may have left it anywhere");
+        state.set(boot, Held::Nothing, Some(a), true, 0, MINE);
+        state.set(boot, Held::Nothing, None, false, 0, MINE);
+        assert_eq!(state.start(boot, 0, MINE), None, "a call that can't say where it left the pointer");
 
-        state.set(boot, Held::Nothing, Some(a), true, 0);
+        state.set(boot, Held::Nothing, Some(a), true, 0, MINE);
         for _ in 0..REHOME_EVERY {
-            assert_eq!(state.start(boot, 0), Some(a));
-            state.set(boot, Held::Nothing, Some(a), false, 0);
+            assert_eq!(state.start(boot, 0, MINE), Some(a));
+            state.set(boot, Held::Nothing, Some(a), false, 0, MINE);
         }
-        assert_eq!(state.start(boot, 0), None, "homed again every REHOME_EVERY calls");
-        state.set(boot, Held::Nothing, Some(b), true, 0);
-        assert_eq!(state.start(boot, 0), Some(b), "and the count starts over");
+        assert_eq!(state.start(boot, 0, MINE), None, "homed again every REHOME_EVERY calls");
+        state.set(boot, Held::Nothing, Some(b), true, 0, MINE);
+        assert_eq!(state.start(boot, 0, MINE), Some(b), "and the count starts over");
 
         let down = Held::Down { at: b, buttons: 1 };
-        state.set(boot, down, None, false, u64::from(REHOME_EVERY));
-        assert_eq!(state.start(boot, 5), Some(b), "a held button keeps its place: a drag never homes");
+        state.set(boot, down, None, false, u64::from(REHOME_EVERY), MINE);
+        assert_eq!(state.start(boot, 5, MINE), Some(b), "a held button keeps its place: a drag never homes");
     }
 
     /// A target on an edge (where a target off the screen is clamped) or in a rounded corner may
@@ -536,5 +589,70 @@ mod tests {
         assert!(!run(3, LATE / 2), "a little late");
         assert!(run(3, LATE * 3), "a stall");
         assert!(run(plan.len() - 2, LATE * 3), "a stall before the last report");
+    }
+
+    #[test]
+    fn marks_round_trip_and_count_moves() {
+        let a = Mover::next(None, 7);
+        assert_eq!(a, Mover { owner: 7, seq: 1 });
+        let b = Mover::next(Some(a), 9);
+        assert_eq!(b, Mover { owner: 9, seq: 2 });
+        assert_eq!(Mover::parse(&b.render()), Some(b));
+        assert_eq!(Mover::next(Some(b), 9), Mover { owner: 9, seq: 3 }, "the same process's next move is a new mark");
+        for torn in ["", "9", "9 ", "x 2", "9 2 3"] {
+            assert_eq!(Mover::parse(torn), None, "{torn:?}");
+        }
+    }
+
+    /// Another process's mark means the pointer moved since this process left it: home.
+    #[test]
+    fn another_process_moving_the_pointer_homes_it() {
+        let boot = BootKey::of(true, Some(1), None);
+        let at = Point::new(300.0, 400.0);
+        let mine = Mover::next(None, 1);
+        let mut state = HeldPointer::default();
+        state.set(boot, Held::Nothing, Some(at), true, 0, Some(mine));
+        assert_eq!(state.start(boot, 0, Some(mine)), Some(at), "still this process's mark");
+        assert_eq!(state.start(boot, 0, Some(Mover::next(Some(mine), 2))), None, "another process moved it");
+        assert_eq!(state.start(boot, 0, Some(Mover::next(Some(mine), 1))), None, "a later move this process doesn't know of");
+        assert_eq!(state.start(boot, 0, None), None, "an unreadable mark");
+        state.set(boot, Held::Nothing, Some(at), true, 0, None);
+        assert_eq!(state.start(boot, 0, None), None, "a call that wrote no mark");
+    }
+
+    /// Two processes (a server and the desktop, say) take turns moving one pointer, each to its
+    /// own points: every call lands where it was sent, the way the guest clamps motion to the
+    /// screen. Without the shared mark, a process moving on from its own record lands off by the
+    /// other's moves.
+    #[test]
+    fn two_processes_taking_turns_land_where_they_are_sent() {
+        let screen = Size::new(1032.0, 1376.0);
+        let boot = BootKey::of(true, Some(1), None);
+        let targets = [(200.0, 300.0), (800.0, 900.0), (500.0, 500.0), (120.0, 1000.0), (640.0, 210.0), (333.0, 777.0)];
+        let run = |shared: bool| {
+            let mut real = Point::new(517.0, 63.0);
+            let mut file: Option<Mover> = None;
+            let mut kept = [HeldPointer::default(); 2];
+            let mut missed = 0;
+            for (i, (x, y)) in targets.iter().cycle().take(24).enumerate() {
+                let (owner, state) = (i % 2, &mut kept[i % 2]);
+                let to = Point::new(*x + i as f64, *y);
+                let last = if shared { file } else { state.mover };
+                let from = state.start(boot, 0, last);
+                // Written before the move, as the server writes it.
+                let mark = Mover::next(last, owner as u64 + 1);
+                if shared {
+                    file = Some(mark);
+                }
+                real = play(real, &path(from, to, screen), screen);
+                if (real.x - to.x).abs() > 1e-6 || (real.y - to.y).abs() > 1e-6 {
+                    missed += 1;
+                }
+                state.set(boot, Held::Nothing, lands_at(to, screen).then_some(to), from.is_none(), 0, Some(mark));
+            }
+            missed
+        };
+        assert_eq!(run(true), 0, "with the shared mark every call lands");
+        assert!(run(false) > 0, "each process's own record alone drifts");
     }
 }

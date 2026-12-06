@@ -320,6 +320,18 @@ fn the_segments_are_joined_in_order_and_a_new_init_starts_a_run() {
 }
 
 #[test]
+fn segments_after_a_new_init_stay_with_it_until_the_next_one() {
+    let tmp = Temp::new();
+    let video = tmp.0.join("video");
+    fs::create_dir_all(&video).unwrap();
+    let index = "{\"seq\":0,\"init\":\"init-0.mp4\"}\n{\"seq\":1}\n{\"seq\":2,\"init\":\"init-2.mp4\"}\n{\"seq\":3}\n{\"seq\":4}\n";
+    fs::write(video.join("index.jsonl"), index).unwrap();
+    let runs = index_runs(&video).unwrap();
+    let seg = |n: &[u32]| n.iter().map(|s| format!("seg-{s:06}.m4s")).collect::<Vec<_>>();
+    assert_eq!(runs, [("init-0.mp4".to_owned(), seg(&[0, 1])), ("init-2.mp4".to_owned(), seg(&[2, 3, 4]))]);
+}
+
+#[test]
 fn ffmpeg_failing_keeps_the_segments_and_records_why() {
     let rig = Rig::new();
     let id = rig.recording("dev", VideoState::Segments);

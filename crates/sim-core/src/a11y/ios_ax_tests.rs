@@ -261,3 +261,19 @@ fn pong_error_and_unknown_answers() {
     assert!(parse(br#"{"t":"later"}"#, IPHONE_17).is_err());
     assert!(parse(b"not json", IPHONE_17).is_err());
 }
+
+#[test]
+fn an_observation_says_whether_automation_mode_was_on() {
+    let with = |automation: Value| {
+        let mut answer = json!({"t": "observe", "v": 1, "ms": 1.0, "processes": []});
+        if !automation.is_null() {
+            answer["automation"] = automation;
+        }
+        observe(&answer.to_string()).automation
+    };
+    assert_eq!(with(json!(true)), Some(true));
+    assert_eq!(with(json!(false)), Some(false));
+    // A helper from before #2120 doesn't say; the captured fixtures are from one.
+    assert_eq!(with(Value::Null), None);
+    assert_eq!(observe(KEYBOARD).automation, None);
+}
