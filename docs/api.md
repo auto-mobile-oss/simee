@@ -313,7 +313,7 @@ An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phon
 | `a11y_element` | Android, iOS | device, x, y, display?(main), app?; iOS: set? | The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does |
 | `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car); iOS: set?, panel?, repair? | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center) |
-| `scroll` | Android, iOS | device, x, y, dx?, dy?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes} |
+| `scroll` | Android, iOS | device, x, y, dx?, dy?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main screen scrolls as a trackpad does instead, with the pointer moved to (x, y). Answers {strokes, via} (via: drag or wheel) |
 | `pinch` | Android, iOS | device, x?, y?, direction?(in\|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300) |
 | `multi_touch` | Android, iOS | device, action(tap\|long_press\|swipe), x?, y?, fingers?, finger_spacing?, direction?(up\|down\|left\|right), distance?, duration_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | 2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction |
 | `drag_path` | Android, iOS | device, points, hold_ms?, release_hold_ms?; iOS: set?, panel?, display?(main\|outer\|inner), repair? | One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000) |
@@ -767,9 +767,16 @@ says what an agent needs to choose and call it. The rest is here.
   one that would leave that span lifts and comes down again on the span's far side of the axis it ran out of, on the content
   the first stroke touched, not a navigation or tab bar. No stroke but a whole scroll's one is shorter than 40 pixels (past
   every platform's touch slop): a shorter leftover joins the stroke before it. A delta under a pixel plans nothing. Stream
-  `wheel` events behind a scroll still waiting add to it. Both platforms drag through their touch path: Android's display-socket wheel is the rotary encoder, which
-  goes to the focused view and only vertically; iOS's pointer-service scroll is untried. Each stroke loses the platform's touch slop
-  (about 10 points) before the content moves. Stream input's `wheel` calls it.
+  `wheel` events behind a scroll still waiting add to it. Android drags through its touch path: its display-socket wheel is the rotary encoder, which
+  goes to the focused view and only vertically. Each stroke loses the platform's touch slop
+  (about 10 points) before the content moves. Stream input's `wheel` and the desktop's wheel and trackpad call it.
+  An iPad's main screen scrolls through the pointer service as a trackpad does (`via: wheel`, iOS 26.5 and 27.2): the pointer moves to
+  (x, y) as `pointer` moves it, then `sim_core::scroll::wheel` sends a phased scroll (may-begin, began, changes of at most 16 points
+  16 ms apart, 8 still changes, ended), each event an `IOHIDEvent` scroll turned into Simulator.app's message by SimulatorKit's
+  `IndigoHIDMessageForScrollEventFromHIDEventRef`. The content moves about one point per point of delta, less about 13 points of
+  slop; ending while still moving would fling, so it rests first. An iPhone takes the same message (mouse or pointer service) and
+  scrolls nothing, so it drags; so does an iPad while `pointer` holds a button, with `panel` or another `display`, or on a runtime
+  without the builder. Horizontal wheel scrolling is unverified.
 - `pinch`, `multi_touch`, `drag_path` (#1176): planned in `sim_core::multitouch` on AutoMobile's `pinchOn`, `multiTouch` and
   `dragPath`, with their limits and messages (parameter names in snake_case; `multi_touch` also takes `longPress`). `pinch` needs
   `direction`, `scale`, or both distances; the distances are kept from max(10, a tenth of the screen's smaller side) to 0.9 of

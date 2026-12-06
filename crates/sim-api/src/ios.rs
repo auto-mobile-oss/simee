@@ -2686,16 +2686,23 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
     played.map(|()| Value::Null)
 }
 
-/// `scroll` (#1243) as planned touch drags on the screen in use ([`sim_core::scroll`]): the plan
-/// needs that screen's size (upright, or the panel's with `panel`), so it is made on the input
-/// worker. The pointer service's
-/// own scroll is untried here (the issue's research step); a drag scrolls every iOS version.
+/// `scroll` (#1243). On an iPad's main screen, as a trackpad scrolls ([`wheel_on`]); elsewhere,
+/// or where the pointer service can't scroll, as planned touch drags on the screen in use
+/// ([`sim_core::scroll`]): the plan needs that screen's size (upright, or the panel's with
+/// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
+/// scrolls nothing (iOS 26.5 and 27.2), so it always drags.
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     if which == duo::Display::CarPlay {
         return Err("`scroll` is for the device's own screen, not CarPlay's".into());
     }
     let (at, dx, dy) = scroll_params(p)?;
+    if which == duo::Display::Active
+        && !panel
+        && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
+    {
+        return Ok(answer);
+    }
     let mut strokes = 0;
     input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
@@ -2703,7 +2710,53 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         strokes = plan.len();
         play(hid, screen, &sim_core::scroll::samples(&plan), None)
     })?;
-    Ok(json!({"strokes": strokes}))
+    Ok(json!({"strokes": strokes, "via": "drag"}))
+}
+
+/// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
+/// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
+/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
+/// (drag instead) on anything but an iPad, while `pointer` holds a button, or where the runtime
+/// has no scroll message (nothing scrolled yet).
+fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
+    let (tablet, scale) = input.run(udid, false, |hid, _| Ok((hid.form_factor() == Some(FormFactor::Tablet), hid.scale())))?;
+    let boot = input.boot(udid)?;
+    if !tablet || !matches!(input.pointer.get(boot), Held::Nothing) {
+        return Ok(None);
+    }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    if plan.is_empty() {
+        return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
+    }
+    pointer_on(input, udid, &json!({"x": at.x, "y": at.y}))?;
+    let started = Instant::now();
+    let delays: Vec<Duration> = plan.iter().map(|e| e.delay).collect();
+    let mut first = true;
+    let sent = input.run(udid, false, |hid, _| {
+        let result = sim_core::gesture::pace(
+            &delays,
+            || started.elapsed(),
+            sleep,
+            |i| {
+                let e = &plan[i];
+                match hid.pointer_scroll(e.dx, e.dy, e.phase) {
+                    Err(sim_coresim::Error::Unavailable(_)) if first => Err(None),
+                    Err(other) => Err(Some(err(other))),
+                    Ok(()) => {
+                        first = false;
+                        Ok(())
+                    }
+                }
+            },
+        );
+        match result {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(e)) => Err(e),
+        }
+    })?;
+    Ok(sent.then(|| json!({"strokes": 1, "via": "wheel"})))
 }
 
 /// `pinch`, `multi_touch`, `drag_path` and `drag_and_drop` (#1176), planned on the screen in use as `scroll` is

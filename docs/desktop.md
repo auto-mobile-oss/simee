@@ -508,6 +508,14 @@ HID builder's second point. A watch, a TV, a foldable and a headset keep their s
 or a head unit takes the pointer. Only the main window's flat screen does this for now: a pop-out,
 a split pane and the 3D view keep the single touch.
 
+On a phone or a tablet, the **mouse wheel and the trackpad** over the screen scroll what is under
+the pointer (#1243) through the API's `scroll`: an iPad scrolls as a trackpad does (its pointer
+moves there), an iPhone and an Android device with drags that rest before they lift. A gesture's
+deltas add up while it runs and go out as one scroll when the fingers lift or the wheel rests
+120 ms; the coasting after a lift is dropped, so the content stops where the fingers did. Same
+limits as two fingers: the main window's flat screen only, not while the stylus, a ruler or
+magnifier, or a head unit takes the pointer.
+
 The Android Auto button (a phone or foldable, as the inspector gates `car_start`, #1960) runs the
 head unit through `car_start` and shows its screen in the phone's place, as CarPlay does for an
 iPhone: the canvas reads the DHU's screenshots about eight times a second, a press and release on it
