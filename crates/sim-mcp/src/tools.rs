@@ -478,7 +478,9 @@ fn output(tool: &str) -> Value {
     }
     match paged(tool) {
         Some(None) => {
-            let page = json!({"type": "object", "properties": {"items": schema, "next_cursor": {"type": ["string", "null"]},
+            // A page's items are the list itself, not a union's other answers (`logs`' stop answer pages its `lines`).
+            let items = schema.get("anyOf").and_then(|a| a.get(0)).unwrap_or(&schema);
+            let page = json!({"type": "object", "properties": {"items": items, "next_cursor": {"type": ["string", "null"]},
                 "total": number}, "required": ["items", "next_cursor", "total"]});
             json!({"anyOf": [schema, page]})
         }
@@ -716,6 +718,11 @@ impl Pages {
         let list = match field {
             Some(f) => value.get(f),
             None => Some(&value),
+        };
+        // `logs` after `stop_stream` is `{stream_stopped, lines}`: page its lines, keep the rest.
+        let (field, list) = match (field, &value) {
+            (None, Value::Object(o)) if o.get("lines").is_some_and(Value::is_array) => (Some("lines"), o.get("lines")),
+            _ => (field, list),
         };
         let Some(items) = list.and_then(Value::as_array) else {
             // Not a list after all (an error the method reported as data): as it is.

@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'SimeeDesktop.psm1') -Force
 
 $w = Wait-AppWindow -ProcessId $ProcessId -Seconds $WaitSeconds
-if (-not $w) { Write-Error "process $ProcessId has no visible top-level window after $WaitSeconds s"; exit 1 }
+if (-not $w) { Write-Error "process $ProcessId has no visible, titled top-level window after $WaitSeconds s"; exit 1 }
 $full = [System.IO.Path]::GetFullPath($Path)
 [void](Show-AppWindow -Hwnd $w.Hwnd)
 Start-Sleep -Milliseconds 300

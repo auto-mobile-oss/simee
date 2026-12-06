@@ -179,11 +179,13 @@ function Get-WindowInfo {
 }
 
 function Find-AppWindow {
-  # The process's largest visible top-level window; nothing when it has none.
+  # The process's largest visible top-level window with a title; nothing when it has none. An
+  # untitled one is a helper: winit's 16x16 event-target window exists before the app's own window
+  # does, and a launch that took it smoke-tested the helper.
   param([Parameter(Mandatory)][int]$ProcessId)
   $best = $null
   foreach ($info in @(Get-AppWindows -ProcessId $ProcessId)) {
-    if ($info.Bounds.Width -le 0 -or $info.Bounds.Height -le 0) { continue }
+    if ($info.Bounds.Width -le 0 -or $info.Bounds.Height -le 0 -or [string]::IsNullOrEmpty($info.Title)) { continue }
     if (-not $best -or ($info.Bounds.Width * $info.Bounds.Height) -gt ($best.Bounds.Width * $best.Bounds.Height)) { $best = $info }
   }
   if ($best) { return $best }

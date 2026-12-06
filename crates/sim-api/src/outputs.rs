@@ -641,7 +641,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("notify", "null"),
     ("biometric", "null"),
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
-    ("logs", "[string]"),
+    ("logs", "[string] | {stream_stopped: boolean, lines: [string]}"),
     (
         "processes",
         "[{pid: number, ppid: number, cpu: number, rss_kb: number, elapsed: string, name: string, path: string, package?: string|null}]",

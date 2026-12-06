@@ -243,6 +243,16 @@ impl LogStreams {
         }
     }
 
+    /// Stops `udid`'s kept stream now, if it has one running; whether there was one.
+    pub(crate) fn stop(&self, udid: &str) -> bool {
+        let kept = held(&self.slot(udid)).kept.take();
+        kept.is_some_and(|k| {
+            let running = !held(&k.tail).ended;
+            end(&k.tail);
+            running
+        })
+    }
+
     fn start(&self, source: &impl LogSource, predicate: Option<&str>) -> Result<SharedTail, String> {
         let LogPipe { reader, stop } = source.stream(predicate)?;
         let now = (self.clock)();
@@ -277,6 +287,20 @@ impl LogStreams {
             .map_err(err)?;
         Ok(tail)
     }
+}
+
+/// Whether a `logs` call stops the device's kept stream: only `stop_stream: true` does. `stream:
+/// false` and no `stream` are plain reads that leave a stream other readers use alone (a client
+/// that fills in schema defaults sends `stream: false` on every read).
+pub(crate) fn stops_stream(stop_stream: Option<bool>) -> bool {
+    stop_stream == Some(true)
+}
+
+/// `logs`' answer: the lines, as an array; after a call that stopped a stream, an object that
+/// says so (`stream_stopped`) beside the lines.
+pub(crate) fn answer(lines: Vec<String>, stopped: bool) -> serde_json::Value {
+    let lines: Vec<_> = lines.into_iter().map(serde_json::Value::String).collect();
+    if stopped { serde_json::json!({"stream_stopped": true, "lines": lines}) } else { lines.into() }
 }
 
 /// Reads a stream's lines into its ring until its output closes.
@@ -717,5 +741,34 @@ mod tests {
         assert!(kept(&streams, "A").is_none() && kept(&streams, "B").is_none());
         assert_eq!(streams.window("A", key(1), "10s", None, &source), None, "log show answers");
         assert_eq!(source.started.borrow().len(), 2, "and no stream starts again");
+    }
+
+    #[test]
+    fn stop_ends_the_devices_stream_and_says_whether_there_was_one() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        assert!(!streams.stop("A"), "nothing kept yet");
+        streams.window("A", key(1), "10s", None, &source);
+        streams.window("B", key(1), "10s", None, &source);
+        assert!(streams.stop("A"));
+        let started = source.started.borrow();
+        assert!(started[0].stopped() && !started[1].stopped(), "only A's stream stopped");
+        assert!(!streams.stop("A"), "already stopped");
+        drop(started);
+        streams.window("A", key(1), "10s", None, &source);
+        assert_eq!(source.started.borrow().len(), 3, "a later stream read starts anew");
+    }
+
+    #[test]
+    fn only_stop_stream_true_stops_the_stream() {
+        assert!(stops_stream(Some(true)));
+        assert!(!stops_stream(Some(false)) && !stops_stream(None), "`stream: false` is a plain read");
+    }
+
+    #[test]
+    fn answer_says_when_a_stream_was_stopped() {
+        let lines = vec!["a".to_owned()];
+        assert_eq!(answer(lines.clone(), false), serde_json::json!(["a"]));
+        assert_eq!(answer(lines, true), serde_json::json!({"stream_stopped": true, "lines": ["a"]}));
     }
 }

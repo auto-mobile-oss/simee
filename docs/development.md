@@ -227,7 +227,8 @@ and runs [`scripts/windows/desktop-smoke.ps1`](../scripts/windows/desktop-smoke.
 starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_AVD_HOME` under the
 output folder, so it shows no devices. The script then:
 
-1. finds the window by process id (the process's largest visible top-level window);
+1. finds the window by process id (the process's largest visible top-level window with a title,
+   so winit's untitled helper window is never taken);
 2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
 3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
    included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
