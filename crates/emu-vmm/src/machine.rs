@@ -204,8 +204,11 @@ fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra
     features
 }
 
-/// Whether the environment asks for a renderer with GL even for a guest on ANGLE: GL
-/// composition (`EMU_GL_COMPOSITION`) or `EMU_RENDERER_GL=1`.
+/// Whether the environment asks for a renderer with GL even for a guest on ANGLE:
+/// `EMU_GL_COMPOSITION`, `EMU_RENDERER_GL=1` or `EMU_READBACK=gl`. Any of them also switches that
+/// guest to GL composition ([`gl_composes`]: a renderer with GL composes with GL unless
+/// `EMU_VULKAN_COMPOSITION=1`), so `EMU_RENDERER_GL=1` and `EMU_READBACK=gl` no longer only keep
+/// GL beside Vulkan composition.
 #[cfg(target_os = "macos")]
 fn gl_requested() -> bool {
     std::env::var_os("EMU_GL_COMPOSITION").is_some()
@@ -213,6 +216,32 @@ fn gl_requested() -> bool {
         // The direct Vulkan readback is turned off, so frames go through GL (see
         // `emu_gfxstream`'s `VkRead::symbols`): the renderer keeps GL, and host ANGLE must too.
         || std::env::var("EMU_READBACK").is_ok_and(|v| v == "gl")
+}
+
+/// Whether GL composes the host frames (gfxstream's `VulkanNativeSwapchain` off), as stock does
+/// whenever the renderer has GL (guests on the GLES encoder: API 33 and older, API 34 without
+/// `GuestAngle`, glasses). Under Vulkan composition the compositor samples each color buffer's
+/// Vulkan image, and a YUV buffer the guest uploaded through GL reaches it only by reading the
+/// GL planes back with `glGetTexImage`, which the renderer's host ANGLE doesn't offer
+/// (`GL_ANGLE_get_image` absent; the read fails with GL_INVALID_OPERATION and leaves zeros): every
+/// video frame showed as solid green (0,136,0) on the host while the guest's own composition
+/// showed it (#1542). `EMU_VULKAN_COMPOSITION=1` keeps Vulkan composition; a renderer without GL
+/// always composes with Vulkan.
+///
+/// GL composition also needs the renderer's UI-thread tasks run inline
+/// ([`emu_gfxstream::Renderer::run_ui_tasks_inline`], tried only when GL would compose): without
+/// that the first `rcCompose` waits forever, so a failed install composes with Vulkan instead,
+/// and `Err` carries why for the log.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn gl_composes<E: std::fmt::Display>(
+    vulkan_only: bool,
+    vulkan_asked: bool,
+    run_ui_tasks_inline: impl FnOnce() -> std::result::Result<(), E>,
+) -> std::result::Result<bool, String> {
+    if vulkan_only || vulkan_asked {
+        return Ok(false);
+    }
+    run_ui_tasks_inline().map(|()| true).map_err(|e| e.to_string())
 }
 
 /// Whether the renderer in `lib64` will run without GL for a guest on ANGLE (`vulkan_only`, as
@@ -228,7 +257,6 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
 #[cfg(target_os = "macos")]
 fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let r = emu_gfxstream::Renderer::load(&spec.lib64).context("loading the gfxstream renderer")?;
-    let gl_composition = std::env::var_os("EMU_GL_COMPOSITION").is_some();
     // With a GL backend, every color buffer has a GL texture beside its Vulkan image, and each
     // guest queue submit copies the image into it on the CPU (a Vulkan readback, then
     // glTexSubImage2D, which Apple's driver retiles on the CPU): two full-frame copies per frame,
@@ -238,6 +266,11 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // of a core; see docs/benchmarks.md. Host frames are then read only through the direct
     // Vulkan readback, so a renderer build without it keeps GL. EMU_RENDERER_GL=1 keeps GL anyway.
     let vulkan_only = spec.vulkan_only && !gl_requested() && r.can_read_vulkan_directly();
+    let gl_composition = gl_composes(vulkan_only, std::env::var_os("EMU_VULKAN_COMPOSITION").is_some(), || r.run_ui_tasks_inline())
+        .unwrap_or_else(|why| {
+            eprintln!("emu: composing with Vulkan: GL composition needs the renderer's UI-thread tasks run inline, and {why}");
+            false
+        });
     let mut flags = emu_gfxstream::flags::USE_EGL | emu_gfxstream::flags::USE_VK;
     if !vulkan_only {
         flags |= emu_gfxstream::flags::USE_GLES;
@@ -300,12 +333,16 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     if spec.metal_present {
         // Decided before any frame: a GPU that can't alias the renderer's heaps (a VM's
         // paravirtual one) never runs the copy.
-        match (direct && r.can_present_metal(), emu_gfxstream::metal::system_gate()) {
+        // Under GL composition no Vulkan image holds the composed frame.
+        match (direct && !r.gl_composed() && r.can_present_metal(), emu_gfxstream::metal::system_gate()) {
             (true, Ok(())) => display.set_surface_readback(Box::new(|w, h| {
                 let s = RENDERER.get()?.last_posted_surface(w, h).ok()??;
                 Some(s as Arc<dyn crate::display::SharedSurface>)
             })),
             (true, Err(why)) => eprintln!("emu: -gpu metal: {why}; frames are read back"),
+            (false, _) if r.gl_composed() => eprintln!(
+                "emu: -gpu metal: GL composition is on; Metal presentation needs Vulkan composition (EMU_VULKAN_COMPOSITION=1); frames are read back"
+            ),
             (false, _) => eprintln!("emu: -gpu metal: this renderer has no Metal handle for its color buffers; frames are read back"),
         }
     }
@@ -1197,6 +1234,26 @@ mod tests {
         assert!(has(&pipe, "RefCountPipe:enabled") && has(&pipe, "GlDirectMem:enabled"), "{pipe}");
         assert!(!pipe.contains("HasSharedSlots"), "no shared slots for API 29-30 gralloc: {pipe}");
         assert!(!renderer_features(false, false, &[], None).contains("VirtioGpu"), "virtio-gpu guests keep the defaults");
+    }
+
+    #[test]
+    fn gl_composes_whenever_the_renderer_has_gl() {
+        let installed = || Ok::<(), &str>(());
+        let untried = || -> Result<(), &str> { panic!("the hook is tried only for GL composition") };
+        // Guests on the GLES encoder: GL composition, as stock (#1542); Vulkan only on request.
+        assert_eq!(gl_composes(false, false, installed), Ok(true));
+        assert_eq!(gl_composes(false, true, untried), Ok(false));
+        // No GL backend: Vulkan composition, whatever is asked.
+        assert_eq!(gl_composes(true, false, untried), Ok(false));
+        assert_eq!(gl_composes(true, true, untried), Ok(false));
+    }
+
+    #[test]
+    fn gl_composition_falls_back_to_vulkan_without_the_ui_task_hook() {
+        // A renderer whose window-ops table can't be written would hang at the first rcCompose:
+        // the caller composes with Vulkan and logs why.
+        let refused = || Err::<(), _>("missing symbol set_gfxstream_window_operations");
+        assert_eq!(gl_composes(false, false, refused), Err("missing symbol set_gfxstream_window_operations".to_string()));
     }
 
     #[test]
