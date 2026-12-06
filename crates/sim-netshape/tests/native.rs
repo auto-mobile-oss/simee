@@ -81,3 +81,18 @@ fn shaper_and_proxy_agree_on_each_hosts_profile() {
         assert_eq!(*line, want);
     }
 }
+
+/// A hook must not touch the thread-local `g_depth` before the constructor has run. Clang computes a
+/// thread-local's address with a call to its thunk and hoists that to the function's entry, ahead of
+/// any `g_ready` check, so iOS 26.5's distnoted aborted in `_tlv_bootstrap_error` from a hook that
+/// libSystem's own initializer reached (#1239). Only the `noinline` `depth()` accessor may name it.
+#[test]
+fn the_thread_local_depth_is_reached_only_through_its_accessor() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape.c")).expect("netshape.c is readable");
+    let code = src.lines().filter(|l| !l.trim_start().starts_with("//"));
+    let uses: Vec<&str> = code.filter(|l| l.contains("g_depth")).collect();
+    assert_eq!(uses.len(), 2, "g_depth: its declaration and depth()'s return, nothing else: {uses:?}");
+    assert!(uses.iter().any(|l| l.contains("static __thread int g_depth")), "{uses:?}");
+    assert!(uses.iter().any(|l| l.contains("return &g_depth;")), "{uses:?}");
+    assert!(src.contains("__attribute__((noinline)) static int *depth(void)"));
+}
