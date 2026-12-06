@@ -29,10 +29,12 @@ the same renders as PNG are 2.5 MB. `oxipng` is not installed, so the PNGs are n
 optimized (the script skips that step and says so); only the WebPs are committed.
 
 Loops: `switch` is phone, tablet, watch, phone (3.75 s each); `tour` is iPhone, iPad, Apple
-Watch, open foldable, iPhone (3 s each). Each body turns about 180 degrees to its back and returns
-(a scripted orbit drag out and the same drag back), so the last frame is the first: the seam SSIM
-is 0.992 for both. The desktop renders them headless (`--script` and `--video`, synthetic
-screens), so no window is on the screen and no device is involved.
+Watch, open foldable, iPhone (3 s each). Each body turns about 180 degrees to its back and returns,
+so the last frame is the first: the seam SSIM was 0.992 for both with the orbit drags they were
+first recorded with. Since #2153 the turn is a `scene_play` script (a `flip` out and back) that the
+desktop plays headless on Rune's capture clock (`--scene-script` and `--video`, synthetic
+screens): no window is on the screen, no device is involved, and the same script renders the same
+frames every time (a debug build's `tour` seam was 0.993, 2026-12-06).
 
 ## What was not recorded
 

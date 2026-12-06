@@ -1753,7 +1753,33 @@ fn is_scripted(argv: impl IntoIterator<Item = String>) -> bool {
 pub const SCRIPTED_NOTE: &str = "Scripted run (--window-script): this window follows its script; don't expect real clicks or keys to work.";
 
 fn headless() -> bool {
-    std::env::args().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video"))
+    std::env::args().any(|a| {
+        matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video" | scene::script::FLAG)
+            || a.starts_with("--scene-script=")
+    })
+}
+
+/// `--scene-script FILE` (#2153): read and check the script before any window, hand it to the
+/// first poll, and give Rune the rest of the flags (and the script's length as `--duration` when
+/// the run names none). A missing, unreadable or invalid script, or one with no capture to play
+/// into, ends the run with exit status 2.
+fn scene_script_args(argv: Vec<String>) -> Vec<String> {
+    let fail = |m: String| -> ! {
+        eprintln!("simee-desktop: {}: {m}", scene::script::FLAG);
+        std::process::exit(2);
+    };
+    let path = match scene::script::path_in(&argv) {
+        Ok(Some(p)) => p,
+        Ok(None) => return argv,
+        Err(e) => fail(e),
+    };
+    if !scene::script::captures(&argv) {
+        fail("plays only into a headless capture: add --video, --out, --frames or --snap".into());
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+    let (script, total_ms) = scene::script::load(&text).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+    scene::script::set_pending(script);
+    scene::script::rune_args(argv, total_ms)
 }
 
 /// Rune's flags for this run: the process's own, and `--settle` added to a `--snap` or `--tree`
@@ -2418,6 +2444,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // it, then nothing.
     // The API owns the scene (#156): a window that serves it follows its state and writes its
     // own gestures back.
+    // A headless `--scene-script` lands its calls before the view steps (#2153).
+    changed |= scene::script::poll(s, t, tx);
     if s.socket.is_some() {
         let device = s.selected.clone();
         if s.scene.follow.poll(&mut s.scene.view3d.view, device.as_deref(), t) {
@@ -2438,6 +2466,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
     changed |= scene::environment::poll(s, t, tx);
+    scene::script::pin(s, t);
     changed |= look::poll(s, t);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
@@ -3281,7 +3310,7 @@ fn main() {
         let maximized = store.current.window.is_some_and(|f| f.state == sim_core::window_place::State::Maximized);
         let app = window_frame::apply(rune::App::new(spec))
             .maximized(maximized)
-            .args(rune_args(std::env::args().skip(1)))
+            .args(rune_args(scene_script_args(std::env::args().skip(1).collect())))
             .on_visibility(on_visibility)
             .on_focus(on_focus)
             .on_modifiers(|s: &mut State, mods, tx: &mut Tx| {
