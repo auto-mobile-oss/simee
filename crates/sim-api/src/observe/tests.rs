@@ -758,8 +758,11 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
     let typed = act(json!({"window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}})).expect("set_text");
     assert_eq!(typed["action"], "set_text");
     assert_eq!(act(json!({"window": 3, "key": "k", "action": "dismiss"})).expect("dismiss")["accepted"], false);
+    act(json!({"window": 3, "key": "k", "action": "click", "expect": {"label": "Battery", "identifier": null}})).expect("guarded");
     let sent = fake.acted.lock().expect("lock").clone();
     assert_eq!(sent[1]["bundle"][0]["value"], "wifi", "{sent:?}");
+    assert_eq!(sent[3]["expect"], json!({"label": "Battery", "identifier": null}), "the guard goes to the reader");
+    assert!(sent[0].get("expect").is_none(), "no guard, none sent");
     // Bad parameters never reach the reader, and carry no code.
     let before = fake.acted.lock().expect("lock").len();
     for (p, why) in [
@@ -768,6 +771,8 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
         (json!({"window": 3, "action": "click"}), "key"),
         (json!({"window": 3, "key": "k", "action": "tap"}), "unknown action `tap`"),
         (json!({"window": 3, "key": "k", "action": "set_text"}), "args.text"),
+        (json!({"window": 3, "key": "k", "action": "click", "expect": {"text": "x"}}), "`expect` has no field `text`"),
+        (json!({"window": 3, "key": "k", "action": "click", "expect": "Battery"}), "`expect` must be an object"),
     ] {
         let e = act(p.clone()).expect_err("refused");
         assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
@@ -838,4 +843,48 @@ fn an_action_is_retried_on_a_new_connection_only_when_it_was_never_sent() {
         not_sent,
     );
     assert_eq!(sent, Ok(2));
+}
+
+/// #2210's review: the kept connection's server reads the action and closes (another client's
+/// `observe_stop`, a restart): it may have acted, so `action`'s retry rule doesn't send it again.
+#[test]
+fn an_action_read_before_a_close_is_never_sent_again() {
+    use sim_core::a11y::wire::{FrameReader, encode_frame};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let acts = Arc::new(AtomicUsize::new(0));
+    let seen = acts.clone();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept");
+        let mut reader = FrameReader::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Ok(Some(body)) = reader.next_frame() {
+                let request: Value = serde_json::from_slice(&body).expect("json");
+                match request["op"].as_str() {
+                    Some("ping") => conn.write_all(&encode_frame(br#"{"t":"pong","up":1}"#).expect("frame")).expect("pong"),
+                    // Read, then gone without an answer.
+                    _ => {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            }
+            match conn.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => reader.push(&buf[..n]),
+            }
+        }
+    });
+    let conns: Conns<sim_android::ui::UiClient> = Conns::new(|| true);
+    let client = sim_android::ui::UiClient::new(TcpStream::connect(addr).expect("connect")).expect("client");
+    conns.with("a", || Ok(client), |_| Ok(())).expect("kept");
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click");
+    let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+    let e = conns.with_retry("a", || panic!("an action that may have run is never sent again"), |c| c.act(&click), not_sent);
+    let e = e.expect_err("closed after the read");
+    assert!(e.starts_with(sim_android::ui::MAY_HAVE_RUN), "{e}");
+    assert_eq!(acts.load(Ordering::SeqCst), 1);
 }

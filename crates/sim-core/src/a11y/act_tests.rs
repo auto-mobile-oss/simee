@@ -15,6 +15,20 @@ fn a_plain_action_sends_its_name_and_no_bundle() {
 }
 
 #[test]
+fn expect_guards_the_node_by_what_observe_showed() {
+    let a = act("click", Value::Null).expect("click").expecting(&json!({"label": "Battery", "identifier": null})).expect("expect");
+    let r = a.request();
+    assert_eq!(r["expect"], json!({"label": "Battery", "identifier": null}), "sent as given, null meaning none");
+    let none = act("click", Value::Null).expect("click").expecting(&Value::Null).expect("no guard");
+    assert!(none.request().get("expect").is_none(), "no guard sends no expect");
+    let err = |v: Value| act("click", Value::Null).expect("click").expecting(&v).expect_err("refused");
+    assert!(err(json!({})).contains("`expect` is empty"));
+    assert!(err(json!({"text": "x"})).contains("no field `text`"));
+    assert!(err(json!({"label": 3})).contains("`expect.label` must be a string or null"));
+    assert!(err(json!("Battery")).contains("must be an object"));
+}
+
+#[test]
 fn set_text_sends_its_text_as_a_char_sequence() {
     let a = act("set_text", json!({"text": "wifi"})).expect("set_text");
     assert_eq!(a.bundle, [json!({"key": "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE", "type": "chars", "value": "wifi"})]);

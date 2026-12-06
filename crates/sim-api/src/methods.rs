@@ -1411,7 +1411,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?",
+        "device, window, key, action, args?, expect?",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -1419,8 +1419,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          set_selection {start, end}, scroll_to_position {row, column}, set_progress {value}, \
          next_at_movement_granularity {granularity, extend_selection?}, scroll_in_direction {direction}. Answers {accepted: \
          whether the framework accepted it, offered: whether the node listed it, window, key, action}. A window or key that \
-         is gone is refused with the code stale and nothing is performed, never another node: observe again. Errors as \
-         observe's, plus stale. tap, swipe and type keep working on coordinates",
+         is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list \
+         that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row \
+         is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
+         the device first and a node that differs is refused with stale. An action is never sent twice: an error that \
+         starts \"the action may or may not have run\" means the connection failed after it was sent, so observe \
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
     ),
     (
         "global_action",

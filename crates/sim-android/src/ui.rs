@@ -505,9 +505,16 @@ impl Adb {
 
 // ---- The client ------------------------------------------------------------------------------
 
-/// How an action's error starts when the request never reached a running server (the write
-/// failed, or the connection was found closed with no answer): safe to send again on a new one.
+/// How an action's error starts when the action was never written: the `ping` that checks the
+/// connection first failed (a kept connection whose server went away), so nothing was performed
+/// and it may be sent again on a new connection. Every failure after the action is written is
+/// ambiguous and starts with [`MAY_HAVE_RUN`] instead.
 pub const NOT_SENT: &str = "not sent";
+
+/// How an action's error starts when the connection failed after the action was written (a close,
+/// a write or read error, no answer in time): the server may have performed it, so it is never
+/// sent again; observe the screen before deciding to.
+pub const MAY_HAVE_RUN: &str = "the action may or may not have run";
 
 /// One connection to the UI server. Use it either for `observe` calls or for one `watch`.
 #[derive(Debug)]
@@ -640,26 +647,29 @@ impl UiClient {
         self.request_action("global", &global.request())
     }
 
-    /// Sends an action request and waits for its `acted` answer. An error starting with
-    /// [`NOT_SENT`] never reached a running server and may be sent again on a new connection; any
-    /// other may have acted.
+    /// Sends an action request and waits for its `acted` answer. A `ping` goes first, so a
+    /// connection whose server went away fails before the action is written ([`NOT_SENT`]: may be
+    /// sent again on a new connection). Once the action is written, any failure, a close included,
+    /// starts with [`MAY_HAVE_RUN`] and is never retried: the server can close after it has acted
+    /// (another client's `observe_stop`, a restart, a crash before its answer).
     fn request_action(&mut self, what: &str, request: &Value) -> Result<Acted, String> {
         let body = request.to_string();
         if body.len() > act::MAX_REQUEST {
             return Err(format!("`{what}` is {} bytes; the UI server reads requests of at most {}", body.len(), act::MAX_REQUEST));
         }
         let frame = wire::encode_frame(body.as_bytes())?;
-        self.stream.write_all(&frame).map_err(|e| format!("{NOT_SENT}: couldn't send `{what}` to the UI server: {e}"))?;
+        self.ping().map_err(|e| format!("{NOT_SENT}: checking the connection before `{what}`: {e}"))?;
+        let ambiguous =
+            |e: String| format!("{MAY_HAVE_RUN}: the connection failed after `{what}` was sent ({e}); observe before sending it again");
+        self.stream.write_all(&frame).map_err(|e| ambiguous(format!("couldn't finish sending it: {e}")))?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
             match self.recv(deadline) {
                 Ok(Some(Message::Acted(a))) => return Ok(a),
                 Ok(Some(Message::Error { code, msg })) => return Err(format!("the UI server refused `{what}` ({code}): {msg}")),
                 Ok(Some(_)) => {}
-                Ok(None) => return Err(format!("the UI server didn't answer `{what}` within {ANSWER_LIMIT:?}")),
-                // A kept connection whose server went away is closed before it reads anything.
-                Err(e) if e.contains("closed the connection") => return Err(format!("{NOT_SENT}: {e}")),
-                Err(e) => return Err(e),
+                Ok(None) => return Err(ambiguous(format!("no answer within {ANSWER_LIMIT:?}"))),
+                Err(e) => return Err(ambiguous(e)),
             }
         }
     }

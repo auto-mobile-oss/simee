@@ -10,7 +10,7 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests are
 // {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, and the actions (#2115)
-// {"op":"act","window","key","action","bundle"} and {"op":"global","action","id"}, answered
+// {"op":"act","window","key","action","bundle","expect"?} and {"op":"global","action","id"}, answered
 // {"t":"acted","accepted","offered"?} or an error ("stale" when the window or key is gone). It answers in the observe/watch wire format
 // v1 (docs/observe.md): observe frames and diff frames, told apart by "frame", with every envelope
 // field but `device` and `captured_ns`, which only the host knows and the client stamps on receipt.
@@ -1355,7 +1355,10 @@ public final class SimeeUi {
      * sends the arguments as the typed Bundle entries the framework reads; this resolves the node
      * and performs. A node is found by its key the way `extract` gives keys (a pre-order walk of
      * its window to the same depth, `#n` for a key already used), so a key the window no longer
-     * holds is `stale` and nothing is performed: never another node.
+     * holds is `stale` and nothing is performed. A key names a View, and a recycled list row keeps
+     * its View (and key) when it is rebound to other data: `expect` (the node's label, value or
+     * identifier as observe gave them) is compared with the node found, and a difference is
+     * `stale` too.
      */
     static final class Act {
         static final Map<String, Integer> BY_NAME = new HashMap<>();
@@ -1410,6 +1413,14 @@ public final class SimeeUi {
                 if (target == null) {
                     return error("stale", "window " + windowId + " has no node `" + key + "` now: observe again for its current keys");
                 }
+                JSONObject expect = request.optJSONObject("expect");
+                if (expect != null) {
+                    String differs = differs(target, expect);
+                    if (differs != null) {
+                        return error("stale", "node `" + key + "` of window " + windowId + " no longer shows the `expect`ed "
+                                + differs + " (a recycled view rebound to other data?): observe again");
+                    }
+                }
             } catch (RuntimeException e) {
                 return error("extract", "finding the node threw " + describe(e));
             }
@@ -1427,8 +1438,9 @@ public final class SimeeUi {
                         }
                     }
                     if (id == -1) {
+                        // Only a custom action's id: `custom:16` must not perform the standard `click`.
                         for (AccessibilityNodeInfo.AccessibilityAction a : list) {
-                            if (Integer.toString(a.getId()).equals(want)) {
+                            if (!ACTIONS.containsKey(a.getId()) && Integer.toString(a.getId()).equals(want)) {
                                 id = a.getId();
                                 break;
                             }
@@ -1458,6 +1470,22 @@ public final class SimeeUi {
             } catch (RuntimeException e) {
                 return error("extract", "performAction(" + action + ") threw " + describe(e));
             }
+        }
+
+        /** The first `expect` field (label, value, identifier) the node shows otherwise, or null when all match. */
+        static String differs(AccessibilityNodeInfo node, JSONObject expect) {
+            TreeMap<String, Object> now = fields(node, node.getChildCount() > 0, null);
+            for (String name : new String[] {"label", "value", "identifier"}) {
+                if (!expect.has(name)) {
+                    continue;
+                }
+                Object want = expect.isNull(name) ? null : expect.optString(name, null);
+                Object have = now.get(name);
+                if (want == null ? have != null : !want.equals(have)) {
+                    return name;
+                }
+            }
+            return null;
         }
 
         static Bundle bundle(org.json.JSONArray entries) throws Exception {

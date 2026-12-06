@@ -35,13 +35,16 @@
 //! connection and forward close when the call ends. On iOS the kept connection is the device's
 //! helper itself, and the device's watch feed reads through the same one.
 //!
-//! - **`act {device, window, key, action, args?}`** and **`global_action {device, action}`** (#2115)
-//!   run an accessibility action on one node, addressed by the wire format's window id and node key,
-//!   or a global action (back, home, recents...), through the same reader and kept connection as
-//!   `observe`, checked first by `sim_core::a11y::act`. They answer whether the framework accepted
-//!   the action. A key the window no longer holds is refused with the code `stale`, and nothing is
-//!   performed. An action is sent once: it is sent again on a new connection only when it never
-//!   reached a running reader (`sim_android::ui::NOT_SENT`), never after a reader may have acted.
+//! - **`act {device, window, key, action, args?, expect?}`** and **`global_action {device, action}`**
+//!   (#2115) run an accessibility action on one node, addressed by the wire format's window id and
+//!   node key, or a global action (back, home, recents...), through the same reader and kept
+//!   connection as `observe`, checked first by `sim_core::a11y::act`. They answer whether the
+//!   framework accepted the action. A key the window no longer holds, or a node that no longer
+//!   shows `expect`'s label, value or identifier (a recycled row), is refused with the code
+//!   `stale`, and nothing is performed. An action is sent once: a `ping` checks the kept connection
+//!   first, and only when that fails (`sim_android::ui::NOT_SENT`) is it sent on a new connection;
+//!   once written, any failure says it may have run (`sim_android::ui::MAY_HAVE_RUN`) and it is
+//!   never sent again.
 //! - **`hit_test {device, x, y, display?}`** reads the screen as `observe` does and answers the
 //!   node at the pixel (`sim_core::a11y::act::hit_test`): its window, key and fields.
 //!
@@ -654,7 +657,8 @@ fn call_with(
             let window = p.get("window").and_then(Value::as_i64).ok_or("`window` must be a window's `id` from observe or watch")?;
             let key = need_str(p, "key")?;
             let action = need_str(p, "action")?;
-            let act = Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?;
+            let act =
+                Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?.expecting(p.get("expect").unwrap_or(&Value::Null))?;
             let acted = reader.act(device, &act)?;
             Ok(json!({
                 "accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action

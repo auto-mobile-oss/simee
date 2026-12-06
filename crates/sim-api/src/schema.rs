@@ -69,7 +69,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "package" => Str,
         // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
         "window" if method == "act" => Int,
-        "args" if method == "act" => Obj,
+        "args" | "expect" if method == "act" => Obj,
         "display" if method == "hit_test" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
@@ -563,7 +563,7 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision", "hit_test"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {

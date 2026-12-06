@@ -69,6 +69,10 @@ pub struct ActArgs {
     /// The action's arguments as a JSON object (`{"start":0,"end":4}`).
     #[arg(long)]
     pub args: Option<String>,
+    /// What the node must still show, as a JSON object of `label`, `value` and `identifier` from
+    /// observe (`{"label":"Battery"}`): a recycled row now showing something else answers `stale`.
+    #[arg(long)]
+    pub expect: Option<String>,
 }
 
 /// `simee global-action`'s arguments.
@@ -169,6 +173,13 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device, "window": a.window, "key": a.key, "action": a.action});
     if !args.is_empty() {
         params["args"] = Value::Object(args);
+    }
+    if let Some(text) = a.expect.as_deref() {
+        params["expect"] = match serde_json::from_str(text) {
+            Ok(v @ Value::Object(_)) => v,
+            Ok(other) => bail!("`--expect` must be a JSON object, not {other}"),
+            Err(e) => bail!("`--expect` isn't JSON: {e}"),
+        };
     }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
@@ -356,6 +367,7 @@ mod tests {
             Ok(acted.clone()),
             Ok(json!({"accepted": true, "action": "back"})),
             Ok(json!({"hit": true})),
+            Ok(acted.clone()),
         ]);
         let (out, _) = s.run(&["act", "pixel", "3", "k", "set_text", "--text", "wifi"]).expect("act");
         assert_eq!(out, format!("{acted}\n"));
@@ -367,5 +379,8 @@ mod tests {
         s.run(&["hit-test", "pixel", "10", "20.5"]).expect("hit");
         assert_eq!(s.calls[3], ("hit_test".to_owned(), json!({"device": "pixel", "x": 10.0, "y": 20.5})));
         assert!(s.run(&["act", "pixel", "3", "k", "set_selection", "--args", "[1]"]).is_err());
+        s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
+        assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
+        assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
     }
 }

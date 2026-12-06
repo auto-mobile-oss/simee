@@ -10,8 +10,11 @@
 //!   holds no argument rules of its own.
 //! - [`Global`]: a global action ([`GLOBAL_ACTIONS`]), by `AccessibilityService`'s stable id.
 //! - [`Acted`]: the server's answer, whether the framework accepted the action and whether the
-//!   node offered it. A key the window no longer holds is the server's `stale` error: it never acts
-//!   on another node.
+//!   node offered it. A key the window no longer holds is the server's `stale` error. A key names a
+//!   View, and a list that recycles its rows (RecyclerView, ListView, Compose's lazy lists) keeps
+//!   the View's key when it rebinds it to other data, so an [`Act`] may carry `expect` (the node's
+//!   `label`, `value` or `identifier` as observe gave them), which the server checks before it
+//!   performs: a node that no longer matches is `stale` too.
 //! - [`hit_test`]: the node an observe frame shows at a screen pixel.
 
 use serde::{Deserialize, Serialize};
@@ -178,7 +181,13 @@ pub struct Act {
     pub performs: String,
     /// The `Bundle` entries: `{key, type, value}`.
     pub bundle: Vec<Value>,
+    /// What the node must still show to be acted on ([`EXPECT_FIELDS`] to a string or null), or
+    /// `None` to act on whatever node the key names now.
+    pub expect: Option<Map<String, Value>>,
 }
+
+/// The node fields `expect` may name: an observe frame's `label`, `value` and `identifier`.
+pub const EXPECT_FIELDS: &[&str] = &["label", "value", "identifier"];
 
 impl Act {
     /// Checks `action` and its `args` (an object, or null for none) for the node `key` of `window`.
@@ -229,12 +238,41 @@ impl Act {
             let value = arg_value(action, spec, v)?;
             bundle.push(json!({"key": spec.bundle_key, "type": spec.kind.bundle_type(), "value": value}));
         }
-        Ok(Act { window, key: key.to_owned(), action: action.to_owned(), performs: performs.to_owned(), bundle })
+        Ok(Act { window, key: key.to_owned(), action: action.to_owned(), performs: performs.to_owned(), bundle, expect: None })
     }
 
-    /// The request frame's JSON: `{op: "act", window, key, action, bundle}`.
+    /// Guards the action with what the node must still show (`expect`: an object of
+    /// [`EXPECT_FIELDS`], each a string or null as observe gave it; null or absent for no guard).
+    /// The server compares each named field with the node the key names now and answers `stale`
+    /// on any difference, so a recycled row bound to other data isn't acted on.
+    pub fn expecting(mut self, expect: &Value) -> Result<Act, String> {
+        let fields = match expect {
+            Value::Null => return Ok(self),
+            Value::Object(m) => m,
+            other => return Err(format!("`expect` must be an object of {}, not {other}", EXPECT_FIELDS.join(", "))),
+        };
+        if fields.is_empty() {
+            return Err(format!("`expect` is empty: name one or more of {} as observe gave them", EXPECT_FIELDS.join(", ")));
+        }
+        for (name, v) in fields {
+            if !EXPECT_FIELDS.contains(&name.as_str()) {
+                return Err(format!("`expect` has no field `{name}`: it takes {}", EXPECT_FIELDS.join(", ")));
+            }
+            if !matches!(v, Value::String(_) | Value::Null) {
+                return Err(format!("`expect.{name}` must be a string or null, as observe gives it"));
+            }
+        }
+        self.expect = Some(fields.clone());
+        Ok(self)
+    }
+
+    /// The request frame's JSON: `{op: "act", window, key, action, bundle, expect?}`.
     pub fn request(&self) -> Value {
-        json!({"op": "act", "window": self.window, "key": self.key, "action": self.performs, "bundle": self.bundle})
+        let mut r = json!({"op": "act", "window": self.window, "key": self.key, "action": self.performs, "bundle": self.bundle});
+        if let Some(expect) = &self.expect {
+            r["expect"] = Value::Object(expect.clone());
+        }
+        r
     }
 }
 
