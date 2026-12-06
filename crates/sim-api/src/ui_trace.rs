@@ -71,7 +71,7 @@ const TRACE_LIMITS: &[&str] = &[crate::ui_symbols::NO_LOCATIONS];
 /// What a window's rows say about modules: the app's tracer listed its types, or it didn't.
 fn module_limit(summary: &Summary) -> &'static str {
     if summary.modules {
-        "modules: the app's own views carry their module (`app: true`), every other view is a framework's (`app: false`); module is null except on the SwiftUI row of a name the app and SwiftUI both declare (module \"SwiftUI\"); such a name is two rows where the app's body returns a type only the app declares, else one row, the app's; a type declared in an `extension` is listed as `Inner`, not `Outer.Inner`"
+        "modules: the app's own views carry their module (`app: true`), every other view is a framework's (`app: false`); module is null except on the SwiftUI row of a name the app and SwiftUI both declare (module \"SwiftUI\"); such a name is two rows where the app's body returns a type only the app declares, else one row, the app's; so is a framework's nested type the trace names like one of the app's (SwiftUI's `TabItem.RootView` is `RootView`), its module null; a type declared in an `extension` is listed as `Inner`, not `Outer.Inner`"
     } else {
         "names carry no module: types of one name (an app's and SwiftUI's own) are one row; launch the app again with ui_trace for a tracer that lists the app's modules"
     }
@@ -1775,7 +1775,7 @@ mod tests {
         );
     }
 
-    /// The sample app's module list (`sim_core::agtrace`'s synthetic sidecar).
+    /// The sample app's module list, as the tracer wrote it on an iOS 27.2 simulator.
     const MODULES: &str = include_str!("../../sim-core/testdata/agtrace-updates-sample-ios27.2.modules");
 
     /// A library that lists the app's modules at `stop`: the rows say whose each view is, the list
