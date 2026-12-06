@@ -7,7 +7,7 @@ name: Cache prune
 # to main cancels a pending run, not a running one, so this is rare). docs/development.md "CI cache".
 on:
   workflow_run:
-    workflows: [CI, Windows, Software mode, Website]
+    workflows: [CI, Windows, Software mode]
     types: [completed]
     branches: [main]
   workflow_dispatch:

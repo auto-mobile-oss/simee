@@ -620,8 +620,8 @@ dependencies (#1768). The rules:
   entry beside the old one. `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix
   (the key without its two hashes, on main's ref) it keeps the newest entry. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml`,
-  `website.yml` and `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml` and
+  `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -638,7 +638,10 @@ dependencies (#1768). The rules:
   run. Give a new step that builds in CI the `ci` profile for the same reason.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
   build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop. Add an
-  entry only with room under 8 GB for it beside the others.
+  entry only with room under 8 GB for it beside the others. For the same reason the website's
+  wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
+  `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
+  caching it (#1977).
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the

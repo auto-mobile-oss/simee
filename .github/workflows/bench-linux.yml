@@ -75,7 +75,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev \
             libfdt-dev flex bison python3-venv libx11-6 libxcb1 libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
-      # The same QEMU and SDK cache keys as software-mode.yml, so a warm cache from there is reused.
+      # The same QEMU cache key as software-mode.yml, so a warm cache from there is reused. The SDK is
+      # provisioned each run, not cached (#1977: the cache budget).
       - id: qemu-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -96,13 +97,7 @@ jobs:
           make install
       - run: $EMU_QEMU -version
       - run: cargo build --locked --release -p simee-emu -p simee
-      - id: sdk-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sdk
-          key: sdk-android-36-default-x86_64-${{ runner.os }}-v1
       - name: Provision
-        if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: target/release/emu -provision 36 -tag default -abi x86_64
       # The renderer is fetched on demand: fetch it now, so the first cold boot doesn't pay for it.
       - run: target/release/emu -provision-renderer
