@@ -98,16 +98,24 @@ merges coverage. In `desktop-linux`, `cargo test` was 217 s, 55 s of it building
 The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust
 already links `x86_64-unknown-linux-gnu` with its bundled rust-lld (the default since 1.90), so
 `-fuse-ld=lld` would change nothing; mold is the one faster linker left, and test binaries and
-build scripts are most of what these jobs link. Ubuntu's signed package installs it through
-`scripts/ci/apt-install.sh` (no third-party action to pin), and the action fails unless a probe
-binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a Linux
-contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and the
-macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
+build scripts are most of what these jobs link. Ubuntu's signed package installs it on each job's
+`scripts/ci/apt-install.sh` line (no third-party action to pin), and the action fails unless a
+probe binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a
+Linux contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and
+the macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
 
-RUSTFLAGS is part of rust-cache's key, so the first main run after the change saves new entries
-(`cache-prune.sh` deletes the old ones in the same run; the total doesn't grow), and a pull
-request that changes the flags builds cold: its own runs show that the flags work and what a cold
-build costs, not the warm saving.
+The action sets `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` to `scripts/ci/mold-cc.sh`, a `cc`
+that ends its arguments with `-fuse-ld=mold` (the last `-fuse-ld` wins over rustc's lld one). It
+does not use RUSTFLAGS: those reach every `--target`, and `device_stacks.rs` runs
+`cargo tree --target aarch64-apple-darwin`, where `-C linker-features=-lld` is unstable. A
+target's linker touches that target only, and cargo-llvm-cov, which replaces RUSTFLAGS with its
+instrumentation flags, leaves it alone.
+
+The linker's path is part of rust-cache's key (it hashes `CARGO*` variables), so the first main
+run after the change saves new entries (`cache-prune.sh` deletes the old ones in the same run; the
+total doesn't grow), and a pull request that changes it builds cold: its own runs show that the
+linker works and what a cold build costs, not the warm saving. `linux` and `mediamtx` share an
+entry, so both set the same value.
 
 sccache was not added. With rust-cache warm, a run recompiles only the workspace's crates, which
 a pull request changes and sccache would miss on too; it would help only on a key change (a

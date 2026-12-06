@@ -1,27 +1,27 @@
 name: mold linker
 description: >-
-  Links every binary of a Linux x86_64 job with mold (#1656): Ubuntu's signed `mold` package through
-  scripts/ci/apt-install.sh, then RUSTFLAGS for the rest of the job. Rust links
-  x86_64-unknown-linux-gnu with its bundled rust-lld by default (1.90 and later), so this is mold
-  against lld, not against GNU ld: `-C linker-features=-lld` turns the bundled lld off (stable on
-  this target) and `-fuse-ld=mold` has `cc` call `ld.mold`. A probe binary is linked and its
-  `.comment` checked, so a flag that stops working fails here instead of silently linking with
-  lld. Put it after `rust-toolchain` and before `rust-cache`: rust-cache hashes RUSTFLAGS into its
-  key, and every job that shares an entry (`linux` and `mediamtx`) must set the same flags. CI
-  only: local builds and `.cargo/config.toml` are unchanged, so nobody needs mold installed.
+  Links every binary of a Linux x86_64 job with mold (#1656). `mold` must already be installed (put
+  it on the job's `scripts/ci/apt-install.sh` line, before this step). The action sets
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER to scripts/ci/mold-cc.sh for the rest of the job: a
+  `cc` that ends its arguments with `-fuse-ld=mold`. Rust links x86_64-unknown-linux-gnu with its
+  bundled rust-lld by default (1.90 and later), so this is mold against lld, not against GNU ld.
+  The linker is set for that one target and not through RUSTFLAGS for three reasons: RUSTFLAGS
+  reaches every `--target` (`cargo tree --target aarch64-apple-darwin` in `device_stacks.rs` fails
+  on `-C linker-features=-lld`, unstable there), cargo-llvm-cov replaces the RUSTFLAGS it is given
+  with its own, and a `target.<triple>.linker` is read by neither. A probe binary is linked and its
+  `.comment` checked, so a linker that stops working fails here instead of silently linking with
+  lld. Put it after `rust-toolchain` and before `rust-cache`: rust-cache hashes CARGO* variables
+  into its key, and every job that shares an entry (`linux` and `mediamtx`) must set the same
+  value. CI only: local builds and `.cargo/config.toml` are unchanged, so nobody needs mold.
 runs:
   using: composite
   steps:
-    # The script bounds each download attempt itself (composite steps have no timeout-minutes).
-    - shell: bash
-      run: scripts/ci/apt-install.sh mold
     - shell: bash
       run: |
-        flags='-C linker-features=-lld -C link-arg=-fuse-ld=mold'
+        linker="$GITHUB_WORKSPACE/scripts/ci/mold-cc.sh"
         probe="$RUNNER_TEMP/mold-probe"
         echo 'fn main() {}' > "$probe.rs"
-        # shellcheck disable=SC2086 # the flags are words
-        rustc $flags -o "$probe" "$probe.rs"
+        rustc --target x86_64-unknown-linux-gnu -C linker="$linker" -o "$probe" "$probe.rs"
         # Captured, not piped into `grep -q`: under pipefail its early exit can fail readelf.
         comment=$(readelf -p .comment "$probe")
         if ! grep -q mold <<<"$comment"; then
@@ -30,4 +30,4 @@ runs:
           exit 1
         fi
         ld.mold --version
-        echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }$flags" >> "$GITHUB_ENV"
+        echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$linker" >> "$GITHUB_ENV"

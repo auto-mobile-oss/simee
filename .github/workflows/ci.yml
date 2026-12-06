@@ -191,7 +191,11 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           components: llvm-tools-preview
-      # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker").
+      # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
+      # OpenH264's, ffmpeg what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG; the
+      # download is bounded by the script, #1716).
+      - run: scripts/ci/apt-install.sh nasm ffmpeg mold
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
       # Every rust-cache entry is saved by main, and only by a job that finished: no
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
@@ -229,8 +233,6 @@ jobs:
       # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
       # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
       # before the job's.
-      - run: scripts/ci/apt-install.sh nasm ffmpeg
-        timeout-minutes: 10
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -292,7 +294,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      # The `linux` job's RUSTFLAGS, so the key below is its entry's.
+      # The `linux` job's linker, so the key below is its entry's. nasm: OpenH264, as below.
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
       # Restore-only, from the `linux` job's entry: the repository's Actions cache is over its
       # limit, and a second Linux entry saved from main would evict older ones (macOS included).
@@ -317,8 +321,6 @@ jobs:
       # inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a skipped test into a failure,
       # as SIMEE_REQUIRE_MEDIAMTX does.
       - uses: ./.github/actions/chrome
-      - run: scripts/ci/apt-install.sh nasm
-        timeout-minutes: 10
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
@@ -662,7 +664,7 @@ jobs:
       # The runner image's package index is usually fresh enough; the script refreshes it only when
       # the download fails.
       # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
-      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
+      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
         timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
       # mold links Rune's test binaries (docs/build.md "CI linker").
