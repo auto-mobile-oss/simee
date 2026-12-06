@@ -453,7 +453,7 @@ mod tests {
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run(DesktopArgs { path: true, ..args(false, false) }, &ctx(&root), &mut host, &mut out, &mut err).expect("ok");
-        assert_eq!(String::from_utf8(out).expect("ok").trim(), root.join("bin/simee-desktop").display().to_string());
+        assert_eq!(String::from_utf8(out).expect("ok").trim(), root.join("bin").join("simee-desktop").display().to_string());
         assert_eq!(host.launched.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn an_app_in_applications_of_another_version_is_noted_and_opened() {
         let root = tmp("apps");
-        let app = root.join("Applications/simee.app");
+        let app = root.join("Applications").join("simee.app");
         std::fs::create_dir_all(app.join("Contents")).expect("ok");
         std::fs::write(
             app.join("Contents/Info.plist"),
