@@ -264,6 +264,16 @@ fn accepted_licenses(opts: &Opts) -> Vec<&'static str> {
     if opts.accept_licenses { vec![emu_sdk::dhu::SDK_LICENSE] } else { Vec::new() }
 }
 
+/// The "have" line for an installed DHU: the revision on disk, which may be newer than the plan's.
+fn dhu_have_line(root: &std::path::Path) -> String {
+    use emu_sdk::dhu;
+    let exe = dhu::executable(root).unwrap_or_else(|| dhu::dir(root));
+    match dhu::installed(root).and_then(|i| i.revision) {
+        Some(r) => format!("have {} r{r} ({})", dhu::PACKAGE, exe.display()),
+        None => format!("have {} ({})", dhu::PACKAGE, exe.display()),
+    }
+}
+
 fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> {
     use emu_sdk::dhu;
     let d = &plan.download;
@@ -277,9 +287,16 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
         return Ok(());
     }
     if plan.is_installed(sdk.root()) {
-        let exe = dhu::executable(sdk.root()).unwrap_or_else(|| dhu::dir(sdk.root()));
-        println!("have {} r{} ({})", dhu::PACKAGE, d.revision, exe.display());
+        println!("{}", dhu_have_line(sdk.root()));
         return Ok(());
+    }
+    if accepted_licenses(opts).is_empty() {
+        bail!(
+            "{} is under the Android SDK license '{}', which doesn't allow redistribution, so simee fetches it from \
+             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses",
+            dhu::PACKAGE,
+            plan.license.as_ref().map_or(dhu::SDK_LICENSE, |l| l.id.as_str())
+        );
     }
     println!("installing {} r{} ({})", dhu::PACKAGE, d.revision, emu_sdk::format_size(d.size));
     match sdk.install_dhu(plan, &accepted_licenses(opts)) {
@@ -413,6 +430,24 @@ mod tests {
         let err = install_dhu(&sdk, &plan, &opts("-provision-dhu -accept-licenses")).expect_err("not the named license");
         assert!(err.to_string().contains("some-other-license"), "{err}");
         assert!(emu_sdk::dhu::executable(sdk.root()).is_none());
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn a_newer_dhu_on_disk_is_reported_with_its_own_revision_and_nothing_is_fetched() {
+        let (work, sdk) = dhu_sandbox("dhu-newer");
+        let plan = dhu_plan(&work, "android-sdk-license");
+        let dir = emu_sdk::dhu::dir(sdk.root());
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("desktop-head-unit"), b"x").expect("exe");
+        std::fs::write(dir.join("source.properties"), "Pkg.Revision=2.1\n").expect("props");
+        assert!(plan.is_installed(sdk.root()), "r2.1 satisfies the plan's r2.0");
+        let line = dhu_have_line(sdk.root());
+        assert!(line.contains("r2.1") && !line.contains("r2.0"), "{line}");
+        // No acceptance and an archive that doesn't exist: the early return fetches nothing.
+        std::fs::remove_file(work.join("dhu.zip")).expect("rm");
+        install_dhu(&sdk, &plan, &opts("-provision-dhu")).expect("kept");
+        assert!(!sdk.downloads().exists());
         let _ = std::fs::remove_dir_all(work);
     }
 }

@@ -94,11 +94,17 @@ fn package_xml_revision(xml: &str) -> Option<Revision> {
 }
 
 impl Plan {
-    /// Whether the DHU installed in `sdk_root` is the one this plan would install: the same
-    /// revision and, for an install simee made, the same channel. Anything else (an upgrade,
-    /// `-dhu-beta`, or an install whose revision can't be read) wants an install.
+    /// Whether the DHU installed in `sdk_root` already satisfies this plan: a newer revision
+    /// (an SDK Manager beta under a stable request), or the same revision and, for an install
+    /// simee made, the same channel. An older one, `-dhu-beta` over the same revision's stable,
+    /// or an install whose revision can't be read wants an install.
     pub fn is_installed(&self, sdk_root: &Path) -> bool {
-        installed(sdk_root).is_some_and(|i| i.revision == Some(self.download.revision) && i.channel.is_none_or(|c| c == self.channel))
+        let want = self.download.revision;
+        installed(sdk_root).is_some_and(|i| match i.revision {
+            Some(have) if have > want => true,
+            Some(have) => have == want && i.channel.is_none_or(|c| c == self.channel),
+            None => false,
+        })
     }
 }
 
@@ -157,7 +163,7 @@ fn make_executable(path: &Path) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use sim_core::hostfs::PermissionsExt;
         let mode = meta.permissions().mode();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o755)).map_err(io)?;
     }

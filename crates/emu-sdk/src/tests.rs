@@ -950,7 +950,8 @@ mod dhu_tests {
         let beta = beta_plan(plan(served(&work, &dhu_zip())), 1);
         assert!(!beta.is_installed(sdk.root()), "r2.1 beta is not r2.0 stable");
         sdk.install_dhu(&beta, &["android-sdk-license"]).expect("upgrade");
-        assert!(beta.is_installed(sdk.root()) && !p.is_installed(sdk.root()));
+        assert!(beta.is_installed(sdk.root()), "installed");
+        assert!(p.is_installed(sdk.root()), "r2.1 is newer than stable r2: nothing to install");
         // The same revision under the other channel is a different request too.
         let mut same = beta_plan(plan(served(&work, &dhu_zip())), 1);
         same.channel = Channel::Stable;

@@ -394,8 +394,10 @@ the manifest's size and sha1, unpacked beside its final name, `desktop-head-unit
 and the directory moved in whole (the replaced copy is set aside under `.downloads`). Archive members
 that are absolute or contain `..` are refused, and so is a program that is a symlink. It lands in the
 SDK's own `extras/google/auto`, so an install by Android Studio's SDK Manager is reused when it is
-the requested revision. simee records the revision and channel it installed in `.simee-dhu`; a
-newer revision, or `-dhu-beta` over a stable install (or the reverse), installs over it.
+the requested revision or newer. simee records the revision and channel it installed in `.simee-dhu`; a
+newer revision installs over it, and so does `-dhu-beta` over the same revision's stable install. A
+stable request over a newer beta installs nothing; to go back to stable, delete
+`<sdk>/extras/google/auto` and rerun.
 
 `-provision-tracing VERSION` fetches `libtracing_perfetto.so` (Apache-2.0, from Google's Maven)
 only when asked, for `ui_updates {source: "trace"}` on apps that bundle Compose's runtime-tracing
