@@ -1537,6 +1537,7 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         .on_close(on_close)
         .on_quit(on_quit)
         .on_visibility(on_visibility)
+        .on_focus(on_focus)
         .maximized(maximized);
     // Its 3D panes, each its own scene (#1459).
     #[cfg(not(feature = "hot"))]
@@ -2210,6 +2211,13 @@ fn setup(w: &mut Window, waker: Waker) {
     }
 }
 
+/// The pop-out lost focus: a key held for its device's head is let go, its key-up won't arrive.
+fn on_focus(w: &mut Window, focused: bool, _: &mut Tx) {
+    if !focused {
+        crate::vision_nav::focus_lost(w);
+    }
+}
+
 /// Closing the window hands the device back to the main window; the app quitting doesn't.
 fn on_close(w: &mut Window, _: &mut Tx) {
     if !rune::quitting() {
@@ -2809,6 +2817,14 @@ fn screen(d: &Popped) -> El {
             });
         })
         .on_key(device_key)
+        .on_key_up(|w: &mut Window, k: &KeyEvent, _: &mut Tx| crate::vision_nav::key_up(w, k))
+        .on_wheel(|w: &mut Window, e: rune::WheelEvent, tx: &mut Tx| {
+            let on = crate::vision_nav::wheel(w, e.dy);
+            if on {
+                tx.request_poll();
+            }
+            on
+        })
         // A headset's head turns with ⌘ and the mouse, and a Vision Pro's gaze follows the
         // pointer, as on the main window's stage (#1536).
         .on_pointer_move_local(|w: &mut Window, p: rune::PointerEvent, tx: &mut Tx| {
@@ -3034,6 +3050,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => crate::vision_nav::toggle(w),
             Action::Head(step) => crate::vision_nav::step(w, step),
             Action::Recenter => crate::vision_nav::recenter(w),
+            Action::CycleHeadSpeed => crate::vision_nav::cycle_speed(w),
             action => perform_action(w, action, t, tx),
         }
     }
@@ -5383,6 +5400,21 @@ mod tests {
         win.update(|w, _| w.toggle_pane_3d(w.split.tree.focus));
         win.frame(1.0 / 60.0);
         assert!(win.state.split_mode() && win.find("pane-title-1").is_some(), "a 3D pane draws as a pane, with its title");
+    }
+
+    /// A pop-out that loses focus lets the keys held for its device's head go: their key-up goes to
+    /// another window.
+    #[test]
+    fn a_pop_out_losing_focus_lets_held_keys_go() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.state.nav.held.press(sim_core::headnav::NavKey::Forward);
+        assert!(!win.state.nav.held.is_idle());
+        win.update(|w, tx| on_focus(w, true, tx));
+        assert!(!win.state.nav.held.is_idle(), "gaining focus keeps them");
+        win.update(|w, tx| on_focus(w, false, tx));
+        assert!(win.state.nav.held.is_idle());
     }
 
     // ----- a Vision Pro's head in a pop-out (#1536) ------------------------------------------------

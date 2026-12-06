@@ -75,15 +75,6 @@ pub struct Step {
 }
 
 impl Step {
-    /// This step and `other` one after the other. Exact only for turns alone or moves alone: a
-    /// move's direction depends on the turns before it, so [`Pending`] never folds the two kinds
-    /// together.
-    pub fn then(self, other: Step) -> Step {
-        let [x, y, z] = self.by;
-        let [a, b, c] = other.by;
-        Step { yaw: self.yaw + other.yaw, pitch: self.pitch + other.pitch, by: [x + a, y + b, z + c] }
-    }
-
     /// This step for Android XR's `xr` (`XrCommand`): a turn as `rotate` in radians (about +x
     /// looks up, about +y turns left, as here), else a move. A step that does both is two
     /// calls; [`Pending`] never hands one out.
@@ -158,43 +149,207 @@ impl MouseLook {
     }
 }
 
-/// The steps waiting to go out, in order: each new turn is folded into the turn waiting last,
-/// each new move into the move waiting last, so a device slower than the keyboard's repeat or the
-/// pointer gets a few bigger steps, never a backlog. A move and a turn stay apart and in the order
-/// they were made: W then a drag walks straight ahead and then turns, never the other way round.
+/// The steps waiting to go out: at most one move and one turn, so a device slower than the
+/// keyboard's repeat or the pointer gets one bigger step of each, never a backlog. A move made
+/// after a turn that still waits is carried back through that turn's yaw into the frame the head
+/// has now (the pitch doesn't turn a level-frame move), so the move goes out first and the turn after it and the head still ends where the steps
+/// in order would have put it: W, a drag, then W walks ahead, turns, and walks the new way.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pending(Vec<Step>);
+pub struct Pending {
+    walk: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+}
 
 impl Pending {
     pub fn add(&mut self, step: Step) {
-        let turn = Step { by: [0.0; 3], ..step };
-        let walk = Step { yaw: 0.0, pitch: 0.0, ..step };
-        for part in [turn, walk] {
-            if part.is_zero() {
-                continue;
-            }
-            match self.0.last_mut() {
-                Some(last) if last.turns() == part.turns() => *last = last.then(part),
-                _ => self.0.push(part),
-            }
+        let [x, y, z] = step.by;
+        // Back through the yaw waiting (about y) only: moves are in the level frame, which the
+        // pitch doesn't turn (`vision::Head::moved`). Android XR's `xr move` frame is unverified
+        // against a booted guest; the level frame is the one both share until it is.
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+        for (w, d) in self.walk.iter_mut().zip([x, y, z]) {
+            *w += d;
         }
+        self.yaw += step.yaw;
+        self.pitch += step.pitch;
     }
 
-    /// What is waiting, oldest first, each a turn alone or a move alone (none that cancelled out);
-    /// nothing waits after.
+    /// What is waiting, a move then a turn (none that cancelled out); nothing waits after.
     pub fn take(&mut self) -> Vec<Step> {
-        std::mem::take(&mut self.0).into_iter().filter(|s| !s.is_zero()).collect()
+        let p = std::mem::take(self);
+        [Step { by: p.walk, ..Step::default() }, Step { yaw: p.yaw, pitch: p.pitch, by: [0.0; 3] }]
+            .into_iter()
+            .filter(|s| !s.is_zero())
+            .collect()
     }
 
     /// Whether nothing is waiting.
     pub fn is_empty(&self) -> bool {
-        self.0.iter().all(Step::is_zero)
+        self.walk == [0.0; 3] && self.yaw == 0.0 && self.pitch == 0.0
     }
 
     /// Drops what is waiting (a recenter makes it moot).
     pub fn clear(&mut self) {
-        self.0.clear();
+        *self = Pending::default();
     }
+}
+
+/// How far the head may look up or down, in degrees: short of straight up or down, where yaw
+/// and roll become the same turn.
+pub const PITCH_LIMIT: f32 = 89.0;
+/// How fast a held walk key moves the head at [`Speed::Normal`], in meters per second.
+pub const WALK_RATE: f32 = 1.4;
+/// How fast a held turn key turns the head at [`Speed::Normal`], in degrees per second.
+pub const TURN_RATE: f32 = 60.0;
+/// How long a held key takes to reach full speed from rest, in seconds.
+pub const RAMP: f32 = 0.15;
+/// The longest gap one tick integrates, in seconds: a stalled window never lurches on the next.
+pub const MAX_TICK: f32 = 0.1;
+/// How far one scroll point moves the head along its view axis, in meters.
+pub const SCROLL_METERS: f32 = 0.002;
+/// The farthest one scroll event moves the head, in meters.
+pub const SCROLL_MAX: f32 = 0.5;
+
+/// How fast held keys move and turn the head: the toolbar's speed setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Speed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl Speed {
+    /// What it multiplies [`WALK_RATE`] and [`TURN_RATE`] by.
+    pub fn scale(self) -> f32 {
+        match self {
+            Speed::Slow => 0.4,
+            Speed::Normal => 1.0,
+            Speed::Fast => 2.5,
+        }
+    }
+
+    /// The next setting, wrapping from fast to slow.
+    pub fn next(self) -> Speed {
+        match self {
+            Speed::Slow => Speed::Normal,
+            Speed::Normal => Speed::Fast,
+            Speed::Fast => Speed::Slow,
+        }
+    }
+
+    /// The word for the status line and tooltip.
+    pub fn label(self) -> &'static str {
+        match self {
+            Speed::Slow => "slow",
+            Speed::Normal => "normal",
+            Speed::Fast => "fast",
+        }
+    }
+}
+
+/// Where the head looks up or down, so a turn that would pass [`PITCH_LIMIT`] is cut short
+/// instead of flipping the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pitch(f32);
+
+impl Pitch {
+    /// The part of `delta` degrees the head may still turn, which it then has turned.
+    pub fn limit(&mut self, delta: f32) -> f32 {
+        let to = (self.0 + delta).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        let allowed = to - self.0;
+        self.0 = to;
+        allowed
+    }
+
+    /// The head is level again (a recenter).
+    pub fn reset(&mut self) {
+        self.0 = 0.0;
+    }
+
+    /// Where the head looks, in degrees (positive up).
+    pub fn degrees(&self) -> f32 {
+        self.0
+    }
+}
+
+fn sign(v: f32) -> f32 {
+    if v > 0.0 {
+        1.0
+    } else if v < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+/// The keys held down and how far each motion has accelerated: ticked at a fixed rate it makes
+/// the small steps of a smooth walk or turn. A motion speeds up from rest over [`RAMP`], keeps
+/// a constant speed while a key is held, and stops the tick after the last key is released.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    keys: Vec<NavKey>,
+    walk: f32,
+    turn: f32,
+}
+
+impl Held {
+    /// A key went down (or repeated).
+    pub fn press(&mut self, key: NavKey) {
+        if !self.keys.contains(&key) {
+            self.keys.push(key);
+        }
+    }
+
+    /// A key came up.
+    pub fn release(&mut self, key: NavKey) {
+        self.keys.retain(|k| *k != key);
+    }
+
+    /// Lets every key go (the window lost focus, or the head's device changed).
+    pub fn clear(&mut self) {
+        *self = Held::default();
+    }
+
+    /// Whether nothing is held and nothing still coasts.
+    pub fn is_idle(&self) -> bool {
+        self.keys.is_empty() && self.walk == 0.0 && self.turn == 0.0
+    }
+
+    /// The step `dt` seconds of the held keys make at `speed`, or `None` when it moves nothing.
+    /// Opposite keys cancel; a diagonal walk is no faster than a straight one.
+    pub fn tick(&mut self, dt: f32, speed: Speed) -> Option<Step> {
+        let dt = dt.clamp(0.0, MAX_TICK);
+        let (mut walk, mut turn) = ([0.0f32; 3], [0.0f32; 2]);
+        for k in &self.keys {
+            let s = k.step();
+            for (a, b) in walk.iter_mut().zip(s.by) {
+                *a += sign(b);
+            }
+            turn[0] += sign(s.yaw);
+            turn[1] += sign(s.pitch);
+        }
+        let walking = walk != [0.0; 3];
+        let turning = turn != [0.0; 2];
+        let ramp = |level: &mut f32, held: bool| {
+            *level = if held { (*level + dt / RAMP).min(1.0) } else { 0.0 };
+            *level
+        };
+        let (w, t) = (ramp(&mut self.walk, walking), ramp(&mut self.turn, turning));
+        let len = walk.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0);
+        let by = walk.map(|v| v / len * WALK_RATE * speed.scale() * w * dt);
+        let turned = TURN_RATE * speed.scale() * t * dt;
+        Some(Step { yaw: turn[0] * turned, pitch: turn[1] * turned, by }).filter(|s| !s.is_zero())
+    }
+}
+
+/// The move one scroll of `dy` points makes along the view axis: scrolling up (content moving
+/// down, `dy` positive) goes forward, as a map zooms in.
+pub fn scroll(dy: f32) -> Step {
+    let meters = (dy * SCROLL_METERS).clamp(-SCROLL_MAX, SCROLL_MAX);
+    Step { by: [0.0, 0.0, -meters], ..Step::default() }
 }
 
 #[cfg(test)]
@@ -301,19 +456,133 @@ mod tests {
         assert!((steps[0].yaw + 9.0).abs() < 1e-3, "{steps:?}");
     }
 
-    /// W then a 45° drag walks ahead, then turns; a drag then W turns, then walks the new way.
-    /// Folding them into one step would send the turn first and walk the wrong way (#1452 review).
+    /// W then a 45° drag then W: one move, then one turn. The second W is carried back through
+    /// the turn, so the head ends where the three steps in order put it.
     #[test]
-    fn a_move_and_a_turn_keep_the_order_they_were_made_in() {
+    fn a_move_after_a_waiting_turn_is_carried_back_through_it() {
         let mut p = Pending::default();
         p.add(NavKey::Forward.step());
         p.add(drag((0.0, 0.0), (1920.0, 0.0), 3840));
         p.add(NavKey::Forward.step());
         let steps = p.take();
-        assert_eq!(steps.iter().map(|s| (s.moves(), s.turns())).collect::<Vec<_>>(), [(true, false), (false, true), (true, false)]);
+        assert_eq!(steps.iter().map(|s| (s.moves(), s.turns())).collect::<Vec<_>>(), [(true, false), (false, true)]);
+        // Turned 45° left (drag right grabs the world, yaw 45), the second step forward is 45° off.
+        let yaw = steps[1].yaw.to_radians();
         assert!((steps[1].yaw - 45.0).abs() < 1e-4, "{steps:?}");
-        // A step that both turns and moves goes out as its turn, then its move.
+        let [x, _, z] = steps[0].by;
+        assert!((x + MOVE_STEP * yaw.sin()).abs() < 1e-5 && (z + MOVE_STEP * (1.0 + yaw.cos())).abs() < 1e-5, "{steps:?}");
+        // Looking up while the line is busy, then W: still a level walk, no climb.
+        let mut p = Pending::default();
+        p.add(Step { pitch: 45.0, ..Step::default() });
+        p.add(NavKey::Forward.step());
+        let steps = p.take();
+        assert!(steps[0].by[1].abs() < 1e-6 && (steps[0].by[2] + MOVE_STEP).abs() < 1e-6, "{steps:?}");
+        assert!((steps[1].pitch - 45.0).abs() < 1e-6, "{steps:?}");
+        // A step that both turns and moves goes out as its move, then its turn.
         p.add(Step { yaw: 10.0, pitch: 0.0, by: [0.0, 0.0, -1.0] });
-        assert_eq!(p.take(), [Step { yaw: 10.0, ..Step::default() }, Step { by: [0.0, 0.0, -1.0], ..Step::default() }]);
+        assert_eq!(p.take(), [Step { by: [0.0, 0.0, -1.0], ..Step::default() }, Step { yaw: 10.0, ..Step::default() }]);
+    }
+
+    /// Walking and turning at once while the line is busy never grows what waits.
+    #[test]
+    fn a_walk_and_a_turn_made_every_tick_stay_one_move_and_one_turn() {
+        let mut p = Pending::default();
+        let mut h = Held::default();
+        h.press(NavKey::Forward);
+        h.press(NavKey::TurnLeft);
+        for _ in 0..500 {
+            if let Some(step) = h.tick(1.0 / 60.0, Speed::Normal) {
+                p.add(step);
+            }
+        }
+        let steps = p.take();
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert!(steps[0].moves() && !steps[0].turns() && steps[1].turns() && !steps[1].moves());
+    }
+
+    #[test]
+    fn a_held_key_speeds_up_over_the_ramp_then_keeps_a_constant_speed() {
+        let mut h = Held::default();
+        h.press(NavKey::Forward);
+        let dt = 1.0 / 60.0;
+        let z: Vec<f32> = (0..20).map(|_| h.tick(dt, Speed::Normal).expect("a step").by[2]).collect();
+        assert!(z[0] < 0.0 && z[0].abs() < z[1].abs(), "gentle from rest: {z:?}");
+        assert!(z[1].abs() < z[5].abs());
+        assert!((z[15] - z[19]).abs() < 1e-6, "constant once up to speed");
+        assert!((z[19].abs() * 60.0 - WALK_RATE).abs() < 1e-3, "{} m/s", z[19].abs() * 60.0);
+    }
+
+    #[test]
+    fn letting_go_stops_at_once_and_starts_from_rest_again() {
+        let mut h = Held::default();
+        h.press(NavKey::Left);
+        for _ in 0..30 {
+            h.tick(0.016, Speed::Normal);
+        }
+        h.release(NavKey::Left);
+        assert_eq!(h.tick(0.016, Speed::Normal), None);
+        assert!(h.is_idle());
+        h.press(NavKey::Left);
+        let first = h.tick(0.016, Speed::Normal).expect("a step").by[0].abs();
+        assert!(first < WALK_RATE * 0.016 * 0.2, "ramps again: {first}");
+    }
+
+    #[test]
+    fn opposite_keys_cancel_and_a_diagonal_is_no_faster() {
+        let mut h = Held::default();
+        h.press(NavKey::Left);
+        h.press(NavKey::Right);
+        assert_eq!(h.tick(0.016, Speed::Normal), None);
+        h.clear();
+        h.press(NavKey::Forward);
+        h.press(NavKey::Right);
+        for _ in 0..20 {
+            h.tick(0.016, Speed::Normal);
+        }
+        let [x, _, z] = h.tick(0.016, Speed::Normal).expect("a step").by;
+        assert!(((x * x + z * z).sqrt() / 0.016 - WALK_RATE).abs() < 1e-3);
+        assert!(x > 0.0 && z < 0.0);
+    }
+
+    #[test]
+    fn held_arrows_turn_at_a_rate_and_speed_scales_it() {
+        let rate = |speed| {
+            let mut h = Held::default();
+            h.press(NavKey::TurnLeft);
+            (0..20).map(|_| h.tick(0.016, speed)).last().flatten().expect("a step").yaw / 0.016
+        };
+        assert!((rate(Speed::Normal) - TURN_RATE).abs() < 1e-2);
+        assert!(rate(Speed::Slow) < rate(Speed::Normal) && rate(Speed::Normal) < rate(Speed::Fast));
+        assert_eq!(Speed::Fast.next(), Speed::Slow);
+        assert_eq!(Speed::default().label(), "normal");
+    }
+
+    #[test]
+    fn a_stalled_tick_never_lurches() {
+        let mut h = Held::default();
+        h.press(NavKey::Forward);
+        h.tick(0.016, Speed::Normal);
+        let long = h.tick(5.0, Speed::Normal).expect("a step").by[2].abs();
+        assert!(long <= WALK_RATE * MAX_TICK + 1e-6);
+    }
+
+    #[test]
+    fn pitch_stops_short_of_straight_up_and_down() {
+        let mut p = Pitch::default();
+        assert_eq!(p.limit(60.0), 60.0);
+        assert_eq!(p.limit(60.0), 29.0);
+        assert_eq!(p.limit(10.0), 0.0);
+        assert_eq!(p.degrees(), PITCH_LIMIT);
+        assert_eq!(p.limit(-200.0), -2.0 * PITCH_LIMIT);
+        p.reset();
+        assert_eq!(p.degrees(), 0.0);
+    }
+
+    #[test]
+    fn scrolling_up_goes_forward_and_one_event_is_capped() {
+        assert_eq!(scroll(50.0).by, [0.0, 0.0, -50.0 * SCROLL_METERS]);
+        assert!(scroll(-50.0).by[2] > 0.0);
+        assert_eq!(scroll(1e6).by[2], -SCROLL_MAX);
+        assert!(scroll(0.0).is_zero());
     }
 }

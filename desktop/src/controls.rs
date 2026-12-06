@@ -10,12 +10,8 @@ use sim_core::form_factor::{FormFactor, Posture};
 use sim_core::headnav::{BUTTON_TURN, Step};
 use sim_core::hid::Button;
 use sim_core::platform::Platform;
-use sim_core::xr::XrCommand;
 
 use crate::{Action, icons};
-
-/// One head turn from the Android XR toolbar, in radians (15°).
-const LOOK_STEP: f32 = std::f32::consts::PI / 12.0;
 
 /// One toolbar control.
 pub struct Control {
@@ -104,12 +100,20 @@ pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
                     out.push(button("dpad-right", &icons::CHEVRON_RIGHT, "D-pad right", Button::DpadRight));
                     out.push(button("dpad-select", &icons::SELECT, "Select", Button::DpadCenter));
                 }
-                // Android XR: turn the head 15° (about +y is to the left) and recenter.
+                // Android XR: Navigate or Interact (a drag, W A S D and scroll move the head, `crate::
+                // vision_nav`), turn the head 15°, recenter and set the speed.
                 FormFactor::Vision => {
-                    let turn = |y| Action::Xr(XrCommand::Rotate { x: 0.0, y, z: 0.0 });
-                    out.push(control("xr-look-left", &icons::CHEVRON_LEFT, "Look left", turn(LOOK_STEP)));
-                    out.push(control("xr-recenter", &icons::SELECT, "Recenter", Action::Xr(XrCommand::Recenter)));
-                    out.push(control("xr-look-right", &icons::CHEVRON_RIGHT, "Look right", turn(-LOOK_STEP)));
+                    let turn = |yaw| Action::Head(Step { yaw, ..Step::default() });
+                    out.push(control(
+                        "xr-navigate",
+                        &icons::EYE,
+                        "Navigate or Interact (drag, W A S D, scroll, ? for help)",
+                        Action::ToggleLookAround,
+                    ));
+                    out.push(control("xr-look-left", &icons::CHEVRON_LEFT, "Look left", turn(BUTTON_TURN)));
+                    out.push(control("xr-recenter", &icons::SELECT, "Recenter", Action::Recenter));
+                    out.push(control("xr-look-right", &icons::CHEVRON_RIGHT, "Look right", turn(-BUTTON_TURN)));
+                    out.push(control("xr-speed", &icons::SLIDERS, "Head speed: slow, normal or fast", Action::CycleHeadSpeed));
                 }
                 FormFactor::Auto => {}
             }
@@ -268,9 +272,11 @@ mod tests {
                 "back-button",
                 "home-button",
                 "lock-button",
+                "xr-navigate",
                 "xr-look-left",
                 "xr-recenter",
                 "xr-look-right",
+                "xr-speed",
                 "screenshot-button",
                 "shutdown-button"
             ]

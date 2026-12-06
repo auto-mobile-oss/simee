@@ -178,6 +178,8 @@ pub enum Action {
     Head(sim_core::headnav::Step),
     /// Vision Pro: put the head back where it booted.
     Recenter,
+    /// Android XR: the speed of held keys, slow, normal or fast ([`vision_nav::cycle_speed`]).
+    CycleHeadSpeed,
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
@@ -1342,6 +1344,19 @@ fn android_xr_scene(s: &mut State) {
     say_if_no_body(s);
 }
 
+/// An Android XR headset in Navigate: a drag, W A S D and scroll move the head (#1135).
+fn android_xr_navigate_scene(s: &mut State) {
+    android_xr_scene(s);
+    s.nav.look_around = true;
+    s.status = Some(vision_nav::xr_help());
+}
+
+/// [`android_xr_navigate_scene`] with the key help over the screen.
+fn android_xr_help_scene(s: &mut State) {
+    android_xr_navigate_scene(s);
+    s.nav.help = true;
+}
+
 /// Android XR AI glasses (the SDK's `ai_glasses_device`, 450x450).
 fn glasses_scene(s: &mut State) {
     let glasses = android_info("ai_glasses", FormFactor::Vision, "android-36;ai-glasses", DeviceState::Booted);
@@ -1839,6 +1854,8 @@ fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     s.focused = focused;
     if focused {
         tx.wake_after(Duration::ZERO);
+    } else {
+        vision_nav::focus_lost(s);
     }
 }
 
@@ -2185,6 +2202,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => vision_nav::toggle(s),
             Action::Head(step) => vision_nav::step(s, step),
             Action::Recenter => vision_nav::recenter(s),
+            Action::CycleHeadSpeed => vision_nav::cycle_speed(s),
             Action::ToggleView3d
             | Action::ToggleCarPlay
             | Action::ToggleCar
@@ -2977,6 +2995,9 @@ static SCENES: &[Scene] = &[
     ("android-auto-3d-angle", auto_3d_angle_scene),
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
+    // Navigate on, then with the key help (#1135).
+    ("android-xr-navigate", android_xr_navigate_scene),
+    ("android-xr-help", android_xr_help_scene),
     ("glasses", glasses_scene),
     // The Link control of glasses and their phone (#1451).
     ("glasses-unlinked", glasses_unlinked_scene),
@@ -3556,6 +3577,8 @@ mod tests {
         assert!(vision_nav::input(s, &Input::Move(236.6, 100.0)));
         assert!(vision_nav::input(s, &Input::Up(236.6, 100.0)));
         assert!(!vision_nav::input(s, &Input::Hover(5.0, 5.0)), "no gaze in Look around");
+        // Looking up 45° while the line is busy must not lift the walk that follows.
+        vision_nav::step(s, sim_core::headnav::Step { pitch: 45.0, ..Default::default() });
         for _ in 0..2 {
             assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
         }
@@ -3563,10 +3586,15 @@ mod tests {
         assert!(!vision_nav::flush(s));
         let calls = nav_calls(&rt, 2);
         assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("look"), Some("G7")));
-        assert!((calls[0]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
-        assert_eq!(calls[1]["action"], "move");
-        assert!((calls[1]["dz"].as_f64().unwrap_or(0.0) + 2.0 * f64::from(MOVE_STEP)).abs() < 1e-6, "{calls:?}");
+        // The move goes first, carried back through the 9° turn waiting behind it.
+        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("move"), Some("G7")));
+        let (dx, dz) = (calls[0]["dx"].as_f64().unwrap_or(0.0), calls[0]["dz"].as_f64().unwrap_or(0.0));
+        let ahead = 2.0 * f64::from(MOVE_STEP);
+        assert!((dx.hypot(dz) - ahead).abs() < 1e-5 && (dz + ahead * 9f64.to_radians().cos()).abs() < 1e-5, "{calls:?}");
+        assert!(calls[0]["dy"].as_f64().unwrap_or(0.0).abs() < 1e-6, "level walk, no climb: {calls:?}");
+        assert_eq!(calls[1]["action"], "look");
+        assert!((calls[1]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
+        assert!((calls[1]["pitch"].as_f64().unwrap_or(0.0) - 45.0).abs() < 1e-3, "{calls:?}");
 
         let s = &mut rt.state;
         assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
@@ -3690,6 +3718,139 @@ mod tests {
         assert!(!vision_nav::press(&phone.state, Some("A1"), Phase::Down, 1.0, 2.0), "a phone takes a touch");
         let xr = polled_runtime(android_xr_scene);
         assert!(vision_nav::press(&xr.state, None, Phase::Down, 1.0, 2.0), "an XR headset takes the hand ray");
+    }
+
+    /// Android XR navigation (#1135): Interact by default (a click pinches), ⌘G (or the toolbar's
+    /// eye) is Navigate: a drag turns the head, never past ±89° up or down, held keys walk it at a
+    /// steady rate until released, scroll goes forward, ? shows the help, Esc is Interact again.
+    #[test]
+    fn android_xr_navigates_with_drag_keys_and_scroll_and_switches_modes() {
+        use rune::{Key, KeyEvent};
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        let text = |t: &str| KeyEvent::from(Key::Text(t.into()));
+        assert!(vision_nav::head_tracked(s) && !s.nav.look_around, "Interact to begin with");
+        assert!(!vision_nav::input(s, &Input::Down(5.0, 5.0)), "a click is the hand's pinch");
+        assert!(!vision_nav::key(s, &text("w")) && !vision_nav::wheel(s, 10.0), "keys type and scroll scrolls");
+
+        // The scene shows no screen, so ⌘G is left alone; the toolbar's eye switches.
+        assert!(!vision_nav::key(s, &KeyEvent::from(Key::Command('g'))) && !s.nav.look_around);
+        vision_nav::toggle(s);
+        assert!(s.nav.look_around && s.status.as_deref() == Some(vision_nav::xr_help().as_str()));
+
+        // A drag 1/10 of the screen right turns 9°.
+        assert!(vision_nav::input(s, &Input::Down(0.0, 0.0)));
+        assert!(vision_nav::input(s, &Input::Move(128.0, 0.0)));
+        assert!(vision_nav::input(s, &Input::Up(128.0, 0.0)));
+        let turned = s.nav.head.take();
+        assert!(matches!(turned.as_slice(), [t] if (t.yaw - 9.0).abs() < 0.01), "{turned:?}");
+        // Dragging far down looks up as far as 89°, no further.
+        assert!(vision_nav::input(s, &Input::Down(0.0, 0.0)));
+        assert!(vision_nav::input(s, &Input::Move(0.0, 100_000.0)));
+        assert!(vision_nav::input(s, &Input::Up(0.0, 100_000.0)));
+        assert_eq!(s.nav.head.take().iter().map(|t| t.pitch).sum::<f32>(), 89.0);
+        vision_nav::recenter(s);
+        assert_eq!(s.nav.pitch.degrees(), 0.0);
+
+        // W held walks forward every tick, gently at first, then steadily; letting go stops it.
+        assert!(vision_nav::key(s, &text("w")) && vision_nav::key(s, &text("w")), "key repeat is the same key");
+        let mut z = Vec::new();
+        for _ in 0..12 {
+            vision_nav::tick(s, 1.0 / 60.0);
+            z.extend(s.nav.head.take().iter().map(|t| t.by[2]));
+        }
+        assert_eq!(z.len(), 12);
+        assert!(z[0].abs() < z[5].abs() && (z[10] - z[11]).abs() < 1e-6, "{z:?}");
+        assert!(vision_nav::key_up(s, &text("w")));
+        vision_nav::tick(s, 1.0 / 60.0);
+        assert!(s.nav.head.is_empty() && s.nav.held.is_idle());
+        assert!(vision_nav::key(s, &KeyEvent::from(Key::Left)) && vision_nav::key_up(s, &KeyEvent::from(Key::Left)));
+        assert!(!vision_nav::key(s, &text("x")), "other keys still type");
+
+        // Scrolling up goes forward.
+        assert!(vision_nav::wheel(s, 100.0));
+        assert!(matches!(s.nav.head.take().as_slice(), [m] if (m.by[2] + 0.2).abs() < 1e-6));
+
+        // ? shows the help, speed cycles, Esc is Interact again.
+        assert!(vision_nav::key(s, &text("?")) && s.nav.help);
+        vision_nav::cycle_speed(s);
+        assert_eq!(s.nav.speed, sim_core::headnav::Speed::Fast);
+        assert!(vision_nav::key(s, &KeyEvent::from(Key::Escape)));
+        assert!(!s.nav.look_around && !s.nav.help);
+        assert!(!vision_nav::input(s, &Input::Down(5.0, 5.0)) && !vision_nav::wheel(s, 10.0));
+        assert!(vision_nav::press(s, None, Phase::Down, 1.0, 2.0), "a click pinches again");
+    }
+
+    /// Android XR in Navigate: the badge shows over the screen, ? adds
+    /// the key help, and the eye again hides both (#1135).
+    #[test]
+    fn the_xr_screen_shows_the_mode_badge_and_help() {
+        let mut rt = runtime(android_xr_scene);
+        let act = |rt: &mut Runtime<State>, a: Action| {
+            rt.update(|s, _| match a {
+                Action::ToggleLookAround => vision_nav::toggle(s),
+                _ => vision_nav::cycle_speed(s),
+            });
+            rt.frame(1.0 / 60.0);
+        };
+        assert!(rt.find(vision_nav::MODE_BADGE).is_none() && rt.find("xr-navigate").is_some());
+        act(&mut rt, Action::ToggleLookAround);
+        assert!(rt.state.nav.look_around, "{:?}", rt.state.status);
+        assert!(rt.find(vision_nav::MODE_BADGE).is_some() && rt.find(vision_nav::HELP_PANEL).is_none());
+        rt.state.nav.help = true;
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find(vision_nav::HELP_PANEL).is_some());
+        act(&mut rt, Action::CycleHeadSpeed);
+        assert_eq!(rt.state.nav.speed, sim_core::headnav::Speed::Fast);
+        act(&mut rt, Action::ToggleLookAround);
+        assert!(!rt.state.nav.look_around && rt.find(vision_nav::MODE_BADGE).is_none() && rt.find(vision_nav::HELP_PANEL).is_none());
+    }
+
+    /// The headset's own navigation never reaches a phone, and a headset that is switched off to
+    /// another device drops what was held.
+    #[test]
+    fn navigation_belongs_to_the_headset_it_began_on() {
+        use rune::{Key, KeyEvent};
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        vision_nav::toggle(s);
+        s.nav.held.press(sim_core::headnav::NavKey::Forward);
+        s.nav.forget();
+        assert!(!s.nav.look_around && s.nav.held.is_idle());
+        let phone = &mut polled_runtime(demo).state;
+        assert!(!vision_nav::key(phone, &KeyEvent::from(Key::Command('g'))) && !vision_nav::wheel(phone, 10.0));
+    }
+
+    /// ⌘G leaves Navigate even when the screen has detached (a reboot); with no screen and
+    /// Navigate off it stays free.
+    #[test]
+    fn command_g_leaves_navigate_with_no_screen() {
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        let g = rune::KeyEvent::from(rune::Key::Command('g'));
+        assert!(!vision_nav::key(s, &g) && !s.nav.look_around);
+        vision_nav::toggle(s);
+        assert!(s.nav.look_around);
+        assert!(vision_nav::key(s, &g) && !s.nav.look_around);
+    }
+
+    /// A key held when the window loses focus is let go: its key-up goes to another window, so
+    /// the head would walk until the user came back.
+    #[test]
+    fn losing_focus_lets_held_keys_go() {
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        vision_nav::toggle(s);
+        s.nav.held.press(sim_core::headnav::NavKey::Forward);
+        vision_nav::tick(s, 1.0 / 60.0);
+        assert!(!s.nav.head.is_empty() && !s.nav.held.is_idle());
+        s.nav.head.clear();
+        let mut tx = Tx::default();
+        on_focus(s, false, &mut tx);
+        assert!(s.nav.held.is_idle());
+        vision_nav::tick(s, 1.0 / 60.0);
+        assert!(s.nav.head.is_empty(), "nothing walks after the focus went");
+        assert!(s.nav.look_around, "the mode stays");
     }
 
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).

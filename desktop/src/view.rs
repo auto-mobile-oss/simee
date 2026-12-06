@@ -1046,7 +1046,17 @@ pub fn screen(s: &State) -> El {
                 s.inputs.push(Input::Leave);
             }
         })
-        .on_key(device_key);
+        .on_key(device_key)
+        .on_key_up(|s: &mut State, k: &KeyEvent, _: &mut Tx| crate::vision_nav::key_up(s, k))
+        .on_wheel(|s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
+            let on = crate::vision_nav::wheel(s, e.dy);
+            if on {
+                tx.request_poll();
+            }
+            on
+        });
+    // An Android XR headset's mode and key help (`vision_nav`).
+    let device = crate::vision_nav::layer(device, s);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
     // Option held over a phone or a tablet: the two touch points (#1176).
