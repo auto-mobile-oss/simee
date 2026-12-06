@@ -13,10 +13,12 @@
 //! - a process that only reads or sets them leaves them as they are when it exits.
 //!
 //! By default the helper only reports automation mode ([`Mode::Report`]): every observation says
-//! whether it was on. [`Mode::Assert`] turns it on for the helper's life (turning it on again when
-//! a runner's end turned it off), and puts the switches back as they were before when the helper
-//! stops. One simee process at a time may assert it on a device: the [`Marker`] is the claim, and
-//! a marker whose owner is gone is how the next start finds a crash to undo.
+//! whether it was on, and it never sets the switches. [`Mode::Assert`] turns it on for the helper's
+//! life (turning it on again when a runner's end turned it off), and puts the switches back when the
+//! helper stops: as they were before, or both off when something turned automation mode off during
+//! the assert ([`restore_target`]). One simee process at a time may assert it on a device: the
+//! [`Marker`] is the claim, and a marker whose owner is gone (or that its owner released) is how
+//! the next start finds a restore that didn't happen.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,7 +27,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// Read it and report it; never set it. A helper that watched puts back what its exit reset.
+    /// Read it and report it; never set it, on stop either.
     #[default]
     Report,
     /// Turn it on for the helper's life, and restore the prior switches when it stops.
@@ -62,12 +64,27 @@ impl Switches {
 pub struct Answer {
     pub prior: Switches,
     pub now: Switches,
+    /// While asserting, something turned automation mode off (an XCUITest runner's session ended):
+    /// the helper turned it on again, or finds it off now.
+    pub turned_off: bool,
 }
 
-/// The request that reads the switches, and with `assert` turns automation mode on for the
-/// helper's life.
+/// The request that reads the switches.
 pub fn request(mode: Mode) -> Vec<u8> {
     serde_json::json!({"op": "automation", "assert": mode == Mode::Assert}).to_string().into_bytes()
+}
+
+/// The request that turns automation mode on for the helper's life. The helper is handed the
+/// marker (and its lock file and token) so that, stopped by its stdin's EOF without
+/// [`stop_request`] (simee died), it removes the marker once its own restore took.
+pub fn assert_request(marker: &str, lock: &str, token: &str) -> Vec<u8> {
+    serde_json::json!({"op": "automation", "assert": true, "marker": marker, "lock": lock, "token": token}).to_string().into_bytes()
+}
+
+/// The request a stopping host sends first: the answer says whether something turned automation
+/// mode off during the assert, and the helper leaves the marker to the host.
+pub fn stop_request() -> Vec<u8> {
+    serde_json::json!({"op": "automation", "stop": true}).to_string().into_bytes()
 }
 
 /// The arguments that run the helper as a one-shot setter (`axserver --switches <0|1> <0|1>`): it
@@ -94,6 +111,7 @@ pub fn parse_answer(body: &[u8]) -> Result<Answer, String> {
             Ok(Answer {
                 prior: Switches { automation: flag("prior_automation")?, app_accessibility: flag("prior_app_accessibility")? },
                 now: Switches { automation: flag("automation")?, app_accessibility: flag("app_accessibility")? },
+                turned_off: v.get("turned_off").and_then(Value::as_bool).unwrap_or(false),
             })
         }
         Some("error") => Err(format!(
@@ -113,39 +131,40 @@ pub fn parse_set(stdout: &str) -> Result<Switches, String> {
     serde_json::from_str(line.trim()).map_err(|e| format!("the setter's line `{}` isn't its JSON: {e}", line.trim()))
 }
 
-/// What the switches should be once the helper has stopped. Asserting: as they were before it
-/// started. Reporting: automation mode as the helper last saw it (its exit may have reset it,
-/// which is all this undoes), ApplicationAccessibility as before it started, on when automation is.
-/// `last_seen` is `None` when no answer said.
-pub fn restore_target(mode: Mode, prior: Switches, last_seen: Option<bool>) -> Switches {
-    match mode {
-        Mode::Assert => prior.normalized(),
-        Mode::Report => {
-            let automation = last_seen.unwrap_or(prior.automation);
-            Switches { automation, app_accessibility: prior.app_accessibility || automation }
-        }
-    }
+/// What an assert leaves the switches at when it stops: what the device would hold had simee not
+/// asserted. That is the prior switches, unless something turned automation mode off during the
+/// assert (`turned_off`): an XCUITest runner's session that was on when the assert started has
+/// ended, and its end turns both switches off, so both go off rather than back to the runner's on.
+/// Only an assert restores; a reporter never writes the switches.
+pub fn restore_target(prior: Switches, turned_off: bool) -> Switches {
+    if turned_off { Switches::default() } else { prior.normalized() }
 }
 
-/// Whether stopping the helper needs the setter: an assert always does; a helper that only read
-/// changes nothing by exiting, so only one that created an observer (it watched, or settled with
-/// automation on) does.
-pub fn needs_restore(mode: Mode, observed: bool) -> bool {
-    mode == Mode::Assert || observed
-}
-
-/// The record of one asserting helper: `<state dir>/ios-automation/<udid>.json`, created before it
-/// turns automation mode on and removed once the switches are back.
+/// The record of one asserting helper: `<state dir>/ios-automation/<udid>.json`, created (under
+/// `<udid>.lock`) before it turns automation mode on and removed once the switches are back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
     pub udid: String,
-    /// The simee process that holds the assert.
+    /// The simee process that holds the assert; 0 once released (its restore failed: the next
+    /// start undoes it).
     pub owner_pid: u32,
+    /// When that process started, on the host's process clock: with the pid it names one process,
+    /// so a pid reused after the owner died doesn't hold the device.
+    pub owner_start_ns: u64,
+    /// This claim's token: what the owner (and its helper) compare before removing the marker, so
+    /// neither removes a later claim's.
+    pub token: String,
     /// The switches before the assert.
     pub prior: Switches,
 }
 
 impl Marker {
+    /// The marker of an owner whose restore failed: no process holds it, so the next start puts
+    /// `prior` back.
+    pub fn released(&self) -> Marker {
+        Marker { owner_pid: 0, owner_start_ns: 0, ..self.clone() }
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
@@ -161,13 +180,19 @@ pub fn marker_name(udid: &str) -> Option<String> {
     ok.then(|| format!("{}.json", udid.to_ascii_uppercase()))
 }
 
+/// The lock file beside a marker (`<UDID>.lock`): every read, write and removal of the marker
+/// holds it, the helper's included.
+pub fn lock_name(marker_name: &str) -> String {
+    format!("{}.lock", marker_name.strip_suffix(".json").unwrap_or(marker_name))
+}
+
 /// What a start does about a marker it finds for its device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     /// No marker: nothing to undo, and an assert may claim the device.
     None,
-    /// The marker's owner is gone (it crashed, or was killed): put `prior` back and remove the
-    /// marker before anything else.
+    /// The marker's owner is gone (it crashed, or was killed, and its helper's restore didn't take)
+    /// or released it: put `prior` back and remove the marker before anything else.
     Recover(Switches),
     /// A live simee process asserts automation mode on this device.
     Held { owner_pid: u32 },
@@ -175,13 +200,14 @@ pub enum Found {
     Unreadable(String),
 }
 
-/// Decides what a marker's text means. `alive` says whether a pid is a running process; this
-/// process's own marker is held (a second assert in the same process is refused too).
-pub fn found(text: Option<&str>, alive: impl Fn(u32) -> bool) -> Found {
+/// Decides what a marker's text means. `alive(pid, start_ns)` says whether that pid is running
+/// and started then; this process's own marker is held (a second assert in the same process is
+/// refused too). A released marker (owner 0) is never held.
+pub fn found(text: Option<&str>, alive: impl Fn(u32, u64) -> bool) -> Found {
     let Some(text) = text else { return Found::None };
     match Marker::from_json(text) {
         Err(e) => Found::Unreadable(e),
-        Ok(m) if alive(m.owner_pid) => Found::Held { owner_pid: m.owner_pid },
+        Ok(m) if m.owner_pid != 0 && alive(m.owner_pid, m.owner_start_ns) => Found::Held { owner_pid: m.owner_pid },
         Ok(m) => Found::Recover(m.prior.normalized()),
     }
 }

@@ -9,8 +9,11 @@
 //! Each test sets the device's switches with the helper's one-shot setter first and leaves them off.
 //! The restore after a watch needs testmanagerd not running (a device that hasn't run an XCUITest
 //! runner since it booted): while it runs, an observer's exit resets nothing.
+//! `a_dead_simees_reader_restores_and_removes_its_marker` runs this test binary again as the simee
+//! process that dies (`child_asserts_until_killed`).
 #![cfg(target_os = "macos")]
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -44,7 +47,9 @@ fn setup() -> Option<(Device, PathBuf, PathBuf)> {
         eprintln!("SIMEE_E2E_UDID unset: skipped");
         return None;
     };
-    let state = std::env::temp_dir().join(format!("simee-axauto-e2e-{}", std::process::id()));
+    let state = std::env::var_os("SIMEE_E2E_CHILD_STATE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("simee-axauto-e2e-{}", std::process::id())));
     sim_core::state_dir::use_state_dir(state.clone()).expect("state dir");
     let device = Context::new().expect("service").device(&udid).expect("device");
     let program = helper(&device);
@@ -149,21 +154,99 @@ fn a_crashed_asserts_marker_is_undone_by_the_next_start() {
 
 #[test]
 #[ignore = "needs a booted iPhone simulator; run with --ignored"]
-fn a_reporter_that_watched_keeps_another_clients_automation_mode() {
+fn a_watching_reporter_never_writes_over_an_asserts_restore() {
     let Some((device, program, state)) = setup() else { return };
-    // Another client (a runner, the spike's tool) has it on.
-    assert_eq!(set(&device, &program, ON), ON);
-    let mut server = AxServer::start(&device, &program).expect("starts");
-    assert_eq!(server.automation(), Some(true));
+    assert_eq!(set(&device, &program, OFF), OFF);
+    let asserter = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    // A reporter starts under the assert (its prior is the assert's on), and watches.
+    let mut reporter = AxServer::start(&device, &program).expect("a reporter coexists");
+    assert_eq!(reporter.automation(), Some(true));
     let (tx, _rx) = mpsc::channel();
-    let triggers = server.triggers(tx).expect("watches");
-    assert!(server.settle(Duration::from_millis(500)).expect("settles").automation);
+    let triggers = reporter.triggers(tx).expect("watches");
+    assert!(reporter.settle(Duration::from_millis(500)).expect("settles").automation);
+    drop(asserter);
+    assert_eq!(read(&device, &program), OFF, "the assert put back its prior");
+    // The reporter last read on: it mustn't write that back.
     drop(triggers);
-    drop(server);
-    assert!(!marker(&state, &device).exists(), "a reporter writes no marker");
+    drop(reporter);
+    assert!(!marker(&state, &device).exists());
     let after = read(&device, &program);
-    eprintln!("after a reporter watched: {after:?}");
-    assert_eq!(after, ON);
+    eprintln!("after the reporter stopped: {after:?}");
+    assert_eq!(after, OFF);
+}
+
+#[test]
+#[ignore = "needs a booted iPhone simulator; run with --ignored"]
+fn an_assert_that_outlived_a_runners_session_leaves_both_off() {
+    let Some((device, program, _state)) = setup() else { return };
+    // A runner's session has automation mode on when the assert starts.
+    assert_eq!(set(&device, &program, ON), ON);
+    let mut server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    // The session ends: both switches off (as a runner's end leaves them).
+    assert_eq!(set(&device, &program, OFF), OFF);
+    assert_eq!(server.observe().expect("observes").automation, Some(true), "turned on again");
+    // On the device, not only in the helper's cached view of the switches.
+    assert_eq!(read(&device, &program), ON, "the helper heard the change and turned it on again");
+    drop(server);
+    let after = read(&device, &program);
+    eprintln!("after an assert that outlived the session: {after:?}");
+    assert_eq!(after, OFF, "not the prior on: no runner holds it");
+    // A session still running when the assert stops keeps its on.
+    let server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    assert_eq!(set(&device, &program, ON), ON);
+    drop(server);
+    assert_eq!(read(&device, &program), OFF, "the prior here was off");
+    assert_eq!(set(&device, &program, ON), ON);
+    let server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    drop(server);
+    assert_eq!(read(&device, &program), ON, "a session still on gets its on back");
+    set(&device, &program, OFF);
+}
+
+/// The simee process that dies: asserts, says so, and waits to be killed. Runs only as
+/// `a_dead_simees_reader_restores_and_removes_its_marker`'s child.
+#[test]
+#[ignore = "run by a_dead_simees_reader_restores_and_removes_its_marker"]
+fn child_asserts_until_killed() {
+    if std::env::var_os("SIMEE_E2E_CHILD_STATE").is_none() {
+        return;
+    }
+    let Some((device, program, _state)) = setup() else { return };
+    let server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    println!("asserted {}", server.pid().unwrap_or(0));
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+#[ignore = "needs a booted iPhone simulator; run with --ignored"]
+fn a_dead_simees_reader_restores_and_removes_its_marker() {
+    let Some((device, program, state)) = setup() else { return };
+    assert_eq!(set(&device, &program, APP), APP);
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", "child_asserts_until_killed", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("SIMEE_E2E_CHILD_STATE", &state)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("child runs");
+    let mut lines = std::io::BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let asserted = lines.by_ref().map_while(Result::ok).find(|l| l.contains("asserted "));
+    assert!(asserted.is_some(), "the child asserted");
+    assert!(marker(&state, &device).exists(), "the child holds a marker");
+    assert_eq!(read(&device, &program), ON);
+    // simee dies: the child this test started, by its pid. Its reader sees stdin's EOF.
+    child.kill().expect("kill");
+    child.wait().expect("reaped");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while marker(&state, &device).exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!marker(&state, &device).exists(), "the reader removed the marker once its restore took");
+    assert_eq!(read(&device, &program), APP);
+    // A runner turns automation mode on afterward: the next start must not replay the old prior.
+    assert_eq!(set(&device, &program, ON), ON);
+    let server = AxServer::start(&device, &program).expect("starts");
+    assert_eq!(server.automation(), Some(true), "nothing replayed");
+    drop(server);
     set(&device, &program, OFF);
 }
 
@@ -193,6 +276,7 @@ fn an_assert_outlasts_an_xcuitest_runners_session() {
     eprintln!("after the runner's session: {between:?}");
     let o = server.observe().expect("observes");
     assert_eq!(o.automation, Some(true), "the read turned it on again");
+    assert_eq!(read(&device, &program), ON, "on the device too");
     drop(triggers);
     drop(server);
     let after = read(&device, &program);

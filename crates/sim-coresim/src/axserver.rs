@@ -21,13 +21,15 @@
 //!
 //! Automation mode (#2120, `sim_core::a11y::ios_automation`): every start asks the helper for the
 //! device's switches before anything changes them. [`AutomationMode::Report`] (the default) only
-//! reports it: every observation says whether it was on. [`AutomationMode::Assert`]
-//! ([`AxServer::start_with`]) claims the device with a marker in simee's state directory, turns
-//! automation mode on for the helper's life, and puts the switches back when the server is dropped.
-//! Dropping a server that asserted, or one whose helper created an observer, runs the helper again
-//! as a one-shot setter once it has exited, so an observer's exit reset (which comes after the
-//! helper's own restore, and even after SIGKILL) is undone. A marker whose owner is gone (simee
-//! crashed) is undone by the next start on that device.
+//! reports it: every observation says whether it was on, and nothing sets the switches when the
+//! server is dropped. [`AutomationMode::Assert`] ([`AxServer::start_with`]) claims the device with
+//! a marker in simee's state directory, turns automation mode on for the helper's life, and puts
+//! the switches back when the server is dropped: it runs the helper again as a one-shot setter once
+//! the helper has exited, so an observer's exit reset (which comes after the helper's own restore,
+//! and even after SIGKILL) is undone, and retries it once. A restore that still fails releases the
+//! marker. A marker whose owner is gone (pid and start time) or released is undone by the next
+//! start on that device; one whose helper restored at its stdin's EOF (simee died) was removed by
+//! the helper. Every read, write and removal of a marker holds its lock file.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -60,6 +62,8 @@ const END_WITHIN: Duration = Duration::from_secs(1);
 const SUN_PATH: usize = 104;
 /// How long the one-shot setter may take (it holds the switches for 300 ms).
 const SET_WITHIN: Duration = Duration::from_secs(10);
+/// How long a failed restore waits before its one retry.
+const RETRY_AFTER: Duration = Duration::from_millis(500);
 /// The directory under simee's state directory that holds the assert markers.
 const MARKER_DIR: &str = "ios-automation";
 
@@ -75,17 +79,14 @@ struct Automation {
     prior: Option<Switches>,
     /// Whether automation mode was on at the last answer that said.
     last: Option<bool>,
-    /// The helper created an observer (it watched, or settled with automation mode on): its exit
-    /// may reset the switches.
-    observed: bool,
-    /// The assert's marker, removed once the switches are back.
-    marker: Option<PathBuf>,
+    /// The assert's marker and its token, removed once the switches are back.
+    marker: Option<(PathBuf, String)>,
     restorer: Option<Restorer>,
 }
 
 impl Default for Automation {
     fn default() -> Self {
-        Self { mode: AutomationMode::Report, prior: None, last: None, observed: false, marker: None, restorer: None }
+        Self { mode: AutomationMode::Report, prior: None, last: None, marker: None, restorer: None }
     }
 }
 
@@ -120,8 +121,9 @@ impl AxServer {
 
     /// [`AxServer::start`], with what the helper does about automation mode. Asserting it is
     /// refused (`busy: ...`) while another simee process asserts it on the device, and is
-    /// [`Error::Unavailable`] on a runtime that can't set it. A marker left by a simee process
-    /// that is gone is undone first, whatever `mode` is.
+    /// `Error::Service { op: "automation", .. }` on a runtime that can't set it (the claim is
+    /// released then). A marker left by a simee process that is gone, or released, is undone
+    /// first, whatever `mode` is.
     pub fn start_with(device: &Device, program: &Path, mode: AutomationMode) -> Result<Self> {
         let udid = device.udid();
         let mut restorer = setter(device, program)?;
@@ -232,7 +234,6 @@ impl AxServer {
             mode: AutomationMode::Report,
             prior: Some(answer.prior),
             last: Some(answer.now.automation),
-            observed: false,
             marker: None,
             restorer: Some(restorer),
         };
@@ -242,12 +243,28 @@ impl AxServer {
         let path = marker.ok_or_else(|| {
             Error::Invalid("asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)".into())
         })?;
-        claim(&path, &Marker { udid: udid.clone(), owner_pid: std::process::id(), prior: answer.prior }, &udid)?;
+        let me = owner();
+        let token = format!("{}-{}-{}", me.0, me.1, NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        let marker = Marker { udid: udid.clone(), owner_pid: me.0, owner_start_ns: me.1, token: token.clone(), prior: answer.prior };
+        claim(&path, &marker, &udid)?;
         // Held from here: a failure below still puts the switches back when the server drops.
         self.automation.mode = AutomationMode::Assert;
-        self.automation.marker = Some(path);
-        let body = self.request_raw(&ios_automation::request(AutomationMode::Assert), Duration::ZERO)?;
-        let now = ios_automation::parse_answer(&body).map_err(|e| automation_error(&e))?;
+        self.automation.marker = Some((path.clone(), token.clone()));
+        let lock = lock_path(&path);
+        let request = ios_automation::assert_request(&path.to_string_lossy(), &lock.to_string_lossy(), &token);
+        let body = self.request_raw(&request, Duration::ZERO)?;
+        let now = match ios_automation::parse_answer(&body) {
+            Ok(now) => now,
+            Err(e) => {
+                // The helper refused (a runtime without the setter): it changed nothing, so there
+                // is nothing to restore and the claim goes.
+                self.automation.mode = AutomationMode::Report;
+                if let Some((path, token)) = self.automation.marker.take() {
+                    finish(&path, &token, true);
+                }
+                return Err(automation_error(&e));
+            }
+        };
         if !now.now.automation {
             return Err(automation_error("the helper asserted automation mode, but the device still says off"));
         }
@@ -315,8 +332,6 @@ impl AxServer {
         let body = self.request_raw(&watch::ios_settle_request(springboard, wait_ms), wait)?;
         match watch::parse_ios_watch(&body).map_err(service)? {
             IosWatchMessage::Settled(s) => {
-                // With automation mode on, settling created the helper's observer.
-                self.automation.observed |= s.automation;
                 self.automation.last = Some(s.automation);
                 Ok(s)
             }
@@ -329,8 +344,6 @@ impl AxServer {
     /// ends. Answers whether the device's automation mode is on. Dropping the [`Triggers`] closes
     /// the stream.
     pub fn triggers(&mut self, tx: mpsc::Sender<Event>) -> Result<(Triggers, bool)> {
-        // The helper creates its observer before it answers; counted even if the answer is lost.
-        self.automation.observed = true;
         let mut stream = UnixStream::connect(&self.socket).map_err(|e| service(format!("connecting to the helper: {e}")))?;
         stream.set_write_timeout(Some(WRITE_WITHIN)).ok();
         stream.set_read_timeout(Some(READY_WITHIN)).ok();
@@ -425,6 +438,15 @@ impl Drop for AxServer {
     /// Closes the helper's stdin (it exits at EOF), waits up to `END_WITHIN` for it to go, and
     /// kills it if it hasn't; then removes its socket.
     fn drop(&mut self) {
+        // An assert asks first whether something turned automation mode off during it, and takes
+        // the marker over from the helper. A reporter sends nothing and runs no setter.
+        let turned_off = self.automation.mode == AutomationMode::Assert
+            && self.broken.is_none()
+            && self
+                .request_raw(&ios_automation::stop_request(), Duration::ZERO)
+                .ok()
+                .and_then(|b| ios_automation::parse_answer(&b).ok())
+                .is_some_and(|a| a.turned_off);
         drop(self.stdin.take());
         self.stream.shutdown(std::net::Shutdown::Both).ok();
         let gone = matches!(self.exited.recv_timeout(END_WITHIN), Err(mpsc::RecvTimeoutError::Disconnected) | Ok(()));
@@ -434,23 +456,35 @@ impl Drop for AxServer {
             self.exited.recv_timeout(END_WITHIN).ok();
         }
         std::fs::remove_file(&self.socket).ok();
-        self.restore_automation();
+        self.restore_automation(turned_off);
     }
 }
 
 impl AxServer {
-    /// Puts the switches back once the helper is gone ([`ios_automation::restore_target`]), and
-    /// removes the assert's marker when they are; a marker left behind is undone by the next start.
-    fn restore_automation(&mut self) {
+    /// An assert's stop, once the helper is gone: puts the switches back
+    /// ([`ios_automation::restore_target`]), retrying once, then removes the marker, or releases
+    /// it when they aren't back (the next start undoes it). A reporter does nothing.
+    fn restore_automation(&mut self, turned_off: bool) {
         let a = &mut self.automation;
-        let Some(prior) = a.prior else { return };
-        let mut restored = !ios_automation::needs_restore(a.mode, a.observed);
-        if !restored {
-            let target = ios_automation::restore_target(a.mode, prior, a.last);
-            restored = a.restorer.as_mut().is_some_and(|set| set(target).is_ok_and(|left| left == target));
+        if a.mode != AutomationMode::Assert {
+            return;
         }
-        if restored && let Some(marker) = a.marker.take() {
-            std::fs::remove_file(marker).ok();
+        let Some(prior) = a.prior else { return };
+        let target = ios_automation::restore_target(prior, turned_off);
+        let mut restored = false;
+        if let Some(set) = a.restorer.as_mut() {
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    std::thread::sleep(RETRY_AFTER);
+                }
+                restored = set(target).is_ok_and(|left| left == target);
+                if restored {
+                    break;
+                }
+            }
+        }
+        if let Some((marker, token)) = a.marker.take() {
+            finish(&marker, &token, restored);
         }
     }
 }
@@ -475,16 +509,58 @@ fn marker_path(udid: &str) -> Option<PathBuf> {
     Some(sim_core::state_dir::state_dir()?.join(MARKER_DIR).join(ios_automation::marker_name(udid)?))
 }
 
-/// Whether `pid` is a running process (one this user can't signal counts).
-fn alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    pid > 0 && crate::procs::signal(pid, 0).map_or_else(|e| e.raw_os_error() == Some(libc::EPERM), |()| true)
+/// The lock file beside `marker`.
+fn lock_path(marker: &Path) -> PathBuf {
+    let name = marker.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    marker.with_file_name(ios_automation::lock_name(&name))
 }
 
-/// Before a start: undoes the marker of a simee process that is gone (its prior switches go back,
-/// then the marker), drops one that can't be read, and refuses an assert while a live process
-/// holds one. A reporting start that can't undo it carries on and leaves the marker.
+/// Runs `f` holding `marker`'s lock file (an exclusive `flock`, which the helper takes too).
+fn locked<T>(marker: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if let Some(dir) = marker.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| automation_error(&format!("creating {}: {e}", dir.display())))?;
+    }
+    let lock = lock_path(marker);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .map_err(|e| automation_error(&format!("opening {}: {e}", lock.display())))?;
+    file.lock().map_err(|e| automation_error(&format!("locking {}: {e}", lock.display())))?;
+    // Closing the file releases the lock.
+    f()
+}
+
+/// Each claim's token is unique in this process.
+static NEXT_TOKEN: AtomicU32 = AtomicU32::new(1);
+
+/// This process: its pid and start time.
+fn owner() -> (u32, u64) {
+    let pid = std::process::id();
+    (pid, i32::try_from(pid).ok().and_then(crate::procs::usage).map_or(0, |u| u.start_ns))
+}
+
+/// Whether `pid` is a running process that started at `start_ns`: a pid reused by a later process,
+/// or one this user can't inspect (simee runs as this user), isn't the owner.
+fn alive(pid: u32, start_ns: u64) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    pid > 0 && crate::procs::usage(pid).is_some_and(|u| u.start_ns == start_ns)
+}
+
+/// Before a start: undoes the marker of a simee process that is gone, or that released it (its
+/// prior switches go back, then the marker), drops one that can't be read, and refuses an assert
+/// while a live process holds one. A reporting start that can't undo it carries on and leaves the
+/// marker. All of it holds the marker's lock.
 pub(crate) fn recover(path: &Path, udid: &str, mode: AutomationMode, restorer: &mut Restorer) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    locked(path, || recover_locked(path, udid, mode, restorer))
+}
+
+fn recover_locked(path: &Path, udid: &str, mode: AutomationMode, restorer: &mut Restorer) -> Result<()> {
     let text = std::fs::read_to_string(path).ok();
     match ios_automation::found(text.as_deref(), alive) {
         Found::None => Ok(()),
@@ -510,20 +586,47 @@ pub(crate) fn recover(path: &Path, udid: &str, mode: AutomationMode, restorer: &
     }
 }
 
-/// Creates the assert's marker; one already there (another start won the race) is the refusal.
+/// Creates the assert's marker under its lock; one already there (another start won the race) is
+/// the refusal.
 fn claim(path: &Path, marker: &Marker, udid: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| automation_error(&format!("creating {}: {e}", dir.display())))?;
-    }
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
-    match file {
-        Ok(mut f) => f.write_all(marker.to_json().as_bytes()).map_err(|e| automation_error(&format!("writing {}: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+    locked(path, || {
+        if path.exists() {
             let owner = std::fs::read_to_string(path).ok().and_then(|t| Marker::from_json(&t).ok()).map_or(0, |m| m.owner_pid);
-            Err(automation_error(&ios_automation::held_message(udid, owner)))
+            return Err(automation_error(&ios_automation::held_message(udid, owner)));
         }
-        Err(e) => Err(automation_error(&format!("creating {}: {e}", path.display()))),
-    }
+        write_marker(path, marker)
+    })
+}
+
+/// Writes `marker` whole: to a temporary file beside it, then renamed into place.
+fn write_marker(path: &Path, marker: &Marker) -> Result<()> {
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(marker.to_json().as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        std::fs::remove_file(&tmp).ok();
+        automation_error(&format!("writing {}: {e}", path.display()))
+    })
+}
+
+/// An assert's end, under the marker's lock: removes the marker when the switches are back
+/// (`restored`), or releases it when they aren't (the next start undoes it), but only while it
+/// still holds `token` (a helper that restored at its stdin's EOF may have removed it, and a later
+/// claim may have written its own).
+fn finish(path: &Path, token: &str, restored: bool) {
+    locked(path, || {
+        let ours = std::fs::read_to_string(path).ok().and_then(|t| Marker::from_json(&t).ok()).filter(|m| m.token == token);
+        match ours {
+            Some(_) if restored => std::fs::remove_file(path).map_err(|e| automation_error(&e.to_string())),
+            Some(m) => write_marker(path, &m.released()),
+            None => Ok(()),
+        }
+    })
+    .ok();
 }
 
 fn automation_error(message: &str) -> Error {
@@ -755,15 +858,92 @@ mod tests {
     }
 
     #[test]
-    fn a_reporter_that_observed_puts_back_what_its_exit_reset() {
+    fn a_reporter_never_writes_the_switches_even_after_its_helper_observed() {
         let (mut server, helper) = stand_in(automation_device);
         let (restorer, asked) = recording(true);
         server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
         // Settling with automation mode on (a runner turned it on) created the helper's observer.
         assert!(server.settle(Duration::from_millis(10)).expect("settles").automation);
         drop(server);
+        let seen = helper.join().expect("helper");
+        assert!(asked.lock().expect("lock").is_empty(), "the value it last read may be stale: another client owns it");
+        assert!(!seen.iter().any(|r| r["stop"] == true), "a reporter's drop asks nothing");
+    }
+
+    /// A stand-in helper on a device whose automation mode a runner's session had on when the
+    /// assert started; the session ended during the assert.
+    fn runner_device(req: &serde_json::Value) -> String {
+        match req["op"].as_str() {
+            Some("automation") => serde_json::json!({
+                "t": "automation", "automation": true, "app_accessibility": true,
+                "prior_automation": true, "prior_app_accessibility": true, "turned_off": req["stop"] == true,
+            })
+            .to_string(),
+            _ => r#"{"t":"observe","v":1,"ms":1,"automation":true,"processes":[]}"#.into(),
+        }
+    }
+
+    #[test]
+    fn an_assert_that_outlived_a_runners_session_restores_both_off() {
+        let marker = TempMarker::new("runner");
+        let (mut server, helper) = stand_in(runner_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer).expect("asserts");
+        drop(server);
+        let seen = helper.join().expect("helper");
+        assert_eq!(seen.last().map(|r| r["stop"].clone()), Some(serde_json::json!(true)), "the drop asks first");
+        assert_eq!(*asked.lock().expect("lock"), [OFF], "not the prior on: the runner is gone");
+        assert!(!marker.0.exists());
+    }
+
+    #[test]
+    fn a_refused_assert_releases_its_claim_and_restores_nothing() {
+        let marker = TempMarker::new("refused");
+        let (mut server, helper) = stand_in(|req| match (req["op"].as_str(), req["assert"] == true) {
+            (Some("automation"), true) => r#"{"t":"error","code":"unavailable","message":"_AXSSetAutomationEnabled"}"#.into(),
+            _ => automation_device(req),
+        });
+        let (restorer, asked) = recording(true);
+        match server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer) {
+            Err(Error::Service { op: "automation", message }) => assert!(message.contains("_AXSSetAutomationEnabled"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        assert!(!marker.0.exists(), "no marker left to hold the device busy");
+        drop(server);
         helper.join().expect("helper");
-        assert_eq!(*asked.lock().expect("lock"), [ON], "automation mode as last seen, not the prior off");
+        assert!(asked.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn an_end_removes_or_releases_only_its_own_marker() {
+        let marker = TempMarker::new("token");
+        let me = owner();
+        let mine = Marker { udid: "AB-CD".into(), owner_pid: me.0, owner_start_ns: me.1, token: "a".into(), prior: OFF };
+        claim(&marker.0, &mine, "AB-CD").expect("claims");
+        // A second claim is refused under the lock.
+        assert!(claim(&marker.0, &mine, "AB-CD").is_err());
+        // Another claim's token: left alone.
+        finish(&marker.0, "b", true);
+        assert!(marker.0.exists());
+        finish(&marker.0, "a", false);
+        let released = Marker::from_json(&std::fs::read_to_string(&marker.0).expect("marker")).expect("reads");
+        assert_eq!(released, mine.released());
+        finish(&marker.0, "a", true);
+        assert!(!marker.0.exists());
+    }
+
+    #[test]
+    fn a_marker_whose_pid_was_reused_is_undone() {
+        let marker = TempMarker::new("reused");
+        let me = owner();
+        // This process's pid, but a start time it doesn't have: the owner was an earlier process.
+        let stale = Marker { udid: "AB-CD".into(), owner_pid: me.0, owner_start_ns: me.1.wrapping_add(1), token: "x".into(), prior: ON };
+        claim(&marker.0, &stale, "AB-CD").expect("writes");
+        let (mut next, asked) = recording(true);
+        recover(&marker.0, "AB-CD", AutomationMode::Assert, &mut next).expect("not busy");
+        assert_eq!(*asked.lock().expect("lock"), [ON]);
+        assert!(!marker.0.exists());
     }
 
     #[test]
@@ -774,7 +954,8 @@ mod tests {
         server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer).expect("asserts");
         assert_eq!((server.automation_mode(), server.automation()), (AutomationMode::Assert, Some(true)));
         let held = Marker::from_json(&std::fs::read_to_string(&marker.0).expect("marker")).expect("reads");
-        assert_eq!((held.owner_pid, held.prior), (std::process::id(), OFF));
+        assert_eq!((held.owner_pid, held.owner_start_ns, held.prior), (owner().0, owner().1, OFF));
+        assert!(held.owner_start_ns > 0 && !held.token.is_empty());
         // While it's held, this process (or any live one) can't assert it again.
         let (mut again, _) = recording(true);
         match recover(&marker.0, "AB-CD", AutomationMode::Assert, &mut again) {
@@ -784,27 +965,29 @@ mod tests {
         recover(&marker.0, "AB-CD", AutomationMode::Report, &mut again).expect("a reporter coexists");
         drop(server);
         let seen = helper.join().expect("helper");
-        let asserts: Vec<_> = seen.iter().filter(|r| r["op"] == "automation").map(|r| r["assert"].clone()).collect();
-        assert_eq!(asserts, [false, true], "read first, then claim, then assert");
+        let ops: Vec<_> = seen.iter().filter(|r| r["op"] == "automation").map(|r| (r["assert"].clone(), r["stop"].clone())).collect();
+        let (t, f, null) = (serde_json::json!(true), serde_json::json!(false), serde_json::Value::Null);
+        assert_eq!(ops, [(f, null.clone()), (t.clone(), null.clone()), (null, t)], "read, claim, assert; stop first on drop");
+        assert_eq!(seen[1]["marker"].as_str(), marker.0.to_str(), "the helper is handed its marker");
         assert_eq!(*asked.lock().expect("lock"), [OFF]);
         assert!(!marker.0.exists(), "the marker goes once the switches are back");
     }
 
     #[test]
-    fn an_assert_whose_restore_failed_leaves_its_marker_for_the_next_start() {
+    fn an_assert_whose_restore_failed_retries_then_releases_its_marker() {
         let marker = TempMarker::new("failed");
         let (mut server, helper) = stand_in(automation_device);
-        let (restorer, _) = recording(false);
+        let (restorer, tried) = recording(false);
         server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer).expect("asserts");
         drop(server);
         helper.join().expect("helper");
-        assert!(marker.0.exists());
-        // Its owner is this live process, so it's held; written by a process that is gone, the
-        // next start undoes it.
-        let gone = Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, prior: OFF };
-        std::fs::write(&marker.0, gone.to_json()).expect("write");
+        assert_eq!(*tried.lock().expect("lock"), [OFF, OFF], "retried once");
+        // Released, not held by this live (long-lived) process: the next start, an assert in this
+        // same process included, undoes it instead of answering busy.
+        let left = Marker::from_json(&std::fs::read_to_string(&marker.0).expect("marker")).expect("reads");
+        assert_eq!(left.owner_pid, 0);
         let (mut next, asked) = recording(true);
-        recover(&marker.0, "AB-CD", AutomationMode::Report, &mut next).expect("recovers");
+        recover(&marker.0, "AB-CD", AutomationMode::Assert, &mut next).expect("recovers");
         assert_eq!(*asked.lock().expect("lock"), [OFF]);
         assert!(!marker.0.exists());
     }
@@ -813,7 +996,7 @@ mod tests {
     fn a_failed_recovery_refuses_an_assert_and_lets_a_reporter_carry_on() {
         let marker = TempMarker::new("recovery");
         std::fs::create_dir_all(marker.0.parent().expect("dir")).expect("dir");
-        let gone = Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, prior: ON };
+        let gone = Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, owner_start_ns: 1, token: "x".into(), prior: ON };
         std::fs::write(&marker.0, gone.to_json()).expect("write");
         let (mut failing, _) = recording(false);
         assert!(recover(&marker.0, "AB-CD", AutomationMode::Assert, &mut failing).is_err());

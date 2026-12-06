@@ -12,8 +12,9 @@
 //   {"op":"ping"}                                  -> {"t":"pong"}
 //   {"op":"observe","springboard":<pid>,"wait_ms":<n>} -> {"t":"observe", ...} (below)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
-//   {"op":"automation","assert":bool} -> {"t":"automation","automation":bool,"app_accessibility":bool,
-//                     "prior_automation":bool,"prior_app_accessibility":bool} (Automation mode, below)
+//   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
+//                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
+//                      "prior_app_accessibility":bool,"turned_off":bool} (Automation mode, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     frames until the client closes the connection (Watching, below)
@@ -66,9 +67,14 @@
 // AutomationEnabled and ApplicationAccessibilityEnabled switches, now and as the helper found them
 // (before its first assert). With "assert":true it turns automation mode on, and turns it on again
 // before each observe or settle that finds it off (an XCUITest runner turns both off when its
-// session ends); at exit (stdin's EOF, SIGTERM, SIGINT, SIGHUP) it puts both back as it found them.
-// An observer's exit may reset them after that, and SIGKILL skips it: the host runs this program
-// again as a one-shot setter once the helper is gone,
+// session ends). "turned_off" says something did, while asserting. At exit (stdin's EOF, SIGTERM,
+// SIGINT, SIGHUP) it puts both back as it found them, or both off once something turned automation
+// mode off (that runner's session is over: its end left both off). Unless the host sent
+// {"op":"automation","stop":true} first (it restores, and removes the marker, itself), a restore
+// that took removes the assert's marker (under its lock file, only while it still holds `token`):
+// the host died, and the next start mustn't replay it. A reporting helper never sets automation
+// mode. An observer's exit may reset the switches after the restore, and SIGKILL skips it: the
+// host runs this program again as a one-shot setter once the helper is gone,
 //   axserver --switches <automation 0|1> <app accessibility 0|1>
 // which sets automation mode, then ApplicationAccessibility, holds them for SET_HOLD_MS against a
 // reset still on its way, prints {"automation":bool,"app_accessibility":bool} and exits 0 (69 when
@@ -91,6 +97,8 @@
 #import <mach/mach_time.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <fcntl.h>
+#import <sys/file.h>
 #import <sys/socket.h>
 #import <pthread.h>
 #import <sys/un.h>
@@ -122,6 +130,11 @@ static volatile BOOL gEnabledByUs;
 // once, at the first `automation` request, before an assert changes them).
 static volatile BOOL gAssert, gPriorRead;
 static BOOL gPriorAutomation, gPriorApp;
+// While asserting, something turned automation mode off (a runner's session ended).
+static volatile BOOL gTurnedOff;
+// The assert's marker, its lock file and token: removed at exit once the restore took, unless the
+// host said it stops (it removes the marker itself). Guarded by gRequestLock.
+static char *gMarker, *gMarkerLock, *gMarkerToken;
 
 // XCTest's attribute numbers (XCTElementSnapshotRequest's, iOS 26.5 and 27.2).
 enum {
@@ -509,7 +522,21 @@ static BOOL automationOn(void) {
 
 // While asserting, turns automation mode back on when something turned it off.
 static void reassert(void) {
-    if (gAssert && SetAutomationEnabled && !automationOn()) SetAutomationEnabled(1);
+    if (gAssert && SetAutomationEnabled && !automationOn()) {
+        gTurnedOff = YES;
+        SetAutomationEnabled(1);
+    }
+}
+
+static char *copyString(id v) {
+    return [v isKindOfClass:[NSString class]] ? strdup([(NSString *)v UTF8String]) : NULL;
+}
+
+static void forgetMarker(void) {
+    free(gMarker);
+    free(gMarkerLock);
+    free(gMarkerToken);
+    gMarker = gMarkerLock = gMarkerToken = NULL;
 }
 
 static NSDictionary *automation(NSDictionary *req) {
@@ -519,13 +546,40 @@ static NSDictionary *automation(NSDictionary *req) {
         gPriorApp = AppAxEnabled();
         gPriorRead = YES;
     }
-    if ([req[@"assert"] isEqual:@YES]) {
+    if ([req[@"stop"] isEqual:@YES]) {
+        // The host restores and removes the marker after this helper exits.
+        if (gAssert && !automationOn()) gTurnedOff = YES;
+        forgetMarker();
+    } else if ([req[@"assert"] isEqual:@YES]) {
         if (!SetAutomationEnabled) return @{@"t": @"error", @"code": @"unavailable", @"message": @"_AXSSetAutomationEnabled"};
+        forgetMarker();
+        gMarker = copyString(req[@"marker"]);
+        gMarkerLock = copyString(req[@"lock"]);
+        gMarkerToken = copyString(req[@"token"]);
+        // Off here is the prior, not something turning it off under the assert.
+        BOOL wasAsserting = gAssert;
         gAssert = YES;
-        reassert();
+        if (!wasAsserting) {
+            reassert();
+            gTurnedOff = NO;
+        }
     }
     return @{@"t": @"automation", @"automation": @(automationOn()), @"app_accessibility": @((BOOL)AppAxEnabled()),
-             @"prior_automation": @(gPriorAutomation), @"prior_app_accessibility": @(gPriorApp)};
+             @"prior_automation": @(gPriorAutomation), @"prior_app_accessibility": @(gPriorApp),
+             @"turned_off": @((BOOL)gTurnedOff)};
+}
+
+// Removes the assert's marker, under its lock file, if it still holds this assert's token.
+static void removeMarker(void) {
+    if (!gMarker || !gMarkerLock || !gMarkerToken) return;
+    int fd = open(gMarkerLock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    if (flock(fd, LOCK_EX) == 0) {
+        NSData *data = [NSData dataWithContentsOfFile:@(gMarker)];
+        id m = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([m isKindOfClass:[NSDictionary class]] && [m[@"token"] isEqual:@(gMarkerToken)]) unlink(gMarker);
+    }
+    close(fd);
 }
 
 // How long the one-shot setter holds the switches: an observer's exit resets them a moment after
@@ -774,13 +828,19 @@ static void serve(int fd) {
 }
 
 // Leaves the device as the helper found it: ApplicationAccessibility goes back off if it turned it
-// on, and an assert's switches go back to what they were.
+// on, and an assert's switches go back to what they were, or both off once something turned
+// automation mode off during the assert (sim_core::a11y::ios_automation::restore_target).
 static void restore(void) {
     if (gAssert) {
         gAssert = NO;
-        SetAutomationEnabled(gPriorAutomation);
-        SetAppAxEnabled(gPriorApp || gPriorAutomation);
+        if (!automationOn()) gTurnedOff = YES;
+        BOOL a = gPriorAutomation && !gTurnedOff, app = !gTurnedOff && (gPriorApp || gPriorAutomation);
+        SetAutomationEnabled(a);
+        SetAppAxEnabled(app);
         gEnabledByUs = NO;
+        pthread_mutex_lock(&gRequestLock);
+        if (automationOn() == a && (BOOL)AppAxEnabled() == app) removeMarker();
+        pthread_mutex_unlock(&gRequestLock);
     }
     if (gEnabledByUs) {
         gEnabledByUs = NO;
@@ -831,20 +891,27 @@ int main(int argc, char **argv) {
             dispatch_resume(stops[i]);
         }
         printf("ready\n");
-        for (;;) {
-            int c = accept(s, NULL, NULL);
-            if (c < 0) {
-                if (errno == EINTR) continue;
-                break;
+        // Accepting on its own thread: the main thread runs its run loop, where libAccessibility
+        // hears that another process changed the switches (without it, _AXSAutomationEnabled
+        // keeps answering the value this process last saw).
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            for (;;) {
+                int c = accept(s, NULL, NULL);
+                if (c < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                // Each connection on its own thread: a watching one blocks until its client hangs up.
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    serve(c);
+                    close(c);
+                });
             }
-            // Each connection on its own thread: a watching one blocks until its client hangs up.
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                serve(c);
-                close(c);
-            });
-        }
-        restore();
-        unlink(gSocketPath);
+            restore();
+            unlink(gSocketPath);
+            _exit(0);
+        });
+        CFRunLoopRun();
     }
     return 0;
 }

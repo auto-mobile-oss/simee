@@ -15,7 +15,7 @@ fn the_request_says_whether_to_assert() {
 #[test]
 fn the_answer_carries_the_prior_and_current_switches() {
     let body = br#"{"t":"automation","prior_automation":false,"prior_app_accessibility":true,"automation":true,"app_accessibility":true}"#;
-    assert_eq!(parse_answer(body), Ok(Answer { prior: APP, now: ON }));
+    assert_eq!(parse_answer(body), Ok(Answer { prior: APP, now: ON, turned_off: false }));
 }
 
 #[test]
@@ -38,40 +38,39 @@ fn the_setter_takes_bits_and_prints_its_switches_last() {
 
 #[test]
 fn asserting_restores_what_was_there_before() {
-    // Whatever the helper saw while it ran (its own assert), the switches go back.
-    assert_eq!(restore_target(Mode::Assert, OFF, Some(true)), OFF);
-    assert_eq!(restore_target(Mode::Assert, APP, Some(true)), APP);
-    assert_eq!(restore_target(Mode::Assert, ON, Some(false)), ON);
+    assert_eq!(restore_target(OFF, false), OFF);
+    assert_eq!(restore_target(APP, false), APP);
+    assert_eq!(restore_target(ON, false), ON);
     // A prior that says automation on but app accessibility off can't be held: on implies on.
     let odd = Switches { automation: true, app_accessibility: false };
-    assert_eq!(restore_target(Mode::Assert, odd, None), ON);
+    assert_eq!(restore_target(odd, false), ON);
 }
 
 #[test]
-fn reporting_undoes_only_the_exit_reset() {
-    // A runner turned automation on while the helper watched: the observer's exit would leave it off.
-    assert_eq!(restore_target(Mode::Report, OFF, Some(true)), ON);
-    // A runner ended while the helper watched: off stays off, not the prior on.
-    assert_eq!(restore_target(Mode::Report, ON, Some(false)), Switches { automation: false, app_accessibility: true });
-    // The helper turned app accessibility on for its reads and off at exit: left off.
-    assert_eq!(restore_target(Mode::Report, OFF, Some(false)), OFF);
-    // Another client had app accessibility on: the exit reset turned it off; it comes back.
-    assert_eq!(restore_target(Mode::Report, APP, Some(false)), APP);
-    // No answer said: as before.
-    assert_eq!(restore_target(Mode::Report, ON, None), ON);
+fn an_assert_that_outlived_a_runners_session_leaves_both_off() {
+    // A runner's session was on when the assert started (prior on) and ended during it: restoring
+    // the prior would leave automation mode on with no runner. Its end left both off.
+    assert_eq!(restore_target(ON, true), OFF);
+    assert_eq!(restore_target(APP, true), OFF);
+    assert_eq!(restore_target(OFF, true), OFF);
 }
 
 #[test]
-fn only_an_assert_or_an_observer_needs_the_setter() {
-    assert!(!needs_restore(Mode::Report, false));
-    assert!(needs_restore(Mode::Report, true));
-    assert!(needs_restore(Mode::Assert, false));
+fn the_assert_and_stop_requests_hand_the_helper_its_marker() {
+    let v: Value = serde_json::from_slice(&assert_request("/s/A.json", "/s/A.lock", "t1")).expect("json");
+    assert_eq!(v, serde_json::json!({"op": "automation", "assert": true, "marker": "/s/A.json", "lock": "/s/A.lock", "token": "t1"}));
+    let v: Value = serde_json::from_slice(&stop_request()).expect("json");
+    assert_eq!(v, serde_json::json!({"op": "automation", "stop": true}));
+    let body = br#"{"t":"automation","prior_automation":true,"prior_app_accessibility":true,"automation":false,"app_accessibility":false,"turned_off":true}"#;
+    assert_eq!(parse_answer(body), Ok(Answer { prior: ON, now: OFF, turned_off: true }));
 }
 
 #[test]
 fn a_marker_round_trips() {
-    let m = Marker { udid: "E1D7914D-7241-420C-AF35-EB2D2FE5BF77".into(), owner_pid: 42, prior: APP };
-    assert_eq!(Marker::from_json(&m.to_json()), Ok(m));
+    let m = marker(42, 1_000, APP);
+    assert_eq!(Marker::from_json(&m.to_json()), Ok(m.clone()));
+    let r = m.released();
+    assert_eq!((r.owner_pid, r.owner_start_ns, r.token, r.prior), (0, 0, m.token, APP));
 }
 
 #[test]
@@ -80,21 +79,38 @@ fn a_marker_is_named_for_its_udid_only() {
     assert_eq!(marker_name("../etc/passwd"), None);
     assert_eq!(marker_name(""), None);
     assert_eq!(marker_name("booted"), None);
+    assert_eq!(lock_name("AB-CD.json"), "AB-CD.lock");
 }
 
 #[test]
 fn a_dead_owners_marker_is_recovered_a_live_ones_is_held() {
-    let m = Marker { udid: "AB".into(), owner_pid: 7, prior: APP }.to_json();
-    assert_eq!(found(None, |_| true), Found::None);
-    assert_eq!(found(Some(&m), |_| false), Found::Recover(APP));
-    assert_eq!(found(Some(&m), |pid| pid == 7), Found::Held { owner_pid: 7 });
-    assert!(matches!(found(Some("{"), |_| true), Found::Unreadable(_)));
-    let odd = Marker { udid: "AB".into(), owner_pid: 7, prior: Switches { automation: true, app_accessibility: false } };
-    assert_eq!(found(Some(&odd.to_json()), |_| false), Found::Recover(ON));
+    let m = marker(7, 500, APP).to_json();
+    assert_eq!(found(None, |_, _| true), Found::None);
+    assert_eq!(found(Some(&m), |_, _| false), Found::Recover(APP));
+    assert_eq!(found(Some(&m), |pid, start| (pid, start) == (7, 500)), Found::Held { owner_pid: 7 });
+    assert!(matches!(found(Some("{"), |_, _| true), Found::Unreadable(_)));
+    let odd = marker(7, 500, Switches { automation: true, app_accessibility: false });
+    assert_eq!(found(Some(&odd.to_json()), |_, _| false), Found::Recover(ON));
+}
+
+#[test]
+fn a_reused_pid_or_a_released_marker_holds_nothing() {
+    // The owner's pid now names a process that started later: the owner is gone.
+    let m = marker(7, 500, APP).to_json();
+    let alive = |pid: u32, start: u64| pid == 7 && start == 900;
+    assert_eq!(found(Some(&m), alive), Found::Recover(APP));
+    // A marker its owner released (its restore failed) is undone by the next start, even in the
+    // owner's own live process.
+    let released = marker(7, 500, APP).released().to_json();
+    assert_eq!(found(Some(&released), |_, _| true), Found::Recover(APP));
 }
 
 #[test]
 fn the_refusal_starts_with_busy_and_names_the_owner() {
     let m = held_message("AB-CD", 4242);
     assert!(m.starts_with("busy: ") && m.contains("4242") && m.contains("AB-CD"), "{m}");
+}
+
+fn marker(owner_pid: u32, owner_start_ns: u64, prior: Switches) -> Marker {
+    Marker { udid: "E1D7914D-7241-420C-AF35-EB2D2FE5BF77".into(), owner_pid, owner_start_ns, token: "7-500-1".into(), prior }
 }
