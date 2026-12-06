@@ -37,6 +37,8 @@ pub struct Live {
     pub dark: bool,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
     route: std::sync::Mutex<TouchRoute>,
+    /// Where the two-finger gesture in progress goes (#1176), the same way.
+    pair_route: std::sync::Mutex<TouchRoute<[Point; 2]>>,
     /// An iPhone Duo's rotate thread ([`crate::device::spawn_rotator`]), started at its first
     /// Rotate; dropped (its queue closed, never waited for) with this connection.
     rotator: Option<crate::device::Rotator>,
@@ -67,6 +69,7 @@ impl Live {
             hidden,
             dark: false,
             route: std::sync::Mutex::default(),
+            pair_route: std::sync::Mutex::default(),
             rotator: None,
             _keyboard: keyboard,
         })
@@ -114,6 +117,26 @@ impl Live {
         let at = size.normalize(Point::new(f64::from(x), f64::from(y)));
         let routed = self.route.lock().map(|mut r| r.route(Target::CarPlay, at, phase)).unwrap_or_default();
         self.send_touches(hid, routed);
+    }
+
+    /// Sends two fingers at once at points given in the panel's pixels, as [`Live::touch`] takes
+    /// one (#1176): the HID builder's second point ([`Hid::touch_pair`]) on the screen shown,
+    /// routed as a single touch is ([`TouchRoute`]): the digitizer that took the press gets the
+    /// moves and the release, and a switch of screen mid-gesture (CarPlay coming up, an iPhone
+    /// Duo's fold) lifts both fingers there. The CarPlay display takes one finger, so a pair
+    /// goes nowhere while it shows.
+    pub fn touch_pair(&self, a: (f32, f32), b: (f32, f32), phase: Phase) {
+        let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
+        let at = |(x, y): (f32, f32)| screen.normalize(Point::new(f64::from(x), f64::from(y)));
+        let target = Target::of(self.shared.showing_carplay.load(Ordering::Relaxed), self.shared.screen_id.load(Ordering::Relaxed));
+        let routed = self.pair_route.lock().map(|mut r| r.route(target, [at(a), at(b)], phase)).unwrap_or_default();
+        for (target, [a, b], phase) in routed {
+            let Some(screen_id) = pair_digitizer(target) else { continue };
+            if let Err(e) = hid.touch_pair(screen_id, a, b, phase) {
+                eprintln!("touch pair: {e}");
+            }
+        }
+        self.kick();
     }
 
     fn send_touches(&self, hid: &Hid, routed: Vec<(Target, Point, Phase)>) {
@@ -559,6 +582,16 @@ impl Target {
     }
 }
 
+/// The digitizer a two-finger sample routed to `target` goes to: `Some(None)` the main one,
+/// `Some(Some(id))` a screen by its ID, `None` for the CarPlay display, which takes one finger.
+fn pair_digitizer(target: Target) -> Option<Option<u32>> {
+    match target {
+        Target::CarPlay => None,
+        Target::Main => Some(None),
+        Target::Screen(id) => Some(Some(id)),
+    }
+}
+
 /// The screen an iPhone Duo's view shows next ([`sim_core::duo::follow`]: the one in use), with its
 /// screen ID published for touches.
 fn follow_fold(main: &Display, inner: &Display, shown: Screen, shared: &Shared) -> Screen {
@@ -620,17 +653,23 @@ impl HashRate {
 
 /// Routes a touch's samples to the target that took its start. A drag that spans a switch of
 /// target (CarPlay on or off) lifts the old target's touch where it last was, so none is left
-/// held, and the rest of that drag goes nowhere: the next touch starts on the new target.
-#[derive(Default)]
-struct TouchRoute {
-    held: Option<(Target, Point)>,
+/// held, and the rest of that drag goes nowhere: the next touch starts on the new target. `P` is
+/// one finger's point, or both of a two-finger gesture's.
+struct TouchRoute<P = Point> {
+    held: Option<(Target, P)>,
     /// The rest of a drag the switch cut, until its up.
     cut: bool,
 }
 
-impl TouchRoute {
+impl<P> Default for TouchRoute<P> {
+    fn default() -> Self {
+        Self { held: None, cut: false }
+    }
+}
+
+impl<P: Copy> TouchRoute<P> {
     /// The samples to send for one touch sample at `at` (normalized) toward `target`.
-    fn route(&mut self, target: Target, at: Point, phase: Phase) -> Vec<(Target, Point, Phase)> {
+    fn route(&mut self, target: Target, at: P, phase: Phase) -> Vec<(Target, P, Phase)> {
         if phase == Phase::Down {
             self.cut = false;
         }
@@ -962,5 +1001,24 @@ mod tests {
         // An up that lands after the switch lifts the old touch too, rather than going to CarPlay.
         route.route(Target::Main, a, Phase::Down);
         assert_eq!(route.route(Target::CarPlay, b, Phase::Up), [(Target::Main, a, Phase::Up)]);
+    }
+
+    /// Two fingers route as one does (#1176): CarPlay coming up mid-pinch lifts both on the
+    /// iPhone, and an iPhone Duo's switch of screen sends the release to the digitizer that took
+    /// the press; a pair aimed at CarPlay goes nowhere.
+    #[test]
+    fn a_pinch_spanning_a_switch_lifts_both_fingers_where_it_started() {
+        let (a, b, c) = (Point::new(0.1, 0.2), Point::new(0.9, 0.8), Point::new(0.3, 0.4));
+        let mut route = TouchRoute::<[Point; 2]>::default();
+        assert_eq!(route.route(Target::Main, [a, b], Phase::Down), [(Target::Main, [a, b], Phase::Down)]);
+        assert_eq!(route.route(Target::Main, [c, b], Phase::Move), [(Target::Main, [c, b], Phase::Move)]);
+        assert_eq!(route.route(Target::CarPlay, [a, c], Phase::Move), [(Target::Main, [c, b], Phase::Up)], "both fingers lift");
+        assert!(route.route(Target::CarPlay, [a, c], Phase::Up).is_empty());
+        // A Duo unfolded mid-pinch: the outer screen's digitizer gets the release.
+        assert_eq!(route.route(Target::Screen(1), [a, b], Phase::Down), [(Target::Screen(1), [a, b], Phase::Down)]);
+        assert_eq!(route.route(Target::Screen(2), [c, b], Phase::Up), [(Target::Screen(1), [a, b], Phase::Up)]);
+        assert_eq!(pair_digitizer(Target::Screen(1)), Some(Some(1)));
+        assert_eq!(pair_digitizer(Target::Main), Some(None));
+        assert_eq!(pair_digitizer(Target::CarPlay), None, "CarPlay takes one finger");
     }
 }

@@ -75,6 +75,9 @@ pub struct Screen {
     /// The frame trace lane the connection stamps on (`Frames::trace_lane`): `Handed` and
     /// `Shown` go on it too, so two devices' frames with one number keep separate times.
     trace_lane: u16,
+    /// The display socket's input version the emulator advertises
+    /// ([`sim_core::stream::ADVERTISED_INPUT_KEY`]); 1, the oldest, until the window reads it.
+    input_version: AtomicU32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -169,6 +172,7 @@ impl Screen {
             handed,
             shown_frame: AtomicU64::new(0),
             trace_lane,
+            input_version: AtomicU32::new(1),
         })
     }
 
@@ -306,6 +310,25 @@ impl Screen {
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         crate::record::note_touch(&self.udid, x, y, phase);
         self.send(&Input::Touch { x, y, phase });
+    }
+
+    /// Records the input version the running emulator advertises
+    /// (`sim_android::Android::display_input_version`).
+    pub fn set_input_version(&self, version: u32) {
+        self.input_version.store(version, Ordering::Relaxed);
+    }
+
+    /// Whether the emulator reads `touches` lines: its advertised input version is
+    /// [`sim_core::stream::TOUCHES_INPUT_VERSION`] or later.
+    pub fn takes_touches(&self) -> bool {
+        self.input_version.load(Ordering::Relaxed) >= sim_core::stream::TOUCHES_INPUT_VERSION
+    }
+
+    /// Two or more fingers at device pixels, sharing `phase` (the display socket's `touches`
+    /// line, #1176): each keeps its slot across a gesture's samples. An emu older than
+    /// `sim_core::stream::TOUCHES_INPUT_VERSION` drops the line: check [`Screen::takes_touches`].
+    pub fn touches(&self, points: &[(f32, f32)], phase: Phase) {
+        self.send(&Input::Touches { points: points.to_vec(), phase });
     }
 
     /// Presses and releases a key by console name or Linux keycode.

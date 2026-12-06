@@ -985,9 +985,13 @@ pub fn screen(s: &State) -> El {
     };
     let device = device
         .focusable(true)
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
             // The ruler and the magnifier take the drag instead of the device (#190).
             if crate::overlays::on_drag(s, d) {
+                return;
+            }
+            // Option-drag: two fingers, a pinch or with Shift a pan (#1176).
+            if crate::two_fingers::on_drag(s, d, tx.mods()) {
                 return;
             }
             let (w, h) = s.screen_size();
@@ -1007,6 +1011,10 @@ pub fn screen(s: &State) -> El {
         })
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
             crate::overlays::on_pointer(s, &p);
+            // Option held: the two touch points follow the pointer (#1176).
+            if !p.pressing && crate::two_fingers::on_pointer(s, &p, tx.mods()) {
+                tx.request_poll();
+            }
             // In ruler or magnifier mode the pen doesn't hover over the device (#190).
             if crate::overlays::takes_pointer(s) {
                 return;
@@ -1031,6 +1039,7 @@ pub fn screen(s: &State) -> El {
                 crate::vision_nav::entered(s);
             } else {
                 crate::overlays::on_leave(s);
+                crate::two_fingers::on_leave(s);
                 crate::vision_nav::left(s);
             }
             if s.stylus.on && !inside && !crate::overlays::takes_pointer(s) {
@@ -1040,6 +1049,8 @@ pub fn screen(s: &State) -> El {
         .on_key(device_key);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
+    // Option held over a phone or a tablet: the two touch points (#1176).
+    let device = crate::two_fingers::layer(device, s);
     // An image or a movie dropped on the screen links the selected target (`camera_tool`).
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();

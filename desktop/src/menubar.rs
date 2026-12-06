@@ -558,6 +558,12 @@ pub fn preview(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
+/// Alt went to something other than the bar (an Alt-drag's two fingers, #1176): its release
+/// focuses nothing.
+pub(crate) fn cancel_alt_tap(s: &mut State) {
+    s.panes.bar.alt = false;
+}
+
 /// Whether a menu, sheet, form, the palette or Settings is up over the window: the bar's keys then
 /// do nothing, as its menu would open beneath them.
 fn covered(s: &State) -> bool {
@@ -1023,6 +1029,41 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.panes.bar.focused, None);
         assert!(!rt.state.panes.bar.cues);
+    }
+
+    /// Alt held for a two-finger drag on the phone's screen (#1176): its release focuses nothing,
+    /// where the same press and release with no drag would.
+    #[test]
+    fn an_alt_drag_pinch_leaves_the_bar_alone() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        let alt = |rt: &mut Runtime<State>, pressed: bool| {
+            let mods = Mods { alt: pressed, ..Mods::default() };
+            rt.physical_input(rune::PhysicalInput::Key {
+                key: rune::PhysicalKeyCode::AltLeft,
+                mods,
+                pressed,
+                repeat: false,
+                text: None,
+                consumed_mods: Mods::default(),
+            });
+            rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+            settle(rt);
+        };
+        let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("device-screen")).expect("the screen").rect;
+        let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        alt(&mut rt, true);
+        rt.pointer_move(cx - 40.0, cy - 60.0);
+        rt.pointer_down(cx - 40.0, cy - 60.0);
+        rt.pointer_move(cx - 80.0, cy - 120.0);
+        rt.pointer_up(cx - 80.0, cy - 120.0);
+        settle(&mut rt);
+        alt(&mut rt, false);
+        assert_eq!(rt.state.panes.bar.focused, None, "the pinch's Alt focuses nothing");
+        // The same Alt with no drag between is a tap.
+        alt(&mut rt, true);
+        alt(&mut rt, false);
+        assert_eq!(rt.state.panes.bar.focused, Some(0), "an Alt tap focuses the bar");
     }
 
     /// F10, then a press elsewhere: the bar lets go, and Space and letters aren't its own.

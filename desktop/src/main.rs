@@ -119,6 +119,7 @@ mod thumbs;
 mod timeline;
 mod tooling_pane;
 mod tools;
+mod two_fingers;
 mod type_ramp;
 mod view;
 mod vision_nav;
@@ -343,6 +344,9 @@ pub struct State {
     focused: bool,
     /// Android tablets: the pointer as a stylus and its line to the device ([`stylus`]).
     pub stylus: stylus::Stylus,
+    /// Phones and tablets: Option-drag pinches, Shift+Option-drag pans with two fingers
+    /// ([`two_fingers`], #1176).
+    pub fingers: two_fingers::Fingers,
     /// Vision Pro and Android XR: Look around, the head's steps and gaze waiting for the line,
     /// a ⌘ look ([`vision_nav`]).
     pub nav: vision_nav::Nav,
@@ -718,10 +722,13 @@ impl State {
                     // The worker looks the AVD up for each job: this scan's copy goes stale
                     // when the AVD starts, stops or restarts elsewhere.
                     let backend = self.android_backend.clone().unwrap_or_default();
+                    // What its display socket reads: an older emu takes no `touches` (#1176).
+                    let input_version = device.running.as_ref().map_or(1, |r| backend.display_input_version(r));
                     let find = android::lookup(backend, info.udid.clone());
                     let console = work::Worker::start("simee-android-console", find, self.outbox.clone());
                     match android::Screen::connect(&info.udid, dir, android::stream_max_width(self.offline_size), console) {
                         Ok(sc) => {
+                            sc.set_input_version(input_version);
                             sc.set_visible(self.visible);
                             self.screen = Some(sc);
                             self.status = None;
@@ -878,6 +885,7 @@ fn init() -> State {
         visible: true,
         focused: true,
         stylus: stylus::Stylus::default(),
+        fingers: two_fingers::Fingers::default(),
         nav: vision_nav::Nav::default(),
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -2239,6 +2247,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             input => apply(s, input),
         }
     }
+    // Option held or let go with the pointer still: the two touch points show or go (#1176).
+    if two_fingers::on_mods(s, tx.mods()) {
+        tx.request_poll();
+    }
+    two_fingers::flush(s);
     if vision_nav::flush(s) {
         tx.request_poll();
     }
@@ -3245,6 +3258,11 @@ fn main() {
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
             .on_focus(on_focus)
+            .on_modifiers(|s: &mut State, mods, tx: &mut Tx| {
+                if two_fingers::on_mods(s, mods) {
+                    tx.request_poll();
+                }
+            })
             .on_window(panes::remember_window)
             .on_close_request(record::on_close_request)
             .on_quit_request(record::on_quit_request)
