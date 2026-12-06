@@ -18,6 +18,7 @@
 - `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - device/runtime models (labeled with platform and form factor) and selection
+- `desktop_fetch.rs` (`simee desktop`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, then `<state dir>/desktop/<version>/`), the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)

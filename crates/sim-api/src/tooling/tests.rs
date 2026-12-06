@@ -757,3 +757,20 @@ mod check_tests {
         assert!(all.get("apple").is_none(), "{all}");
     }
 }
+
+#[test]
+fn the_desktop_download_goes_through_the_download_class() {
+    use sim_core::tooling_policy::Decision;
+    let state = tmp("desktop-decision");
+    assert_eq!(download_decision_in(&state, "simee-desktop", "0.4.0"), Decision::Ask(None));
+    write(&state.join(policy::FILE), r#"{"policy": {"download": "never"}}"#);
+    assert!(matches!(download_decision_in(&state, "simee-desktop", "0.4.0"), Decision::Refuse(w) if w.contains("`never`")));
+    write(&state.join(policy::FILE), r#"{"pins": ["simee-desktop"]}"#);
+    assert!(matches!(download_decision_in(&state, "simee-desktop", "0.4.0"), Decision::Refuse(w) if w.contains("pinned")));
+    let lock = state.join("my.lock");
+    write(&lock, r#"{"version": 1, "packages": [{"id": "simee-desktop", "revision": "0.4.0"}]}"#);
+    write(&state.join(policy::FILE), &format!(r#"{{"policy": {{"download": "auto"}}, "lock": {:?}}}"#, lock.display().to_string()));
+    assert_eq!(download_decision_in(&state, "simee-desktop", "0.4.0"), Decision::Allow);
+    assert!(matches!(download_decision_in(&state, "simee-desktop", "0.5.0"), Decision::Ask(Some(_))));
+    let _ = fs::remove_dir_all(&state);
+}

@@ -119,6 +119,31 @@ hinge). An image can't boot another family's form factor, and the error says whi
 `emu` itself stays a drop-in for the SDK's `emulator` (`emu -avd <name>`, `make shim`); see
 [docs/android.md](android.md).
 
+## Desktop
+
+```bash
+simee desktop                       # open the desktop window of this simee's version
+simee desktop --path                # print which desktop would run and where it came from; runs nothing
+simee desktop --update [--yes]      # download this version's desktop again
+simee desktop -- --scene demo       # arguments after `--` go to the desktop
+```
+
+`desktop` isn't an API method: it opens a window on the machine the CLI runs on. It runs the first
+of a desktop beside `simee` (`simee.app` or `simee-desktop` on macOS, `simee-desktop.exe` on
+Windows, also beside the file a symlinked `simee` points at), one fetched earlier into
+`<state dir>/desktop/<version>/`, or the release's build for this version
+(`simee-desktop-v<version>-<target>.tar.gz`, `.zip` on Windows, from the `v<version>` GitHub
+release). The download uses the host's own `curl` and `tar`, is checked against the release's
+`.sha256` and is unpacked in a temporary folder before it is renamed into place, so a half-done
+download never runs. The first download goes through the tooling policy's download class as
+`simee-desktop` at the version (`simee tooling policy`): `ask` prompts on a terminal, and
+without one it refuses and names `simee desktop --yes`; `never` and a pin refuse. `--update`
+replaces only the fetched copy: a desktop installed beside simee still runs. On macOS the app
+opens through `open`; elsewhere the desktop starts in its own process group and the command
+returns. Releases are built for Apple silicon and Intel Macs, x86_64 Linux and x86_64 Windows. A
+file curl downloads carries no quarantine or Mark of the Web, so Gatekeeper and SmartScreen don't
+check it; its integrity rests on the release's SHA-256, fetched over HTTPS.
+
 ## Tooling updates
 
 ```bash

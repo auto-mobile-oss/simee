@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod desktop_cli;
 mod doctor;
 mod mcp_install;
 mod mcp_safety;
@@ -207,6 +208,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Open the desktop window of this simee's version: one installed beside simee, else one
+    /// fetched earlier into the state directory, else the release's build, downloaded with the
+    /// host's curl after the tooling policy's download class agrees (a prompt; `--yes` answers it),
+    /// checked against its SHA-256 and unpacked there. Returns once the window is starting.
+    Desktop(desktop_cli::DesktopArgs),
     /// Every form factor on every platform: sub-platform and inputs, or why it's unsupported.
     FormFactors {
         #[arg(long)]
@@ -1275,6 +1281,11 @@ fn main() -> Result<()> {
         Cmd::McpAudit(audit) => {
             with_std_streams(|out, _| audit.run(out))?;
             return Ok(());
+        }
+        Cmd::Desktop(a) => {
+            let ctx = desktop_cli::Ctx::current()?;
+            let mut host = desktop_cli::System { ask: &mut ask_a_person };
+            return with_std_streams(|out, err| desktop_cli::run(a.clone(), &ctx, &mut host, out, err));
         }
         Cmd::Mcp { action: Some(action), .. } => {
             let host = mcp_install::Host::current()?;
@@ -2372,7 +2383,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
-        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
+        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Desktop(_) => {
             anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")
         }
         Cmd::Exec { device, env, program, args } => {

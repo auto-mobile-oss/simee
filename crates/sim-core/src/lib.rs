@@ -35,6 +35,7 @@ pub mod console;
 pub mod contrast;
 pub mod db_stamp;
 pub mod debug;
+pub mod desktop_fetch;
 pub mod device;
 pub mod device_getenv;
 pub mod device_groups;

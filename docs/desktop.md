@@ -29,6 +29,13 @@ window looks and behaves the same on both, but wgpu costs a little more:
 [benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu) and the
 [3D view's costs](#3d-device-view) below. Rune's own `RUNE_GPU_BACKEND` overrides it.
 
+## Install the desktop
+
+With a release installed (`brew install kaeawc/tap/simee`, or `scoop install simee` on Windows),
+`simee desktop` opens the desktop of the same version. A desktop installed beside `simee` runs
+as it is; otherwise the release's build is downloaded once, after you agree, into simee's state
+directory ([cli.md](cli.md#desktop)).
+
 ## 3D device view
 
 ⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,

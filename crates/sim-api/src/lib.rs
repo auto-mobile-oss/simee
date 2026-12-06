@@ -265,7 +265,7 @@ pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
-pub use tooling::{pin_loosens, policy_loosens, update_hint};
+pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every
