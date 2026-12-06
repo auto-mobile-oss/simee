@@ -478,7 +478,9 @@ fn output(tool: &str) -> Value {
     }
     match paged(tool) {
         Some(None) => {
-            let page = json!({"type": "object", "properties": {"items": schema, "next_cursor": {"type": ["string", "null"]},
+            // A page's items are the list itself, not a union's other answers (`logs`' stop answer pages its `lines`).
+            let items = schema.get("anyOf").and_then(|a| a.get(0)).unwrap_or(&schema);
+            let page = json!({"type": "object", "properties": {"items": items, "next_cursor": {"type": ["string", "null"]},
                 "total": number}, "required": ["items", "next_cursor", "total"]});
             json!({"anyOf": [schema, page]})
         }

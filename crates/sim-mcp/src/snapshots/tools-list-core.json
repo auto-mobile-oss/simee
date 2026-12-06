@@ -1596,32 +1596,10 @@
           {
             "properties": {
               "items": {
-                "anyOf": [
-                  {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  {
-                    "properties": {
-                      "lines": {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": "array"
-                      },
-                      "stream_stopped": {
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "stream_stopped",
-                      "lines"
-                    ],
-                    "type": "object"
-                  }
-                ]
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "next_cursor": {
                 "type": [
