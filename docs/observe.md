@@ -14,7 +14,7 @@ first cut](#gaps-in-the-first-cut) lists what still differs from this page.
 
 ## Commands
 
-The commands are `observe` and `watch`. They reach the CLI, the socket API and MCP through sim-api's
+The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
 - `observe {device}`: one read of every window, answered as an observe frame ([The
@@ -24,6 +24,11 @@ method table (#2121).
   [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
   client that didn't ask.
+- `observe_stop {device}`: stops the device's reader and gives back what it holds (on Android, the
+  device's one UiAutomation connection, so `uiautomator dump`, instrumentation tests and AutoMobile
+  can connect). The device's watch feed ends: its cursor answers `ended: true`, with no `error`.
+  It answers `{stopped, watch_ended}`, whether a reader and a feed were running; the next `observe`
+  or `watch` starts the reader again. A set: repeating it stops nothing more.
 - Node actions are their own methods (#2115): `act {device, window, key, action, args}` runs an
   accessibility action on the node `key` of window `window`, and `global_action {device, action}`
   runs a global action (back, home, recents, notifications). They are specified for Android; what they
@@ -60,6 +65,7 @@ Every observe frame is one envelope:
 | `device_uptime_ms` | integer | The device's uptime when the read ended (Android `SystemClock.uptimeMillis()`). |
 | `source` | string | The reader: `uiautomation` (Android) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
+| `automation` | boolean | iOS only, once iOS frames are built (#2180; today the helper's own observe answer carries it): whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
@@ -258,8 +264,9 @@ A diff frame:
 }
 ```
 
-- `epoch`, `seq`, `captured_ns`, `device_uptime_ms` and `read_ms` describe the read the diff leads to,
-  as in the envelope; `base_seq` is the read it starts from, in the same epoch.
+- `epoch`, `seq`, `captured_ns`, `device_uptime_ms`, `read_ms` and (iOS) `automation` describe the
+  read the diff leads to, as in the envelope; `base_seq` is the read it starts from, in the same
+  epoch. `automation` is on every iOS diff, changed or not, and isn't a change by itself.
 - `windows.removed`: ids of windows that closed. Each window's nodes go with it.
 - `windows.added`: whole windows, in the shape of the envelope's `windows`. An id the receiver already
   holds is a window sent whole again: it replaces the old one entirely.
@@ -310,7 +317,8 @@ receiver keeps what it had and starts again from a fresh observe frame: `watch` 
    must be the ones the old order named.
 8. `displays` and `focus` replace the frame's when present. A `focus` must name a window held and a
    node in it; every window's `display` must be one of the `displays`.
-9. The frame takes the diff's `seq`, `captured_ns`, `device_uptime_ms` and `read_ms`.
+9. The frame takes the diff's `seq`, `captured_ns`, `device_uptime_ms` and `read_ms`, and its
+   `automation` when present.
 
 Applying a diff to its base gives exactly the target frame.
 
@@ -341,9 +349,17 @@ one CLI command), one per device, shared by every caller:
   reset.
 
 Ending a feed closes its connection to the reader; on Android the UiAutomation server itself keeps
-running, and holding the device's one UiAutomation connection, until it is stopped
-(`sim_android::ui`'s `ui_stop`), so `uiautomator dump` and instrumentation tests can't connect
-meanwhile.
+running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
+stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
+
+In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one connection
+to each device's reader and reads through it, so a warm `observe` is one round trip (#2175). When
+that connection fails (the reader restarted, the device rebooted) the call checks the device, starts
+the reader if it isn't running and connects anew, once; `observe_stop` closes it, and the server's
+shutdown closes them all. A one-shot `simee observe` with no server running keeps nothing: its
+connection and its `adb forward` close when the command ends. Calls on one device take turns (one
+reader, one UiAutomation connection), so a read on a device whose reader hangs makes the next wait:
+up to about 30 s, one answer limit on the kept connection and one on a fresh one.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.
@@ -424,7 +440,88 @@ had no element yet. With automation
 on, touches sent `TouchEventsCompleted` 4002s.
 
 Watching has a cost on the device: a process that created a pid-0 `AXObserver` turns
-ApplicationAccessibility and automation mode off when it exits, whoever turned them on (spike S4).
+ApplicationAccessibility and automation mode off when it exits, whoever turned them on (spike S4),
+unless testmanagerd is running. An asserting simee puts them back afterward; a reporting one leaves
+them to their owner ([Automation mode](#automation-mode-ios)).
+
+## Automation mode (iOS)
+
+Automation mode is the `AutomationEnabled` switch in the device's `com.apple.Accessibility` domain.
+It belongs to the whole device, persists across reboots, and changes what every accessibility client
+reads: it adds plain container nodes (Settings went from 134 to 167 nodes in spike S4), and apps answer
+the settle actions only while it is on. Turning it on also turns `ApplicationAccessibilityEnabled` on;
+turning it off turns both off.
+
+simee reports it and, by default, never sets it:
+
+- The iOS helper's observe and settle answers say whether it was on at the read (`automation`), and
+  `sim_coresim::AxServer::automation` holds the last answer. No iOS observe or diff frame is built
+  yet: the frames carry `automation` once #2180 builds them, and Android frames never do. A receiver
+  that compares trees across a change of `automation` sees containers come and go that aren't a
+  change to the screen.
+- A reporting reader never writes the switches, when it stops or at any other time. One that
+  watched (or settled with automation mode on) still turns both off by exiting while testmanagerd
+  isn't running (above); simee leaves that alone, because the value it last read may already be
+  stale (another client's session may have ended since), and only the client that turned them on
+  knows what they should be. A reader that only read changes nothing by exiting.
+- Asserting it is opt-in (`sim_coresim::AxServer::start_with`, `AutomationMode::Assert`; the API
+  and MCP surface it with #2180). simee records both switches, writes a marker
+  (`<state dir>/ios-automation/<UDID>.json`, written whole and read, replaced and removed only under
+  `<UDID>.lock`), turns automation mode on, and turns it on again before any read or settle that
+  finds it off. When the reader stops, simee puts the switches back after the reader has exited, so
+  an observer's exit reset can't undo it, and retries once; a SIGKILLed reader is put back the same
+  way. The switches go back to what they were, unless something turned automation mode off during
+  the assert: then both go off (below).
+- The marker names its owner by pid and start time, so a pid reused after simee died doesn't hold
+  the device. A restore that fails twice releases the marker (owner 0) instead of holding the device
+  for the rest of a long-lived process; the next start on that device, a reporting one included,
+  puts the recorded switches back and removes it.
+- If simee itself dies, the reader restores when its stdin closes and, once that restore took,
+  removes the marker, so no later start replays it over a client that has turned automation mode
+  on since. Only a marker whose restore didn't happen (the reader was SIGKILLed too, or its restore
+  failed) is replayed by the next start. A reader that watched may still turn both switches off by
+  exiting after its own restore (without testmanagerd): off is what the device is left at then.
+
+The reader runs its main thread's run loop: that is where libAccessibility hears that another
+process changed the switches. Without it, the reader kept answering the value it last saw, and an
+assert didn't notice a runner's end turning automation mode off.
+
+Seen on an iPhone 17 simulator, iOS 27.2, 2026-12-06 (`crates/sim-coresim/tests/axautomation_e2e.rs`):
+an assert from each of off, ApplicationAccessibility only, and on came back to the same switches
+after a watch; so did a SIGKILLed asserting reader. A simee process killed while asserting left its
+reader to restore ApplicationAccessibility only and remove the marker, and the next start replayed
+nothing over automation mode turned on afterward; a marker whose reader was SIGKILLed too was
+undone by the next start. A watching reporter that last read on left the assert's restored off
+alone. An assert that started at on and saw it turned off mid-assert left both off.
+
+### An assert that outlives a runner's session
+
+An assert that starts while an XCUITest runner's session holds automation mode on records the prior
+as on. If that session ends during the assert (its end turns both switches off; the reader turns
+automation mode on again at its next read), restoring "on" would leave automation mode on with no
+runner, across reboots. So the reader records that something turned automation mode off while it
+asserted (it had to turn it on again, or finds it off when simee stops), and simee then restores
+both switches off, which is what the runner's end left. A session still running when simee stops
+gets its on back, and turns both off itself when it ends. If simee and its reader both die (SIGKILL)
+after such a session ended, the replayed marker still says on: that case isn't handled.
+
+### Coexisting with XCUITest runners
+
+| Client | What it does to the switches | What simee does |
+| --- | --- | --- |
+| An XCUITest runner (AutoMobile's runner, Maestro's driver, `xcodebuild test`) | Turns automation mode on while its session runs and both switches off when the session ends, whatever was there before. | Reports the change on the next frame. Asserting, it turns automation mode on again at the next read or settle. |
+| testmanagerd (started by the first runner, stays running) | While it runs, an observer's exit resets nothing. | Nothing to undo; the restore finds the switches as they should be. |
+| simee's own watching reader, without testmanagerd | Its exit turns both switches off, even by SIGKILL. | Asserting, restores them after the exit (above). Reporting, leaves them off. |
+| A second simee process asserting on the same device | Would restore its own prior while the first still asserts. | Refused: `busy: automation mode on <UDID> is asserted by simee process <pid>`. Reporting alongside an assert is allowed. |
+
+Seen on iOS 27.2 with Maestro 1.41: a runner's session turned automation mode on and both
+switches off at its end; Maestro's `hierarchy` worked while simee's reader watched and asserted,
+and a flow kept working when another observer process exited in the middle of it; and an assert
+that a runner's end turned off was on again, on the device, at simee's next read, and went back
+off when simee stopped. A runner
+that starts while simee asserts and is still running when simee stops has automation mode put back to
+simee's prior value under it; a runner turns it on again for its next session. AutoMobile's own
+XCUITest runner hasn't been tried.
 
 ## Versioning
 
@@ -647,7 +744,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
 5. The reader pushes on a socket and the API layer (`crates/sim-api/src/observe.rs`, #2121) turns
    that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
    message text, not a code it sends: the client reports the server's start failure as text.
-   There is no API method to stop the Android server and give UiAutomation back yet (#2173).
+   `not_built` is decided at the reader's start only: a connect or first frame that fails after
+   the server started keeps its own code (#2173).
 6. iOS: the helper (#2118) and the watch loop (#2119) produce `ios_ax::Observation`s and changes
    with causes, not v1 frames yet; `source: "axserver"`, `native.traits` and the iOS key rule are
    unimplemented, and nothing calls the watch from the API yet (#2180). A read whose process failed (an

@@ -654,3 +654,28 @@ fn step_9_the_frame_takes_the_reads_fields() {
     let again = f.apply(&d).expect_err("the same diff twice");
     assert!(again.contains("a diff from read 1 (to read 2) onto a frame of read 2"), "names the read it leads to as that: {again}");
 }
+
+#[test]
+fn automation_rides_on_every_ios_frame_and_is_absent_on_android() {
+    let ios = |seq: u64, automation: bool| {
+        let mut v = frame_value(seq, vec![window(12, "app", 1, Some(node("r", "root", 0, vec![])))], Value::Null);
+        v["platform"] = json!("ios");
+        v["source"] = json!("axserver");
+        v["automation"] = json!(automation);
+        Frame::new(&v).expect("frame")
+    };
+    let (off, on) = (ios(1, false), ios(2, true));
+    assert_eq!(off.observe().expect("typed").automation, Some(false));
+    // A diff carries it even when nothing else changed, and applying it moves it.
+    let d = off.diff(&on);
+    assert_eq!(d.automation, Some(true));
+    assert!(d.is_empty(), "automation alone isn't a change to the screen");
+    let mut held = off.clone();
+    held.apply(&d).expect("applies");
+    assert_eq!(held.observe().expect("typed").automation, Some(true));
+    // Android's frames don't have it, and its diffs don't write it.
+    let android = base().diff(&target());
+    assert_eq!(android.automation, None);
+    assert!(!serde_json::to_value(&android).expect("json").as_object().expect("object").contains_key("automation"));
+    assert!(!serde_json::to_value(base().observe().expect("typed")).expect("json").as_object().expect("object").contains_key("automation"));
+}

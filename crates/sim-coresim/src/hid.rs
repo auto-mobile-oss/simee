@@ -19,6 +19,7 @@ use sim_core::geometry::Point;
 use sim_core::gesture::{Phase, ScreenEdge};
 use sim_core::hid::{Button, Direction, WatchGesture, crown_steps};
 use sim_core::indigo::{self, PointerButton};
+use sim_core::scroll::WheelPhase;
 use sim_core::vision::{self, Hand, Pose, Ray};
 
 use crate::error::{Error, Result};
@@ -44,6 +45,7 @@ type TrackpadFn = unsafe extern "C" fn(CGPoint, u32) -> Message;
 type CreateCarPlayFn = unsafe extern "C" fn(bool) -> Message;
 type RemoveCarPlayFn = unsafe extern "C" fn() -> Message;
 type ServiceFn = unsafe extern "C" fn() -> Message;
+type ScrollFromEventFn = unsafe extern "C" fn(*mut c_void, u32) -> Message;
 type SendFn = unsafe extern "C" fn(*const AnyObject, Sel, Message, bool, *const AnyObject, *const Block<dyn Fn(*mut NSError)>);
 
 /// Touch digitizer target.
@@ -383,6 +385,50 @@ impl Hid {
         self.send_bytes(&indigo::pointer_button(button, pressed, buttons, target, now))
     }
 
+    /// Whether [`Hid::pointer_scroll`] can scroll here: an iPad whose runtime has the scroll
+    /// builder, IOKit's scroll events and the pointer service. [`Error::Unavailable`] (or
+    /// [`Error::Invalid`] on anything but an iPad) when it can't, before anything is sent but the
+    /// pointer service's creation, so a caller can scroll another way without moving the pointer.
+    pub fn can_pointer_scroll(&self) -> Result<()> {
+        self.scroller().map(|_| ())
+    }
+
+    /// What [`Hid::pointer_scroll`] needs, each looked up (the pointer service made) once.
+    fn scroller(&self) -> Result<(Scroll, ScrollFromEventFn, u32)> {
+        self.require(FormFactor::Tablet, "pointer scrolling")?;
+        let scroll = Scroll::get()?;
+        // SAFETY: SimulatorKit's builder: (IOHIDEventRef, target) -> malloc'd message.
+        let build = unsafe {
+            std::mem::transmute::<*mut c_void, ScrollFromEventFn>(self.builder(c"IndigoHIDMessageForScrollEventFromHIDEventRef")?)
+        };
+        Ok((scroll, build, self.pointer_target()?))
+    }
+
+    /// Scrolls what is under the pointer by `(dx, dy)` points (dy > 0 scrolls down), one event of a
+    /// trackpad scroll ([`sim_core::scroll::wheel`] plans them): an `IOHIDEvent` scroll made by
+    /// IOKit, turned into the message Simulator.app sends by
+    /// `IndigoHIDMessageForScrollEventFromHIDEventRef` (a pointer event with the scroll as its
+    /// child) and sent to the pointer service. iPad only: an iPhone takes the message and scrolls
+    /// nothing (iOS 26.5 and 27.2, #1243).
+    pub fn pointer_scroll(&self, dx: f64, dy: f64, phase: WheelPhase) -> Result<()> {
+        let (scroll, build, target) = self.scroller()?;
+        // SAFETY: plain argument; the clock always exists.
+        let now = unsafe { mach_absolute_time() };
+        // SAFETY: IOKit's `IOHIDEventCreateScrollEvent(allocator, timestamp, x, y, z, options)`;
+        // a null allocator is the default one.
+        let event = unsafe { (scroll.create)(ptr::null(), now, dx, dy, 0.0, 0) };
+        if event.is_null() {
+            return Err(Error::Service { op: "HID", message: "IOHIDEventCreateScrollEvent returned nothing".into() });
+        }
+        // SAFETY: `event` is a live IOHIDEvent this function owns; the phase bits fit in 16 bits.
+        unsafe { (scroll.set_phase)(event, phase.bits() as u16) };
+        // SAFETY: as above; the builder reads the event and copies what it needs into the message.
+        let message = unsafe { build(event, target) };
+        // SAFETY: `event` came from a Create function, so this releases its one reference.
+        unsafe { (scroll.release)(event) };
+        self.send(message)
+    }
+
     /// One touch sample on the CarPlay screen (normalized like [`Hid::touch`]). The CarPlay HID
     /// service must exist first ([`Hid::carplay_service`]).
     pub fn carplay_touch(&self, at: Point, phase: Phase) -> Result<()> {
@@ -522,8 +568,6 @@ impl Hid {
     }
 }
 
-/// Turns the builder's "moved" contact into the phase wanted, after checking the message has the
-/// layout the fields are patched for (else [`Error::Unavailable`], never a blind write).
 /// The bytes a SimulatorKit builder wrote in `message`: its header and the events the header
 /// counts, never the block's slack past them (which malloc leaves uninitialized). `None` for a
 /// block too short for its header, or one whose header has a layout [`indigo::message_len`]
@@ -548,6 +592,8 @@ fn message_bytes<'a>(message: Message) -> Option<&'a mut [u8]> {
     Some(unsafe { std::slice::from_raw_parts_mut(base, len) })
 }
 
+/// Turns the builder's "moved" contact into the phase wanted, after checking the message has the
+/// layout the fields are patched for (else [`Error::Unavailable`], never a blind write).
 fn patch_trackpad(message: Message, phase: Phase) -> Result<()> {
     use trackpad::*;
     let base = message.cast::<u8>();
@@ -579,6 +625,46 @@ fn patch_trackpad(message: Message, phase: Phase) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The functions [`Hid::pointer_scroll`] makes its scroll events with: IOKit's
+/// `IOHIDEventCreateScrollEvent` and `IOHIDEventSetPhase` (SPI) and CoreFoundation's `CFRelease`,
+/// looked up once per process ([`Scroll::get`]); a missing one is [`Error::Unavailable`].
+#[derive(Clone, Copy)]
+struct Scroll {
+    create: CreateScrollFn,
+    set_phase: SetPhaseFn,
+    release: ReleaseFn,
+}
+
+type CreateScrollFn = unsafe extern "C" fn(*const c_void, u64, f64, f64, f64, u32) -> *mut c_void;
+type SetPhaseFn = unsafe extern "C" fn(*mut c_void, u16);
+type ReleaseFn = unsafe extern "C" fn(*const c_void);
+
+impl Scroll {
+    fn get() -> Result<Self> {
+        static SCROLL: std::sync::OnceLock<std::result::Result<Scroll, String>> = std::sync::OnceLock::new();
+        let found = SCROLL.get_or_init(|| {
+            let lookup = || -> Result<Scroll> {
+                let iokit = Library::open("/System/Library/Frameworks/IOKit.framework/IOKit")?;
+                let cf = Library::open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")?;
+                // SAFETY: the symbols are C functions with these signatures in IOKit's
+                // `IOHIDEvent` SPI (`IOHIDFloat` is a double on 64-bit) and CoreFoundation.
+                unsafe {
+                    Ok(Scroll {
+                        create: std::mem::transmute::<*mut c_void, CreateScrollFn>(iokit.symbol(c"IOHIDEventCreateScrollEvent")?.as_ptr()),
+                        set_phase: std::mem::transmute::<*mut c_void, SetPhaseFn>(iokit.symbol(c"IOHIDEventSetPhase")?.as_ptr()),
+                        release: std::mem::transmute::<*mut c_void, ReleaseFn>(cf.symbol(c"CFRelease")?.as_ptr()),
+                    })
+                }
+            };
+            lookup().map_err(|e| match e {
+                Error::Unavailable(what) => what,
+                other => other.to_string(),
+            })
+        });
+        found.clone().map_err(Error::Unavailable)
+    }
 }
 
 #[cfg(test)]

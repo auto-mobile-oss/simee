@@ -622,6 +622,8 @@ pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
     ios::stop_log_streams();
+    // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
+    observe::close_kept();
     // A shutdown's: the transcode worker kills its ffmpeg and requeues the job before the exit.
     if shutdown::shutting_down() {
         transcode::wait_for_shutdown();
@@ -791,8 +793,8 @@ pub fn set_long_lived() {
 }
 
 /// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
-/// server, or a long-lived in-process caller ([`set_long_lived`]).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
+/// are kept only then too.
 pub(crate) fn holds_across_calls() -> bool {
     serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
 }
