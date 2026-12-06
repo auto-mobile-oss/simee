@@ -232,9 +232,18 @@ fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
             };
             let Some(dir) = &info.profile_dir else { return "KO: no state directory to write the profile to".into() };
             let n = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = dir.join(format!("profile-{}-{n}.samples", std::process::id()));
+            let stem = format!("profile-{}-{n}", std::process::id());
+            let path = dir.join(format!("{stem}.samples"));
             match info.profiler.start(rate, seconds, path.clone()) {
-                Ok(()) => format!("running {}\r\nOK", path.display()),
+                Ok(()) => {
+                    // Keep the newest sessions, this one among them (#2141): a farm's profiles
+                    // would otherwise grow by up to hundreds of MB a call.
+                    let keep = sim_core::profile::files::KEEP_SESSIONS - 1;
+                    if let Err(e) = sim_core::profile::files::prune(dir, keep, Some(&stem)) {
+                        eprintln!("emu: pruning old profiles in {}: {e}", dir.display());
+                    }
+                    format!("running {}\r\nOK", path.display())
+                }
                 Err(e) => format!("KO: {e}"),
             }
         }
@@ -2098,7 +2107,16 @@ mod tests {
 
     #[test]
     fn profile_starts_runs_and_stops_on_bound_vcpus_and_says_why_it_cant_otherwise() {
-        let info = console(FormFactor::Phone);
+        // Its own directory: a start prunes old profile sessions there.
+        let dir = std::env::temp_dir().join(format!("emu-console-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let old: Vec<_> = (0..sim_core::profile::files::KEEP_SESSIONS).map(|i| dir.join(format!("profile-1-{i}.samples"))).collect();
+        for f in &old {
+            std::fs::write(f, "old").expect("old session");
+        }
+        std::fs::write(dir.join("console.log"), "kept").expect("other file");
+        let info = ConsoleInfo { profile_dir: Some(dir.clone()), ..console(FormFactor::Phone) };
         // No hypervisor here: nothing to sample.
         let unbound = run(&info, "profile start");
         assert!(unbound.starts_with("KO: no vCPU sampler here"), "{unbound}");
@@ -2123,7 +2141,11 @@ mod tests {
         let (stats, samples) = sim_core::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
         assert_eq!((stats.requested_hz, samples.len() as u64), (100, stats.rounds));
         assert!(run(&info, "profile status").starts_with(&format!("done {path}")));
-        let _ = std::fs::remove_file(&path);
+        // The start kept the newest old sessions beside its own, and no other file went.
+        let left = old.iter().filter(|f| f.exists()).count();
+        assert_eq!(left, sim_core::profile::files::KEEP_SESSIONS - 1);
+        assert!(dir.join("console.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
         let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
         assert_eq!(run(&nowhere, "profile start"), "KO: no state directory to write the profile to");
     }

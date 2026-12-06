@@ -63,7 +63,7 @@
   No FFI.
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
-- `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets; docs/research/vm-profiler.md)
+- `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets, pruning an AVD's old profile sessions to the newest few; docs/research/vm-profiler.md)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);

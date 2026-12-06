@@ -1299,7 +1299,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          on, with nothing running in the guest. A vCPU halted in WFI is idle. The guest kernel's frames are named from \
          /proc/kallsyms, read as root (su 0, a google_apis image) with kptr_restrict lowered for the one read; user-space \
          frames are [unknown] for now. Writes folded stacks (a flame graph's input) and a Perfetto trace beside emu's raw \
-         samples in the AVD's state dir, and answers with their paths, the kernel, user and idle shares, the hottest leaf \
+         samples in the AVD's state dir (each profile keeps the newest 5 sessions' files there and removes older ones), \
+         and answers with their paths, the kernel, user and idle shares, the hottest leaf \
          functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the \
          vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only",
     ),

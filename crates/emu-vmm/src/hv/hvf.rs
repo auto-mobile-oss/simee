@@ -55,6 +55,29 @@ mod psci {
     pub const ON_PENDING: i64 = -5;
 }
 
+/// Whether an exit could have found the vCPU idle, for the profiler's sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleHint {
+    /// A kick: an idle vCPU is halted in the framework's own WFI, PC past it
+    /// ([`sampler::halted_in_wfi`] reads the instruction to tell).
+    Kick,
+    /// A trapped WFI (`EC_WFX`, not WFE): PC is on the `wfi` and the vCPU is about to park in
+    /// [`VcpuThread::wfi`], so it is idle, not busy in the kernel's `cpu_do_idle` (#2141).
+    WfiTrap,
+    /// Any other exit: the vCPU was running.
+    Busy,
+}
+
+impl IdleHint {
+    fn of(exit: &Result<Exit, Error>) -> Self {
+        match exit {
+            Ok(Exit::Canceled) => Self::Kick,
+            Ok(Exit::Exception { syndrome, .. }) if (syndrome >> 26) & 0x3f == EC_WFX && syndrome & 1 == 0 => Self::WfiTrap,
+            _ => Self::Busy,
+        }
+    }
+}
+
 /// What device threads use to rouse vCPUs after raising an interrupt (see [`wake`]).
 type Wakers = wake::Wakers<HvVcpus>;
 
@@ -371,7 +394,7 @@ impl VcpuThread<'_> {
             if let Some((bound, mem)) = self.hv.profiler.get()
                 && let Some(round) = bound.wanted(idx)
             {
-                self.sample(vcpu, bound, mem, round, matches!(exit, Ok(Exit::Canceled)));
+                self.sample(vcpu, bound, mem, round, IdleHint::of(&exit));
             }
             match exit? {
                 Exit::Canceled => {
@@ -397,10 +420,15 @@ impl VcpuThread<'_> {
     }
 
     /// Answers the profiler's `round`: this vCPU's registers, read here (the framework reads them
-    /// on no other thread), and its stack walked while it is out of the guest. `kicked`: the exit
-    /// was a kick, which finds an idle vCPU halted in the framework's WFI ([`sampler::halted_in_wfi`]).
-    fn sample(&self, vcpu: &Vcpu, bound: &Bound, mem: &GuestRam, round: u64, kicked: bool) {
+    /// on no other thread), and its stack walked while it is out of the guest. `hint` says whether
+    /// the exit could have found the vCPU idle ([`IdleHint`]).
+    fn sample(&self, vcpu: &Vcpu, bound: &Bound, mem: &GuestRam, round: u64, hint: IdleHint) {
         let t0 = bound.now_ns();
+        if hint == IdleHint::WfiTrap {
+            let sample = sampler::sample(mem, self.idx as u32, t0, VcpuState::Idle, MAX_DEPTH);
+            bound.answer(self.idx, round, Some(sample), bound.now_ns().saturating_sub(t0));
+            return;
+        }
         let regs = || -> Result<Regs, Error> {
             Ok(Regs {
                 pc: vcpu.reg(Reg::PC)?,
@@ -414,7 +442,8 @@ impl VcpuThread<'_> {
                 },
             })
         };
-        let state = |r: Regs| if kicked && sampler::halted_in_wfi(mem, &r) { VcpuState::Idle } else { VcpuState::Running(r) };
+        let state =
+            |r: Regs| if hint == IdleHint::Kick && sampler::halted_in_wfi(mem, &r) { VcpuState::Idle } else { VcpuState::Running(r) };
         let sample = regs().ok().map(|r| sampler::sample(mem, self.idx as u32, t0, state(r), MAX_DEPTH));
         bound.answer(self.idx, round, sample, bound.now_ns().saturating_sub(t0));
     }
@@ -597,5 +626,27 @@ impl VcpuThread<'_> {
         };
         vcpu.set_reg(Reg::x(0), ret as u64)?;
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trap(syndrome: u64) -> Result<Exit, Error> {
+        Ok(Exit::Exception { syndrome, virtual_address: 0, ipa: 0 })
+    }
+
+    #[test]
+    fn a_trapped_wfi_is_idle_a_kick_is_checked_and_other_exits_are_busy() {
+        // ESR_EL2 for WFI (EC 0x01, IL set, ISS TI=0) and for WFE (TI=1).
+        let wfi = EC_WFX << 26 | 1 << 25;
+        assert_eq!(IdleHint::of(&trap(wfi)), IdleHint::WfiTrap);
+        assert_eq!(IdleHint::of(&trap(wfi | 1)), IdleHint::Busy, "WFE spins, it doesn't idle");
+        assert_eq!(IdleHint::of(&Ok(Exit::Canceled)), IdleHint::Kick);
+        assert_eq!(IdleHint::of(&trap(EC_HVC64 << 26 | 1 << 25)), IdleHint::Busy);
+        assert_eq!(IdleHint::of(&trap(EC_DABT_LOWER << 26 | 1 << 25)), IdleHint::Busy);
+        assert_eq!(IdleHint::of(&Ok(Exit::VtimerActivated)), IdleHint::Busy);
+        assert_eq!(IdleHint::of(&Ok(Exit::Unknown(7))), IdleHint::Busy);
     }
 }
