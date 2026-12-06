@@ -68,7 +68,8 @@ doesn't move it, and with neither `SIMEE_STATE_DIR` nor `LOCALAPPDATA` set there
 directory and the methods that need one say so. It is the local profile, not the roaming one:
 recordings and the perf store are large and belong to the machine (the desktop's small settings
 file stays under `%APPDATA%`). The MCP audit log follows it (`SIMEE_MCP_AUDIT_DIR` still comes
-first), network segments default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
+first), the perf store and its recordings default to `%LOCALAPPDATA%\simee\perf`, network segments
+default to `%LOCALAPPDATA%\simee\run\seg`, and the recorder owner's
 `owner.sock` has no Windows form yet: another process's call to it answers `unsupported`.
 
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
@@ -1596,7 +1597,7 @@ alone.
   store's index (`kind: "hprof"`, `device`, `platform: "android"`, `app` the package, `t0` and `t1` in
   milliseconds, `tool: "am dumpheap"`, `format: "hprof"`, `bytes`, `path` the file's name,
   `open_with: "android-studio"`, and a `summary` of `pid`, `process`, `gc_first`, `hprof_version` and
-  `id_size`). The perf root is `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf`. `mem_heap` answers `record`:
+  `id_size`). The perf root is `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows). `mem_heap` answers `record`:
   the manifest with `path` the hprof's full path on this host and `file` its name; `mem_heap
   {record: <id>}` reads a kept one with no device call. `mem_artifacts` lists them (see
   **Memory artifacts** below), `perf_record_open` opens one in Android Studio and
@@ -2007,7 +2008,7 @@ encoded and the WHIP session is connected (the shape below; the values are place
 
 `record_start` records a device's screen (#1040, epic #1031; the design is
 [design/record-playback.md](design/record-playback.md)). A recording is one directory,
-`recordings/<device>/<id>/`, under the performance store's directory (`$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf`), `<id>` being `rec-<UTC yyyymmddThhmmss>-<4 hex>`:
+`recordings/<device>/<id>/`, under the performance store's directory (`$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows)), `<id>` being `rec-<UTC yyyymmddThhmmss>-<4 hex>`:
 
 ```text
 manifest.json       versioned; `state` recording, finalizing, complete or partial; rewritten after every segment
@@ -2347,7 +2348,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 
 ## Performance store (`perf_*`)
 
-simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf`:
+simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows, or `%USERPROFILE%\.simee\perf` when `LOCALAPPDATA` is unset). A store an older build wrote at `%USERPROFILE%\.simee\perf` is not moved: point `SIMEE_PERF_DIR` at it to keep using it.
 
 - **Series**: a compact time-series store per device, queryable by device, metric and time
   range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90

@@ -629,9 +629,10 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
         return None;
     }
     let names: Vec<&str> = s.record.quit.rings.iter().map(|(_, n)| n.as_str()).collect();
-    let title = if names.len() == 1 { "Save the ring before quitting?".to_owned() } else { "Save the rings before quitting?".to_owned() };
+    let host = crate::host_terms::HOST;
+    let title = host.save_before_quitting(names.len());
     let mut body = vec![
-        text(format!("simee keeps the last {KEEP_S} s of {} in memory, and quitting drops it.", listed(&names)))
+        text(format!("simee keeps the last {KEEP_S} s of {} in memory, and {} drops it.", listed(&names), host.terms().quitting))
             .key("quit-save-body")
             .font(type_::BODY)
             .color(t.text_secondary)
@@ -1691,7 +1692,7 @@ mod tests {
         assert_eq!(r.quit_failed.len(), 1);
     }
 
-    /// The answer covers the quit it was given for: a cancelled &crate::host_terms::quit_without_saving() doesn't
+    /// The answer covers the quit it was given for: a cancelled Quit without saving doesn't
     /// let later quits through unasked (#1733).
     #[test]
     fn a_lapsed_quit_answer_asks_again() {

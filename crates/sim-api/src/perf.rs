@@ -1,6 +1,7 @@
 //! `perf_*`: the performance store (`sim_core::perf`, #664) as methods: series by device, metric
 //! and time range, the records that overlap them, and the retention. The store is
-//! `$SIMEE_PERF_DIR` or `~/.simee/perf`. A device is named by its id in the store (a UDID or an
+//! `$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on
+//! Windows; [`Store::default_root`]). A device is named by its id in the store (a UDID or an
 //! AVD name), not resolved against the running devices: history outlives a device.
 //!
 //! Times are Unix milliseconds everywhere: `from`, `to`, each point's `t`, a record's `t0`, `t1`.
@@ -60,15 +61,10 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The host's store: the folder [`use_perf_dir`] gave this process, else `$SIMEE_PERF_DIR`, else
-/// `~/.simee/perf`.
+/// The host's store: the folder [`use_perf_dir`] gave this process, else the default root
+/// ([`Store::default_root`]: `$SIMEE_PERF_DIR`, `$SIMEE_STATE_DIR/perf`, then the host's home).
 pub(crate) fn host_store() -> Result<Store, String> {
-    PERF_DIR
-        .get()
-        .cloned()
-        .or_else(|| Store::default_root(|k| std::env::var(k).ok()))
-        .map(Store::new)
-        .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
+    PERF_DIR.get().cloned().or_else(|| Store::default_root(|k| std::env::var(k).ok())).map(Store::new).ok_or_else(Store::no_default_root)
 }
 
 static PERF_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();

@@ -418,7 +418,7 @@ pub fn hovered<S: Host>(s: &mut S, id: PaneId, inside: bool) {
     if !inside {
         crate::vision_nav::left(s);
     } else if pane_headset(s, id) && s.status_mut().is_none() {
-        *s.status_mut() = Some(crate::vision_nav::MOUSE_LOOK_HINT.into());
+        *s.status_mut() = Some(crate::vision_nav::mouse_look_hint());
     }
 }
 

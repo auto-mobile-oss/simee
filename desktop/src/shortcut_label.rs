@@ -330,15 +330,11 @@ mod tests {
         assert!(matches(&sidebar_pane('2'), &ev(Key::Text("2".into()), alt)));
     }
 
-    /// Strings that still carry a macOS glyph because a file this change doesn't own reads them
-    /// as constants (main.rs's tests compare them): `scene::ON` and `vision_nav`'s look hints.
-    /// Each line here is a follow-up of #2015, not a place for a new glyph.
-    const PENDING: [(&str, &str); 4] = [
-        ("scene/mod.rs", "pub const ON: &str"),
-        ("scene/mod.rs", "⌘1 ⌘2 ⌘4 ⌘5"),
-        ("vision_nav.rs", "pub const MOUSE_LOOK_HINT"),
-        ("vision_nav.rs", "Without it, hold ⌘"),
-    ];
+    /// Test-only copies of macOS's text, which other files' tests compare as constants
+    /// (`view.rs`, `popout.rs`): the window draws `scene::on()` and `vision_nav::look_help()`
+    /// instead. Not a place for a new glyph.
+    const PENDING: [(&str, &str); 3] =
+        [("scene/mod.rs", "pub const ON: &str"), ("scene/mod.rs", "⌘1 ⌘2 ⌘4 ⌘5"), ("vision_nav.rs", "Without it, hold ⌘")];
 
     /// No string literal outside this module and tests carries a macOS glyph: a new one is drawn
     /// with this module's labels, so a Windows build never shows ⌘, ⌥ or ⇧. Comments and test
@@ -437,6 +433,30 @@ mod tests {
             i += 1;
         }
         out
+    }
+
+    /// The 3D view's and the headset's status lines (#2015): macOS's text unchanged, Windows'
+    /// with no glyph and the keys it presses.
+    #[test]
+    fn status_hints_follow_the_host() {
+        {
+            let _h = as_host(Host::Macos);
+            assert_eq!(crate::scene::on(), crate::scene::ON);
+            assert_eq!(crate::vision_nav::look_help(), crate::vision_nav::LOOK_HELP);
+            assert_eq!(crate::vision_nav::mouse_look_hint(), "Hold ⌘ and move the mouse to look around");
+        }
+        let _h = as_host(Host::Windows);
+        let hints = [crate::scene::on(), crate::vision_nav::look_help(), crate::vision_nav::mouse_look_hint()];
+        for hint in &hints {
+            assert!(!hint.contains(MAC_GLYPHS), "{hint}");
+        }
+        for want in
+            ["Shift-drag to pan", "Ctrl+0 face on", "Ctrl+1 Ctrl+2 Ctrl+4 Ctrl+5 3/4", "Ctrl+F flip", "Ctrl+[ Ctrl+] turn", "Alt-drag"]
+        {
+            assert!(hints[0].contains(want), "{want}: {}", hints[0]);
+        }
+        assert!(hints[1].ends_with("hold Ctrl and move the mouse to look"), "{}", hints[1]);
+        assert_eq!(hints[2], "Hold Ctrl and move the mouse to look around");
     }
 
     #[test]
