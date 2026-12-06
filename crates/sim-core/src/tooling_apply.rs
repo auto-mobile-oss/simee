@@ -27,6 +27,36 @@ pub fn runtime_space_needed(estimate: Option<u64>) -> u64 {
     estimate.unwrap_or(RUNTIME_ESTIMATE).saturating_add(MARGIN)
 }
 
+/// What switching a system image (#869) leaves to rebuild: the goldens built from the old
+/// revision and the AVDs that will rebuild them. A golden's id hashes the image's revision and
+/// files, so a switched image never matches the old golden: the next `create` on it boots once
+/// to build a new one. A farm does that in its maintenance window, not on a job's first `create`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoldenPlan {
+    /// Goldens of the replaced revision (removed by `tooling_cleanup` or the next build).
+    pub stale: Vec<String>,
+    /// The AVDs on the image: each `simee boot <avd> && simee shutdown <avd>` rebuilds the golden
+    /// once for all of them (the first build wins; the rest clone it).
+    pub avds: Vec<String>,
+}
+
+impl GoldenPlan {
+    /// `None` when nothing was built from the image and no AVD uses it: nothing to rebuild.
+    pub fn new(mut stale: Vec<String>, mut avds: Vec<String>) -> Option<Self> {
+        stale.sort();
+        stale.dedup();
+        avds.sort();
+        avds.dedup();
+        (!stale.is_empty() || !avds.is_empty()).then_some(Self { stale, avds })
+    }
+
+    /// The one command that rebuilds the golden, naming the first AVD (`None` without an AVD:
+    /// the next `create` on the image builds it).
+    pub fn command(&self) -> Option<String> {
+        self.avds.first().map(|a| format!("simee boot {a} && simee shutdown {a}"))
+    }
+}
+
 /// `Err` naming the numbers when `free` bytes can't take a stage that needs `need`. An unknown
 /// `free` (no `statvfs` on this host) passes: the download itself fails if the disk fills.
 pub fn check_space(free: Option<u64>, need: u64, what: &str) -> Result<(), String> {
@@ -158,6 +188,18 @@ mod tests {
         assert!(e.contains("system-images;android-36") && e.contains("6.1 GB") && e.contains("2.0 GB is free"), "{e}");
         assert_eq!(check_space(Some(need), need, "x"), Ok(()), "exactly enough");
         assert_eq!(check_space(None, need, "x"), Ok(()));
+    }
+
+    #[test]
+    fn a_golden_plan_names_stale_goldens_and_one_rebuild() {
+        assert_eq!(GoldenPlan::new(vec![], vec![]), None);
+        let p = GoldenPlan::new(vec!["g2".into(), "g1".into(), "g1".into()], vec!["b".into(), "a".into()]).expect("plan");
+        assert_eq!(
+            (p.stale.as_slice(), p.avds.as_slice()),
+            (["g1".to_owned(), "g2".to_owned()].as_slice(), ["a".to_owned(), "b".to_owned()].as_slice())
+        );
+        assert_eq!(p.command().as_deref(), Some("simee boot a && simee shutdown a"));
+        assert_eq!(GoldenPlan::new(vec!["g".into()], vec![]).and_then(|p| p.command()), None);
     }
 
     #[test]
