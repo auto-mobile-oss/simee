@@ -10,9 +10,28 @@
 # (Rune's headless flags, `--snap`) survives. The first bundle builds the desktop's dependencies
 # once more, into that directory.
 #
-#   scripts/desktop-app.sh          # build the bundle and print its path
-#   scripts/desktop-app.sh --open   # and open it
+#   scripts/desktop-app.sh                                  # build the bundle and print its path
+#   scripts/desktop-app.sh --open                           # and open it
+#   scripts/desktop-app.sh --target x86_64-apple-darwin     # for that target (release.yml):
+#                                                           # desktop/target/app/<target>/release/simee.app
 set -euo pipefail
+
+open=0
+triple=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --open) open=1 ;;
+    --target)
+      triple=${2:?desktop-app: --target needs a target triple}
+      shift
+      ;;
+    *)
+      echo "usage: scripts/desktop-app.sh [--open] [--target <triple>]" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 shim_out=$root/target/ios-camera
@@ -25,9 +44,13 @@ if ! "$root/shims/ios-camera/build.sh" "$shim_out" >/dev/null; then
   exit 1
 fi
 target=$root/desktop/target/app
-cargo build --release --manifest-path "$root/desktop/Cargo.toml" --target-dir "$target"
-
-release=$target/release
+if [[ -n $triple ]]; then
+  cargo build --locked --release --manifest-path "$root/desktop/Cargo.toml" --target-dir "$target" --target "$triple"
+  release=$target/$triple/release
+else
+  cargo build --release --manifest-path "$root/desktop/Cargo.toml" --target-dir "$target"
+  release=$target/release
+fi
 app=$release/simee.app
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/desktop/Cargo.toml" | head -n 1)
 rm -rf "$app"
@@ -44,6 +67,6 @@ sed "s/@VERSION@/$version/g" "$root/assets/macos/Info.plist.in" >"$app/Contents/
 # the executable.
 codesign -f -s - "$app"
 echo "$app"
-if [[ ${1:-} == --open ]]; then
+if [[ $open == 1 ]]; then
   open "$app"
 fi
