@@ -58,7 +58,7 @@ export BENCH_QUIET_PROC="$work/proc" BENCH_QUIET_SYS="$work/sys" BENCH_QUIET_SEL
 export BENCH_QUIET_WAIT=1 BENCH_QUIET_POLL=0.2
 
 reset_host() { # a quiet Linux host with 8 CPUs, no sensors, no battery
-  rm -rf "$work/sys" "$work/proc"
+  rm -rf "${work:?}/sys" "${work:?}/proc"
   mkdir -p "$work/sys/class" "$work/proc"
   echo "0.20 0.30 0.40 1/200 999" >"$work/proc/loadavg"
   cat >"$FAKE_PS" <<'EOF'

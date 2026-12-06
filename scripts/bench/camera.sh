@@ -233,7 +233,7 @@ IOS_APP=dev.simee.camerafixture
 IOS_BUSY=" "
 ios_round() {
   local udid=$1 sock app had launched
-  xcrun simctl list devices | grep -F "($udid)" | grep -q '(Booted)' || {
+  grep -q '(Booted)' < <(xcrun simctl list devices | grep -F "($udid)") || {
     bench_log "$udid: not a booted simulator; skipped"
     return 1
   }
@@ -269,7 +269,7 @@ ios_round() {
 [ ${#androids[@]} -gt 0 ] && android_env
 [ ${#ioses[@]} -gt 0 ] && ios_env
 for u in ${ioses[@]+"${ioses[@]}"}; do
-  if xcrun simctl spawn "$u" launchctl list 2>/dev/null | grep -qF "UIKitApplication:${IOS_APP}["; then
+  if grep -qF "UIKitApplication:${IOS_APP}[" < <(xcrun simctl spawn "$u" launchctl list 2>/dev/null); then
     bench_log "$u: $IOS_APP is already running, and this run stops only what it starts; skipped"
     IOS_BUSY="$IOS_BUSY$u "
   fi

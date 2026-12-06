@@ -100,8 +100,11 @@ linked simee tracking issue, per the Rune convention):
    rasterized at the window's scale. A close-up of a tilted UI plane needs more texels than the
    window has; headless `--scale` covers headless runs only. Ask: draw a frame's instances into a
    target at a scale factor independent of the window's (text atlas included).
-2. *A per-frame readiness gate on the virtual clock.* `App::settle_ready` applies to `--snap` and
-   `--tree` only (Rune `flags.rs:164-167`). A `--video` or `--frames` run should be able to hold
+2. *A per-frame readiness gate on the virtual clock.* Fixed in Rune `a047e57` (anomalyco/rune#4086):
+   `--settle` now waits on `App::settle_ready` before every `--video`, `--frames`, `--out` and
+   `--strip` frame, at that frame's virtual time, and reports per-frame timeouts in the run's
+   summary, so a scripted render needs no synchronous-decode workaround (simee #2163). What the
+   gap was: `App::settle_ready` applied to `--snap` and `--tree` only (Rune `flags.rs:164-167`). A `--video` or `--frames` run should be able to hold
    the virtual clock until the app says a frame is ready (an asynchronously decoded recording
    frame, a texture upload), so frame N always shows the content for time N.
 3. *An in-process frame sink.* `--video` pipes into the host's ffmpeg (Rune

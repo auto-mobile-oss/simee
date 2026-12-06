@@ -620,6 +620,14 @@ impl Tree {
         Some(s.ratio)
     }
 
+    /// Sets the split at `path` to `ratio`, held only to `0.0..=1.0` (not a number: an even split):
+    /// the divider's own minimums ([`MIN_PANE`], held by rune-kit's `SplitPane`) already bounded it.
+    pub fn set_ratio(&mut self, path: &str, ratio: f32) -> Option<f32> {
+        let s = self.split_at(path)?;
+        s.ratio = if ratio.is_finite() { ratio.clamp(0.0, 1.0) } else { 0.5 };
+        Some(s.ratio)
+    }
+
     /// Where every pane and divider goes in `rect`.
     pub fn layout(&self, rect: [f32; 4]) -> Layout {
         let mut out = Layout::default();

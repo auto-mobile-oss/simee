@@ -1474,7 +1474,10 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 collapsed panel and the note, on its first frame: the view reads the window's width
 (`Cx::window_size`) before it lays anything out (#1364). A headless `--snap` or `--tree` still
 settles by default (`--settle` is added when missing) for the layouts read back after a frame:
-the long device lists and grids, the overlays and the split panes. The `popped` scene's pop-out
+the long device lists and grids, the overlays and the split panes. `--settle` also holds every
+`--video`, `--frames`, `--out` and `--strip` frame until the app's `settle_ready` is true at that
+frame's virtual time (Rune `a047e57`), so a scripted render shows frame N's content in frame N;
+add it to a `--scene-script` video. The `popped` scene's pop-out
 is a window of its own: `--scene popped --window popout-1-1 --snap x.png` captures it (#1362). The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the

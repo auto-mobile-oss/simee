@@ -16,7 +16,8 @@
 //! (a narrow pane's put what doesn't fit into its menu, [`split::title_fit`], #1545);
 //! ⌘D and ⌘⇧D split the focused pane, ⌘⌥W closes it, ⌘⌥ and an arrow focuses the pane that way and
 //! ⌘⌥⇧ and an arrow swaps it with that pane. A new pane shows the next running device that isn't on
-//! screen yet (the same device again when every one is). Dividers resize ([`crate::split::clamp_ratio`]).
+//! screen yet (the same device again when every one is). Dividers resize: each split is rune-kit's
+//! `SplitPane` ([`node`], #851).
 //!
 //! Drag and drop (#1458): a device row dragged onto a pane shows it there (the middle) or splits
 //! the pane toward the edge it's near, with the zone highlighted while it's over it; a pane's title
@@ -53,6 +54,7 @@ use rune::{
     Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
     text,
 };
+use rune_kit::{Kit, MinApplies, SplitAxis, SplitPane};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::Direction;
@@ -104,8 +106,6 @@ pub struct SplitView {
     pub rects: Vec<(PaneId, [f32; 4])>,
     /// The stage's rectangle with one pane: a drop near its edge splits it.
     pub stage_rect: Option<[f32; 4]>,
-    /// Each split's rectangle, by its path: a divider's drag is a share of it.
-    rooms: Vec<(String, [f32; 4])>,
     pub drag: Option<Dragging>,
     /// The pane whose menu is open.
     pub menu: Option<PaneId>,
@@ -1355,66 +1355,41 @@ pub fn stage_body(s: &State, focused: El, t: Theme) -> El {
 
 /// A window's tree of panes, each drawn by `pane`.
 pub fn tree_body<S: Host>(s: &S, pane: &mut dyn FnMut(&S, &Pane) -> El) -> El {
-    node(s, &s.sv().tree.root, String::new(), pane).key("split-root").w_full().grow(1.0).min_h(0.0).min_w(0.0)
+    let kit = Kit::neutral(s.dark());
+    node(s, &s.sv().tree.root, String::new(), &kit, pane).key("split-root").w_full().grow(1.0).min_h(0.0).min_w(0.0)
 }
 
-fn node<S: Host>(s: &S, n: &Node, path: String, pane: &mut dyn FnMut(&S, &Pane) -> El) -> El {
+/// A split is rune-kit's two-pane [`SplitPane`] (#851), nested as the tree is: its divider is the
+/// 6 pt gap between the panes, drawn as nothing; a drag sets the split's share and Escape puts it
+/// back. The kit holds drags, keys and assistive steps to [`split::MIN_PANE`] per pane, and with
+/// `MinApplies::Changes` leaves the drawn share alone: a pane keeps the share it has when a narrow
+/// window leaves it less than the minimum (#1545), and the tree's geometry ([`Tree::layout`])
+/// stays what is on screen.
+fn node<S: Host>(s: &S, n: &Node, path: String, kit: &Kit, pane: &mut dyn FnMut(&S, &Pane) -> El) -> El {
     match n {
         Node::Pane(p) => pane(s, p),
         Node::Split(sp) => {
-            let first = node(s, &sp.first, format!("{path}0"), pane);
-            let second = node(s, &sp.second, format!("{path}1"), pane);
-            let axis = sp.axis;
-            let (container, first, second, divider) = match axis {
-                Axis::Row => (
-                    row(),
-                    first.w(0.0).grow(sp.ratio).min_w(0.0).h_full(),
-                    second.w(0.0).grow(1.0 - sp.ratio).min_w(0.0).h_full(),
-                    el().w(split::DIVIDER).h_full().cursor(Cursor::ResizeColumn),
-                ),
-                Axis::Column => (
-                    col(),
-                    first.h(0.0).grow(sp.ratio).min_h(0.0).w_full(),
-                    second.h(0.0).grow(1.0 - sp.ratio).min_h(0.0).w_full(),
-                    el().h(split::DIVIDER).w_full().cursor(Cursor::ResizeRow),
-                ),
+            let first = node(s, &sp.first, format!("{path}0"), kit, pane);
+            let second = node(s, &sp.second, format!("{path}1"), kit, pane);
+            let axis = match sp.axis {
+                Axis::Row => SplitAxis::Horizontal,
+                Axis::Column => SplitAxis::Vertical,
             };
-            let (on_drag, on_layout) = (path.clone(), path.clone());
-            let divider = divider
-                .key(format!("split-divider-{path}"))
-                .role("separator")
+            SplitPane::new(axis, sp.ratio, first, second)
+                .key(format!("split-{path}"))
+                .handle_key(format!("split-divider-{path}"))
+                .divider_width(split::DIVIDER)
+                .handle_size(split::DIVIDER)
+                .divider_color(Color::TRANSPARENT)
+                .active_color(Color::TRANSPARENT)
                 .label("Pane divider")
                 .help("Drag to resize the panes")
-                .hit()
-                .on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| resize(s, &on_drag, axis, d));
-            container
-                .key(format!("split-{path}"))
-                .on_layout(move |s: &mut S, r: [f32; 4]| {
-                    let rooms = &mut s.sv_mut().rooms;
-                    rooms.retain(|(p, _)| *p != on_layout);
-                    rooms.push((on_layout.clone(), r));
+                .min_sizes(split::MIN_PANE, split::MIN_PANE)
+                .min_applies(MinApplies::Changes)
+                .on_change(move |s: &mut S, ratio: f32| {
+                    s.sv_mut().tree.set_ratio(&path, ratio);
                 })
-                .child(first)
-                .child(divider)
-                .child(second)
-        }
-    }
-}
-
-/// A divider's drag: the split's share follows the pointer, held by [`split::clamp_ratio`];
-/// Escape puts it back.
-fn resize<S: Host>(s: &mut S, path: &str, axis: Axis, d: &mut Drag) {
-    let sv = s.sv_mut();
-    let Some(room) = sv.rooms.iter().find(|(p, _)| p == path).map(|(_, r)| *r) else { return };
-    let extent = if axis == Axis::Row { room[2] } else { room[3] };
-    match d.phase {
-        Phase::Down => d.data = sv.tree.split_at(path).map_or(0.5, |sp| sp.ratio),
-        Phase::Up if d.cancelled() => {
-            sv.tree.resize(path, d.data, extent);
-        }
-        Phase::Move | Phase::Up => {
-            let along = if axis == Axis::Row { d.dx } else { d.dy };
-            sv.tree.resize(path, d.data + along / (extent - split::DIVIDER).max(1.0), extent);
+                .build(kit)
         }
     }
 }
@@ -2647,6 +2622,13 @@ mod tests {
     }
 
     #[test]
+    fn the_divider_says_how_to_resize() {
+        let rt = runtime(split_2_scene);
+        let d = element(&rt, "split-divider-").expect("the divider");
+        assert_eq!(d.help.as_deref(), Some("Drag to resize the panes"));
+    }
+
+    #[test]
     fn a_divider_drag_resizes_and_holds_the_minimum() {
         let mut rt = runtime(split_2_scene);
         let d = element(&rt, "split-divider-").expect("the divider");
@@ -2659,6 +2641,77 @@ mod tests {
         drag_to(&mut rt, (x, y), (x - 2000.0, y));
         let w = element(&rt, "pane-1").unwrap().rect[2];
         assert!(w >= split::MIN_PANE - 1.0, "{w}");
+    }
+
+    /// A pane (`pane-3`) or a split's container or divider (`split-01`, `split-divider-01`).
+    fn is_geometry(k: &str) -> bool {
+        k.strip_prefix("pane-").is_some_and(|id| id.chars().all(|c| c.is_ascii_digit()))
+            || k.strip_prefix("split-divider-")
+                .or_else(|| k.strip_prefix("split-"))
+                .is_some_and(|p| p.chars().all(|c| c == '0' || c == '1'))
+    }
+
+    /// The panes and dividers of every split scene: as laid out on the first frame, and settled.
+    fn split_layout(rt: &Runtime<State>) -> Vec<(String, [i32; 4])> {
+        let mut out: Vec<(String, [i32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.filter(|k| is_geometry(k)).map(|k| (k, e.rect.map(|v| v.round() as i32))))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn split_scenes_lay_out_on_their_first_frame() {
+        for (name, scene) in SCENES {
+            let mut s = crate::init();
+            scene(&mut s);
+            let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            let first = split_layout(&rt);
+            settle(&mut rt);
+            let settled = split_layout(&rt);
+            let differ: Vec<_> = first.iter().filter(|e| !settled.contains(e)).collect();
+            assert!(differ.is_empty(), "{name}: first frame differs from the settled one: {differ:?}");
+        }
+    }
+
+    /// A nested divider (rune-kit's `SplitPane`, #851) resizes its own split, holds the minimum,
+    /// and Escape mid-drag puts its share back.
+    #[test]
+    fn a_nested_divider_drags_its_own_split_and_escape_puts_it_back() {
+        let mut rt = runtime(split_3_scene);
+        let ratio = |rt: &Runtime<State>, path: &str| rt.state.split.tree.clone().split_at(path).unwrap().ratio;
+        let d = element(&rt, "split-divider-1").expect("the second column's divider");
+        assert_eq!(d.role, "separator");
+        assert!(d.rect[2] > d.rect[3], "a divider between panes one above the other is wide: {:?}", d.rect);
+        let (root, before) = (ratio(&rt, ""), ratio(&rt, "1"));
+        let (x, y) = center(&rt, "split-divider-1");
+        drag_to(&mut rt, (x, y), (x, y + 80.0));
+        let after = ratio(&rt, "1");
+        assert!(after > before + 0.05, "{before} -> {after}");
+        assert_eq!(ratio(&rt, ""), root, "the outer split keeps its share");
+        // Far past the bottom: the lower pane keeps the minimum.
+        let (x, y) = center(&rt, "split-divider-1");
+        drag_to(&mut rt, (x, y), (x, y + 2000.0));
+        let h = element(&rt, "pane-3").unwrap().rect[3];
+        assert!(h >= split::MIN_PANE - 1.0, "{h}");
+        // Escape mid-drag: the share it had.
+        let held = ratio(&rt, "1");
+        let (x, y) = center(&rt, "split-divider-1");
+        rt.pointer_down(x, y);
+        for i in 1..=4 {
+            rt.pointer_move(x, y - 40.0 * i as f32);
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(ratio(&rt, "1") < held - 0.05, "the drag moved it");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.pointer_up(x, y - 160.0);
+        settle(&mut rt);
+        assert!((ratio(&rt, "1") - held).abs() < 1e-4, "Escape put it back: {} vs {held}", ratio(&rt, "1"));
     }
 
     fn center(rt: &Runtime<State>, key: &str) -> (f32, f32) {
