@@ -759,6 +759,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "settle" => settle(&android, &d, p),
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "method_trace" => crate::android_method_trace::call(&android, &d, p),
+        "profile_vm" => crate::android_vm_profile::call(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);

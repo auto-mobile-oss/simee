@@ -132,6 +132,13 @@ impl Hypervisor {
         Ok(())
     }
 
+    /// Leaves `hub` unbound: KVM's vCPUs aren't sampled yet, so `profile start` says so. What it
+    /// needs: `KVM_GET_ONE_REG` of PC, x29, PSTATE and the translation registers on each vCPU's
+    /// thread at a kicked exit, as `hvf.rs` does.
+    pub fn use_profiler(&self, hub: &crate::profile::hub::Hub, mem: &Arc<GuestRam>) {
+        let _ = (hub, mem);
+    }
+
     /// QueueNotify stores completed in the kernel so far (an eventfd counts several stores that
     /// arrive before the dispatcher reads it as one).
     pub fn kernel_notifies(&self) -> u64 {

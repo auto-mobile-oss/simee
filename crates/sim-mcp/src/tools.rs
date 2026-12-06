@@ -26,6 +26,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "type",
     // Dumps the app's native heap and reads it back: seconds, up to timeout_s.
     "mem_alloc_sites",
+    // Samples for `seconds` (up to 600), then reads kallsyms over adb and symbolizes (#186).
+    "profile_vm",
     "boot",
     "boot_many",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.

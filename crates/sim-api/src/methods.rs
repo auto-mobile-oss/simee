@@ -1292,6 +1292,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          include a composable's skipped runs. Android only; the exact version of ui_updates' counts, with time",
     ),
     (
+        "profile_vm",
+        "device, seconds?(10), rate?(1000)",
+        "A whole-system CPU profile sampled from the hypervisor for seconds (1 to 600) at rate Hz (10 to 10000): emu \
+         stops every vCPU together each round, walks its frame-pointer stack through the guest's page tables and lets it go \
+         on, with nothing running in the guest. A vCPU halted in WFI is idle. The guest kernel's frames are named from \
+         /proc/kallsyms, read as root (su 0, a google_apis image) with kptr_restrict lowered for the one read; user-space \
+         frames are [unknown] for now. Writes folded stacks (a flame graph's input) and a Perfetto trace beside emu's raw \
+         samples in the AVD's state dir, and answers with their paths, the kernel, user and idle shares, the hottest leaf \
+         functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the \
+         vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only",
+    ),
+    (
         "containers",
         "device, sizes?; iOS: set?; Android: root?",
         "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
@@ -2155,6 +2167,8 @@ const ALL_PLATFORMS: &[&str] = &[
 const ANDROID_ONLY: &[&str] = &[
     // ART method tracing of one app (#723).
     "method_trace",
+    // The whole system sampled from the hypervisor (#186).
+    "profile_vm",
     "console",
     "battery",
     "cellular",
@@ -6453,6 +6467,10 @@ pub(crate) mod tests {
         ("link", "takes `devices`, not `device`, and a headset-phone pair: links.rs runs it on its fakes"),
         ("link_status", "refuses a device in no link before it reads more: links.rs runs it on its fakes"),
         ("mem_leaks", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
+        (
+            "profile_vm",
+            "every parameter is optional, and it samples a running emu's vCPUs for whole seconds: android_vm_profile.rs tests its options and report",
+        ),
         ("mem_heap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_vmmap", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),
         ("mem_meminfo", "needs a running app (the probe's `a` is no package): android_mem.rs runs it on the fake"),

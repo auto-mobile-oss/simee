@@ -5,9 +5,10 @@ exception level at a set rate, walk its stack through guest memory, and symboliz
 with nothing installed or running in the guest. This page records the design of the parts that
 need no hypervisor, which landed first, and what is left.
 
-Status (2026-12-02): the pure core is in and tested on every host. The Hypervisor.framework
-sampler, the `profile_vm` method and the overhead measurement on a Mac are not done yet (#186
-stays open for them).
+Status (2026-12-06): the pure core is in and tested on every host, and the Hypervisor.framework
+sampler runs: emu's console `profile` and the `profile_vm` method sample every vCPU, name the
+guest kernel's frames from kallsyms and write folded stacks and a Perfetto trace. User-space
+frames aren't named yet (below).
 
 ## Options compared
 
@@ -82,13 +83,38 @@ No guest memory (`crates/sim-core/src/profile/`):
   samples, modes, threads, unwind errors and callsite depths came out as written, with no error
   stats.
 
+## The Hypervisor.framework sampler
+
+A vCPU's registers can be read only on its own thread, so `emu_vmm::profile::hub` is a
+rendezvous rather than a `VcpuRegs` reader: each round the profiler's thread marks every vCPU
+(a round number), kicks them all in one `hv_vcpus_exit`, and waits at most a period for the
+answers. Each vCPU, back from `hv_vcpu_run` for any reason, sees its mark (one relaxed load when
+there is none), reads PC, x29, PSTATE, SCTLR, TCR and both TTBRs, walks its stack while it is
+still out of the guest (so the stack can't change under the walk) and answers. `Profiler`'s
+`record` and `end_round` keep the schedule, the overhead and the budget as before. A vCPU
+powered off or waiting in emu's own WFI path is away: recorded idle without a kick. An answer
+to a round given up on is dropped by its round number.
+
+Why kick: on macOS 26 the framework handles WFI and the virtual timer itself, so an API 35 guest
+made no WFI or timer exits at all, and a CPU-bound vCPU almost no exits of any kind
+(docs/android.md "Performance notes"). Idle is found from the kick instead: a vCPU kicked out of
+the framework's WFI stops with PC just past the `wfi` (`sampler::halted_in_wfi` reads the
+instruction before PC through the guest's tables).
+
+Device check (2026-12-06, API 35 `google_apis`, 4 vCPUs, 1 kHz): with `dd if=/dev/zero
+of=/dev/null bs=64k` running, `__arch_clear_user` was the hottest leaf (59% of busy samples), its
+stack whole from `el0t_64_sync` through `__arm64_sys_readv` and `iov_iter_zero` (return
+addresses signed by pointer authentication, stripped), and the kernel 72% of busy samples; a
+shell busy loop showed as user samples; 0 missed rounds and 0 unreadable vCPUs in 12,000 rounds.
+
 ## What is left (#186)
 
-- The HVF backend of `VcpuRegs`: on Hypervisor.framework a vCPU's registers are read on its own
-  thread, so the sampler thread kicks the vCPUs (`hv_vcpus_exit`) each round and each samples
-  itself in its exit path; the time it spends there is the overhead `Overhead` adds up. Sample
-  times go onto the guest's boot clock (`sim_core::clock`'s vtimer mapping) so the trace merges
-  with an on-device one (#167).
+- Sample times are emu's monotonic clock from its start; put them on the guest's boot clock
+  (`sim_core::clock`'s vtimer mapping) so the trace merges with an on-device one (#167).
+- KVM: the same rendezvous with `KVM_GET_ONE_REG` at a kicked exit (`Hypervisor::use_profiler`
+  is a no-op there now).
+- A user build has no root for kallsyms: symbols embedded in `kernel-ranchu` plus the KASLR slide
+  from TTBR1 (the 2026-12-04 note on #186).
 - Whose samples: EL0 samples need the process's mappings (`/proc/<pid>/maps` over adb, keyed by
   TTBR0's ASID) to symbolize; the trace writes pid and tid 0 until the sampler reads `current`
   (SP_EL0 at EL1 on arm64 Linux) or the ASID is mapped to a process.

@@ -13,6 +13,10 @@ use emu_hvf::{Exit, Reg, SysReg, Vcpu, VcpuHandle, Vm};
 use super::GicInfo;
 use crate::clock::{ClockBackend, Gate, GuestClock, Seen, TimerWait};
 use crate::irq::IrqLine;
+use crate::profile::hub::{Bound, Hub};
+use crate::profile::mmu::Translation;
+use crate::profile::sampler::{self, Regs, VcpuState};
+use crate::profile::unwind::MAX_DEPTH;
 use crate::vcpu::{Cpus, DataAbort, ForceExit};
 use crate::wake::{self, VcpuControl};
 
@@ -90,6 +94,9 @@ pub struct Hypervisor {
     slots: Vec<CpuSlot>,
     /// The guest's clock and the gate its vCPUs pass ([`Hypervisor::use_clock`]).
     clock: OnceLock<(Arc<GuestClock>, Arc<Gate>)>,
+    /// The profiler's marks and the RAM its walks read ([`Hypervisor::use_profiler`]). After
+    /// `vm`, so the VM goes before this hold on guest RAM does.
+    profiler: OnceLock<(Arc<Bound>, Arc<GuestRam>)>,
 }
 
 /// What the guest clock drives the vCPUs through ([`crate::clock`]): `mach_absolute_time`'s
@@ -130,6 +137,7 @@ impl Hypervisor {
             wakers: Arc::new(Wakers::new(n, control, wake::Mode::from_env())),
             slots: (0..n).map(|_| CpuSlot { power: Mutex::new(Power::Off), cv: Condvar::new() }).collect(),
             clock: OnceLock::new(),
+            profiler: OnceLock::new(),
         })
     }
 
@@ -142,6 +150,15 @@ impl Hypervisor {
         }
         clock.spawn_driver().context("starting the guest clock's driver")?;
         Ok(())
+    }
+
+    /// Lets `hub` sample this boot's vCPUs (#186): a round kicks them out of the guest together
+    /// and each samples itself at the exit, walking its stack through `mem`. Call before
+    /// [`Hypervisor::start_vcpus`].
+    pub fn use_profiler(&self, hub: &Hub, mem: &Arc<GuestRam>) {
+        let wakers = self.wakers.clone();
+        let bound = hub.bind(self.slots.len() as u32, Box::new(move |mask| wakers.control().kick(mask)));
+        let _ = self.profiler.set((bound, mem.clone()));
     }
 
     /// The guest's stage-2 translation granule in KiB: 4, or 16 before macOS 26.
@@ -275,6 +292,8 @@ impl VcpuThread<'_> {
         if let Some((entry, x0)) = boot {
             *slot.power.lock().unwrap_or_else(|e| e.into_inner()) = Power::Pending { entry, ctx: x0 };
         }
+        // Powered off, a vCPU is idle to the profiler; it says when it runs.
+        let profiler = self.hv.profiler.get().map(|(b, _)| b.as_ref());
         loop {
             let (entry, ctx) = {
                 let mut p = slot.power.lock().unwrap_or_else(|e| e.into_inner());
@@ -298,7 +317,14 @@ impl VcpuThread<'_> {
             vcpu.set_reg(Reg::x(0), ctx)?;
             vcpu.set_reg(Reg::PC, entry)?;
             vcpu.set_reg(Reg::CPSR, CPSR_EL1H_DAIF)?;
-            match self.run(&vcpu)? {
+            if let Some(p) = profiler {
+                p.away(idx, false);
+            }
+            let flow = self.run(&vcpu);
+            if let Some(p) = profiler {
+                p.away(idx, true);
+            }
+            match flow? {
                 Flow::CpuOff => {
                     self.hv.wakers.offline(idx);
                     *slot.power.lock().unwrap_or_else(|e| e.into_inner()) = Power::Off;
@@ -342,6 +368,11 @@ impl VcpuThread<'_> {
             let exit = vcpu.run();
             self.hv.wakers.leave(idx);
             cpus.left_guest(idx, t);
+            if let Some((bound, mem)) = self.hv.profiler.get()
+                && let Some(round) = bound.wanted(idx)
+            {
+                self.sample(vcpu, bound, mem, round, matches!(exit, Ok(Exit::Canceled)));
+            }
             match exit? {
                 Exit::Canceled => {
                     stats.canceled.fetch_add(1, Ordering::Relaxed);
@@ -363,6 +394,29 @@ impl VcpuThread<'_> {
                 }
             }
         }
+    }
+
+    /// Answers the profiler's `round`: this vCPU's registers, read here (the framework reads them
+    /// on no other thread), and its stack walked while it is out of the guest. `kicked`: the exit
+    /// was a kick, which finds an idle vCPU halted in the framework's WFI ([`sampler::halted_in_wfi`]).
+    fn sample(&self, vcpu: &Vcpu, bound: &Bound, mem: &GuestRam, round: u64, kicked: bool) {
+        let t0 = bound.now_ns();
+        let regs = || -> Result<Regs, Error> {
+            Ok(Regs {
+                pc: vcpu.reg(Reg::PC)?,
+                fp: vcpu.reg(Reg::x(29))?,
+                pstate: vcpu.reg(Reg::CPSR)?,
+                translation: Translation {
+                    sctlr: vcpu.sys_reg(SysReg::SCTLR_EL1)?,
+                    tcr: vcpu.sys_reg(SysReg::TCR_EL1)?,
+                    ttbr0: vcpu.sys_reg(SysReg::TTBR0_EL1)?,
+                    ttbr1: vcpu.sys_reg(SysReg::TTBR1_EL1)?,
+                },
+            })
+        };
+        let state = |r: Regs| if kicked && sampler::halted_in_wfi(mem, &r) { VcpuState::Idle } else { VcpuState::Running(r) };
+        let sample = regs().ok().map(|r| sampler::sample(mem, self.idx as u32, t0, state(r), MAX_DEPTH));
+        bound.answer(self.idx, round, sample, bound.now_ns().saturating_sub(t0));
     }
 
     /// The vtimer's armed deadline in guest ticks, read on this vCPU's thread.
@@ -476,7 +530,14 @@ impl VcpuThread<'_> {
                 }
             }
         }
+        let profiler = self.hv.profiler.get().map(|(b, _)| b.as_ref());
+        if let Some(p) = profiler {
+            p.away(self.idx, true);
+        }
         self.cpus.parked(self.idx, || self.hv.wakers.park(self.idx, timer));
+        if let Some(p) = profiler {
+            p.away(self.idx, false);
+        }
         Ok(())
     }
 
