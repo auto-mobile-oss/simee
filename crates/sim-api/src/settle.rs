@@ -233,7 +233,7 @@ impl Settler {
 /// table and the CPU of the device's few hundred processes (libproc, no spawn), so twice a second
 /// costs little and a settle is reported within 0.5 s of the window going quiet instead of 1 s.
 /// The window itself is unchanged: a late burst still has to leave a whole quiet window behind
-/// it. An Android wait reads its tree over adb and keeps [`Host`]'s 1 s.
+/// it. An Android wait reads its tree over adb and keeps `Host`'s 1 s.
 pub const IOS_SAMPLE_EVERY: Duration = Duration::from_millis(500);
 
 /// How many devices `boot_many` boots at once by default on a host with `cpus` logical CPUs: a
