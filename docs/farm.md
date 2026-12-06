@@ -478,12 +478,13 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
 3. **Rebuild the golden (Android images).** An applied system image has a new identity, so the
    goldens built from the old revision never match again. The apply result's `golden` field
    lists them as `stale` and gives the command that builds the new one. Only a fresh, never-booted
-   AVD builds a golden (`emu -create-avd`); booting an existing AVD on its own userdata builds
+   AVD builds a golden, and only `emu -create-avd` does it (`simee create` writes the AVD's
+   config and builds none); booting an existing AVD on its own userdata builds
    nothing, so the rebuild uses a throwaway AVD and leaves every farm device alone:
 
    ```bash
-   simee create golden-rebuild --platform android --system-image 'system-images;android-36;google_apis;arm64-v8a' \
-     && simee delete golden-rebuild   # one boot to the launcher builds the golden; the golden stays
+   emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a \
+     && emu -delete-avd golden-rebuild   # one boot to the launcher builds the golden; the golden stays
    ```
 
    Later `create`s on that image start from the golden, with no first boot.
@@ -494,12 +495,13 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    switch leaves them to the build. After a rollback and re-apply a golden that already matches
    the installed revision is not listed as stale, and `rebuild` is `null`. Without the rebuild the
    next `create` pays the first boot: 381.4 s on a fresh userdata in software mode, one run on
-   a Linux VM ([benchmarks.md](benchmarks.md), "On GitHub's `ubuntu-latest`").
+   a Firecracker VM without `/dev/kvm` ([benchmarks.md](benchmarks.md), "Software mode through
+   `emu -avd`": "This host's first boot"; GitHub's runner took 243.9 s).
 
    The throwaway AVD has the default shape, and a golden's key includes the AVD's shape (screen,
    data partition size, hardware keys, `boot.prop`), of which `golden.ini` keeps only a hash. The
    result's `shape` says so: the command covers the default shape only. A farm on a tablet or
-   another profile adds its own `create` flags (`--device`, profile) to the command; otherwise the
+   another profile adds its own `-create-avd` flags (`-lcd`, `-profile`, `-cores`, `-memory`) to the command; otherwise the
    build removes the old golden of that image, publishes a default-shaped one, and the farm's next
    `create` still pays a full first boot.
 4. **Pre-warm the dyld shared cache (iOS runtimes).** `tooling_apply {platform: "ios"}` builds

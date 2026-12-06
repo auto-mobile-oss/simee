@@ -33,8 +33,8 @@ pub fn runtime_space_needed(estimate: Option<u64>) -> u64 {
 /// not on a job's first `create`.
 ///
 /// Only a fresh, never-booted AVD builds a golden (`emu_avd::Env::ensure_golden`, called from
-/// `emu -create-avd`); booting an existing AVD on its own userdata builds nothing. So the rebuild
-/// creates a throwaway AVD on the image and deletes it: the golden stays, and no device a person
+/// `emu -create-avd`; `simee create` writes the config only); booting an existing AVD on its
+/// own userdata builds nothing. So the rebuild creates a throwaway AVD on the image and deletes it: the golden stays, and no device a person
 /// or a job uses is touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoldenPlan {
@@ -53,7 +53,7 @@ pub struct GoldenPlan {
 /// hardware keys, `boot.prop`) and `golden.ini` keeps only a hash of it, so the shape of a stale
 /// golden can't be recovered. The throwaway AVD has the default shape, and the build removes every
 /// golden of the image's package, whatever its shape.
-pub const SHAPE_NOTE: &str = "covers the default shape only: a farm on another profile (a tablet, another screen or data size) adds its own `create` flags (`--device`, profile) to the command, or its next `create` still pays a full first boot";
+pub const SHAPE_NOTE: &str = "covers the default shape only: a farm on another profile (a tablet, another screen or data size) adds its own `-create-avd` flags (`-lcd`, `-profile`, `-cores`, `-memory`) to the command, or its next `create` still pays a full first boot";
 
 /// The throwaway AVD's name.
 pub const REBUILD_AVD: &str = "golden-rebuild";
@@ -73,12 +73,16 @@ impl GoldenPlan {
         (!goldens.is_empty() || avds > 0).then(|| Self { stale, image: image.to_owned(), current })
     }
 
+    /// The image as `emu -sysdir` spells it: the package id's `;` as `/`.
+    pub fn sysdir(&self) -> String {
+        self.image.replace(';', "/")
+    }
+
     /// The command that builds the golden: `None` when one of the installed revision exists.
-    /// A throwaway AVD creates the golden (`simee create` runs `emu -create-avd`'s step) and is
-    /// deleted at once.
+    /// `emu -create-avd` makes a throwaway AVD and builds the golden (`simee create` only writes
+    /// the AVD's config), and `emu -delete-avd` removes the AVD at once.
     pub fn command(&self) -> Option<String> {
-        (!self.current)
-            .then(|| format!("simee create {REBUILD_AVD} --platform android --system-image '{}' && simee delete {REBUILD_AVD}", self.image))
+        (!self.current).then(|| format!("emu -create-avd {REBUILD_AVD} -sysdir {} && emu -delete-avd {REBUILD_AVD}", self.sysdir()))
     }
 }
 
@@ -226,7 +230,7 @@ mod tests {
         // A new AVD is the only thing that builds a golden; the command names none of the farm's.
         assert_eq!(
             c,
-            "simee create golden-rebuild --platform android --system-image 'system-images;android-36;google_apis;arm64-v8a' && simee delete golden-rebuild"
+            "emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a && emu -delete-avd golden-rebuild"
         );
         assert!(!c.contains("boot") && !c.contains("shutdown"), "booting an existing AVD builds nothing: {c}");
         // No AVD on the image still rebuilds: the golden is the point, not the AVDs.

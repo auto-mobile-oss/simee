@@ -480,6 +480,26 @@ mod tests {
         assert!(p("-avd x").props.is_empty());
     }
 
+    #[test]
+    fn the_golden_rebuild_command_is_two_emu_invocations_that_parse() {
+        // `tooling_apply` hands this command to a farm: its `emu` arguments must be ones emu accepts.
+        let plan = sim_core::tooling_apply::GoldenPlan::new(
+            "system-images;android-36;google_apis;arm64-v8a",
+            "3",
+            &[("g".into(), Some("2".into()))],
+            0,
+        )
+        .expect("plan");
+        let command = plan.command().expect("rebuild");
+        let [create, delete] = command.split(" && ").collect::<Vec<_>>()[..] else { panic!("two steps: {command}") };
+        let args = |step: &str| step.strip_prefix("emu ").expect("an emu command").split_whitespace().map(String::from).collect::<Vec<_>>();
+        let c = parse(args(create)).expect("create parses");
+        assert_eq!(c.create_avd.as_deref(), Some(sim_core::tooling_apply::REBUILD_AVD));
+        assert_eq!(c.sysdir.as_deref(), Some("system-images/android-36/google_apis/arm64-v8a"));
+        assert!(!c.no_golden && !c.dry_run, "the golden step must run");
+        assert_eq!(parse(args(delete)).expect("delete parses").delete_avd.as_deref(), Some(sim_core::tooling_apply::REBUILD_AVD));
+    }
+
     fn p(s: &str) -> Opts {
         parse(s.split_whitespace().map(String::from)).expect("parse")
     }
