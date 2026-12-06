@@ -285,19 +285,32 @@ impl Default for Debounce {
 }
 
 /// Keeps `previous`'s windows for each process whose read failed in `next` (it is in
-/// `next.errors` and has no window there), in the places they had, and finds the focus again. A
+/// `next.errors` and has no window there), at their process's place, and finds the focus again. A
 /// failed read is not a change: without this, the app's windows would seem to vanish and then come
 /// back at the next good read. `next.errors` still says the read failed.
+///
+/// A process's windows stay together (the helper lists them process by process): a kept process
+/// goes right after the last window of the processes listed before it in `previous` (first when
+/// none of them is in `next`), never in the middle of another process's windows, whose count may
+/// have changed since (#2180).
 pub fn keep_failed(previous: &Observation, next: &mut Observation) {
     let failed = |pid: i32| next.errors.iter().any(|e| e.pid == pid) && !next.windows.iter().any(|w| w.pid == pid);
-    let kept: Vec<(usize, Window)> =
-        previous.windows.iter().enumerate().filter(|(_, w)| failed(w.pid)).map(|(i, w)| (i, w.clone())).collect();
+    // The processes in `previous`'s order, each once.
+    let mut processes: Vec<i32> = Vec::new();
+    for w in &previous.windows {
+        if !processes.contains(&w.pid) {
+            processes.push(w.pid);
+        }
+    }
+    let kept: Vec<i32> = processes.iter().copied().filter(|&pid| failed(pid)).collect();
     if kept.is_empty() {
         return;
     }
-    for (i, w) in kept {
-        let at = i.min(next.windows.len());
-        next.windows.insert(at, w);
+    for pid in kept {
+        let before = &processes[..processes.iter().position(|&p| p == pid).unwrap_or(0)];
+        let at = next.windows.iter().rposition(|w| before.contains(&w.pid)).map_or(0, |i| i + 1);
+        let windows: Vec<Window> = previous.windows.iter().filter(|w| w.pid == pid).cloned().collect();
+        next.windows.splice(at..at, windows);
     }
     for w in &mut next.windows {
         w.focused = false;

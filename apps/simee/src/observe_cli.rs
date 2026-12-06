@@ -2,7 +2,8 @@
 //! v1 (docs/observe.md), as JSON lines. `observe` prints one observe frame; `watch` prints the frame
 //! the feed starts from and then each diff (or, after a reset, the whole frame again) as it comes,
 //! from the `watch` method's cursor long poll, until the feed ends, `--count` frames are out, or
-//! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back.
+//! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back (on iOS,
+//! the helper, which puts back automation mode an `--automation assert` turned on, #2180).
 
 use std::io::Write;
 
@@ -15,6 +16,10 @@ pub struct ObserveArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     #[arg(default_value = "booted")]
     pub device: String,
+    /// iOS: `assert` turns the device's automation mode on and holds it until `observe-stop`;
+    /// `report` (the default) never sets it.
+    #[arg(long, value_parser = ["report", "assert"])]
+    pub automation: Option<String>,
 }
 
 /// `simee watch`'s arguments.
@@ -29,6 +34,9 @@ pub struct WatchArgs {
     /// How long one poll waits for a change, in ms (the method's most is 60000).
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
+    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed.
+    #[arg(long, value_parser = ["report", "assert"])]
+    pub automation: Option<String>,
 }
 
 /// `simee observe-stop`'s arguments.
@@ -45,7 +53,11 @@ pub struct StopArgs {
 type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
 
 pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
-    let frame = call("observe", json!({"device": a.device}))?;
+    let mut params = json!({"device": a.device});
+    if let Some(mode) = a.automation {
+        params["automation"] = json!(mode);
+    }
+    let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
     Ok(())
 }
@@ -56,6 +68,9 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
     }
     let mut printed = 0u64;
     let mut params = json!({"device": a.device});
+    if let Some(mode) = &a.automation {
+        params["automation"] = json!(mode);
+    }
     loop {
         let answer = call("watch", params.clone())?;
         if answer["reset"] == true {
@@ -192,6 +207,21 @@ mod tests {
         assert_eq!(params[1], &json!({"device": "pixel", "cursor": "9:0", "wait_ms": 500}));
         let cursors: Vec<&str> = params.iter().filter_map(|p| p["cursor"].as_str()).collect();
         assert_eq!(cursors, ["9:0", "9:0", "9:2", "9:3"]);
+    }
+
+    #[test]
+    fn automation_is_passed_on_when_given() {
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}));
+        let mut s = Script::new(vec![
+            Ok(json!({"cursor": "4:0", "frames": [whole(1)]})),
+            Ok(json!({"cursor": "4:0", "frames": [], "ended": true})),
+        ]);
+        s.run(&["watch", "UDID", "--automation", "assert"]).expect("watch");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}), "the call that starts the feed asks");
+        assert!(s.calls[1].1.get("automation").is_none(), "polls don't ask again");
+        assert!(Script::new(vec![]).run(&["observe", "--automation", "on"]).is_err());
     }
 
     #[test]
