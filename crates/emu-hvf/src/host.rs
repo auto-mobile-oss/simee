@@ -89,6 +89,102 @@ fn set_once(slot: &std::cell::Cell<Option<Qos>>, qos: Qos, apply: impl FnOnce(Qo
     true
 }
 
+/// The class a new thread is given at its start: `wanted`, only when it has none yet (`current`
+/// is `None`, the default class). A thread created with a class (a dispatch worker, a `pthread_attr`
+/// QoS) keeps it.
+#[cfg(any(target_os = "macos", test))]
+fn start_class(current: Option<Qos>, wanted: Option<Qos>) -> Option<Qos> {
+    if current.is_some() { None } else { wanted }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn qos_code(qos: Qos) -> u8 {
+    match qos {
+        Qos::UserInteractive => 1,
+        Qos::UserInitiated => 2,
+        Qos::Utility => 3,
+        Qos::Background => 4,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn qos_from_code(code: u8) -> Option<Qos> {
+    [Qos::UserInteractive, Qos::UserInitiated, Qos::Utility, Qos::Background].into_iter().find(|q| qos_code(*q) == code)
+}
+
+/// The class [`class_new_threads`] gives (a [`qos_code`]); 0: none.
+#[cfg(target_os = "macos")]
+static NEW_THREAD_CLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The introspection hook installed before ours, called after it.
+#[cfg(target_os = "macos")]
+static PREVIOUS_HOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+static HOOK_INSTALLED: std::sync::Once = std::sync::Once::new();
+
+#[cfg(target_os = "macos")]
+type IntrospectionHook = unsafe extern "C" fn(event: libc::c_uint, thread: libc::pthread_t, addr: *mut libc::c_void, size: libc::size_t);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// `<pthread/introspection.h>`: the hook runs on thread creation, start, end and teardown.
+    fn pthread_introspection_hook_install(hook: Option<IntrospectionHook>) -> Option<IntrospectionHook>;
+}
+
+/// `PTHREAD_INTROSPECTION_THREAD_START`: called on the new thread itself, before its start routine.
+#[cfg(target_os = "macos")]
+const PTHREAD_INTROSPECTION_THREAD_START: libc::c_uint = 2;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn class_on_start(event: libc::c_uint, thread: libc::pthread_t, addr: *mut libc::c_void, size: libc::size_t) {
+    if event == PTHREAD_INTROSPECTION_THREAD_START {
+        let wanted = qos_from_code(NEW_THREAD_CLASS.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(q) = start_class(qos(), wanted) {
+            // A self call: it classes only the thread starting now. Not `set_qos`: `SET_HERE`
+            // stays empty, so `set_qos_once` (the fence callback) can still raise this thread.
+            apply_qos(q);
+        }
+    }
+    let previous = PREVIOUS_HOOK.load(std::sync::atomic::Ordering::Acquire);
+    if previous != 0 {
+        // SAFETY: `previous` is the non-null hook `pthread_introspection_hook_install` returned,
+        // stored once just after the install (a thread starting in between reads 0 and skips
+        // the chain); it takes the arguments the library gave us.
+        unsafe {
+            let previous: IntrospectionHook = std::mem::transmute::<usize, IntrospectionHook>(previous);
+            previous(event, thread, addr, size);
+        }
+    }
+}
+
+/// Gives every thread started from now on with no class of its own `qos`, as the thread's first
+/// act (a pthread introspection hook at `THREAD_START`, so the call is the thread classing
+/// itself, which needs no privilege). For the GPU renderer's threads, which emu doesn't create and
+/// which never call back into it (#1645): they otherwise run at the default class, priority 31,
+/// below a host compile's threads. emu's own threads set their class after starting and keep it;
+/// a thread created with a class keeps it. Call it before the renderer starts threads; a later
+/// call changes the class for threads started after it. Returns whether the hook is in place;
+/// always false off macOS.
+pub fn class_new_threads(qos: Qos) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        NEW_THREAD_CLASS.store(qos_code(qos), std::sync::atomic::Ordering::Relaxed);
+        HOOK_INSTALLED.call_once(|| {
+            // SAFETY: installs a hook with the signature `<pthread/introspection.h>` names; the
+            // hook touches only atomics and the starting thread's own QoS. The previous hook is
+            // chained so a profiler's keeps working; a thread starting before it is stored only
+            // misses that hook's start event.
+            let previous = unsafe { pthread_introspection_hook_install(Some(class_on_start)) };
+            PREVIOUS_HOOK.store(previous.map_or(0, |f| f as usize), std::sync::atomic::Ordering::Release);
+        });
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = qos;
+        false
+    }
+}
+
 /// What xnu validates a real-time request against (`osfmk/kern/sched_rt.c`,
 /// `sched_realtime_timebase_init`): the smallest computation, 50 us.
 pub const REALTIME_MIN_COMPUTATION_NS: u64 = 50_000;
@@ -537,6 +633,57 @@ mod tests {
             assert_eq!(applied, Ok(false));
             assert_eq!(after, None);
         }
+    }
+
+    #[test]
+    fn a_new_thread_takes_the_start_class_only_without_its_own() {
+        assert_eq!(start_class(None, Some(Qos::UserInitiated)), Some(Qos::UserInitiated));
+        assert_eq!(start_class(Some(Qos::Utility), Some(Qos::UserInitiated)), None, "a classed thread keeps its class");
+        assert_eq!(start_class(None, None), None);
+        for q in [Qos::UserInteractive, Qos::UserInitiated, Qos::Utility, Qos::Background] {
+            assert_eq!(qos_from_code(qos_code(q)), Some(q));
+        }
+        assert_eq!(qos_from_code(0), None);
+    }
+
+    /// Makes the test binary the child of [`class_new_threads_classes_threads_started_after_it`]:
+    /// the hook is process-wide, so it runs where no other test's threads see it.
+    const HOOK_CHILD: &str = "EMU_HVF_CLASS_NEW_THREADS_CHILD";
+
+    #[test]
+    fn class_new_threads_child() {
+        if std::env::var_os(HOOK_CHILD).is_none() {
+            return;
+        }
+        let before = std::thread::spawn(qos).join().expect("thread");
+        let installed = class_new_threads(Qos::UserInitiated);
+        let plain = std::thread::spawn(qos).join().expect("thread");
+        let own = std::thread::spawn(|| {
+            set_qos(Qos::Utility);
+            qos()
+        })
+        .join()
+        .expect("thread");
+        let once = std::thread::spawn(|| (set_qos_once(Qos::UserInteractive), qos())).join().expect("thread");
+        println!("result={before:?},{installed},{plain:?},{own:?},{once:?}");
+    }
+
+    /// A thread started after the hook begins at its class; one before it, and off macOS, at the
+    /// default; a thread that sets its own class keeps it, and `set_qos_once` still raises one.
+    #[test]
+    fn class_new_threads_classes_threads_started_after_it() {
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "host::tests::class_new_threads_child", "--nocapture", "--test-threads=1"])
+            .env(HOOK_CHILD, "1")
+            .output()
+            .expect("run the child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let want = if cfg!(target_os = "macos") {
+            "result=None,true,Some(UserInitiated),Some(Utility),(true, Some(UserInteractive))"
+        } else {
+            "result=None,false,None,None,(true, None)"
+        };
+        assert!(stdout.contains(want), "{stdout}");
     }
 
     /// Makes the test binary the child of [`exit_now_skips_exit_handlers_and_keeps_the_code`].
