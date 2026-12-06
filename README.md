@@ -125,7 +125,9 @@ scoop install simee                           # Windows: Android devices only; t
 ```
 
 Or `cargo install simee simee-emu`, or download an archive from the
-[releases](https://github.com/kaeawc/simee/releases).
+[releases](https://github.com/kaeawc/simee/releases): a `.dmg` for the desktop on macOS, an
+`.msi` on Windows. They are not code-signed yet, so the first run asks:
+[docs/install.md](docs/install.md).
 
 Needs macOS on Apple silicon and, for iOS, Xcode with a simulator runtime; building from source
 needs Rust (pinned in `rust-toolchain.toml`). `simee doctor` says what this Mac can run and why.
