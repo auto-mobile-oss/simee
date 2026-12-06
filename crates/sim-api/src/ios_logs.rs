@@ -289,10 +289,11 @@ impl LogStreams {
     }
 }
 
-/// Whether a `logs` call stops the device's kept stream: only an explicit `stream: false` does
-/// (a call without `stream` is a plain read and leaves a stream other readers use alone).
-pub(crate) fn stops_stream(stream: Option<bool>) -> bool {
-    stream == Some(false)
+/// Whether a `logs` call stops the device's kept stream: only `stop_stream: true` does. `stream:
+/// false` and no `stream` are plain reads that leave a stream other readers use alone (a client
+/// that fills in schema defaults sends `stream: false` on every read).
+pub(crate) fn stops_stream(stop_stream: Option<bool>) -> bool {
+    stop_stream == Some(true)
 }
 
 /// `logs`' answer: the lines, as an array; after a call that stopped a stream, an object that
@@ -759,9 +760,9 @@ mod tests {
     }
 
     #[test]
-    fn only_an_explicit_false_stops_the_stream() {
-        assert!(stops_stream(Some(false)));
-        assert!(!stops_stream(Some(true)) && !stops_stream(None));
+    fn only_stop_stream_true_stops_the_stream() {
+        assert!(stops_stream(Some(true)));
+        assert!(!stops_stream(Some(false)) && !stops_stream(None), "`stream: false` is a plain read");
     }
 
     #[test]

@@ -845,3 +845,17 @@ fn the_next_page_asks_the_policy_again_about_the_call_that_made_the_list() {
     let err = run(&backend, &pages, "me", "processes", &json!({"cursor": cursor})).expect_err("revoked");
     assert!(err.starts_with("refused: "), "{err}");
 }
+
+#[test]
+fn a_stop_stream_answer_pages_its_lines() {
+    let fake = Fake::default();
+    fake.answer("logs", Ok(json!({"stream_stopped": true, "lines": ["a", "b", "c"]})));
+    let pages = Pages::default();
+    let first = run(&fake, &pages, "me", "logs", &json!({"device": "d", "stop_stream": true, "limit": 2})).expect("page 1");
+    assert_eq!(
+        (first["lines"].clone(), first["total"].clone(), first["stream_stopped"].clone()),
+        (json!(["a", "b"]), json!(3), json!(true))
+    );
+    let rest = run(&fake, &pages, "me", "logs", &json!({"cursor": first["next_cursor"]})).expect("page 2");
+    assert_eq!((rest["lines"].clone(), rest["next_cursor"].clone()), (json!(["c"]), Value::Null));
+}

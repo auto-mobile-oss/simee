@@ -717,6 +717,11 @@ impl Pages {
             Some(f) => value.get(f),
             None => Some(&value),
         };
+        // `logs` after `stop_stream` is `{stream_stopped, lines}`: page its lines, keep the rest.
+        let (field, list) = match (field, &value) {
+            (None, Value::Object(o)) if o.get("lines").is_some_and(Value::is_array) => (Some("lines"), o.get("lines")),
+            _ => (field, list),
+        };
         let Some(items) = list.and_then(Value::as_array) else {
             // Not a list after all (an error the method reported as data): as it is.
             return Ok(value);

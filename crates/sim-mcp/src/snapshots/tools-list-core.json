@@ -1493,7 +1493,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stream false stops it and answers {stream_stopped, lines}). Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1543,6 +1543,11 @@
             "description": "iOS only",
             "type": "string"
           },
+          "stop_stream": {
+            "default": false,
+            "description": "iOS only",
+            "type": "boolean"
+          },
           "stream": {
             "default": false,
             "type": "boolean"
@@ -1561,18 +1566,62 @@
       "outputSchema": {
         "anyOf": [
           {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          {
-            "properties": {
-              "items": {
+            "anyOf": [
+              {
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
+              },
+              {
+                "properties": {
+                  "lines": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "stream_stopped": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "stream_stopped",
+                  "lines"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "items": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "properties": {
+                      "lines": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "stream_stopped": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "stream_stopped",
+                      "lines"
+                    ],
+                    "type": "object"
+                  }
+                ]
               },
               "next_cursor": {
                 "type": [
