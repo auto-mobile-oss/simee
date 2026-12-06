@@ -30,7 +30,7 @@ fn fake_server(answer: impl Fn(&str) -> Vec<String> + Send + 'static) -> TcpStre
                     if frame == "CLOSE" {
                         return;
                     }
-                    conn.write_all(&encode_frame(frame.as_bytes())).expect("write");
+                    conn.write_all(&encode_frame(frame.as_bytes()).expect("frame")).expect("write");
                 }
             }
             match conn.read(&mut buf) {
@@ -43,7 +43,7 @@ fn fake_server(answer: impl Fn(&str) -> Vec<String> + Send + 'static) -> TcpStre
 }
 
 #[test]
-fn observe_returns_the_snapshot_and_skips_stray_frames() {
+fn observe_returns_the_observation_and_skips_stray_frames() {
     let stream = fake_server(|op| match op {
         "observe" => vec![r#"{"t":"pong","up":1}"#.into(), OBSERVE.into()],
         _ => vec![],
@@ -72,7 +72,7 @@ fn a_closed_connection_says_so() {
 }
 
 #[test]
-fn watch_starts_from_a_snapshot_and_applies_each_diff() {
+fn watch_starts_from_an_observation_and_applies_each_diff() {
     let stream = fake_server(|op| match op {
         "watch" => vec![OBSERVE.into(), DIFF.into()],
         "unwatch" => vec![r#"{"t":"unwatched"}"#.into()],
@@ -83,20 +83,68 @@ fn watch_starts_from_a_snapshot_and_applies_each_diff() {
     assert_eq!(watch.screen().seq(), 1);
     let diff = watch.next(Duration::from_secs(5)).expect("next").expect("a diff");
     assert_eq!((diff.base, diff.head.seq), (1, 2));
-    let now = watch.screen().snapshot();
+    let now = watch.screen().observation();
     assert_eq!(now.windows[0].root.as_ref().expect("root").c[0].text.as_deref(), Some("On"));
     assert_eq!(watch.next(Duration::from_millis(50)).expect("quiet"), None, "nothing more changed");
     let mut client = watch.stop().expect("unwatch");
     client.release().expect("release");
 }
 
+/// `frame` as a frame with sequence number `seq`, from `base` when it is a diff.
+fn numbered(frame: &str, seq: u64, base: u64) -> String {
+    frame
+        .replace("\"seq\":1,", &format!("\"seq\":{seq},"))
+        .replace("\"seq\":2,", &format!("\"seq\":{seq},"))
+        .replace("\"base\":1", &format!("\"base\":{base}"))
+}
+
+/// The bug a second watcher caused (#2124's review): the server moved its base to a new frame
+/// without telling the watchers it had, so the next diff named a frame this watch never saw. The
+/// watch now sends `watch` again, skips diffs until the whole frame and carries on from there.
 #[test]
-fn a_diff_for_another_frame_fails_the_watch() {
-    let stale = DIFF.replace("\"base\":1", "\"base\":0");
+fn a_watch_survives_a_diff_from_a_frame_it_never_saw() {
+    let watches = std::sync::atomic::AtomicUsize::new(0);
+    let stream = fake_server(move |op| match op {
+        "watch" if watches.fetch_add(1, Ordering::SeqCst) == 0 => {
+            // Watcher B joined on a still screen: the base moved to 2 silently, and a change makes 3.
+            vec![OBSERVE.into(), numbered(DIFF, 3, 2), numbered(DIFF, 4, 3)]
+        }
+        // The resync: a diff already in flight, then the whole screen, then the next change.
+        "watch" => vec![numbered(DIFF, 5, 4), numbered(&OBSERVE.replace("\"Off\"", "\"On\""), 5, 0), numbered(DIFF, 6, 5)],
+        _ => vec![],
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let resynced = watch.next(Duration::from_secs(5)).expect("resync").expect("the whole frame, as a diff");
+    assert_eq!((resynced.base, resynced.head.seq), (1, 5), "from the screen held to the server's");
+    assert_eq!(resynced.nodes.len(), 1, "only the text changed: {resynced:?}");
+    assert_eq!(watch.screen().seq(), 5);
+    let next = watch.next(Duration::from_secs(5)).expect("next").expect("a diff");
+    assert_eq!((next.base, next.head.seq), (5, 6));
+}
+
+#[test]
+fn a_diff_that_misses_right_after_a_resync_fails_the_watch() {
+    let stale = numbered(DIFF, 9, 8);
     let stream = fake_server(move |op| if op == "watch" { vec![OBSERVE.into(), stale.clone()] } else { vec![] });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
-    let err = watch.next(Duration::from_secs(5)).expect_err("stale");
-    assert!(err.contains("frame 0"), "{err}");
+    let resynced = watch.next(Duration::from_secs(5)).expect("the first miss resyncs").expect("the whole frame");
+    assert_eq!((resynced.base, resynced.head.seq), (1, 1), "the same screen again");
+    let err = watch.next(Duration::from_secs(5)).expect_err("a second miss");
+    assert!(err.contains("frame 8") && err.contains("right after a resync"), "{err}");
+}
+
+/// A client that fell behind gets the whole screen from the server on its own (its queued diffs
+/// were dropped): the watch takes it as a diff from the screen it held.
+#[test]
+fn a_whole_frame_mid_watch_resets_the_screen() {
+    let later = numbered(&OBSERVE.replace("\"Off\"", "\"On\""), 9, 0);
+    let stream = fake_server(move |op| if op == "watch" { vec![OBSERVE.into(), later.clone(), numbered(DIFF, 10, 9)] } else { vec![] });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let reset = watch.next(Duration::from_secs(5)).expect("reset").expect("a diff");
+    assert_eq!((reset.base, reset.head.seq), (1, 9));
+    let now = watch.screen().observation();
+    assert_eq!(now.windows[0].root.as_ref().expect("root").c[0].text.as_deref(), Some("On"));
+    assert_eq!(watch.next(Duration::from_secs(5)).expect("next").expect("a diff").head.seq, 10);
 }
 
 #[test]
@@ -170,5 +218,166 @@ fn the_server_builds_with_javac_and_d8() {
     let left: Vec<String> = std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(left, [dex_name()], "no build directory is left");
     assert_eq!(dex_in(&dir, None).expect("cached"), dex, "a second call reuses it without a toolchain");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A device behind a fake adb, for `ui_start`: the n-th probe answers `probe.<n>` (or `probe`), a
+/// start log reads as `log`, and every call is kept in `calls`.
+#[cfg(unix)]
+struct FakeDevice {
+    dir: PathBuf,
+    adb: Adb,
+}
+
+#[cfg(unix)]
+impl FakeDevice {
+    fn new(tag: &str) -> FakeDevice {
+        let dir = std::env::temp_dir().join(format!("simee-ui-adb-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let script = format!(
+            r#"D='{dir}'
+printf '%s\n' "$*" >> "$D/calls"
+shift 2
+case "$1" in
+  shell)
+    case "$2" in
+      "echo api "*)
+        n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
+        if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
+      "cat "*) cat "$D/log" 2>/dev/null ;;
+    esac ;;
+esac
+exit 0
+"#,
+            dir = dir.display()
+        );
+        crate::testing::write_script(&dir.join("adb"), &script);
+        let adb = Adb {
+            adb: dir.join("adb"),
+            serial: "emulator-5554".into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: crate::apps::Deadlines::default(),
+        };
+        FakeDevice { dir, adb }
+    }
+
+    fn set(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).expect("write");
+    }
+
+    /// Each call's arguments after `-s <serial>`.
+    fn calls(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
+        text.lines().map(|l| l.trim_start_matches("-s emulator-5554 ").to_owned()).collect()
+    }
+
+    /// The start log each `app_process` call wrote to.
+    fn start_logs(&self) -> Vec<String> {
+        self.calls()
+            .iter()
+            .filter(|c| c.contains("app_process"))
+            .filter_map(|c| c.split_once(" >").map(|(_, rest)| rest.split_whitespace().next().unwrap_or_default().to_owned()))
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FakeDevice {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+fn no_build() -> Result<PathBuf, String> {
+    Err("the device has the dex: no build".to_owned())
+}
+
+/// Two callers start at once: the loser's server can't take the socket and says `socket`. That
+/// is the winner serving, not a failure: the loser waits for it and reuses it.
+#[cfg(unix)]
+#[test]
+fn a_start_that_loses_the_socket_reuses_the_winner() {
+    let d = FakeDevice::new("socket");
+    d.set("probe.1", "api 36\npushed\n");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken: another simee-ui server is running (Address in use)\n");
+    assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 812, api: 36, reused: true }));
+    let calls = d.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("push") || c.contains("simee-ui-*.dex")), "the dex is left alone: {calls:?}");
+    let logs = d.start_logs();
+    assert_eq!(logs.len(), 1, "{calls:?}");
+    assert!(calls.contains(&format!("shell rm -f {}", logs[0])), "the losing start's log is removed: {calls:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_socket_held_by_another_version_says_so() {
+    let d = FakeDevice::new("other-version");
+    d.set("probe.1", "api 36\npushed\n");
+    d.set("probe", "api 36\npid 812 0000000000000000\nalive\npushed\n");
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    let err = d.adb.ui_start_with(&no_build).expect_err("another version");
+    assert!(err.contains("another version (0000000000000000, pid 812)"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn each_start_writes_its_own_log_and_the_server_s_becomes_the_log() {
+    let d = FakeDevice::new("logs");
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", "simee-ui ready pid=900 api=36 version=x\n");
+    for _ in 0..2 {
+        assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 900, api: 36, reused: false }));
+    }
+    let logs = d.start_logs();
+    assert_eq!(logs.len(), 2);
+    assert_ne!(logs[0], logs[1], "two starts never share a log");
+    assert!(logs.iter().all(|l| l.starts_with("/data/local/tmp/simee-ui-start-") && l.ends_with(".log")), "{logs:?}");
+    let calls = d.calls();
+    assert!(calls.contains(&format!("shell mv -f {} {LOG}", logs[1])), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains(&format!("rm -f {LOG}"))), "no start removes the running server's log: {calls:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_goes_to_a_temporary_name_and_spares_this_version() {
+    let d = FakeDevice::new("push");
+    d.set("probe", "api 36\n");
+    d.set("log", "simee-ui ready pid=900 api=36 version=x\n");
+    let local = d.dir.join("local.dex");
+    let built = local.clone();
+    assert!(d.adb.ui_start_with(&move || Ok(built.clone())).is_ok());
+    let calls = d.calls();
+    let push = calls.iter().find(|c| c.starts_with("push ")).expect("a push");
+    let pushed = push.rsplit(' ').next().expect("target");
+    assert!(pushed.starts_with(&format!("/data/local/tmp/.{}.", dex_name())), "{push}");
+    assert!(calls.contains(&format!("shell {}", install_dex_script(pushed))), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("rm -f /data/local/tmp/simee-ui-*.dex")), "{calls:?}");
+}
+
+/// The install step on a real shell: the pushed file takes this version's name in one rename, and
+/// only other versions' dexes go.
+#[cfg(unix)]
+#[test]
+fn installing_the_dex_removes_only_other_versions() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pushed = dir.join(format!(".{}.1", dex_name()));
+    std::fs::write(&pushed, b"new").expect("pushed");
+    std::fs::write(dir.join(dex_name()), b"loading").expect("current");
+    std::fs::write(dir.join("simee-ui-0000000000000000.dex"), b"old").expect("old");
+    std::fs::write(dir.join("simee-ui.log"), b"log").expect("log");
+    let script = install_dex_script(&pushed.to_string_lossy()).replace(DEVICE_TMP, &dir.to_string_lossy());
+    let ok = Command::new("/bin/sh").arg("-c").arg(&script).status().expect("sh").success();
+    assert!(ok, "{script}");
+    let mut left: Vec<String> =
+        std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [dex_name(), "simee-ui.log".to_owned()]);
+    assert_eq!(std::fs::read(dir.join(dex_name())).expect("dex"), b"new");
     let _ = std::fs::remove_dir_all(&dir);
 }

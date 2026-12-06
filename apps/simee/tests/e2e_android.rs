@@ -143,7 +143,7 @@ fn observe_and_watch_read_every_window() {
     let mut watch = adb.ui_connect().expect("connect").watch().expect("watch");
     while watch.next(Duration::from_millis(500)).expect("settle").is_some() {}
     // An app icon on the home screen: a clickable launcher node with a label.
-    let home = sim_core::a11y::wire::to_a11y(&watch.screen().snapshot());
+    let home = sim_core::a11y::wire::to_a11y(&watch.screen().observation());
     let icon = sim_core::a11y::flatten(&home)
         .into_iter()
         .map(|f| f.node)

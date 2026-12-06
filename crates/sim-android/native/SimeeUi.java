@@ -16,7 +16,12 @@
 // Watch timing follows AutoMobile's HierarchyDebouncer: a 5 ms quick debounce after an event, a
 // 100 ms animation window after an extraction whose structural hash (everything but bounds) didn't
 // change, and at most one unsolicited extraction every 250 ms. A diff is pushed only when
-// something changed.
+// something changed. Accessibility events coalesce: at most one is waiting on the watch thread.
+//
+// Every watcher holds the frame the server diffs from (`Watch.base`): a watcher that joins gets
+// that frame whole, and the base moves only with a diff every watcher gets. Each client has its
+// own writer thread and queue, so a client that stops reading stalls nobody else; one that falls
+// MAX_QUEUED diffs behind has them dropped and gets the whole screen once it reads again.
 //
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
 // "simee-ui error <code>: <why>" before exiting.
@@ -47,6 +52,7 @@ import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -55,6 +61,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.json.JSONObject;
@@ -68,6 +76,14 @@ public final class SimeeUi {
     /** The largest request accepted; requests are a few bytes. */
     static final int MAX_REQUEST = 64 * 1024;
     static final int MAX_DEPTH = 256;
+    /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
+    static final int MAX_QUEUED = 16;
+    /** How many replies a client may leave unread before it is dropped. */
+    static final int MAX_REPLIES = 64;
+    /** How long a `watch` waits for the watch thread, which never blocks on a client. */
+    static final long JOIN_LIMIT_MS = 10_000;
+    /** How long `release` waits for its answer to be written before the process exits. */
+    static final long DRAIN_MS = 1_000;
 
     // Node flag bits (`sim_core::a11y::wire::flag`).
     static final int CLICKABLE = 1, LONG_CLICKABLE = 1 << 1, FOCUSABLE = 1 << 2, FOCUSED = 1 << 3,
@@ -84,6 +100,8 @@ public final class SimeeUi {
     static Method sourceNodeId;
     static Handler work;
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
+    /** An `onEvent` is posted and hasn't run: further events need no other. */
+    static final AtomicBoolean EVENT_POSTED = new AtomicBoolean();
 
     public static void main(String[] args) {
         String version = args.length > 0 ? args[0] : "dev";
@@ -130,7 +148,9 @@ public final class SimeeUi {
         ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
             @Override
             public void onAccessibilityEvent(AccessibilityEvent event) {
-                work.post(Watch::onEvent);
+                if (!watchers.isEmpty() && EVENT_POSTED.compareAndSet(false, true)) {
+                    work.post(Watch::onEvent);
+                }
             }
         });
         writePidFile(version);
@@ -143,16 +163,24 @@ public final class SimeeUi {
     }
 
     static void serve(LocalServerSocket server) {
+        int failures = 0;
         while (true) {
             try {
                 LocalSocket socket = server.accept();
+                failures = 0;
                 Client c = new Client(socket);
                 Thread t = new Thread(c, "simee-ui-client");
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
-                System.out.println("simee-ui accept failed: " + e.getMessage());
-                System.out.flush();
+                // Backs off (10 ms doubling to 1 s) and logs the 1st, 2nd, 4th... failure in a row,
+                // so an accept that keeps failing neither spins nor floods the log.
+                failures++;
+                if ((failures & (failures - 1)) == 0) {
+                    System.out.println("simee-ui accept failed (" + failures + " in a row): " + e.getMessage());
+                    System.out.flush();
+                }
+                SystemClock.sleep(Math.min(1000L, 10L << Math.min(failures - 1, 7)));
             }
         }
     }
@@ -293,7 +321,7 @@ public final class SimeeUi {
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
     }
 
-    static final class Snap {
+    static final class Obs {
         long seq;
         long up;
         long ms;
@@ -319,10 +347,10 @@ public final class SimeeUi {
         }
     }
 
-    static Snap extract() {
+    static Obs extract() {
         synchronized (EXTRACT) {
             long start = SystemClock.uptimeMillis();
-            Snap snap = new Snap();
+            Obs obs = new Obs();
             Walk walk = new Walk();
             List<AccessibilityWindowInfo> windows = new ArrayList<>();
             List<Integer> displayOf = new ArrayList<>();
@@ -375,18 +403,18 @@ public final class SimeeUi {
                 if (root != null) {
                     win.root = visit(root, win, walk, "0", 0);
                 }
-                snap.windows.add(win);
+                obs.windows.add(win);
             }
-            snap.ime = ime;
+            obs.ime = ime;
             J focus = new J();
             focus.raw("input", walk.inputFocus).raw("a11y", walk.a11yFocus);
-            snap.focus = "{" + focus.body() + "}";
-            snap.displays = displays(snap);
-            snap.hash = walk.hash;
-            snap.up = SystemClock.uptimeMillis();
-            snap.ms = snap.up - start;
-            snap.seq = SEQ.incrementAndGet();
-            return snap;
+            obs.focus = "{" + focus.body() + "}";
+            obs.displays = displays(obs);
+            obs.hash = walk.hash;
+            obs.up = SystemClock.uptimeMillis();
+            obs.ms = obs.up - start;
+            obs.seq = SEQ.incrementAndGet();
+            return obs;
         }
     }
 
@@ -590,7 +618,7 @@ public final class SimeeUi {
     }
 
     /** Every display a window is on, and the default one: id, real size, rotation, density. */
-    static String displays(Snap snap) {
+    static String displays(Obs obs) {
         HashSet<Integer> ids = new HashSet<>();
         ids.add(Display.DEFAULT_DISPLAY);
         try {
@@ -625,12 +653,12 @@ public final class SimeeUi {
 
     // ---- Frames ------------------------------------------------------------------------------
 
-    static String head(String type, Snap s) {
+    static String head(String type, Obs s) {
         return "\"t\":\"" + type + "\",\"seq\":" + s.seq + ",\"up\":" + s.up + ",\"ms\":" + s.ms + ",\"api\":" + Build.VERSION.SDK_INT
                 + ",\"displays\":" + s.displays + ",\"focus\":" + s.focus + ",\"ime\":" + (s.ime == null ? "null" : s.ime);
     }
 
-    static String full(Snap s) {
+    static String full(Obs s) {
         StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"windows\":[");
         for (int i = 0; i < s.windows.size(); i++) {
             Win w = s.windows.get(i);
@@ -665,7 +693,7 @@ public final class SimeeUi {
     }
 
     /** What changed from `a` to `b`, or null when nothing did. */
-    static String diff(Snap a, Snap b) {
+    static String diff(Obs a, Obs b) {
         Map<Integer, Win> before = new HashMap<>();
         for (Win w : a.windows) {
             before.put(w.id, w);
@@ -749,7 +777,7 @@ public final class SimeeUi {
 
     /** The watch stream's state, touched only on the `work` thread. */
     static final class Watch {
-        static Snap base;
+        static Obs base;
         static long lastHash;
         static boolean pending;
         static boolean scheduled;
@@ -758,6 +786,7 @@ public final class SimeeUi {
         static long lastStart = -1;
 
         static void onEvent() {
+            EVENT_POSTED.set(false);
             if (watchers.isEmpty()) {
                 return;
             }
@@ -790,7 +819,7 @@ public final class SimeeUi {
                 return;
             }
             lastStart = SystemClock.uptimeMillis();
-            Snap s;
+            Obs s;
             try {
                 s = extract();
             } catch (RuntimeException e) {
@@ -813,31 +842,43 @@ public final class SimeeUi {
             schedule();
         }
 
-        /** A new watcher: everyone moves to a fresh snapshot, the newcomer gets it whole. */
+        /**
+         * A watcher joins, or rejoins to resync: it gets the whole screen as of the frame the other
+         * watchers hold, so the diffs they get keep following. When the screen changed, they get the
+         * diff to it first and everyone moves on; when it didn't, the base stays where it is (an
+         * extraction counts a new seq, and moving the base to it would leave them a frame behind).
+         */
         static void join(Client c) {
-            Snap s;
+            if (c.closed || !c.watching) {
+                return;
+            }
+            watchers.remove(c);
+            Obs s;
             try {
                 s = extract();
             } catch (RuntimeException e) {
                 c.send(error("extract", describe(e)));
                 return;
             }
-            if (base != null) {
+            if (base == null || watchers.isEmpty()) {
+                base = s;
+            } else {
                 String d = diff(base, s);
                 if (d != null) {
+                    base = s;
                     broadcast(d);
                 }
             }
-            base = s;
             lastHash = s.hash;
-            if (c.send(full(s))) {
+            if (c.send(full(base))) {
                 watchers.addIfAbsent(c);
             }
         }
 
+        /** To every watcher, never blocking: one that is gone or too far behind leaves the list. */
         static void broadcast(String frame) {
             for (Client c : watchers) {
-                if (!c.send(frame)) {
+                if (!c.push(frame)) {
                     watchers.remove(c);
                 }
             }
@@ -855,37 +896,155 @@ public final class SimeeUi {
     // ---- Clients -----------------------------------------------------------------------------
 
     static final class Client implements Runnable {
+        /** A frame waiting for the writer; `watch` frames may be dropped, replies never. */
+        static final class Frame {
+            final String json;
+            final boolean watch;
+
+            Frame(String json, boolean watch) {
+                this.json = json;
+                this.watch = watch;
+            }
+        }
+
         final LocalSocket socket;
         OutputStream out;
         volatile boolean closed;
+        /** Set by `watch`, cleared by `unwatch` and on disconnect: whether a resync rejoins. */
+        volatile boolean watching;
+        // Guarded by `this`.
+        private final ArrayDeque<Frame> queue = new ArrayDeque<>();
+        private int queuedWatch;
+        /** Its queued diffs were dropped: it rejoins once the queue drains. */
+        private boolean resync;
+        /** The writer is writing a frame it took off the queue. */
+        private boolean writing;
+        /** The reader stopped: the writer writes what is queued, then closes. */
+        private boolean ended;
 
         Client(LocalSocket socket) {
             this.socket = socket;
         }
 
+        /** A reply, queued in order. False when the client is gone, or left too many unread. */
         synchronized boolean send(String json) {
             if (closed) {
                 return false;
             }
-            try {
-                byte[] body = J.utf8(json);
-                byte[] len = {(byte) (body.length >>> 24), (byte) (body.length >>> 16), (byte) (body.length >>> 8), (byte) body.length};
-                out.write(len);
-                out.write(body);
-                out.flush();
-                return true;
-            } catch (IOException e) {
-                closed = true;
+            if (queue.size() >= MAX_REPLIES + MAX_QUEUED) {
+                close();
                 return false;
+            }
+            queue.add(new Frame(json, false));
+            notifyAll();
+            return true;
+        }
+
+        /**
+         * A watch frame, queued without blocking. False when the client is gone, or MAX_QUEUED
+         * diffs behind: those are dropped, and it rejoins (the whole screen) once it reads again.
+         */
+        synchronized boolean push(String json) {
+            if (closed) {
+                return false;
+            }
+            if (queuedWatch >= MAX_QUEUED) {
+                queue.removeIf(f -> f.watch);
+                queuedWatch = 0;
+                resync = true;
+                notifyAll();
+                return false;
+            }
+            queue.add(new Frame(json, true));
+            queuedWatch++;
+            notifyAll();
+            return true;
+        }
+
+        /** Waits up to `ms` for everything queued to be written. */
+        synchronized void drain(long ms) {
+            long end = SystemClock.uptimeMillis() + ms;
+            try {
+                while (!closed && (writing || !queue.isEmpty())) {
+                    long left = end - SystemClock.uptimeMillis();
+                    if (left <= 0) {
+                        return;
+                    }
+                    wait(left);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        synchronized void close() {
+            closed = true;
+            queue.clear();
+            notifyAll();
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Already closed.
+            }
+        }
+
+        /** The writer thread: the queue to the socket, in order; the only thread that writes. */
+        void write() {
+            try {
+                while (true) {
+                    Frame f = null;
+                    synchronized (this) {
+                        while (!closed && queue.isEmpty() && !resync && !ended) {
+                            wait();
+                        }
+                        if (closed) {
+                            return;
+                        }
+                        if (!queue.isEmpty()) {
+                            f = queue.poll();
+                            if (f.watch) {
+                                queuedWatch--;
+                            }
+                            writing = true;
+                        } else if (resync) {
+                            resync = false;
+                        } else {
+                            return;
+                        }
+                    }
+                    if (f == null) {
+                        if (watching) {
+                            work.post(() -> Watch.join(this));
+                        }
+                        continue;
+                    }
+                    byte[] body = J.utf8(f.json);
+                    byte[] len = {(byte) (body.length >>> 24), (byte) (body.length >>> 16), (byte) (body.length >>> 8), (byte) body.length};
+                    out.write(len);
+                    out.write(body);
+                    out.flush();
+                    synchronized (this) {
+                        writing = false;
+                        notifyAll();
+                    }
+                }
+            } catch (IOException | InterruptedException e) {
+                // The peer went away.
+            } finally {
+                close();
             }
         }
 
         @Override
         public void run() {
+            Thread writer = null;
             try {
                 out = socket.getOutputStream();
+                writer = new Thread(this::write, "simee-ui-writer");
+                writer.setDaemon(true);
+                writer.start();
                 DataInputStream in = new DataInputStream(socket.getInputStream());
-                while (true) {
+                while (!closed) {
                     int len = in.readInt();
                     if (len < 0 || len > MAX_REQUEST) {
                         send(error("bad_request", "a request frame of " + len + " bytes; the largest is " + MAX_REQUEST));
@@ -905,12 +1064,15 @@ public final class SimeeUi {
             } catch (IOException e) {
                 // The peer went away.
             } finally {
-                closed = true;
+                watching = false;
                 watchers.remove(this);
-                try {
-                    socket.close();
-                } catch (IOException ignored) {
-                    // Already closed.
+                if (writer == null) {
+                    close();
+                } else {
+                    synchronized (this) {
+                        ended = true;
+                        notifyAll();
+                    }
                 }
             }
         }
@@ -925,23 +1087,29 @@ public final class SimeeUi {
                     }
                     break;
                 case "watch": {
-                    final Client self = this;
+                    // On the watch thread, which never blocks on a client; waited for so that the
+                    // whole frame goes out before the answer to any later request.
+                    watching = true;
                     final CountDownLatch joined = new CountDownLatch(1);
                     work.post(() -> {
                         try {
-                            Watch.join(self);
+                            Watch.join(this);
                         } finally {
                             joined.countDown();
                         }
                     });
                     try {
-                        joined.await();
+                        if (!joined.await(JOIN_LIMIT_MS, TimeUnit.MILLISECONDS)) {
+                            watching = false;
+                            send(error("timeout", "the watch thread didn't take the watch within " + JOIN_LIMIT_MS + " ms"));
+                        }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
                     break;
                 }
                 case "unwatch":
+                    watching = false;
                     watchers.remove(this);
                     send("{\"t\":\"unwatched\"}");
                     break;
@@ -950,6 +1118,7 @@ public final class SimeeUi {
                     break;
                 case "release":
                     send("{\"t\":\"released\"}");
+                    drain(DRAIN_MS);
                     release();
                     break;
                 default:

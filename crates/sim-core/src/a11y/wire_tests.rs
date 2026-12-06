@@ -1,6 +1,6 @@
 use super::*;
 
-/// A snapshot as the server writes it: a launcher window, the IME over it, and a status bar.
+/// An observation as the server writes it: a launcher window, the IME over it, and a status bar.
 const OBSERVE: &str = r#"{"t":"observe","seq":7,"up":123456,"ms":9,"api":36,
  "displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420,"name":"Built-in Screen"}],
  "focus":{"input":{"w":12,"k":"a1"},"a11y":null},"ime":40,
@@ -17,14 +17,14 @@ const OBSERVE: &str = r#"{"t":"observe","seq":7,"up":123456,"ms":9,"api":36,
   {"id":2,"type":"system","layer":2,"b":[0,0,1080,80],"active":false,"focused":false,"display":0,"pkg":"com.android.systemui","title":"StatusBar","root":null}
  ]}"#;
 
-fn snapshot() -> Snapshot {
+fn observation() -> Observation {
     match Message::parse(OBSERVE.as_bytes()).expect("observe") {
         Message::Observe(s) => s,
         other => panic!("not an observe: {other:?}"),
     }
 }
 
-fn node_mut<'a>(s: &'a mut Snapshot, w: i32, k: &str) -> &'a mut WireNode {
+fn node_mut<'a>(s: &'a mut Observation, w: i32, k: &str) -> &'a mut WireNode {
     fn find<'a>(n: &'a mut WireNode, k: &str) -> Option<&'a mut WireNode> {
         if n.k == k {
             return Some(n);
@@ -37,9 +37,9 @@ fn node_mut<'a>(s: &'a mut Snapshot, w: i32, k: &str) -> &'a mut WireNode {
 
 #[test]
 fn frames_split_anywhere_and_come_back_whole() {
-    let mut bytes = encode_frame(b"{\"t\":\"pong\",\"up\":1}");
-    bytes.extend(encode_frame(b""));
-    bytes.extend(encode_frame("é".as_bytes()));
+    let mut bytes = encode_frame(b"{\"t\":\"pong\",\"up\":1}").expect("frame");
+    bytes.extend(encode_frame(b"").expect("frame"));
+    bytes.extend(encode_frame("é".as_bytes()).expect("frame"));
     for cut in 0..bytes.len() {
         let mut r = FrameReader::new();
         let mut got = Vec::new();
@@ -66,6 +66,12 @@ fn a_frame_past_the_limit_is_not_this_protocol() {
 }
 
 #[test]
+fn a_body_past_the_limit_is_refused_not_truncated() {
+    let err = encode_frame(&vec![b' '; MAX_FRAME + 1]).expect_err("past the limit");
+    assert!(err.contains("the largest is"), "{err}");
+}
+
+#[test]
 fn requests_are_one_op_each() {
     let mut r = FrameReader::new();
     r.push(&Request::Watch.frame());
@@ -77,7 +83,7 @@ fn requests_are_one_op_each() {
 
 #[test]
 fn an_observe_frame_reads_every_field() {
-    let s = snapshot();
+    let s = observation();
     assert_eq!((s.head.seq, s.head.up, s.head.ms, s.head.api), (7, 123456, 9, 36));
     assert_eq!(s.head.displays, [Display { id: 0, w: 1080, h: 2400, rot: 0, dpi: 420, name: Some("Built-in Screen".into()) }]);
     assert_eq!(s.head.focus.input, Some(NodeRef { w: 12, k: "a1".into() }));
@@ -105,14 +111,14 @@ fn errors_and_small_answers_parse() {
 }
 
 #[test]
-fn a_screen_gives_back_the_snapshot_it_was_made_from() {
-    let s = snapshot();
-    assert_eq!(Screen::new(&s).snapshot(), s);
+fn a_screen_gives_back_the_observation_it_was_made_from() {
+    let s = observation();
+    assert_eq!(Screen::new(&s).observation(), s);
 }
 
 /// The changes `watch` sees: text typed, a node moved, one added and one removed, a window gone
 /// and one opened, focus and the IME changing.
-fn changed(base: &Snapshot) -> Snapshot {
+fn changed(base: &Observation) -> Observation {
     let mut s = base.clone();
     s.head.seq = 9;
     s.head.up += 300;
@@ -157,7 +163,7 @@ fn changed(base: &Snapshot) -> Snapshot {
 
 #[test]
 fn a_diff_carries_only_what_changed_and_applies_to_its_base() {
-    let base = snapshot();
+    let base = observation();
     let next = changed(&base);
     let (a, b) = (Screen::new(&base), Screen::new(&next));
     let diff = a.diff(&b);
@@ -170,7 +176,7 @@ fn a_diff_carries_only_what_changed_and_applies_to_its_base() {
     assert_eq!(diff.drop, [NodeRef { w: 12, k: "a3".into() }]);
     let mut screen = a.clone();
     screen.apply(&diff).expect("apply");
-    assert_eq!(screen.snapshot(), next);
+    assert_eq!(screen.observation(), next);
     assert_eq!(screen.seq(), 9);
     // Over the wire and back, as the server sends it.
     let json = serde_json::to_value(Message::Diff(diff.clone())).expect("json");
@@ -180,7 +186,7 @@ fn a_diff_carries_only_what_changed_and_applies_to_its_base() {
 
 #[test]
 fn nothing_changed_is_an_empty_diff() {
-    let s = snapshot();
+    let s = observation();
     let mut later = s.clone();
     later.head.seq = 8;
     let diff = Screen::new(&s).diff(&Screen::new(&later));
@@ -189,7 +195,7 @@ fn nothing_changed_is_an_empty_diff() {
 
 #[test]
 fn a_diff_for_another_frame_or_unknown_nodes_is_refused_and_changes_nothing() {
-    let base = snapshot();
+    let base = observation();
     let mut screen = Screen::new(&base);
     let mut diff = screen.diff(&Screen::new(&changed(&base)));
     diff.base = 6;
@@ -201,13 +207,13 @@ fn a_diff_for_another_frame_or_unknown_nodes_is_refused_and_changes_nothing() {
     assert!(err.contains("a5") && err.contains("never described"), "{err}");
     diff.nodes.push(NodeUpsert { w: 99, node: WireNode { k: "x".into(), ..WireNode::default() }, ck: Vec::new() });
     assert!(screen.apply(&diff).expect_err("no window").contains("window 99"));
-    assert_eq!(screen.snapshot(), base, "a refused diff leaves the screen as it was");
+    assert_eq!(screen.observation(), base, "a refused diff leaves the screen as it was");
 }
 
 /// The diff exactly as `SimeeUi.java` writes one (members in its order, `r` for the root key).
 #[test]
 fn the_servers_diff_text_applies() {
-    let base = snapshot();
+    let base = observation();
     let text = r#"{"t":"diff","seq":8,"up":123700,"ms":6,"api":36,"displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420,"name":"Built-in Screen"}],
       "focus":{"input":{"w":12,"k":"a1"},"a11y":null},"ime":40,"base":7,"order":[40,12,2],
       "windows":[{"id":2,"type":"system","layer":2,"b":[0,0,1080,80],"active":false,"focused":false,"display":0,"pkg":"com.android.systemui","title":"StatusBar","r":"sb"}],
@@ -218,15 +224,15 @@ fn the_servers_diff_text_applies() {
     let Message::Diff(diff) = Message::parse(text.as_bytes()).expect("diff") else { panic!("not a diff") };
     let mut screen = Screen::new(&base);
     screen.apply(&diff).expect("apply");
-    let after = screen.snapshot();
+    let after = screen.observation();
     assert_eq!(after.windows[2].root.as_ref().map(|r| r.k.as_str()), Some("sb"));
     let field = &after.windows[1].root.as_ref().expect("root").c[0];
     assert_eq!(field.text.as_deref(), Some("joe"));
 }
 
 #[test]
-fn a_snapshot_maps_onto_the_shared_tree() {
-    let tree = to_a11y(&snapshot());
+fn an_observation_maps_onto_the_shared_tree() {
+    let tree = to_a11y(&observation());
     assert_eq!(tree.role, Role::Application);
     assert_eq!(tree.bounds, Some(Bounds { x: 0, y: 0, width: 1080, height: 2400 }));
     assert_eq!(tree.native["package"], "com.example");

@@ -21,7 +21,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use sim_core::a11y::wire::{self, Diff, FrameReader, Message, Request, Screen, Snapshot};
+use sim_core::a11y::wire::{self, Diff, FrameReader, Message, Observation, Request, Screen};
 
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
@@ -31,6 +31,8 @@ pub const SOURCE: &str = include_str!("../native/SimeeUi.java");
 /// The server's main class (the source has no package).
 const CLASS: &str = "SimeeUi";
 const DEVICE_TMP: &str = "/data/local/tmp";
+/// The running server's log: each start writes its own ([`start_log`]) and the one that serves
+/// is moved here.
 const LOG: &str = "/data/local/tmp/simee-ui.log";
 /// Written by the server once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
@@ -269,6 +271,31 @@ fn parse_start(log: &str) -> Option<Result<(u32, u32), String>> {
     None
 }
 
+/// Starts in this process so far: with the process id and the time, what makes each start's log
+/// and each push's temporary file its own.
+static STARTS: AtomicU64 = AtomicU64::new(0);
+
+/// A name no other start uses, this host's or another's: `<pid>-<n>-<ns>`.
+fn unique() -> String {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    format!("{}-{}-{ns}", std::process::id(), STARTS.fetch_add(1, Ordering::Relaxed))
+}
+
+/// A log for one start: two callers starting at once never read (or remove) each other's.
+fn start_log() -> String {
+    format!("{DEVICE_TMP}/simee-ui-start-{}.log", unique())
+}
+
+/// Moves a pushed dex into place in one rename, so a server loading it never sees a partial file,
+/// then removes the dexes of other source versions (never this version's: another start may be
+/// loading it).
+fn install_dex_script(pushed: &str) -> String {
+    let name = dex_name();
+    format!(
+        "mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-ui-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
+    )
+}
+
 /// Processes in `ps -A -o PID,ARGS` that hold or want UiAutomation: `uiautomator` and instrumentation.
 fn holders(ps: &str) -> Vec<String> {
     ps.lines()
@@ -285,6 +312,11 @@ impl Adb {
     /// stops a server of another version, and waits for it to serve. When another UiAutomation
     /// client holds the connection the error says so and names the processes that look like one.
     pub fn ui_start(&self, sdk_root: Option<&Path>) -> Result<UiServer, String> {
+        self.ui_start_with(&|| dex(sdk_root))
+    }
+
+    /// [`Adb::ui_start`] with the host's dex from `local_dex`, called only when the device lacks it.
+    fn ui_start_with(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>) -> Result<UiServer, String> {
         let query = self.deadlines.query;
         let probe = parse_probe(&self.shell(&probe_script(), query)?);
         if probe.api != 0 && probe.api < MIN_API {
@@ -298,35 +330,62 @@ impl Adb {
             self.ui_stop()?;
         }
         if !probe.pushed {
-            let local = dex(sdk_root)?;
-            // Servers of other source versions are of no use any more.
-            let _ = self.shell(&format!("rm -f {DEVICE_TMP}/simee-ui-*.dex"), query);
-            let (ok, text) =
-                self.run(&["push", &local.to_string_lossy(), &format!("{DEVICE_TMP}/{}", dex_name())], self.deadlines.start)?;
+            let local = local_dex()?;
+            let pushed = format!("{DEVICE_TMP}/.{}.{}", dex_name(), unique());
+            let (ok, text) = self.run(&["push", &local.to_string_lossy(), &pushed], self.deadlines.start)?;
             if !ok {
+                let _ = self.shell(&format!("rm -f {pushed}"), query);
                 return Err(failure("adb push", &text));
             }
+            self.shell(&install_dex_script(&pushed), query)?;
         }
-        // Detached: its own session, every stream to the log, so adb's shell returns at once.
+        // Detached: its own session, every stream to this start's log, so adb's shell returns at once.
+        let log = start_log();
         let start = format!(
-            "rm -f {LOG}; CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{LOG} 2>&1 &",
+            "CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{log} 2>&1 &",
             dex = dex_name()
         );
         self.shell(&start, query)?;
         let deadline = Instant::now() + START_LIMIT;
         loop {
-            let log = self.shell(&format!("cat {LOG} 2>/dev/null; true"), query)?;
-            match parse_start(&log) {
-                Some(Ok((pid, api))) => return Ok(UiServer { pid, api, reused: false }),
-                Some(Err(why)) => return Err(self.start_refusal(&why)),
+            let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
+            let outcome = match parse_start(&text) {
+                Some(Ok((pid, api))) => {
+                    let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
+                    return Ok(UiServer { pid, api, reused: false });
+                }
+                // Another start holds the socket: its server is the one to use.
+                Some(Err(why)) if why.starts_with("socket") => self.await_other_start(&version, deadline, &why),
+                Some(Err(why)) => Err(self.start_refusal(&why)),
                 None if Instant::now() >= deadline => {
-                    let tail: Vec<&str> = log.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
-                    return Err(format!(
+                    let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+                    Err(format!(
                         "the UI server didn't start within {START_LIMIT:?}; its log: {}",
                         if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
-                    ));
+                    ))
                 }
-                None => std::thread::sleep(POLL),
+                None => {
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+            };
+            let _ = self.shell(&format!("rm -f {log}"), query);
+            return outcome;
+        }
+    }
+
+    /// The server another caller started (it won the socket) once it serves: probed until its pid
+    /// file names a live server of this version, or `deadline`.
+    fn await_other_start(&self, version: &str, deadline: Instant, why: &str) -> Result<UiServer, String> {
+        loop {
+            let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
+            match probe.running {
+                Some((pid, v, true)) if v == version => return Ok(UiServer { pid, api: probe.api, reused: true }),
+                Some((pid, v, true)) => {
+                    return Err(format!("the UI server couldn't start: a server of another version ({v}, pid {pid}) holds its socket"));
+                }
+                _ if Instant::now() >= deadline => return Err(format!("the UI server couldn't start: {why}")),
+                _ => std::thread::sleep(POLL),
             }
         }
     }
@@ -383,8 +442,8 @@ impl Adb {
         }
     }
 
-    /// One snapshot of every window, starting the server first when it isn't running.
-    pub fn observe(&self, sdk_root: Option<&Path>) -> Result<Snapshot, String> {
+    /// One observation of every window, starting the server first when it isn't running.
+    pub fn observe(&self, sdk_root: Option<&Path>) -> Result<Observation, String> {
         self.ui_start(sdk_root)?;
         self.ui_connect()?.observe()
     }
@@ -450,7 +509,7 @@ impl UiClient {
     }
 
     /// Every window with its node tree, now.
-    pub fn observe(&mut self) -> Result<Snapshot, String> {
+    pub fn observe(&mut self) -> Result<Observation, String> {
         self.send(Request::Observe)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
@@ -480,7 +539,9 @@ impl UiClient {
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
             match self.expect("watch", deadline)? {
-                Message::Observe(s) => return Ok(Watch { screen: Screen::new(&s), client: self }),
+                Message::Observe(s) => {
+                    return Ok(Watch { screen: Screen::new(&s), client: self, resyncing: false, after_resync: false });
+                }
                 Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `watch` with {other:?}")),
             }
@@ -518,6 +579,10 @@ impl Drop for UiClient {
 pub struct Watch {
     client: UiClient,
     screen: Screen,
+    /// `watch` was sent again after a diff didn't apply: diffs are skipped until its whole frame.
+    resyncing: bool,
+    /// No diff has applied since the last whole frame: one that doesn't apply now fails the watch.
+    after_resync: bool,
 }
 
 impl Watch {
@@ -527,14 +592,35 @@ impl Watch {
     }
 
     /// The next diff within `timeout`, applied to [`Watch::screen`]; `None` when nothing changed.
+    ///
+    /// A diff that doesn't apply (it is for another frame) resyncs: `watch` again, diffs skipped
+    /// until the server's whole frame, which comes back as the diff from the screen held to it. A
+    /// whole frame the server sends on its own (this client fell behind and its queued diffs were
+    /// dropped) is taken the same way. A diff that doesn't apply right after a resync fails.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Diff>, String> {
         let deadline = Instant::now() + timeout;
         loop {
             match self.client.recv(deadline)? {
                 None => return Ok(None),
-                Some(Message::Diff(d)) => {
-                    self.screen.apply(&d)?;
-                    return Ok(Some(d));
+                Some(Message::Diff(_)) if self.resyncing => {}
+                Some(Message::Diff(d)) => match self.screen.apply(&d) {
+                    Ok(()) => {
+                        self.after_resync = false;
+                        return Ok(Some(d));
+                    }
+                    Err(e) if self.after_resync => return Err(format!("{e}, right after a resync")),
+                    Err(_) => {
+                        self.client.send(Request::Watch)?;
+                        self.resyncing = true;
+                    }
+                },
+                Some(Message::Observe(s)) => {
+                    let now = Screen::new(&s);
+                    let diff = self.screen.diff(&now);
+                    self.screen = now;
+                    self.resyncing = false;
+                    self.after_resync = true;
+                    return Ok(Some(diff));
                 }
                 Some(Message::Error { code, msg }) => return Err(format!("the UI server's watch failed ({code}): {msg}")),
                 Some(_) => {}

@@ -1,20 +1,22 @@
-//! The UI observation server's protocol (#2104): frames, messages, the screen they describe and
-//! the diffs `watch` pushes. The server is `crates/sim-android/native/SimeeUi.java`, which reads
-//! every window on every display through UiAutomation; `sim_android::ui` runs it and is the client.
+//! The Android UI observation server's transport (#2104), v0: frames, messages, the screen they
+//! describe and the diffs `watch` pushes. The server is `crates/sim-android/native/SimeeUi.java`,
+//! which reads every window on every display through UiAutomation; `sim_android::ui` runs it and is
+//! the client. This is that server's own wire, not the observation envelope shared across
+//! platforms: #2113 conforms it to that envelope.
 //!
 //! A frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, both ways. Requests
 //! are `{"op": ...}` ([`Request`]). Answers carry `t` ([`Message`]):
 //!
-//! - `observe` ([`Snapshot`]): every window with its node tree, plus displays, focus and the IME
+//! - `observe` ([`Observation`]): every window with its node tree, plus displays, focus and the IME
 //!   window. Bounds are `[left, top, right, bottom]` in screen pixels.
 //! - `diff` ([`Diff`]): what changed since the frame whose `seq` is `base`. Nodes are keyed by
 //!   `(window id, k)`, where `k` is the node's source node id (its view's accessibility id and
 //!   virtual id, in hex): stable for as long as the view lives, so a node that moves or changes
 //!   text is one upsert, not a remove and an add. [`Screen`] applies a diff.
 //! - `error` (`code`: `busy` when another UiAutomation client holds the connection, `extract`,
-//!   `bad_request`), `pong`, `unwatched`, `released`.
+//!   `timeout` when the watch thread didn't take a `watch`, `bad_request`), `pong`, `unwatched`, `released`.
 //!
-//! Field names are short because a tree is thousands of nodes; [`to_a11y`] maps a snapshot onto
+//! Field names are short because a tree is thousands of nodes; [`to_a11y`] maps an observation onto
 //! [`A11yNode`], the schema every other reader converts into.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -27,7 +29,9 @@ use super::{A11yNode, Bounds, Role, finish_windows};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
-/// The largest frame a client accepts: a whole screen is well under a megabyte.
+/// The largest frame either side sends or accepts, 64 MiB. A screen is usually tens to hundreds of
+/// kilobytes; the room above that is for text-heavy trees (a long web page's nodes), and a length
+/// past it means the peer isn't speaking this protocol.
 pub const MAX_FRAME: usize = 64 << 20;
 
 /// A node's flag bits (`f`), as the server sets them.
@@ -84,8 +88,16 @@ pub mod flag {
 
 // ---- Frames ---------------------------------------------------------------------------------
 
-/// `body` as one frame.
-pub fn encode_frame(body: &[u8]) -> Vec<u8> {
+/// `body` as one frame; refused past [`MAX_FRAME`], which no reader would accept.
+pub fn encode_frame(body: &[u8]) -> Result<Vec<u8>, String> {
+    if body.len() > MAX_FRAME {
+        return Err(format!("a frame of {} bytes; the largest is {MAX_FRAME}", body.len()));
+    }
+    Ok(frame_of(body))
+}
+
+/// `body` (at most [`MAX_FRAME`] bytes, so its length fits the 4-byte prefix) as one frame.
+fn frame_of(body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(body.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(4 + body.len());
     out.extend_from_slice(&len.to_be_bytes());
@@ -136,9 +148,9 @@ impl FrameReader {
 /// What a client asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// One snapshot.
+    /// One observation.
     Observe,
-    /// A snapshot now, then a diff after each settled change.
+    /// An observation now, then a diff after each settled change.
     Watch,
     /// Stop the diffs (the connection stays).
     Unwatch,
@@ -160,7 +172,8 @@ impl Request {
 
     /// The request as a frame.
     pub fn frame(self) -> Vec<u8> {
-        encode_frame(json!({ "op": self.op() }).to_string().as_bytes())
+        // A request is a few bytes, far under the limit.
+        frame_of(json!({ "op": self.op() }).to_string().as_bytes())
     }
 }
 
@@ -328,7 +341,7 @@ pub struct Head {
 
 /// One whole screen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
+pub struct Observation {
     #[serde(flatten)]
     pub head: Head,
     /// In the order the system lists them: topmost first.
@@ -352,12 +365,12 @@ pub struct NodeUpsert {
     pub ck: Vec<String>,
 }
 
-/// What changed between two snapshots.
+/// What changed between two observations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diff {
     #[serde(flatten)]
     pub head: Head,
-    /// The `seq` of the snapshot this applies to.
+    /// The `seq` of the observation this applies to.
     pub base: u64,
     /// Every window's id, in order, after the change.
     pub order: Vec<i32>,
@@ -374,7 +387,7 @@ pub struct Diff {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Message {
-    Observe(Snapshot),
+    Observe(Observation),
     Diff(Diff),
     Error { code: String, msg: String },
     Pong { up: u64 },
@@ -404,7 +417,7 @@ struct ScreenWindow {
 }
 
 /// The screen as a client keeps it while watching: windows and their nodes by key. A diff applies
-/// to the snapshot it names; [`Screen::snapshot`] gives the trees back.
+/// to the observation it names; [`Screen::observation`] gives the trees back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     head: Head,
@@ -413,9 +426,9 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(snapshot: &Snapshot) -> Screen {
+    pub fn new(observation: &Observation) -> Screen {
         let mut windows = HashMap::new();
-        for w in &snapshot.windows {
+        for w in &observation.windows {
             let mut nodes = HashMap::new();
             let root = w.root.as_ref().map(|r| {
                 index(r, &mut nodes);
@@ -423,7 +436,7 @@ impl Screen {
             });
             windows.insert(w.meta.id, ScreenWindow { meta: w.meta.clone(), root, nodes });
         }
-        Screen { head: snapshot.head.clone(), order: snapshot.windows.iter().map(|w| w.meta.id).collect(), windows }
+        Screen { head: observation.head.clone(), order: observation.windows.iter().map(|w| w.meta.id).collect(), windows }
     }
 
     /// The last frame applied.
@@ -483,15 +496,15 @@ impl Screen {
         Ok(())
     }
 
-    /// The screen as one snapshot, windows in order.
-    pub fn snapshot(&self) -> Snapshot {
+    /// The screen as one observation, windows in order.
+    pub fn observation(&self) -> Observation {
         let windows = self
             .order
             .iter()
             .filter_map(|id| self.windows.get(id))
             .map(|w| Window { meta: w.meta.clone(), root: w.root.as_ref().and_then(|k| build(&w.nodes, k)) })
             .collect();
-        Snapshot { head: self.head.clone(), windows }
+        Observation { head: self.head.clone(), windows }
     }
 
     /// What changed from `self` to `next`: what the server pushes. `apply` of the result on `self`
@@ -546,23 +559,24 @@ fn build(nodes: &HashMap<String, Entry>, key: &str) -> Option<WireNode> {
 
 // ---- Onto the shared node model -------------------------------------------------------------
 
-/// The snapshot as the shared accessibility tree: an `application` root over one `group` per
+/// The observation as the shared accessibility tree: an `application` root over one `group` per
 /// window, bottom window first (so [`super::hit`]'s "later sibling is on top" holds), each holding
 /// its node tree. Window and Android-only fields go in `native`.
-pub fn to_a11y(snapshot: &Snapshot) -> A11yNode {
+pub fn to_a11y(observation: &Observation) -> A11yNode {
     let mut root = A11yNode::new(Role::Application);
-    let mut windows: Vec<&Window> = snapshot.windows.iter().collect();
+    let mut windows: Vec<&Window> = observation.windows.iter().collect();
     windows.sort_by_key(|w| w.meta.layer);
-    root.children = windows.into_iter().map(|w| window_node(w, &snapshot.head)).collect();
-    if let Some(d) = snapshot.head.displays.iter().find(|d| d.id == 0).or(snapshot.head.displays.first()) {
+    root.children = windows.into_iter().map(|w| window_node(w, &observation.head)).collect();
+    if let Some(d) = observation.head.displays.iter().find(|d| d.id == 0).or(observation.head.displays.first()) {
         root.bounds = Some(Bounds { x: 0, y: 0, width: d.w, height: d.h });
         root.native.insert("rotation".into(), json!(d.rot));
     }
-    if let Some(pkg) = snapshot.windows.iter().find(|w| w.meta.kind == "application" && w.meta.focused).and_then(|w| w.meta.pkg.clone()) {
+    if let Some(pkg) = observation.windows.iter().find(|w| w.meta.kind == "application" && w.meta.focused).and_then(|w| w.meta.pkg.clone())
+    {
         root.native.insert("package".into(), json!(pkg));
     }
-    root.native.insert("seq".into(), json!(snapshot.head.seq));
-    root.native.insert("uptime_ms".into(), json!(snapshot.head.up));
+    root.native.insert("seq".into(), json!(observation.head.seq));
+    root.native.insert("uptime_ms".into(), json!(observation.head.up));
     finish_windows(&mut root);
     root
 }
