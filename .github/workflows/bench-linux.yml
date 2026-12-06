@@ -252,7 +252,8 @@ jobs:
           [ -n "$result" ] || { echo "no linux-kvm result in the artifact"; exit 1; }
           # The stock arm's result, when its step produced one: recorded as `stock arm: <arm>`
           # (the pinned SDK emulator as a control that never regresses), or left out with a reason.
-          stock=()
+          # With no file the record still says so (`stock_left_out`), never silence.
+          stock=(--stock-missing "no result file (the stock step failed or was skipped)")
           for f in result/**/android-boot-*.json; do
             case "$f" in *.host.json) ;; *) stock=(--stock "$f") ;; esac
           done
@@ -277,7 +278,7 @@ jobs:
           python3 -I "$py" compare data/history/linux-kvm.jsonl record.json --append > report.md || status=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           cp "$result" "data/history/linux-kvm-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
-          [ "${#stock[@]}" = 0 ] || cp "${stock[1]}" "data/history/linux-kvm-stock-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
+          [ "${stock[0]}" != --stock ] || cp "${stock[1]}" "data/history/linux-kvm-stock-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
           echo "status=$status" >> "$GITHUB_OUTPUT"
           [ "$status" = 0 ] || [ "$status" = 3 ] || [ "$status" = 5 ]
       - name: Commit the history
@@ -320,4 +321,16 @@ jobs:
           elif [ "$STATUS" = 0 ] && [ -n "$number" ] && grep -q "^No measure is worse" report.md; then
             { echo "Recovered: no measure is worse than its baseline in this run."; echo; cat report.md; } > issue.md
             gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "$(cat issue.md)"
+          fi
+          # A measure skipped as noisy for 5 runs in a row is never compared: say so on its own issue.
+          if grep -q '^Noise alert: ' report.md; then
+            ntitle="bench: Linux KVM measure too noisy to compare"
+            nnumber=$(gh issue list --repo "$GITHUB_REPOSITORY" --label bench-regression --state open \
+              --search "in:title $ntitle" --json number --jq '.[0].number // empty')
+            { echo "A Linux KVM benchmark measure is skipped as noisy on every run, so nothing is compared (docs/research/linux-kvm-bench.md)."; echo; grep '^Noise alert: ' report.md; } > noise.md
+            if [ -n "$nnumber" ]; then
+              gh issue comment "$nnumber" --repo "$GITHUB_REPOSITORY" --body-file noise.md
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$ntitle" --label bench-regression --body-file noise.md
+            fi
           fi

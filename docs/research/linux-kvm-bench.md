@@ -97,8 +97,10 @@ On `main`, after the benchmark succeeds, the `history` job:
    budget, and `summarize.py check`'s verdict as `publishable` and `not_publishable`), and copies
    the full results to `history/linux-kvm-<date>-<run id>.json` and `history/linux-kvm-stock-<date>-<run id>.json`.
    The stock arm's medians go in the same line as arms named `stock arm: emu` and
-   `stock arm: SDK emulator` (or, when its step failed or it wouldn't be admitted on its own,
-   `stock_left_out` says why).
+   `stock arm: SDK emulator`. The stock arm is admitted on the same terms as the main run
+   (`summarize.py check`'s reasons and the load limit below, read from its own host record). When
+   its step left no file, failed, or it wouldn't be admitted on its own, the line has `stock_left_out`
+   with the reason (`no result file` when there is none), and the report says so.
    **Admission is `summarize.py check`'s verdict with two exemptions.** A hosted runner always gets
    two reasons: the quiet gate didn't run, and some measures are noisy. Noisy measures are left out
    of the comparison one by one. Any other reason keeps the run out: fewer than 3 rounds, `--quick`,
@@ -115,7 +117,7 @@ On `main`, after the benchmark succeeds, the `history` job:
    is nothing to compare and the report says so). A measure regresses when it is worse than that
    median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
    0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
-   is skipped; `frames rendered` is a count, not a cost. The pinned SDK emulator is a control: it
+   is skipped (for a stock-arm measure, by the stock arm's own noisy list); `frames rendered` is a count, not a cost. The pinned SDK emulator is a control: it
    never regresses, and the report gives its boot time against its own baseline. When both arms
    slowed on the same night, suspect the runner before simee;
 3. opens an issue titled "bench: Linux KVM benchmark regression", labeled `bench-regression`, with
@@ -123,6 +125,11 @@ On `main`, after the benchmark succeeds, the `history` job:
    value moves by 10% or more since the previous run (`compare` exits 5 for "same as last night",
    3 for "report it"). A run that compares clean closes the issue with a comment saying so; a night
    with no open issue writes nothing, and a run with no baseline leaves an open issue as it is.
+   A measure skipped as noisy for 5 runs in a row (`NOISE_ALERT_RUNS` in `linux-history.py`; the
+   history line keeps `noisy_streak`) is never compared, so the report adds "measure X has been
+   too noisy to compare for N runs" at every multiple of 5, and the workflow opens or comments on
+   an issue titled "bench: Linux KVM measure too noisy to compare" (the same label). A run where
+   the measure is quiet resets its count.
    Each run's result is kept as `history/linux-kvm-<date>-<run id>.json`.
 
 A manual run from another branch never writes to the history. The history job runs
