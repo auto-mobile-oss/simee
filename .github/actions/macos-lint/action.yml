@@ -23,7 +23,7 @@ runs:
     # Rustdoc on macOS too: the macOS-only crates' docs aren't built on Linux (#637, #1386). The
     # same step as `scripts/check.sh`'s rustdoc.
     - shell: bash
-      run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
+      run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
     # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
     - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
       with:
