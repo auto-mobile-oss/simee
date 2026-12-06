@@ -117,11 +117,12 @@ pub fn monitors(displays: &[rune::Display]) -> Vec<Monitor> {
         .collect()
 }
 
-/// Where a window saved at `frame` reopens on `displays`. A saved frame knows no monitor, so
-/// #288's rule holds: where it was while its title bar is on any display (its size kept too).
-/// Else on the monitor it overlaps most, else the nearest, its size in points no larger than that
-/// monitor's work area and the frame inside the work area. With no displays (headless), where it
-/// was.
+/// Where a window saved at `frame` reopens on `displays` (#288): on the display it was on while
+/// that is still connected (following it if the displays were rearranged), else on the monitor it
+/// overlaps most, else the nearest, its size in points no larger than that monitor's work area and
+/// the frame inside it. A frame without a saved display keeps where it was while its title bar is
+/// on any display. Its maximized or snapped state comes back too. With no displays (headless),
+/// where it was.
 pub fn reopen(frame: WindowFrame, displays: &[rune::Display]) -> Restored {
     window_place::restore(&frame.saved(), &monitors(displays))
 }

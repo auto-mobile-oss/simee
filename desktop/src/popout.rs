@@ -589,6 +589,9 @@ pub struct Window {
     keep_size: bool,
     /// Opens maximized: it was saved maximized, and its frame is the one restoring returns to.
     maximized: bool,
+    /// Reopened maximized or snapped: its first fit leaves it there, and the size it was given
+    /// doesn't count as ours (it is the zone's) until the system lets it go.
+    reopened_held: bool,
     /// Whether the last fit made room for the sidebar.
     fitted_panel: bool,
     /// The content shape the window holds to as the user resizes it ([`aspect_for`]), as last
@@ -763,7 +766,7 @@ impl Window {
     fn held(&self, placement: Option<&rune::WindowPlacement>) -> bool {
         placement.is_some_and(|p| {
             let now = p.logical_content_size();
-            let ours = self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
+            let ours = !self.reopened_held && self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
             windows::held(p, crate::shortcut_label::host()) && (p.maximized || p.full_screen || !ours)
         })
     }
@@ -1279,6 +1282,7 @@ fn open_window(
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
         maximized: false,
+        reopened_held: false,
         drawn_turn: Rotation::Deg0,
         synced: Some(panel),
         panel,
@@ -1352,6 +1356,7 @@ fn open_window(
     let displays = displays(s);
     let reopened = frame.map(|f| placed(f, &displays));
     w.maximized = frame.is_some_and(|f| f.state == sim_core::window_place::State::Maximized);
+    w.reopened_held = frame.is_some_and(|f| f.state != sim_core::window_place::State::Normal);
     w.placed = reopened.map(|(position, _)| position).or(at.map(|at| windows::open_under(at, fitted, &displays)));
     let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
     w.asked_size = Some(size);
@@ -3134,7 +3139,14 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         let room = placement.as_ref().and_then(crate::room_on_display);
         // Maximized, full screen or snapped (Windows' Snap, #2025): a refit would take the
         // window out of it, so it keeps the size the system gave it until it is let go.
-        w.refit_held = w.sized_for.is_some() && w.held(placement.as_ref());
+        let first = w.sized_for.is_none();
+        let kept = first && w.reopened_held;
+        let held_now = w.held(placement.as_ref());
+        if !held_now && !kept {
+            w.reopened_held = false;
+        }
+        // The first fit of a window reopened maximized or snapped keeps it there too.
+        w.refit_held = (!first && held_now) || kept;
         let to = if w.refit_held {
             None
         } else if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
@@ -4495,6 +4507,27 @@ mod tests {
         let r = windows::reopen(frame, std::slice::from_ref(&laptop));
         assert_eq!(r.state, frame.state);
         assert_eq!(r.position.0, 1512);
+    }
+
+    /// #288: a pop-out reopened maximized or snapped keeps that through its first fit, which would
+    /// resize it to the device's shape and so take it out.
+    #[test]
+    fn a_pop_out_reopened_maximized_or_snapped_keeps_it_through_its_first_fit() {
+        use sim_core::window_place::{State, Zone};
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        for state in [State::Maximized, State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } }] {
+            let mut main = main_window(two_running);
+            crate::panes::set_test_placement(None, (2880, 1800));
+            let mut frame = WindowFrame::at(0, 0, 500.0, 980.0);
+            frame.state = state;
+            main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
+            main.frame(1.0 / 60.0);
+            act(&mut main, Action::PopOut("A1".into()));
+            // `take_window` runs its first fit.
+            let win = take_window(&mut main, "A1");
+            assert_eq!(win.state.resized_to, None, "{state:?}: its first fit leaves it where it is");
+            assert!(win.state.refit_held, "{state:?}: refit once the system lets it go");
+        }
     }
 
     /// A pop-out saved maximized opens maximized.
