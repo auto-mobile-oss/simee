@@ -14,7 +14,7 @@ first cut](#gaps-in-the-first-cut) lists what still differs from this page.
 
 ## Commands
 
-The commands are `observe` and `watch`. They reach the CLI, the socket API and MCP through sim-api's
+The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
 - `observe {device}`: one read of every window, answered as an observe frame ([The
@@ -24,6 +24,11 @@ method table (#2121).
   [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
   client that didn't ask.
+- `observe_stop {device}`: stops the device's reader and gives back what it holds (on Android, the
+  device's one UiAutomation connection, so `uiautomator dump`, instrumentation tests and AutoMobile
+  can connect). The device's watch feed ends: its cursor answers `ended: true`, with no `error`.
+  It answers `{stopped, watch_ended}`, whether a reader and a feed were running; the next `observe`
+  or `watch` starts the reader again. A set: repeating it stops nothing more.
 - Node actions are their own methods (#2115): `act {device, window, key, action, args}` runs an
   accessibility action on the node `key` of window `window`, and `global_action {device, action}`
   runs a global action (back, home, recents, notifications). They are specified for Android; what they
@@ -341,9 +346,17 @@ one CLI command), one per device, shared by every caller:
   reset.
 
 Ending a feed closes its connection to the reader; on Android the UiAutomation server itself keeps
-running, and holding the device's one UiAutomation connection, until it is stopped
-(`sim_android::ui`'s `ui_stop`), so `uiautomator dump` and instrumentation tests can't connect
-meanwhile.
+running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
+stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
+
+In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one connection
+to each device's reader and reads through it, so a warm `observe` is one round trip (#2175). When
+that connection fails (the reader restarted, the device rebooted) the call checks the device, starts
+the reader if it isn't running and connects anew, once; `observe_stop` closes it, and the server's
+shutdown closes them all. A one-shot `simee observe` with no server running keeps nothing: its
+connection and its `adb forward` close when the command ends. Calls on one device take turns (one
+reader, one UiAutomation connection), so a read on a device whose reader hangs makes the next wait:
+up to about 30 s, one answer limit on the kept connection and one on a fresh one.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.
@@ -647,7 +660,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
 5. The reader pushes on a socket and the API layer (`crates/sim-api/src/observe.rs`, #2121) turns
    that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
    message text, not a code it sends: the client reports the server's start failure as text.
-   There is no API method to stop the Android server and give UiAutomation back yet (#2173).
+   `not_built` is decided at the reader's start only: a connect or first frame that fails after
+   the server started keeps its own code (#2173).
 6. iOS: the helper (#2118) and the watch loop (#2119) produce `ios_ax::Observation`s and changes
    with causes, not v1 frames yet; `source: "axserver"`, `native.traits` and the iOS key rule are
    unimplemented, and nothing calls the watch from the API yet (#2180). A read whose process failed (an

@@ -1377,8 +1377,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
-         first observe or watch and left running until sim_android::ui's ui_stop or a reboot ends it (no API method stops it \
-         yet); while it runs it holds the device's one UiAutomation connection. iOS: not yet (#2118). \
+         first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
+         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: not yet (#2118). \
          No fallback: an error starts with its code, busy (another UiAutomation client holds the connection), not_booted, \
          not_built (the reader's dex can't be built), unsupported or extract",
     ),
@@ -1393,6 +1393,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
          runs). Errors as observe's",
+    ),
+    (
+        "observe_stop",
+        "device; iOS: set?",
+        "Stops the device's UI reader and gives back what it holds: on Android, simee's UiAutomation server releases the \
+         device's one UiAutomation connection and exits, so uiautomator, instrumentation tests and AutoMobile can connect. \
+         The device's watch feed ends (its cursor answers ended: true) and this process's observe connection closes. Answers \
+         {stopped: whether a reader was running, watch_ended: whether a watch feed was}; the next observe or watch starts \
+         the reader again. iOS: not yet (#2118). Errors as observe's",
     ),
     (
         "db_list",
@@ -2156,6 +2165,7 @@ const ALL_PLATFORMS: &[&str] = &[
     // `unsupported` until its reader (#2118) lands.
     "observe",
     "watch",
+    "observe_stop",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -6494,6 +6504,10 @@ pub(crate) mod tests {
             "takes only `device` and starts the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
         ),
         ("watch", "every parameter is optional and it starts the device's UI reader: observe/tests.rs runs it on a fake reader"),
+        (
+            "observe_stop",
+            "takes only `device` and stops the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
         (
             "accessibility",
             "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
