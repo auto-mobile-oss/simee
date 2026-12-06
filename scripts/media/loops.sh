@@ -11,12 +11,12 @@
 #         slot and the lane-owned AVD lane-media-1 (`SIMEE_MEDIA_AVD`, port 5740), and exits 75
 #         when no slot comes: that loop is then not recorded.
 #
-# switch and tour use the desktop's headless scenes (synthetic screens, `--script` and `--video`):
-# deterministic, and nothing on screen is a real device or the owner's desktop. A scene is one
-# device, so each body is its own run and the runs are joined; a headless Select does not swap the
-# synthetic screen. The drag back starts beside the body (a drag on the drawn screen belongs to
-# the device) and not before the first drag's release. A sweep is a drag that turns the body about 180 degrees and the same drag
-# back, so the last frame is the first (SSIM >= 0.99 against it, checked below).
+# switch and tour use the desktop's headless scenes (synthetic screens, `--scene-script` and
+# `--video`): deterministic (the same script renders the same frames), and nothing on screen is a
+# real device or the owner's desktop. A scene is one device, so each body is its own run and the
+# runs are joined; a headless Select does not swap the synthetic screen. A sweep is a `scene_play`
+# script (docs/api.md `scene_play`) played on the capture clock: the body turns over to its back
+# and home again, so the last frame is the first (SSIM >= 0.99 against it, checked below).
 set -euo pipefail
 # shellcheck source=scripts/media/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -33,18 +33,21 @@ stage_crop="1320:1560:480:120"
 lead=0.6 # the 3D view settles into its rest pose in the first frames: rendered, then trimmed
 fps=30
 
-# segment SCENE SECONDS OUT.mp4: one body for SECONDS, swept out and back.
+# segment SCENE SECONDS OUT.mp4: one body for SECONDS, turned over to its back and home.
 segment() {
-  local scene=$1 secs=$2 dest=$3 half
-  half=$(python3 -c "print(round(($secs - 0.6) / 2, 3))")
-  python3 - "$half" "$secs" "$lead" >"$work/script.json" <<'PY'
+  local scene=$1 secs=$2 dest=$3
+  python3 - "$secs" "$lead" >"$work/scene.json" <<'PY'
 import json, sys
-half, secs, lead = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
-out = {"t": 0.3 + lead, "type": "drag", "x": 300, "y": 500, "dx": 320, "dur": half}
-back = {"t": 0.4 + lead + half, "type": "drag", "x": 840, "y": 500, "dx": -320, "dur": half}
-print(json.dumps([out, back, {"t": secs + lead, "type": "mark", "name": "end"}]))
+secs, lead = float(sys.argv[1]), float(sys.argv[2])
+half = round((secs - 0.6) / 2 * 1000)
+print(json.dumps({"name": "sweep", "steps": [
+    {"wait_ms": round((lead + 0.3) * 1000)},
+    {"flip": True, "duration_ms": half},
+    {"wait_ms": 100},
+    {"flip": False, "duration_ms": half},
+    {"wait_ms": round(secs * 1000) - 400 - 2 * half}]}))
 PY
-  SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --script "$work/script.json" --scale 2 --fps "$fps" \
+  SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --scene-script "$work/scene.json" --scale 2 --fps "$fps" \
     --duration "$(python3 -c "print($secs + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err" || {
     cat "$work/err" >&2
     exit 1
