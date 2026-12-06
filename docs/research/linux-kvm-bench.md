@@ -275,9 +275,34 @@ under `bench-linux.yml`'s cache key. Each cell job then:
 
 The default is 15 rounds per arm, with a 30 s settle and idle window, 20 screenshots, and frame
 pacing in the first 3 rounds only (`--jank 3`). Those are shorter than the nightly's 60 s, 60 s
-and every round. A round of both arms takes about 5 minutes. That is an estimate from the API 36
-runs above, not a measurement. So a `default` cell takes about 90 minutes and a `google_apis`
-cell about 110. With `max-parallel: 10`, the 15 cells run in two waves: about 3.5 hours of wall
+and every round. The first full run (run
+[47713627778](https://github.com/kaeawc/simee/actions/runs/47713627778), 2026-12-06, 15 rounds
+requested) measured a round of both arms: 6.3 minutes in `api36-google_apis-2x2048` (15 rounds in
+95 minutes), and in the five other 2x2048 cells the 4-hour job limit came first: `api35-default` hung
+in `simee screenshot` of round 5 (no timeout on the call) and `api34-default` and the others spent
+their time in rounds of about 21 minutes, two 10-minute boot timeouts of emu's boots that never
+completed at API 34. Nothing was written for a cancelled cell. Three changes answer that
+(#2267):
+
+- **Partial results.** `linux-kvm.sh` writes the result file (JSON, host record and
+  `linux-kvm-summary.md`) after every finished round and again at the end, one file overwritten, so
+  a cell that is canceled or times out keeps its rounds, and the cell summary and `summarize.py
+  check` judge them (a result with fewer than 3 rounds is not publishable, as ever). A partial
+  result's note says `PARTIAL: n of N rounds finished`.
+- **A time budget instead of a guessed round time.** The workflow passes `--budget 200` (minutes). A
+  round starts only when the time used plus the longest round so far fits in the budget, so each
+  cell ends at the rounds its own measured round time allows, at most `rounds`, and well inside the
+  job's 240 minutes (the budget leaves the last round's overrun, setup and the summaries). A cell
+  at 9 minutes a round runs all 15; at 21 minutes, 9. The first round always runs. The rounds
+  that ran are in the result (`rounds`) and the note says why the run stopped early.
+- **No hung call.** `simee screenshot`, `adb screencap` and the frame-pacing run are killed after
+  `BENCH_CALL_TIMEOUT` seconds (60; the jank run 300), and a series of calls stops after three
+  failures in a row.
+
+A cell where emu never boots (API 34 above) is a finding, not a timing problem: its rounds are
+`failed` samples and the cell still ends in time.
+
+With `max-parallel: 10`, the 15 cells run in two waves: about 3.5 hours of wall
 time and about 25 runner hours. A push run is canceled by a newer push to the branch. A manual
 run is never canceled.
 
@@ -291,7 +316,9 @@ table goes in its job summary and in the `bench-linux-matrix` artifact (Markdown
 runner CPU model can differ between cells of one run. Compare a cell's two arms, which shared a
 runner, before comparing cells.
 
-Not yet run: the first run is a push to `bench/linux-matrix`.
+The first run is described above; the run that shows the changes of #2267 working is not made yet
+(`gh workflow run bench-linux-matrix.yml --ref <branch> -f filter="shape=2x2048"`: all six 2x2048
+cells, each with at least 3 finished rounds in `summarize.py check`'s reasons).
 
 ## A section for docs/benchmarks.md
 
@@ -349,7 +376,8 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
 On a host without `/dev/kvm`: `shellcheck` and `shfmt` over `scripts/bench/linux-kvm.sh`,
 `scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals; with `--arms "emu stock" --api 35 --tag google_apis` for a matrix cell),
 `python3 -I scripts/bench/linux-matrix.py test` (the plan, the filter and the cell and aggregate tables on fixtures), the runner-profile and summary
-steps run on their own, the percentile helper against `seq`, and `scripts/bench/test-linux-history.sh`.
+steps run on their own, the percentile helper against `seq`, `scripts/bench/test-linux-history.sh`, and `scripts/bench/test-checkpoint.sh` (the partial result of
+a run killed between rounds, the round budget and the call timeout).
 The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
 [46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669) (2026-11-28, manual) and
 [46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445) (2026-11-30, scheduled)

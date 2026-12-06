@@ -1,5 +1,3 @@
-          # Niced: a 4-vCPU guest on a 4-vCPU runner otherwise starves the runner agent, which then
-          # loses its connection and fails the cell. Both arms run niced, so the comparison holds.
 name: Bench Linux matrix
 
 # emu against the stock emulator across a matrix of configurations on GitHub's x86_64 Ubuntu
@@ -130,7 +128,9 @@ jobs:
     name: ${{ matrix.id }}
     needs: [plan, build]
     runs-on: ubuntu-latest
-    # About 90 minutes for a default-tag cell at 15 rounds, 110 for google_apis.
+    # A cell that boots takes about 6 minutes a round (95 minutes for 15 rounds); the benchmark step
+    # stops starting rounds at BUDGET_MIN, so a slower cell ends with the rounds it finished well
+    # inside this limit (api34 never booted emu: 21 minutes a round, 10 rounds in 4 hours).
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -146,6 +146,10 @@ jobs:
       CELL_ID: ${{ matrix.id }}
       CELL: ${{ toJSON(matrix) }}
       ROUNDS: ${{ inputs.rounds || '15' }}
+      # Minutes the benchmark step may spend on rounds: the job's 240, less setup (about 2) and the
+      # step's own overrun of one round (linux-kvm.sh --budget starts a round only when the longest
+      # so far fits), summaries and the artifact upload.
+      BUDGET_MIN: "200"
     steps:
       # Everything outside the checkout lives under the runner's temp dir. The runner exports
       # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours. The
@@ -216,16 +220,21 @@ jobs:
           done
           ps -eo pcpu,comm --sort=-pcpu | head -6
       # 30 s settle and idle window, 20 screenshots, frame pacing in the first 3 rounds only: the
-      # nightly's 60 s, 60 s and every round would put a 15-round cell past 2.5 hours.
+      # nightly's 60 s, 60 s and every round would put a 15-round cell past 2.5 hours. --budget sizes
+      # the rounds from the measured round time: fewer than $ROUNDS when they don't fit, and every
+      # finished round is in the result file as it ends, so a cancel keeps them (the cell summary
+      # below runs either way). Three rounds is still the least summarize.py check accepts.
       - name: Benchmark
         run: |
           case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
           gpu=()
           [ "$GPU" = auto ] || gpu=(--gpu "$GPU")
+          # Niced: a 4-vCPU guest on a 4-vCPU runner otherwise starves the runner agent, which then
+          # loses its connection and fails the cell. Both arms run niced, so the comparison holds.
           ANDROID_HOME="$STOCK_SDK" ANDROID_SDK_ROOT="$STOCK_SDK" \
             nice -n 10 scripts/bench/linux-kvm.sh --api "$API" --tag "$TAG" --cores "$CORES" --ram "$RAM" "${gpu[@]}" \
             --arms "emu stock" --rounds "$ROUNDS" --settle 30 --window 30 --shots 20 --jank 3 \
-            --port 5700 --no-quiet-gate --out bench/results
+            --budget "$BUDGET_MIN" --port 5700 --no-quiet-gate --out bench/results
       - name: Cell summary
         if: always()
         run: |

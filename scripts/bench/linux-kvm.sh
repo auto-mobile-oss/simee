@@ -3,7 +3,7 @@
 #
 #   scripts/bench/linux-kvm.sh [--image DIR | --api N [--tag TAG]] [--cores N] [--ram MB] [--gpu MODE]
 #                              [--arms "emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
-#                              [--shots N] [--jank N] [--dry-run] [--no-quiet-gate] [--rounds N] [--quick]
+#                              [--shots N] [--jank N] [--budget MIN] [--dry-run] [--no-quiet-gate] [--rounds N] [--quick]
 #                              [--out DIR]
 #
 # Each arm gets a new AVD every round (emu -create-avd -no-golden, --cores vCPUs (4), --ram MB
@@ -32,6 +32,15 @@
 # default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
 # mode either way; the stock emulator picks its own renderer without it).
 #
+# --budget MIN: a wall-clock budget for the rounds (0, the default: none). A round is started only
+# when the time used plus the longest round so far fits in MIN, so a slow cell stops at fewer
+# rounds than --rounds, measured, instead of being cut off by the job's timeout; the first round
+# always runs. Every finished round is written to the result file (the JSON and linux-kvm-summary.md)
+# as it ends, so a run that is cancelled or times out anyway keeps the rounds it finished, and
+# summarize.py check judges them: fewer than 3 are not publishable, as ever. A call that hangs
+# (simee screenshot, adb screencap, the jank run) is killed after BENCH_CALL_TIMEOUT s (60) and
+# counts as a failed call.
+#
 # --dry-run prints the plan (what would run, with which ports, image and timings) and exits before
 # building or booting anything. --no-quiet-gate skips the quiet-host gate (scripts/bench/quiet.sh,
 # when it exists): a hosted runner is never idle, so the workflow passes it and the load is
@@ -59,6 +68,7 @@ ram=2048
 gpu=""
 arms=emu
 dry=0
+budget=0
 BENCH_ROUNDS=5
 while [ $# -gt 0 ]; do
   case $1 in
@@ -114,6 +124,10 @@ while [ $# -gt 0 ]; do
       arms=$2
       shift 2
       ;;
+    --budget)
+      budget=$2
+      shift 2
+      ;;
     --dry-run)
       dry=1
       shift
@@ -130,7 +144,7 @@ if [ "$BENCH_QUICK" = 1 ]; then
   shots=5
 fi
 [ -n "$jank" ] || jank=$BENCH_ROUNDS
-for v in port settle window shots jank cores ram; do
+for v in port settle window shots jank cores ram budget; do
   case ${!v} in '' | *[!0-9]*) bench_die "--$v needs a number" ;; *) ;; esac
 done
 if [ -n "$api" ]; then
@@ -154,7 +168,7 @@ linux-kvm.sh plan (dry run: nothing is built, created or booted)
   arms          ${arm_list[*]}$([ ${#arm_list[@]} -gt 1 ] && echo " (order alternating each round: ${arm_list[*]}, then reversed)")
   AVD           bench-kvm-<pid>-<round>-<arm>, one per arm per round: emu -create-avd -no-golden -cores $cores -memory $ram -lcd $lcd
   ports         console $port, adb $((port + 1))
-  rounds        $BENCH_ROUNDS
+  rounds        $BENCH_ROUNDS$([ "$budget" -gt 0 ] && echo ", fewer when ${budget} min would be exceeded (the longest round so far must fit)")
   accel         -accel on (KVM or fail)$([ -n "$gpu" ] && echo "; -gpu $gpu on every arm")
   quiet gate    $([ "$BENCH_QUIET_GATE" = 1 ] && echo "on (scripts/bench/quiet.sh, when present)" || echo "off (--no-quiet-gate): load is recorded, not gated")
   each round    1. cold boot to sys.boot_completed (adb listing time, peak RSS)
@@ -240,14 +254,18 @@ pct() {
 }
 # time_calls N CMD...: runs CMD N times (output discarded) and prints each call's wall ms, one per line.
 time_calls() {
-  local n=$1 i t0
+  local n=$1 i t0 bad=0
   shift
   for i in $(seq 1 "$n"); do
     t0=$(now)
-    "$@" >/dev/null 2>&1 || {
+    if ! with_timeout "$@" >/dev/null 2>&1; then
       echo "$*: failed" >&2
+      # A wedged guest answers none of them: don't wait out every call.
+      bad=$((bad + 1))
+      [ "$bad" -lt 3 ] || break
       continue
-    }
+    fi
+    bad=0
     since "$t0" 4 | awk '{ printf "%.1f\n", $1 * 1000 }'
   done
 }
@@ -302,7 +320,7 @@ measure() {
   : >"$BENCH_WORK/shots-simee.txt"
   if [ "$arm" = emu ]; then
     # A first call warms the path (the server's first frame); it isn't counted.
-    "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >/dev/null 2>&1
+    with_timeout "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >/dev/null 2>&1
     time_calls "$shots" "$BENCH_SIMEE" screenshot "$avd" "$BENCH_WORK/shot.png" >"$BENCH_WORK/shots-simee.txt"
   fi
   time_calls "$shots" "$BENCH_ADB" -s "emulator-$port" exec-out screencap -p >"$BENCH_WORK/shots-adb.txt"
@@ -317,7 +335,7 @@ measure() {
     fi
   done
   if [ "$BENCH_ROUND" -le "$jank" ]; then
-    jank_line=$(ANDROID_HOME=$BENCH_SDK "$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null | tail -1)
+    jank_line=$(ANDROID_HOME=$BENCH_SDK BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} with_timeout "$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null | tail -1)
     bench_log "round $BENCH_ROUND $arm jank: $jank_line"
     bench_sample "$label" "janky frames, %" "$(field janky_pct "$jank_line")"
     bench_sample "$label" "frame time p50, ms" "$(field p50 "$jank_line")"
@@ -329,26 +347,15 @@ measure() {
   avd_delete "$avd"
 }
 
-for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
-  order=("${arm_list[@]}")
-  if [ $((BENCH_ROUND % 2)) = 0 ]; then
-    order=()
-    for ((i = ${#arm_list[@]} - 1; i >= 0; i--)); do order+=("${arm_list[i]}"); done
-  fi
-  for arm in "${order[@]}"; do measure "$arm"; done
-done
-
-columns=""
-for arm in "${arm_list[@]}"; do columns="${columns:+$columns,}$(label_of "$arm")"; done
-if [ "$jank" -ge "$BENCH_ROUNDS" ]; then pacing="every round"; elif [ "$jank" = 0 ]; then pacing="no round"; else pacing="rounds 1 to $jank"; fi
-config="$IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $lcd, $cores vCPUs, $ram MB${gpu:+, -gpu $gpu}"
-table=$(bench_finish "$columns" "GitHub runner, Linux with KVM (-accel on); image $config; ${settle} s settle, ${window} s idle window, ${shots} screenshots per round, frame pacing in $pacing. Not comparable with a quiet-host row.")
-printf '%s\n' "$table"
-result=""
-for f in "$BENCH_OUT"/linux-kvm-*.json; do
-  [ -e "$f" ] && case $f in *.host.json) ;; *) [ -z "$result" ] || [ "$f" -nt "$result" ] && result=$f ;; esac
-done
-if [ -n "$result" ]; then
+# write_result [NOTE]: the result of the rounds finished so far, written (JSON, host record, summary
+# table) after every round and again at the end, to one file. Prints the table.
+write_result() {
+  local columns="" arm pacing config table result
+  for arm in "${arm_list[@]}"; do columns="${columns:+$columns,}$(label_of "$arm")"; done
+  if [ "$jank" -ge "$BENCH_ROUNDS" ]; then pacing="every round"; elif [ "$jank" = 0 ]; then pacing="no round"; else pacing="rounds 1 to $jank"; fi
+  config="$IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $lcd, $cores vCPUs, $ram MB${gpu:+, -gpu $gpu}"
+  table=$(bench_checkpoint "$columns" "GitHub runner, Linux with KVM (-accel on); image $config; ${settle} s settle, ${window} s idle window, ${shots} screenshots per round, frame pacing in $pacing. Not comparable with a quiet-host row.${1:+ $1}")
+  result=$BENCH_RESULT
   python3 -I - "$result" "$profile" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
@@ -360,8 +367,37 @@ EOF
     echo
     printf '%s\n' "$table"
   } >"$BENCH_OUT/linux-kvm-summary.md"
-  bench_log "result: $result"
-fi
+  printf '%s\n' "$table"
+}
+
+# The rounds. With --budget, a round starts only when the longest round so far still fits.
+started=$SECONDS
+longest=0
+done_rounds=0
+stopped=""
+for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+  if ! bench_budget_allows "$budget" $((SECONDS - started)) "$longest" "$done_rounds"; then
+    stopped="Stopped after $done_rounds of $BENCH_ROUNDS rounds: the ${budget} min budget leaves no room for another (the longest round took $((longest / 60)) min $((longest % 60)) s)."
+    bench_log "$stopped"
+    break
+  fi
+  round_start=$SECONDS
+  order=("${arm_list[@]}")
+  if [ $((BENCH_ROUND % 2)) = 0 ]; then
+    order=()
+    for ((i = ${#arm_list[@]} - 1; i >= 0; i--)); do order+=("${arm_list[i]}"); done
+  fi
+  for arm in "${order[@]}"; do measure "$arm"; done
+  done_rounds=$BENCH_ROUND
+  [ $((SECONDS - round_start)) -le "$longest" ] || longest=$((SECONDS - round_start))
+  # A partial result, in case the job is cancelled or times out before the next round ends.
+  if [ "$BENCH_ROUND" -lt "$BENCH_ROUNDS" ]; then
+    write_result "PARTIAL: $BENCH_ROUND of $BENCH_ROUNDS rounds finished when this was written." >/dev/null
+  fi
+done
+
+write_result "$stopped"
+bench_log "result: $BENCH_RESULT"
 
 # A run that measured nothing must not look green: every arm needs a number from at least one
 # round (a failed or empty cell is not one) for every metric it measures, and some boot must have
