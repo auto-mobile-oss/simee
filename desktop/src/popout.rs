@@ -2809,6 +2809,14 @@ fn screen(d: &Popped) -> El {
             });
         })
         .on_key(device_key)
+        .on_key_up(|w: &mut Window, k: &KeyEvent, _: &mut Tx| crate::vision_nav::key_up(w, k))
+        .on_wheel(|w: &mut Window, e: rune::WheelEvent, tx: &mut Tx| {
+            let on = crate::vision_nav::wheel(w, e.dy);
+            if on {
+                tx.request_poll();
+            }
+            on
+        })
         // A headset's head turns with ⌘ and the mouse, and a Vision Pro's gaze follows the
         // pointer, as on the main window's stage (#1536).
         .on_pointer_move_local(|w: &mut Window, p: rune::PointerEvent, tx: &mut Tx| {
@@ -3034,6 +3042,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => crate::vision_nav::toggle(w),
             Action::Head(step) => crate::vision_nav::step(w, step),
             Action::Recenter => crate::vision_nav::recenter(w),
+            Action::CycleHeadSpeed => crate::vision_nav::cycle_speed(w),
             action => perform_action(w, action, t, tx),
         }
     }
