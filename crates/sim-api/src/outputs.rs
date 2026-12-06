@@ -387,7 +387,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "import",
         "{device: @device, system_image?: string, mismatch?: string|null, runtime?: {identifier: string, name: string,
             version: string, build: string}, dropped: [string], extracted: object, exported_as: string, guest_identity?: object,
-            note?: string, resume?: string, relink_hints: [@link_hint]}",
+            note?: string, notes?: [string], resume?: string, relink_hints: [@link_hint]}",
     ),
     (
         "app_export",

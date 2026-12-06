@@ -2020,6 +2020,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("import", params)?;
             writeln!(out, "{}", text(&r["device"]["udid"]))?;
             writeln!(err, "simee: {}", text(&r["note"]))?;
+            for n in items(&r["notes"]) {
+                writeln!(err, "simee: {}", text(n))?;
+            }
             if r["mismatch"].is_string() {
                 writeln!(err, "simee: {}", text(&r["mismatch"]))?;
             }
