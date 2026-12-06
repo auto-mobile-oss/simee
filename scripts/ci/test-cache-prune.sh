@@ -60,4 +60,25 @@ echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?
 if [ "$rc" = 0 ] && [[ $out == "no superseded"* ]]; then pass "nothing to prune is quiet"; else fail "nothing to prune is quiet"; fi
+# Deleting for real, through a fake `gh`: id 1 deletes, id 3 is already gone (another prune got it
+# first), id 5 fails.
+mkdir "$work/bin"
+cat >"$work/bin/gh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *--paginate*) cat "$work/caches.json" ;;
+  *caches/1) ;;
+  *caches/3) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  *) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/gh"
+out=$(PATH="$work/bin:$PATH" GITHUB_REPOSITORY=o/r bash "$here/cache-prune.sh" 2>&1)
+rc=$?
+has "a delete is reported" "deleted 1 "
+has "an entry already deleted is not a failure" "already gone 3 "
+has "a failed delete warns" "::warning::could not delete cache 5 "
+has "a failed delete says why" "HTTP 500"
+has "only what was deleted counts" "1.00 GB"
+if [ "$rc" = 1 ]; then pass "a failed delete fails the run"; else fail "a failed delete fails the run (got $rc)"; fi
 exit $((fails > 0))
