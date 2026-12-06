@@ -508,7 +508,15 @@ static __thread int g_depth;
 // `g_depth` (thread-local storage isn't safe before libSystem init: iOS 26.5's distnoted crash-looped
 // on it) or any other shaper state: it calls the real function. A plain atomic, never TLS.
 static _Atomic int g_ready;
-static inline int shaping_idle(void) { return atomic_load_explicit(&g_ready, memory_order_acquire) && g_depth == 0; }
+// The only code that reads `g_depth`: everything else calls this. Clang computes a thread-local's address with a call to its
+// descriptor's thunk (`blr`) and treats that as pure, so it hoists it to a hook's entry, ahead of
+// the `g_ready` check: iOS 26.5's distnoted still crash-looped with the check in place (#1239).
+// Behind a `noinline` function with a compiler barrier the thunk runs only where a caller asks.
+__attribute__((noinline)) static int *depth(void) {
+    __asm__ volatile("" ::: "memory");
+    return &g_depth;
+}
+static inline int shaping_idle(void) { return atomic_load_explicit(&g_ready, memory_order_acquire) && *depth() == 0; }
 
 static uint32_t fd_get(int fd) { return fd >= 0 && fd < MAX_FD ? atomic_load_explicit(&g_fd[fd], memory_order_relaxed) : 0; }
 
@@ -773,9 +781,9 @@ static ssize_t udp_recv(int fd, void *b, size_t n, int fl, struct sockaddr *from
     m.msg_iovlen = 1;
     m.msg_control = control;
     m.msg_controllen = sizeof control;
-    g_depth++;
+    (*depth())++;
     ssize_t r = recvmsg(fd, &m, fl);
-    g_depth--;
+    (*depth())--;
     if (r >= 0) {
         if (fromlen) *fromlen = m.msg_namelen;
         if (!(fl & MSG_PEEK)) deliver_at(cmsg_arrival(&m), p);
@@ -825,7 +833,7 @@ static int my_connect(int fd, const struct sockaddr *sa, socklen_t len) {
 DYLD_INTERPOSE(my_connect, connect)
 
 // Runs `call`; true when it was the outermost call and the shaper is ready (so the caller paces).
-#define OUTER(call) (atomic_load_explicit(&g_ready, memory_order_acquire) ? (g_depth++, _r = (call), g_depth--, shaping_idle()) : ((_r = (call)), 0))
+#define OUTER(call) (atomic_load_explicit(&g_ready, memory_order_acquire) ? ((*depth())++, _r = (call), (*depth())--, shaping_idle()) : ((_r = (call)), 0))
 
 static ssize_t my_send(int fd, const void *b, size_t n, int fl) {
     ssize_t _r;

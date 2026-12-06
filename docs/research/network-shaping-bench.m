@@ -94,7 +94,7 @@ static void tcp(const char *ip, int port, int n) {
         got += (size_t)r;
     }
     double secs = now() - b0;
-    printf("tcp ok connect=%.0fms avg_rtt=%.0fms echo256k=%.2fs (%.0f kbps)\n", conn * 1000, rtt * 1000 / n, secs, got * 8 / 1000.0 / secs);
+    printf("tcp ok connect=%.0fms avg_rtt=%.0fms echo256k=%.2fs (%.0f kbps) avg_rtt_us=%.1f\n", conn * 1000, rtt * 1000 / n, secs, got * 8 / 1000.0 / secs, rtt * 1e6 / n);
     close(fd);
 }
 static void udp(const char *ip, int port, int n) {
@@ -109,7 +109,7 @@ static void udp(const char *ip, int port, int n) {
         if (sendto(fd, b, 64, 0, (struct sockaddr *)&a, sizeof a) < 0) { errs++; continue; }
         if (recvfrom(fd, b, sizeof b, 0, NULL, NULL) > 0) { replies++; rtt += now() - s0; }
     }
-    printf("udp %s sent=%d send_errors=%d replies=%d avg_rtt=%.0fms\n", replies ? "ok" : "err", n, errs, replies, replies ? rtt * 1000 / replies : 0);
+    printf("udp %s sent=%d send_errors=%d replies=%d avg_rtt=%.0fms avg_rtt_us=%.1f\n", replies ? "ok" : "err", n, errs, replies, replies ? rtt * 1000 / replies : 0, replies ? rtt * 1e6 / replies : 0);
     close(fd);
 }
 static void nw(const char *host, int port, int n, BOOL udpMode) {
