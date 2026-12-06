@@ -265,6 +265,11 @@ fn main() -> ExitCode {
     // Before any thread starts: a shell-started process has no role, and the kernel flattens
     // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
     emu_hvf::host::set_foreground_role();
+    // Also before any thread starts: the GPU renderer's threads, which emu doesn't create, start
+    // at user-initiated instead of the default class a host compile's threads share (#1645).
+    if render_qos(std::env::var(RENDER_QOS_VAR).ok().as_deref()) {
+        emu_hvf::host::class_new_threads(emu_hvf::host::Qos::UserInitiated);
+    }
     match real_main() {
         Ok(code) => code,
         Err(e) => {
@@ -272,6 +277,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Turns off the user-initiated start class for threads emu doesn't create when `0`, `off` or
+/// `false` (#1645).
+const RENDER_QOS_VAR: &str = "SIMEE_EMU_RENDER_QOS";
+
+/// Whether threads emu doesn't create (the renderer's) start at user-initiated: on unless
+/// [`RENDER_QOS_VAR`] turns it off.
+fn render_qos(var: Option<&str>) -> bool {
+    !matches!(var.map(str::trim), Some("0" | "off" | "false"))
 }
 
 /// `-create-avd`: writes the AVD shaped like its image's form factor (a round watch, a TV, an XR
@@ -725,6 +740,16 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn render_qos_is_on_unless_turned_off() {
+        assert!(render_qos(None));
+        assert!(render_qos(Some("1")));
+        assert!(render_qos(Some("")));
+        for off in ["0", "off", "false", " 0 "] {
+            assert!(!render_qos(Some(off)), "{off}");
+        }
+    }
 
     #[test]
     fn startup_refuses_below_the_android_floor_and_names_what_is_off() {

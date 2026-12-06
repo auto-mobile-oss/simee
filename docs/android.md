@@ -1770,6 +1770,26 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   user-initiated and default all ran at priority 31 (`ps -M`), so the process's QoS ceiling was
   default there. Whether vCPUs reach a higher tier when emu is started from Terminal or a
   launchd job, and whether that changes boot or settle time, is not yet measured.
+  Since #1641 emu takes the foreground application role, so the classes hold (vCPUs 47, device
+  workers 37).
+
+- **The renderer's threads (#1645).** gfxstream creates its own threads (the render thread per
+  guest connection, the thread pool, the sync and post threads) and never calls back into emu on
+  most of them, so they ran at the default class (priority 31), level with a host compile. Under
+  load the guest's frame work waits on them: each frame makes several guest-to-renderer round
+  trips. emu now installs a pthread introspection hook before any thread starts
+  (`emu_hvf::host::class_new_threads`): every thread starting without a class makes itself
+  user-initiated (37) as its first act, which needs no privilege. emu's own threads set their
+  class afterwards and keep it; the vCPUs stay above at 47. `SIMEE_EMU_RENDER_QOS=0` turns it
+  off. Smoke A/B (not publishable: the host never passed the quiet gate; M3 Max, 2026-12-05; one
+  API 36 google_apis phone, release emu, `-no-window`; 24 busy loops from the lane on top of
+  other lanes' load; arms interleaved ABBA, each a fresh boot): under load, cold Settings launch
+  medians 322, 273, 354 ms on vs 387, 582, 1153 ms off; `scripts/android-jank.sh` janky frames
+  73, 28, 42, 20, 38% on (load 12-59) vs 41, 44, 50, 31, 68% off (load 13-142), medians 38 vs
+  44%. The vCPUs don't starve: `sample` during the swipes shows 1475 and 1937 vCPU samples in
+  `hv_trap` on vs 2333 and 3464 off. Quiet (load 6-12): jank 0-2% and launch 110-137 ms on, 0-6%
+  and 121-159 ms off, so no cost there. The janky-frame spread under load is wider than the
+  difference; the launch result is the clearer one.
 
 - **GPU state across guest resets.** The renderer is process-wide and outlives each boot, but a
   reset left the guest's virtio-gpu contexts and resources in it. An orderly `adb reboot` hid
