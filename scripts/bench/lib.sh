@@ -356,7 +356,7 @@ avd_create() {
   local name=$1 sysdir=$2 nog=()
   shift 2
   [ -e "$BENCH_AVD_HOME/$name.avd" ] && bench_die "AVD $name already exists; not touching it"
-  if "$BENCH_EMU" -help 2>&1 | grep -q -- '-no-golden'; then
+  if grep -q -- '-no-golden' < <("$BENCH_EMU" -help 2>&1); then
     nog=(-no-golden)
     AVD_MODE="fresh, -no-golden"
   else AVD_MODE=fresh; fi
@@ -444,7 +444,7 @@ android_boot() {
       r=$(rss_mb "$BOOT_PID")
       [ "${r:-0}" -gt "$PEAK_RSS_MB" ] && PEAK_RSS_MB=$r
     fi
-    [ -z "$ADB_S" ] && "$BENCH_ADB" -s "$serial" get-state 2>/dev/null | grep -q device && ADB_S=$(since "$t0")
+    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$t0")
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
       return 0
@@ -474,7 +474,7 @@ android_stop() {
 launcher_s() {
   local serial=$1 t0=$2 deadline=$((SECONDS + ${3:-120}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    "$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus | grep -qi launcher && {
+    grep -qi launcher < <("$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
       since "$t0" 1
       return
     }
@@ -516,7 +516,7 @@ ios_create() {
   bench_log "created simulator $1 $IOS_UDID"
 }
 ios_delete() {
-  xcrun simctl list devices | grep -qF "($1)" || return 0
+  grep -qF "($1)" < <(xcrun simctl list devices) || return 0
   [ -n "${BENCH_KEEP_DEVICES:-}" ] && {
     bench_log "kept simulator $1"
     return 0
@@ -529,7 +529,7 @@ ios_shutdown() {
   local i
   xcrun simctl shutdown "$1" >/dev/null 2>&1
   for i in $(seq 1 60); do
-    xcrun simctl list devices | grep -F "$1" | grep -q '(Shutdown)' && return 0
+    grep -q '(Shutdown)' < <(xcrun simctl list devices | grep -F "$1") && return 0
     sleep 1
   done
   return 1

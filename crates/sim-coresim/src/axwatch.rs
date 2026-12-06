@@ -11,7 +11,7 @@
 //! differs from the last one yielded. A static screen gets no read at all: there is no idle poll.
 
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use sim_core::a11y::ios_ax::Observation;
@@ -44,9 +44,10 @@ pub struct Change {
 
 /// A watch on one device's screen.
 pub struct Watch {
-    // Dropped before `server` (fields drop in order): the stream closes before the helper stops.
+    // Dropped before `server` (fields drop in order): the stream closes before the helper stops
+    // (when this holds the last handle on it).
     _triggers: Triggers,
-    server: AxServer,
+    server: Arc<Mutex<AxServer>>,
     rx: mpsc::Receiver<Event>,
     _poked: Option<pokes::Subscription>,
     debounce: Debounce,
@@ -65,17 +66,31 @@ impl Watch {
     }
 
     /// The watch over an already started helper, with these timings.
-    pub fn over(mut server: AxServer, timings: Timings) -> Result<Self> {
+    pub fn over(server: AxServer, timings: Timings) -> Result<Self> {
+        Self::shared(Arc::new(Mutex::new(server)), timings)
+    }
+
+    /// The watch over a helper others use too (a caller that keeps one helper per device and
+    /// observes through it between the watch's reads): each settle and read holds its lock, and the
+    /// helper stops when the last handle on it goes.
+    pub fn shared(server: Arc<Mutex<AxServer>>, timings: Timings) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let poked = server.udid().map(|udid| pokes::subscribe(udid, tx.clone()));
-        let (triggers, automation) = server.triggers(tx)?;
+        let mut helper = lock(&server);
+        let poked = helper.udid().map(|udid| pokes::subscribe(udid, tx.clone()));
+        let (triggers, automation) = helper.triggers(tx)?;
         let mut debounce = Debounce::new(timings);
         let started = Instant::now();
-        let current = server.observe()?;
+        let current = helper.observe()?;
+        drop(helper);
         let (structural, full) = observation_hashes(&current);
         debounce.base(started, structural, full);
         let settle = if automation { Settle::Actions } else { Settle::Quiet };
         Ok(Self { server, rx, _triggers: triggers, _poked: poked, debounce, settle, current, ended: None, reads: 1 })
+    }
+
+    /// The helper this watch reads through.
+    pub fn server(&self) -> &Arc<Mutex<AxServer>> {
+        &self.server
     }
 
     /// The screen as of the last change (or the first read).
@@ -95,9 +110,13 @@ impl Watch {
 
     /// The next change, or `None` when none came before `until`. `until` is checked before each
     /// read starts, so a call returns at most one read's length after it (a read under way is let
-    /// finish; the triggers it didn't answer wait for the next call). An error ends the watch (the
-    /// helper or its trigger stream is gone); start a new one.
+    /// finish; the triggers it didn't answer wait for the next call). The exception is a read
+    /// already due when the call comes: that one runs even when `until` has passed, so
+    /// `next(Instant::now())` (a `watch {wait_ms: 0}`) reads a due change instead of always
+    /// answering `None` (#2180). An error ends the watch (the helper or its trigger stream is gone);
+    /// start a new one.
     pub fn next(&mut self, until: Instant) -> Result<Option<Change>> {
+        let mut read_once = false;
         loop {
             if let Some(why) = &self.ended {
                 return Err(Error::Service { op: "watch", message: format!("the trigger stream ended: {why}") });
@@ -105,15 +124,18 @@ impl Watch {
             while let Ok(event) = self.rx.try_recv() {
                 self.take(event);
             }
-            // `until` first: a read that is due waits for the next call once it has passed, so a
-            // steady stream of triggers that change nothing (a playing video's 4002s), or reads
-            // slower than the debounce, can't hold the caller past it.
+            // `until` before every read but a first one already due: a read that comes due later
+            // waits for the next call once `until` has passed, so a steady stream of triggers that
+            // change nothing (a playing video's 4002s), or reads slower than the debounce, can't
+            // hold the caller past it.
             let now = Instant::now();
-            if now >= until {
+            let due = self.debounce.due(self.settle);
+            let due_now = due.is_some_and(|at| at <= now);
+            if now >= until && (read_once || !due_now) {
                 return Ok(None);
             }
-            let due = self.debounce.due(self.settle);
-            if due.is_some_and(|at| at <= now) {
+            if due_now {
+                read_once = true;
                 if let Some(change) = self.read()? {
                     return Ok(Some(change));
                 }
@@ -140,18 +162,28 @@ impl Watch {
         let read_started = Instant::now();
         self.debounce.begin_read(read_started);
         let settle = self.settle;
+        let mut server = lock(&self.server);
         // Asked every time: the helper answers at once when automation mode is off, and says
         // whether it has been turned on (or off) since.
-        let settled = self.server.settle(SETTLE_WITHIN)?;
+        let settled = server.settle(SETTLE_WITHIN)?;
         self.settle = if settled.automation { Settle::Actions } else { Settle::Quiet };
-        let mut observation = self.server.observe()?;
+        let mut observation = server.observe()?;
+        drop(server);
         // A process whose read failed keeps its last good windows: a failed read isn't a change.
         keep_failed(&self.current, &mut observation);
         self.reads += 1;
         let read_ended = Instant::now();
         let (structural, full) = observation_hashes(&observation);
         let (outcome, causes) = self.debounce.end_read(read_ended, structural, full);
-        let Outcome::Changed { structural } = outcome else { return Ok(None) };
+        // `automation` is outside the hashes (it isn't the screen), but a read that finds it moved
+        // is a change too: an assert (or a runner's session ending) shows on the next diff, not
+        // only once a tree changes.
+        let automation_moved = observation.automation.is_some() && observation.automation != self.current.automation;
+        let structural = match outcome {
+            Outcome::Changed { structural } => structural,
+            Outcome::Same if automation_moved => false,
+            Outcome::Same => return Ok(None),
+        };
         self.current = observation.clone();
         Ok(Some(Change {
             observation,
@@ -163,6 +195,10 @@ impl Watch {
             read_ended,
         }))
     }
+}
+
+fn lock(server: &Mutex<AxServer>) -> MutexGuard<'_, AxServer> {
+    server.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -187,6 +223,8 @@ mod tests {
         settles: AtomicUsize,
         /// How long each `observe` takes, in milliseconds.
         delay_ms: AtomicU64,
+        /// The `automation` each `observe` answers, when it says.
+        automation: Mutex<Option<bool>>,
     }
 
     fn read_frame(conn: &mut UnixStream) -> Option<serde_json::Value> {
@@ -241,8 +279,12 @@ mod tests {
                                 std::thread::sleep(Duration::from_millis(shown.delay_ms.load(Ordering::SeqCst)));
                                 shown.observes.fetch_add(1, Ordering::SeqCst);
                                 let label = shown.label.lock().expect("label").clone();
+                                let automation = match *shown.automation.lock().expect("automation") {
+                                    Some(on) => format!(r#""automation":{on},"#),
+                                    None => String::new(),
+                                };
                                 format!(
-                                    r#"{{"t":"observe","v":1,"ms":1,"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
+                                    r#"{{"t":"observe","v":1,"ms":1,{automation}"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
                                     {{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":
                                     [{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}}}]}}"#
                                 )
@@ -365,6 +407,46 @@ mod tests {
         assert!(watch.reads() > 1, "it read meanwhile");
         drop(watch);
         feeder.join().expect("feeder");
+    }
+
+    #[test]
+    fn a_read_already_due_runs_even_when_until_is_now() {
+        let (server, device, triggers) = stand_in("axwatch-test-due");
+        // A quiet wait longer than the first call, so that call takes the trigger and returns
+        // before the read comes due.
+        let timings = Timings { quiet: Duration::from_millis(200), quiet_cap: Duration::from_secs(1), ..fast() };
+        let mut watch = Watch::over(server, timings).expect("watch");
+        *device.label.lock().expect("label") = "Two".into();
+        triggers.send(r#"{"t":"trigger","n":1001,"pid":9}"#.into()).expect("send");
+        assert!(watch.next(Instant::now() + Duration::from_millis(100)).expect("next").is_none(), "not due yet");
+        assert_eq!(device.observes.load(Ordering::SeqCst), 1, "only the base read");
+        std::thread::sleep(Duration::from_millis(300));
+        // `wait_ms: 0`: the due read runs, once.
+        let change = watch.next(Instant::now()).expect("next").expect("the due change");
+        assert_eq!(label(&change.observation), Some("Two"));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 2);
+        // Nothing is due now: it answers at once, reading nothing.
+        assert!(watch.next(Instant::now()).expect("next").is_none());
+        assert_eq!(device.observes.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_read_that_finds_only_automation_moved_yields_a_change() {
+        let (server, device, _triggers) = stand_in("axwatch-test-automation");
+        *device.automation.lock().expect("automation") = Some(false);
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        assert_eq!(watch.current().automation, Some(false));
+        // An assert turns it on and pokes the watch; no tree changed.
+        *device.automation.lock().expect("automation") = Some(true);
+        pokes::poke("axwatch-test-automation", Cause::simee("watch"));
+        let change = watch.next(Instant::now() + Duration::from_secs(5)).expect("next").expect("a change");
+        assert_eq!(change.observation.automation, Some(true));
+        assert!(!change.structural, "no tree changed");
+        assert_eq!(watch.current().automation, Some(true));
+        // The same again is no change.
+        pokes::poke("axwatch-test-automation", Cause::simee("watch"));
+        assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
+        assert_eq!(device.observes.load(Ordering::SeqCst), 3);
     }
 
     #[test]

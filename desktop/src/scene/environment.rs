@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::tok::{radius, type_};
+use rune::wgpu;
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
 use sim_core::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved, Settings};
