@@ -208,7 +208,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 26] = [
+pub const SHARED_LABELS: [&str; 27] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
