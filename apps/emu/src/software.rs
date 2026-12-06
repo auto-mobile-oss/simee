@@ -168,6 +168,7 @@ pub fn boot(
             network: inst.network.clone(),
             nat_flows: inst.nat_flows.clone(),
             audio: inst.audio_tap.clone(),
+            audio_tee: crate::console::audio_tee(&avd.dir, &inst.audio_tap),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
             // Always `None` here (software mode has no balloon): `memory` reports the host's side,

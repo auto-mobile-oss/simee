@@ -1065,6 +1065,29 @@ release emu, `-no-audio`): a 3 s 1 kHz mono S16 tone played with `su 0 tinyplay`
 48 kHz mono S16, `peak_hz` 999.98, -9.03 dBFS (the tone's level), no frames dropped. A tone played
 through AudioFlinger isn't checked yet: these images have no app for an `audio/wav` VIEW intent.
 
+**The audio tee (#1058).** A recording's Android audio comes from a tee beside the capture: while
+any holder holds it, emu writes what the guest plays to `<avd>/simee/audio-<pid>-tee.ring`
+(`crates/emu-vmm/src/audio/tee.rs`, layout in `crates/sim-core/src/audio_tee.rs`):
+
+```
+audio tee start <holder>    # holds the tee (the first hold makes the ring); replies its state and path
+audio tee status            # running or stopped, path, holders, records, frames, frames dropped
+audio tee stop <holder>     # lets go; the last holder stops it and removes the ring
+```
+
+Each buffer is stamped with when its first frame plays by the card's pacing (after everything
+queued before it, from the stream's cursor), on the host clock a recording uses
+(`sim_hostclock::mono_ns`), and stored as stereo s16 at the guest's rate in fixed 4 KiB slots of a
+4 MiB ring (about 10 s of one-period buffers). The tee is a tap listener with its own bounded
+queue and thread, so it never delays a buffer's completion: a listener that falls behind loses
+buffers (counted), and the next record says it doesn't continue the last, as does one the reader
+was lapped on, so the recording starts a new segment there instead of joining across the hole.
+Holders are named (`record_start` uses `rec-<pid>-<n>`), so two takes of one device share the ring
+and neither ends the other's; a holder whose process died stays until emu exits (its cost is one
+copy per buffer). The ring is the user's own file in the private state directory; one left by a
+crashed emu is removed by its PID at the next boot, as the display's rings are. The stock emulator
+and software mode (QEMU) have no tee.
+
 `audio_mute` before API 35 sets the media volume to 0, keeping the index it replaced in the
 guest's `/data/local/tmp/simee-media-mute` for the unmute. On API 34 the shell's `cmd
 media_session volume` changes nothing (AudioService notes the app op `AUDIO_MEDIA_VOLUME` for the

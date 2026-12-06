@@ -8,6 +8,7 @@
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `apple_tooling.rs` (`simctl runtime list`/`match list`/`list devices` and `xcodes` output: the Apple tooling inventory, SDK-to-runtime mismatches and check; fixtures in `testdata/`)
 - `art_trace.rs` (ART's streaming method trace, `am profile start --streaming`: methods, threads, exact calls and wall time per method with self time, composables by their `Composer` parameter; a cut or foreign file is an error or `Cut`, never a panic; `testing::Writer` encodes one; #723, docs/research/compose-method-trace.md)
+- `audio_tee.rs` (emu's audio tee ring, #1058: the header, fixed slots of stereo s16 each stamped with the host time its first frame plays, the seqlock that makes a lapped or half-written slot a loss and a discontinuity, never torn audio; `Writer` for emu, `Reader` for a recorder, the `audio-<pid>-tee.ring` name)
 - `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back)
 - BGRA→RGBA conversion
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)

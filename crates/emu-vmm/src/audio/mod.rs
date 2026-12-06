@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 pub mod host;
 pub mod inject;
 pub mod tap;
+pub mod tee;
 
 /// What the card may do on the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

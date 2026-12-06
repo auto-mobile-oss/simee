@@ -886,7 +886,9 @@ fn remove_stale_rings(dir: &Path) {
         for e in entries.flatten() {
             let name = e.file_name();
             let Some(name) = name.to_str().filter(|n| n.ends_with(".ring") || n.ends_with(SHM_MARK)) else { continue };
-            let Some(pid) = name.strip_prefix("frames-").and_then(|n| n.split('-').next()?.parse::<i32>().ok()) else { continue };
+            // The display's rings, and the audio tee's (`audio-<pid>-tee.ring`, #1058).
+            let pid = name.strip_prefix("frames-").and_then(|n| n.split('-').next()?.parse::<i32>().ok());
+            let Some(pid) = pid.or_else(|| sim_core::audio_tee::pid_of(name).and_then(|p| i32::try_from(p).ok())) else { continue };
             if process_gone(pid) {
                 if name.ends_with(SHM_MARK) {
                     remove_marked_shm(&e.path());
@@ -1362,6 +1364,21 @@ mod tests {
         assert!(!dead_mark.exists() && emu_hvf::shm::open_read(&dead).is_err(), "the dead process's ring and mark");
         assert!(live_mark.exists() && emu_hvf::shm::open_read(&live).is_ok(), "ours stays");
         emu_hvf::shm::unlink(&live).expect("unlink");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #1058: a crashed emulator's audio tee ring goes the same way, by its PID.
+    #[test]
+    fn stale_audio_tee_rings_go() {
+        let root = scratch("stale-tee");
+        let dir = root.join("simee");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (dead, live) = (dir.join("audio-2147483646-tee.ring"), dir.join(sim_core::audio_tee::file_name(std::process::id())));
+        for f in [&dead, &live] {
+            std::fs::write(f, b"").expect("ring");
+        }
+        remove_stale_rings(&dir);
+        assert!(!dead.exists() && live.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 

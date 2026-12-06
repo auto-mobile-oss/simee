@@ -2541,6 +2541,7 @@ dependencies = [
  "simee-emu-hvf",
  "simee-emu-kvm",
  "simee-emu-sparse",
+ "simee-hostclock",
  "smoltcp",
  "thiserror 2.0.21",
 ]

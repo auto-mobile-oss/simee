@@ -35,6 +35,7 @@ libc.workspace = true
 rustix.workspace = true
 sim-camera.workspace = true
 sim-core.workspace = true
+sim-hostclock.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true
 

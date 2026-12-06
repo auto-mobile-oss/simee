@@ -6,6 +6,9 @@
 //! The media stream (`STREAM_MUSIC`) is the one apps play through, so it is the one these act on.
 //! The guest's audio leaves through emu's sound card, which plays on the host's default output only
 //! when the device was booted with `audio` (and otherwise stays silent on the host).
+//!
+//! emu's console also copies what the guest plays: `audio capture` to a WAV, and `audio tee` to a
+//! ring of stamped buffers that a recording reads ([`AudioTee`], #1058).
 
 use crate::apps::{Adb, failure};
 
@@ -469,9 +472,161 @@ fn parse_focus(line: &str) -> Option<Focus> {
     })
 }
 
+/// emu's `audio tee` reply (its lines, without the `OK`), #1058.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TeeStatus {
+    pub running: bool,
+    /// The ring file in `<avd>/simee/`.
+    pub path: Option<std::path::PathBuf>,
+    pub holders: Vec<String>,
+    pub records: u64,
+    pub frames: u64,
+    pub dropped_frames: u64,
+    pub error: Option<String>,
+}
+
+/// Parses `audio tee start|stop|status`'s reply.
+pub fn parse_tee_status(lines: &[String]) -> TeeStatus {
+    let mut s = TeeStatus::default();
+    for line in lines {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "tee" => s.running = value == "running",
+            "path" if !value.is_empty() => s.path = Some(value.into()),
+            "holders" if value != "none" => s.holders = value.split(',').map(str::to_owned).collect(),
+            "records" => s.records = value.parse().unwrap_or(0),
+            "frames" => s.frames = value.parse().unwrap_or(0),
+            "frames dropped" => s.dropped_frames = value.parse().unwrap_or(0),
+            "error" => s.error = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// A hold on a running device's audio tee (#1058): what the guest plays from the hold on, each
+/// buffer stamped with the host time (`sim_hostclock::mono_ns`) its first frame plays. Dropping
+/// it lets go (emu stops the ring when its last holder does).
+pub struct AudioTee {
+    reader: sim_core::audio_tee::Reader<std::fs::File>,
+    hold: TeeHold,
+}
+
+/// The console side of a hold: lets go once, on [`TeeHold::release`] or drop.
+pub struct TeeHold {
+    port: u16,
+    holder: String,
+    released: bool,
+}
+
+impl TeeHold {
+    /// A hold of `holder` on the tee of the emu whose console is `port` (taken already).
+    pub fn new(port: u16, holder: &str) -> TeeHold {
+        TeeHold { port, holder: holder.to_owned(), released: false }
+    }
+
+    /// Lets go of the tee; emu's status as it was.
+    pub fn release(mut self) -> Result<TeeStatus, String> {
+        self.released = true;
+        crate::console::send(self.port, &[format!("audio tee stop {}", self.holder)]).map(|l| parse_tee_status(&l))
+    }
+}
+
+impl Drop for TeeHold {
+    fn drop(&mut self) {
+        if !self.released {
+            let _ = crate::console::send(self.port, &[format!("audio tee stop {}", self.holder)]);
+        }
+    }
+}
+
+impl AudioTee {
+    /// Reads the ring at `path` from its head, for `hold`.
+    pub fn open(path: &std::path::Path, hold: TeeHold) -> Result<AudioTee, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let reader = sim_core::audio_tee::Reader::open(file).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(AudioTee { reader, hold })
+    }
+
+    /// The next buffer, or `None` when the guest has played nothing newer yet.
+    pub fn read_next(&mut self) -> Result<Option<sim_core::audio_tee::Record>, String> {
+        self.reader.read_next().map_err(|e| format!("audio tee: {e}"))
+    }
+
+    /// Buffers emu wrote over before they were read.
+    pub fn lost(&self) -> u64 {
+        self.reader.lost()
+    }
+
+    /// Splits the reader from the hold, so one thread reads while another lets go.
+    pub fn into_parts(self) -> (sim_core::audio_tee::Reader<std::fs::File>, TeeHold) {
+        (self.reader, self.hold)
+    }
+}
+
+impl crate::Device {
+    /// Holds emu's audio tee as `holder` (printable, no spaces; one per reader) and opens its
+    /// ring. Needs simee's emu: the stock emulator has no tee.
+    pub fn audio_tee(&self, holder: &str) -> Result<AudioTee, String> {
+        let port = self.running_simee("audio recording")?.console_port;
+        let lines = crate::console::send(port, &[format!("audio tee start {holder}")])?;
+        let hold = TeeHold::new(port, holder);
+        let path = parse_tee_status(&lines).path.ok_or_else(|| format!("emu's `audio tee start` named no ring: {lines:?}"))?;
+        AudioTee::open(&path, hold)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1058: emu's `audio tee` reply.
+    #[test]
+    fn the_consoles_tee_report_parses() {
+        let lines = |t: &str| t.split("\r\n").map(str::to_owned).collect::<Vec<_>>();
+        let s = parse_tee_status(&lines(
+            "tee: running\r\npath: /a/simee/audio-7-tee.ring\r\nholders: rec-1,rec-2\r\nrecords: 12\r\nframes: 5760\r\nframes dropped: 4",
+        ));
+        assert_eq!(
+            s,
+            TeeStatus {
+                running: true,
+                path: Some("/a/simee/audio-7-tee.ring".into()),
+                holders: vec!["rec-1".into(), "rec-2".into()],
+                records: 12,
+                frames: 5760,
+                dropped_frames: 4,
+                error: None,
+            }
+        );
+        let stopped = parse_tee_status(&lines("tee: stopped\r\npath: /a/x.ring\r\nholders: none\r\nerror: No space left on device"));
+        assert!(!stopped.running && stopped.holders.is_empty());
+        assert_eq!(stopped.error.as_deref(), Some("No space left on device"));
+    }
+
+    /// #1058: a hold reads the ring emu writes, stamps and all; a hold already let go isn't let go twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_tee_reads_its_ring_from_the_head() {
+        use sim_core::audio_tee::{DEFAULT_SLOT_LEN, DEFAULT_SLOTS, Layout, Writer};
+        let dir = std::env::temp_dir().join(format!("simee-android-tee-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("audio-1-tee.ring");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).expect("ring");
+        let mut w = Writer::create(file, Layout { slots: DEFAULT_SLOTS, slot_len: DEFAULT_SLOT_LEN }).expect("writer");
+        w.push(1, 48_000, &[9, 9]).expect("before the hold");
+        // Port 0: nothing listens, so the drop's let-go fails quietly.
+        let hold = TeeHold { port: 0, holder: "rec".into(), released: true };
+        let mut tee = AudioTee::open(&path, hold).expect("open");
+        assert_eq!(tee.read_next(), Ok(None));
+        w.push(2_000, 48_000, &[1, -1, 2, -2]).expect("push");
+        let r = tee.read_next().expect("read").expect("record");
+        assert_eq!((r.t_mono_ns, r.rate, r.pcm), (2_000, 48_000, vec![1, -1, 2, -2]));
+        assert_eq!(tee.lost(), 0);
+        assert!(AudioTee::open(&dir.join("missing.ring"), TeeHold { port: 0, holder: "x".into(), released: true }).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_consoles_capture_report_parses() {

@@ -2512,12 +2512,48 @@ mod audio_tap {
         assert_eq!(all["recordings"].as_array().map(Vec::len), Some(1), "the refused take left nothing: {all}");
     }
 
-    /// The host's own sources: an Android device's audio is #1058's.
+    /// #1058: an Android device's emu tee into `audio/`: each ring record at its own stamp on the
+    /// recording clock, one from before the take dropped, a gap emu marks starting a segment, and
+    /// what was written before the stop still landing.
+    #[cfg(unix)]
     #[test]
-    fn the_host_refuses_an_android_devices_audio_for_now() {
+    fn an_android_tee_lands_in_segments_on_the_recording_clock() {
+        use sim_android::audio::{AudioTee, TeeHold};
+        use sim_core::audio_tee::{Layout, SLOT_HEADER_LEN, Writer};
         let rig = Rig::new();
-        let err = rig.call("record_start", json!({"audio": true})).unwrap_err();
-        assert!(err.starts_with("audio: unsupported:") && err.contains("#1058"), "{err}");
+        let path = rig.root.0.join("audio-1-tee.ring");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let mut w = Writer::create(file, Layout { slots: 64, slot_len: (SLOT_HEADER_LEN + BUF * audio::FRAME_BYTES) as u32 }).unwrap();
+        let ring = path.clone();
+        rig.rec.set_audio_sources(Arc::new(move |_, _| {
+            // Port 0: no console, so letting go of the hold fails quietly.
+            let tee = AudioTee::open(&ring, TeeHold::new(0, "rec-test"))?;
+            Ok(super::super::audio::tee_source(tee, std::time::Duration::from_millis(1)))
+        }));
+        let id = id_of(&rig.start(json!({"audio": true})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        let step = audio::frames_to_ns(BUF as u64, RATE);
+        let t0 = origin + 100_000_000;
+        w.push(origin - 50_000_000, RATE, &vec![9; BUF * 2]).unwrap();
+        for i in 0..3u64 {
+            w.push(t0 + i * step, RATE, &vec![1000 + i as i16; BUF * 2]).unwrap();
+        }
+        w.gap();
+        w.push(t0 + 5 * step, RATE, &vec![7; BUF * 2]).unwrap();
+        wait_until("the first buffer to name the track", || rig.manifest(&id).audio.is_some());
+        let stopped: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+        assert!(stopped.warnings.iter().all(|w| !w.contains("audio")), "{:?}", stopped.warnings);
+        assert_eq!(stopped.audio.and_then(|a| a.sample_rate), Some(RATE));
+        let dir = rig.dir("pixel", &id);
+        assert_eq!(
+            audio::read_index(&dir).unwrap(),
+            vec![
+                IndexLine { seq: 0, t_ns: 100_000_000, samples: 3 * BUF as u64, rate: RATE },
+                IndexLine { seq: 1, t_ns: 100_000_000 + 5 * step, samples: BUF as u64, rate: RATE },
+            ]
+        );
+        let first = std::fs::read(dir.join("audio").join(audio::segment_file(0))).unwrap();
+        assert_eq!(i16::from_le_bytes([first[0], first[1]]), 1000);
     }
 
     #[test]

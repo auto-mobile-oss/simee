@@ -40,6 +40,9 @@ pub struct ConsoleInfo {
     pub nat_flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
     /// The tap on the sound card's playback (`audio capture`).
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
+    /// The tee of that tap into `<avd>/simee/audio-<pid>-tee.ring` (`audio tee`, #1058); `None`
+    /// when the state directory can't be made.
+    pub audio_tee: Option<Arc<emu_vmm::audio::tee::Tee>>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
@@ -596,9 +599,14 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
 /// (simee): copies what the guest plays, as the guest wrote it, to a file (a WAV by default) or a
 /// Unix socket (raw by default). Works under `-no-audio`. The format is in the WAV header, and in
 /// every status reply once the guest has played something.
+///
+/// `audio tee start <holder>`, `audio tee stop <holder>`, `audio tee status` (simee, #1058): while
+/// any holder holds it, what the guest plays goes to a ring file in `<avd>/simee/` with the host
+/// time each buffer plays (`sim_core::audio_tee`), for a recorder to read. The reply says where.
 fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
     use emu_vmm::audio::tap::{Container, Sink, Status};
-    const USAGE: &str = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status";
+    const USAGE: &str = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status \
+                         | audio tee start <holder> | audio tee stop <holder> | audio tee status";
     fn report(s: &Status) -> String {
         let format = s.format.map_or_else(|| "unknown (the guest hasn't played yet)".to_string(), |f| f.to_string());
         let mut out = format!(
@@ -654,7 +662,46 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
             None => "KO: no capture is running".into(),
         },
         ["capture", "status"] => report(&tap.status()),
+        ["tee", rest @ ..] => {
+            let Some(tee) = &info.audio_tee else { return "KO: the audio tee has no state directory to write in".into() };
+            match rest {
+                ["start", holder] => tee.hold(holder).map_or_else(|e| format!("KO: {e}"), |_| tee_report(&tee.status())),
+                ["stop", holder] => tee.release(holder).map_or_else(|e| format!("KO: {e}"), |s| tee_report(&s)),
+                ["status"] => tee_report(&tee.status()),
+                _ => USAGE.into(),
+            }
+        }
         _ => USAGE.into(),
+    }
+}
+
+/// `audio tee`'s reply: its state, the ring's path, holders and counts, then `OK`.
+fn tee_report(s: &emu_vmm::audio::tee::TeeStatus) -> String {
+    let holders = if s.holders.is_empty() { "none".to_owned() } else { s.holders.join(",") };
+    let mut out = format!(
+        "tee: {}\r\npath: {}\r\nholders: {holders}\r\nrecords: {}\r\nframes: {}\r\nframes dropped: {}\r\n",
+        if s.running { "running" } else { "stopped" },
+        s.path.display(),
+        s.records,
+        s.frames,
+        s.dropped_frames
+    );
+    if let Some(e) = &s.error {
+        out.push_str(&format!("error: {e}\r\n"));
+    }
+    out.push_str("OK");
+    out
+}
+
+/// The tee of `tap` into this process's ring in `<avd>/simee/` (made private here, as everything
+/// that writes in it does); `None` when the directory can't be made.
+pub fn audio_tee(avd_dir: &std::path::Path, tap: &Arc<emu_vmm::audio::tap::Tap>) -> Option<Arc<emu_vmm::audio::tee::Tee>> {
+    match emu_avd::private::private_state_dir(avd_dir) {
+        Ok(dir) => Some(Arc::new(emu_vmm::audio::tee::Tee::new(tap.clone(), dir.join(sim_core::audio_tee::file_name(std::process::id()))))),
+        Err(e) => {
+            eprintln!("emu: audio tee: {e}");
+            None
+        }
     }
 }
 
@@ -677,7 +724,7 @@ const HELP: &[(&str, &str)] = &[
     ("sms", "SMS related commands"),
     ("gsm", "GSM related commands"),
     ("network", "manage network settings"),
-    ("audio", "capture what the guest plays: capture start|stop|status (simee)"),
+    ("audio", "capture what the guest plays: capture start|stop|status, tee start|stop|status (simee)"),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
     ("screenshot", "take a screenshot of the display"),
@@ -1422,6 +1469,7 @@ mod tests {
             network: Arc::default(),
             nat_flows: Arc::default(),
             audio: Arc::default(),
+            audio_tee: None,
             fold,
             balloon: None,
             guest_ram_bytes: 2 << 30,
@@ -1823,7 +1871,8 @@ mod tests {
     #[test]
     fn audio_capture_starts_stops_and_reports_the_format() {
         let info = console(FormFactor::Phone);
-        let usage = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status";
+        let usage = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status \
+                     | audio tee start <holder> | audio tee stop <holder> | audio tee status";
         let path = std::env::temp_dir().join(format!("emu-audio-capture-{}.wav", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let start = format!("audio capture start {}", path.display());
@@ -1877,6 +1926,48 @@ mod tests {
         assert!(run(&info, "audio capture start /nonexistent-dir/x.wav").starts_with("KO: cannot open /nonexistent-dir/x.wav: "));
         assert_eq!(run(&info, "audio capture start x.wav mp3"), usage);
         assert_eq!(run(&info, "audio"), usage);
+    }
+
+    /// #1058: `audio tee` holds a ring of what the guest plays with its stamps, per holder.
+    #[cfg(unix)]
+    #[test]
+    fn audio_tee_starts_per_holder_and_says_where_its_ring_is() {
+        let mut info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "audio tee status"), "KO: the audio tee has no state directory to write in");
+        let avd = std::env::temp_dir().join(format!("emu-audio-tee-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&avd);
+        std::fs::create_dir_all(&avd).expect("avd dir");
+        info.audio_tee = audio_tee(&avd, &info.audio);
+        let ring = avd.join("simee").join(format!("audio-{}-tee.ring", std::process::id()));
+        assert_eq!(info.audio_tee.as_ref().map(|t| t.path().to_path_buf()), Some(ring.clone()));
+        assert_eq!(run(&info, "audio tee start rec-1"), "KO: this device has no sound card to tee");
+        info.audio.set_card(true);
+        let started = run(&info, "audio tee start rec-1");
+        assert_eq!(
+            started,
+            format!("tee: running\r\npath: {}\r\nholders: rec-1\r\nrecords: 0\r\nframes: 0\r\nframes dropped: 0\r\nOK", ring.display())
+        );
+        assert!(run(&info, "audio tee start rec-2").contains("holders: rec-1,rec-2\r\n"));
+        let mut reader = sim_core::audio_tee::Reader::open(std::fs::File::open(&ring).expect("ring")).expect("reader");
+        let pcm = emu_vmm::audio::tap::PcmFormat { rate: 48_000, channels: 2, format: emu_vmm::audio::Format::S16 };
+        info.audio.offer_at(pcm, &[1, 0, 2, 0], 5_000_000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let record = loop {
+            if let Some(r) = reader.read_next().expect("read") {
+                break r;
+            }
+            assert!(std::time::Instant::now() < deadline, "the tee never wrote the buffer");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!((record.t_mono_ns, record.rate, record.pcm), (5_000_000, 48_000, vec![1, 2]));
+        assert!(run(&info, "audio tee stop rec-1").starts_with("tee: running\r\n"));
+        assert_eq!(run(&info, "audio tee stop rec-1"), "KO: rec-1 doesn't hold the tee");
+        let last = run(&info, "audio tee stop rec-2");
+        assert!(last.starts_with("tee: stopped\r\n") && last.contains("records: 1\r\nframes: 1\r\n"), "{last}");
+        assert!(!ring.exists());
+        assert!(run(&info, "audio tee status").contains("holders: none\r\n"));
+        assert!(run(&info, "audio tee start").starts_with("KO: usage: "));
+        let _ = std::fs::remove_dir_all(&avd);
     }
 
     #[test]
