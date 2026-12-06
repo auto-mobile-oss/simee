@@ -232,7 +232,13 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
         .arg(dir.join("SimeeUiHarness.java")))
     .expect("javac");
     let cp = std::env::join_paths([dir.join("classes"), tools.android_jar.clone()]).expect("classpath");
-    let out = Command::new(&java).arg("-cp").arg(&cp).arg("SimeeUiHarness").output().expect("java");
+    // UTF-8 out whatever the host's console encoding is (Windows' isn't).
+    let out = Command::new(&java)
+        .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
+        .arg(&cp)
+        .arg("SimeeUiHarness")
+        .output()
+        .expect("java");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8(out.stdout).expect("utf-8");
     let lines: Vec<&str> = text.lines().collect();
