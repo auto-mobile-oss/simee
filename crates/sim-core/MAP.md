@@ -84,6 +84,7 @@
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
+- `settle.rs` (when a booted device has settled: its process tree's CPU over a quiet window, the `Rule`, the `Settler` and its trace, and `replay`, another rule judged over a traced wait's samples (a shorter window against late bursts, #2184); `sim-api`'s `settle.rs` waits with it on both platforms)
 - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`)
 - `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)

@@ -34,7 +34,7 @@ use crate::params::{
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
-use crate::settle::{not_settled, put_load, round, rule as settle_rule};
+use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod golden;
 mod park;
@@ -3161,9 +3161,11 @@ struct BootPlan {
     /// cache.
     shapers: Shapers,
     /// Wait until the device is quiet too (see [`crate::settle`]), for at most `settle_timeout`
-    /// after the boot.
+    /// after the boot. The wait samples from the boot call on.
     settle: Option<crate::settle::Rule>,
     settle_timeout: Duration,
+    /// Return the settle wait's samples and their replay at other windows (`settle_trace`).
+    settle_trace: bool,
     /// Daemons to turn off once booted (a named profile).
     profile: Option<&'static Profile>,
 }
@@ -3321,6 +3323,7 @@ fn boot_plan(
         settle: if settle { Some(settle_rule(p, "settle_")?) } else { None },
         settle_timeout: opt_u64(p, "settle_timeout_s")
             .map_or_else(|| crate::settle::default_settle_timeout(concurrent), Duration::from_secs),
+        settle_trace: opt_bool(p, "settle_trace")?.unwrap_or(false),
         profile: profile_param(p)?,
     })
 }
@@ -3361,6 +3364,15 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     // boot option for one that reads `/private/tmp` (see `sim_core::launchd`).
     let preset = plan.profile.filter(|_| !was_booted).map(|profile| preset_profile(&udid, profile));
     let jobs = plan.profile.filter(|_| !was_booted).map(|profile| boot_jobs(&udid, profile)).unwrap_or_default();
+    // The settle wait samples from here on, so its window fills while the device boots and the
+    // profile is applied, and answers once both are done (#2184); a failed boot abandons it.
+    let settling = plan.settle.map(|rule| {
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(GATE_BOOTING));
+        let settler = crate::settle::settler(rule, !was_booted, plan.settle_trace);
+        let (udid, timeout, g) = (udid.clone(), plan.settle_timeout, gate.clone());
+        let wait = std::thread::spawn(move || wait_settled_from(&udid, settler, timeout, start, || gate_of(&g)));
+        (rule, OpenOnDrop(gate), wait)
+    });
     let boot_started = std::time::SystemTime::now();
     // Read again now: another caller may have booted it since, and then this call only waits.
     if !matches!(device.state(), DeviceState::Booted | DeviceState::Booting) {
@@ -3394,20 +3406,58 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         }
         result["profile"] = r;
     }
-    if let Some(rule) = plan.settle {
-        // From the start of the boot call, the profile included.
-        let Settled { at, settler } = wait_settled(&udid, rule, plan.settle_timeout, !was_booted);
-        if at.is_some() {
+    if let Some((rule, gate, wait)) = settling {
+        gate.open();
+        let Settled { at, settler } = wait.join().map_err(|_| "the settle wait panicked".to_owned())?;
+        if let Some(at) = at {
+            // From the start of the boot call, the profile included.
             result["settled"] = json!(true);
-            result["settle_s"] = json!(round(start.elapsed().as_secs_f64()));
+            result["settle_s"] = json!(round(at));
         } else {
             result["settled"] = json!(false);
             result["settle_error"] = json!(not_settled(&settler, rule, plan.settle_timeout));
             result["waited_s"] = json!(round(start.elapsed().as_secs_f64()));
         }
         put_load(&mut result, &settler);
+        if plan.settle_trace {
+            crate::settle::put_trace(&mut result, &settler, rule);
+        }
     }
     Ok(result)
+}
+
+const GATE_BOOTING: u8 = 0;
+const GATE_OPEN: u8 = 1;
+const GATE_ABANDONED: u8 = 2;
+
+fn gate_of(g: &std::sync::atomic::AtomicU8) -> crate::settle::Gate {
+    match g.load(std::sync::atomic::Ordering::Acquire) {
+        GATE_BOOTING => crate::settle::Gate::Booting,
+        GATE_OPEN => crate::settle::Gate::Open,
+        _ => crate::settle::Gate::Abandoned,
+    }
+}
+
+/// A boot's settle gate: [`OpenOnDrop::open`] once the boot and profile are done; dropped
+/// unopened (the boot failed and returned early), it abandons the wait, whose thread then ends
+/// at its next sample.
+struct OpenOnDrop(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl OpenOnDrop {
+    fn open(&self) {
+        let _ = self.0.compare_exchange(GATE_BOOTING, GATE_OPEN, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire);
+    }
+}
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.compare_exchange(
+            GATE_BOOTING,
+            GATE_ABANDONED,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
+    }
 }
 
 /// What applying (or undoing) a profile did: the labels now in the wanted state, those that
@@ -3889,37 +3939,37 @@ impl crate::settle::Procs for LibProc {
     }
 }
 
-/// How a settle wait ended: `at` seconds after it started, or `None` when it ran out of time;
-/// the settler holds the last CPU figure and process count either way.
-struct Settled {
-    at: Option<f64>,
-    settler: crate::settle::Settler,
-}
-
 /// Waits until the booted device `udid` is settled by `rule`, reading its process tree (its
 /// `launchd_sim` and descendants, nothing else on the host) every
 /// [`crate::settle::IOS_SAMPLE_EVERY`]. `since_boot`: the
 /// device was just booted, so the CPU its tree used before the first sample counts too.
 fn wait_settled(udid: &str, rule: crate::settle::Rule, timeout: Duration, since_boot: bool) -> Settled {
-    let start = std::time::Instant::now();
-    let mut settler = if since_boot { crate::settle::Settler::since_boot(rule) } else { crate::settle::Settler::new(rule) };
+    let settler = crate::settle::settler(rule, since_boot, false);
+    wait_settled_from(udid, settler, timeout, std::time::Instant::now(), || crate::settle::Gate::Open)
+}
+
+/// [`wait_settled`] from `start` (a boot call's, for a wait that samples while the device boots)
+/// behind `gate` (see [`crate::settle::wait`]): `at` and every sample's time are seconds from
+/// `start`. Until the device's `launchd_sim` exists there is nothing to sample, and the wait
+/// goes on.
+fn wait_settled_from(
+    udid: &str,
+    settler: crate::settle::Settler,
+    timeout: Duration,
+    start: std::time::Instant,
+    gate: impl FnMut() -> crate::settle::Gate,
+) -> Settled {
     // Found by a scan of the host's processes, then reused while it is still a launchd_sim.
     let mut root: Option<i32> = None;
-    loop {
+    let sample = || {
         if root.is_none_or(|r| !sim_coresim::procs::is_launchd_sim(r)) {
             root = sim_coresim::procs::launchd_sim(udid);
         }
         let t = start.elapsed().as_secs_f64();
-        if let Some(tree) = root.and_then(|r| crate::settle::tree(&mut LibProc, r))
-            && settler.push(t, tree)
-        {
-            return Settled { at: Some(t), settler };
-        }
-        if start.elapsed() >= timeout {
-            return Settled { at: None, settler };
-        }
-        sleep(crate::settle::IOS_SAMPLE_EVERY);
-    }
+        root.and_then(|r| crate::settle::tree(&mut LibProc, r)).map(|tree| (t, tree))
+    };
+    let mut clock = crate::settle::Host { start, every: crate::settle::IOS_SAMPLE_EVERY };
+    crate::settle::wait(settler, timeout, sample, &mut clock, gate)
 }
 
 /// A device set and how to connect to it, for threads of a call's own.
@@ -4206,10 +4256,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 return Err(format!("{} isn't booted", d.info().name));
             }
             let (rule, timeout) = settle_options(p)?;
-            let Settled { at, settler } = wait_settled(&d.info().udid, rule, timeout, false);
+            let traced = opt_bool(p, "settle_trace")?.unwrap_or(false);
+            let settler = crate::settle::settler(rule, false, traced);
+            let Settled { at, settler } =
+                wait_settled_from(&d.info().udid, settler, timeout, std::time::Instant::now(), || crate::settle::Gate::Open);
             let settle_s = at.ok_or_else(|| not_settled(&settler, rule, timeout))?;
             let mut result = json!({"settle_s": round(settle_s)});
             put_load(&mut result, &settler);
+            if traced {
+                crate::settle::put_trace(&mut result, &settler, rule);
+            }
             Ok(result)
         }
         "profile" => {

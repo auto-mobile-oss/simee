@@ -142,6 +142,7 @@ pub mod screen_hold;
 pub mod screenshot;
 pub mod scroll;
 pub mod segment;
+pub mod settle;
 pub mod shot;
 pub mod signpost;
 pub mod startup;
