@@ -314,6 +314,10 @@ pub struct ObserveFrame {
     pub device_uptime_ms: u64,
     pub source: String,
     pub read_ms: u64,
+    /// iOS: whether the device's automation mode was on at the read (`ios_automation`). Absent on
+    /// Android, which has no such switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<bool>,
     pub displays: Vec<Display>,
     #[serde(default)]
     pub focus: Option<Focus>,
@@ -384,6 +388,9 @@ pub struct DiffFrame {
     pub device_uptime_ms: u64,
     #[serde(default)]
     pub read_ms: u64,
+    /// iOS: whether automation mode was on at the read, on every diff as on every observe frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<bool>,
     pub windows: WindowChanges,
     /// Every window id, topmost first; present when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -886,6 +893,9 @@ impl Frame {
         next.head.insert("captured_ns".into(), json!(diff.captured_ns));
         next.head.insert("device_uptime_ms".into(), json!(diff.device_uptime_ms));
         next.head.insert("read_ms".into(), json!(diff.read_ms));
+        if let Some(automation) = diff.automation {
+            next.head.insert("automation".into(), json!(automation));
+        }
         *self = next;
         Ok(())
     }
@@ -971,6 +981,7 @@ impl Frame {
             captured_ns: num("captured_ns"),
             device_uptime_ms: num("device_uptime_ms"),
             read_ms: num("read_ms"),
+            automation: next.head.get("automation").and_then(Value::as_bool),
             windows,
             order: (self.order != next.order).then(|| next.order.clone()),
             displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),

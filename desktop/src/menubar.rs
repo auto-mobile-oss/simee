@@ -937,6 +937,38 @@ mod tests {
         assert_eq!(rt.state.panes.bar.focused, Some(1), "Escape goes back to the bar");
     }
 
+    /// Alt+V opens View and Escape closes it, back to View's title, with the keys paired physical
+    /// and logical as the Windows host delivers them and sent the way the Windows smoke job sends
+    /// them (Alt down, V down, V up, Alt up in one batch, then Escape).
+    #[test]
+    fn escape_closes_the_menu_alt_v_opened() {
+        use rune::{PhysicalInput, PhysicalKeyCode as Code};
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        let send = |rt: &mut Runtime<State>, code: Code, mods: Mods, pressed: bool, key: Key| {
+            rt.physical_input(PhysicalInput::Modifiers(mods));
+            let ev = PhysicalInput::Key { key: code, mods, pressed, repeat: false, text: None, consumed_mods: Mods::default() };
+            rt.physical_key_input(ev, KeyEvent { key, mods }, None);
+        };
+        let alt = Mods { alt: true, ..Mods::default() };
+        let none = Mods::default();
+        send(&mut rt, Code::AltLeft, alt, true, Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: true });
+        send(&mut rt, Code::KeyV, alt, true, Key::Text("v".into()));
+        send(&mut rt, Code::KeyV, alt, false, Key::Text("v".into()));
+        send(&mut rt, Code::AltLeft, none, false, Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: false });
+        settle(&mut rt);
+        assert_eq!(rt.state.panes.bar.open, Some(Open::Menu(1)), "Alt+V opened View");
+        assert_eq!(label(&rt, MENU_KEY).as_deref(), Some("View"));
+        assert_eq!(focused_key(&rt).as_deref(), Some("menubar-item-view-device-list"), "its first item has focus");
+        send(&mut rt, Code::Escape, none, true, Key::Escape);
+        send(&mut rt, Code::Escape, none, false, Key::Escape);
+        settle(&mut rt);
+        assert_eq!(rt.state.panes.bar.open, None, "Escape closed View");
+        assert!(rt.find(MENU_KEY).is_none(), "the menu is gone");
+        assert_eq!(rt.state.panes.bar.focused, Some(1), "Escape goes back to the bar");
+        assert_eq!(focused_key(&rt).as_deref(), Some("menubar-title-view"));
+    }
+
     /// The keyboard walks a menu: ↓ opens the focused title's menu on its first item, → moves to
     /// the next menu, and Return picks.
     #[test]

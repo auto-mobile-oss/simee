@@ -555,7 +555,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("tap", "null"),
     ("swipe", "null"),
-    ("scroll", "{strokes: number}"),
+    ("scroll", "{strokes: number, via: string}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),
@@ -735,6 +735,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             device_uptime_ms: number, source: string, read_ms: number, displays: [object], focus: object|null, windows: [object]}",
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
+    ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

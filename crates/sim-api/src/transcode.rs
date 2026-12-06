@@ -240,15 +240,24 @@ pub(crate) fn hold_for(times: Option<(u64, u64)>, end_ns: u64, frame_interval_ns
 /// segments the index names.
 pub(crate) fn source_times(video: &Path) -> Option<(u64, u64)> {
     let runs = index_runs(video).ok()?;
-    let time = |init: &str, seg: &str, last: bool| -> Option<u64> {
-        let timescale = fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()?.timescale;
-        let s = fmp4_read::read_segment(&fs::read(video.join(seg)).ok()?).ok()?;
-        let i = if last { s.samples.len().checked_sub(1)? } else { 0 };
-        s.time_ns(i, timescale, 0)
-    };
+    let time = |init: &str, seg: &str, last: bool| sample_time(video, init, seg, last);
     let (first_init, first_segs) = runs.first()?;
     let (last_init, last_segs) = runs.last()?;
     Some((time(first_init, first_segs.first()?, false)?, time(last_init, last_segs.last()?, true)?))
+}
+
+/// The time, on the segments' clock, of the first or last sample of `seg` (read with `init`).
+fn sample_time(video: &Path, init: &str, seg: &str, last: bool) -> Option<u64> {
+    let timescale = fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()?.timescale;
+    let s = fmp4_read::read_segment(&fs::read(video.join(seg)).ok()?).ok()?;
+    let i = if last { s.samples.len().checked_sub(1)? } else { 0 };
+    s.time_ns(i, timescale, 0)
+}
+
+/// Each run's first sample's time, in [`concat_runs`]'s order; `None` where it can't be read.
+fn run_starts(video: &Path) -> Vec<Option<u64>> {
+    let Ok(runs) = index_runs(video) else { return Vec::new() };
+    runs.iter().map(|(init, segs)| sample_time(video, init, segs.first()?, false)).collect()
 }
 
 /// What ffmpeg reads.
@@ -861,7 +870,8 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     let input = match runs.as_slice() {
         [one] => Input::File(one),
         many => {
-            let text: String = many.iter().map(|p| format!("file '{}'\n", p.display().to_string().replace('\'', "'\\''"))).collect();
+            let files: Vec<String> = many.iter().map(|p| p.display().to_string()).collect();
+            let text = sim_core::playback::ffconcat_list(&files, &run_starts(&dir.join("video")));
             fs::write(&list, text).map_err(|e| format!("list.ffconcat: {e}"))?;
             Input::Concat(&list)
         }
@@ -930,10 +940,11 @@ fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
 fn index_runs(video: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     let index = fs::read_to_string(video.join("index.jsonl")).map_err(|e| format!("index.jsonl: {e}"))?;
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current = String::new();
     for line in index.lines().filter(|l| !l.trim().is_empty()) {
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("index.jsonl: {e}"))?;
         let seq = v.get("seq").and_then(serde_json::Value::as_u64).ok_or("index.jsonl: a line without seq")?;
-        let init = v.get("init").and_then(serde_json::Value::as_str).unwrap_or("init.mp4").to_owned();
+        let init = sim_core::playback::carry_init(&mut current, v.get("init").and_then(serde_json::Value::as_str)).to_owned();
         let seg = format!("seg-{seq:06}.m4s");
         match runs.last_mut() {
             Some((i, segs)) if *i == init => segs.push(seg),

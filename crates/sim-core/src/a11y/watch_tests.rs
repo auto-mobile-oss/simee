@@ -187,7 +187,7 @@ fn window(label: &str, bounds: crate::a11y::Bounds, ax: &str) -> Window {
 }
 
 fn obs(w: Window) -> Observation {
-    Observation { windows: vec![w], focus: None, errors: vec![], enabled_app_accessibility: false, helper_ms: 1.0 }
+    Observation { windows: vec![w], focus: None, errors: vec![], enabled_app_accessibility: false, automation: None, helper_ms: 1.0 }
 }
 
 #[test]

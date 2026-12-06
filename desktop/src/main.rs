@@ -126,6 +126,7 @@ mod two_fingers;
 mod type_ramp;
 mod view;
 mod vision_nav;
+mod wheel_scroll;
 mod window_frame;
 mod windows;
 mod work;
@@ -352,6 +353,8 @@ pub struct State {
     /// Phones and tablets: Option-drag pinches, Shift+Option-drag pans with two fingers
     /// ([`two_fingers`], #1176).
     pub fingers: two_fingers::Fingers,
+    /// The wheel or trackpad scroll over the screen being added up (#1243).
+    pub wheel: wheel_scroll::Wheel,
     /// Vision Pro and Android XR: Look around, the head's steps and gaze waiting for the line,
     /// a ⌘ look ([`vision_nav`]).
     pub nav: vision_nav::Nav,
@@ -891,6 +894,7 @@ fn init() -> State {
         focused: true,
         stylus: stylus::Stylus::default(),
         fingers: two_fingers::Fingers::default(),
+        wheel: wheel_scroll::Wheel::default(),
         nav: vision_nav::Nav::default(),
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -2312,6 +2316,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     two_fingers::flush(s);
     if vision_nav::flush(s) {
+        tx.request_poll();
+    }
+    if wheel_scroll::flush(s, Instant::now()) {
         tx.request_poll();
     }
     let (debug_changed, debug_status) = s.debug.drain();

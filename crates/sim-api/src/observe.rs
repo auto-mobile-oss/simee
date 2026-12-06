@@ -17,6 +17,17 @@
 //!   a caller that comes back with the cursor of a feed that ended reads that, from the last
 //!   [`TOMBSTONES`] ended feeds this process remembers.
 //!
+//! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
+//!   Android, the device's one UiAutomation connection): the device's watch feed ends (`ended: true`
+//!   to its cursor) and the connection `observe` keeps is closed first. The next `observe` or
+//!   `watch` starts the reader again.
+//!
+//! In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one reader
+//! connection per device ([`Conns`], #2175) and reads through it, so a warm read is one round trip,
+//! not a probe of the device and a new `adb forward`; when the kept connection fails, the read
+//! starts (or finds) the reader and connects anew, once. A one-shot CLI call keeps nothing: its
+//! connection and forward close when the call ends.
+//!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
 //! `extract`. A reader is a [`Reader`]; the tests drive the feed with a fake one.
@@ -35,7 +46,7 @@ use sim_core::platform::Platform;
 use crate::params::opt_bool;
 
 /// The methods this module serves.
-pub(crate) const METHODS: &[&str] = &["observe", "watch"];
+pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -113,6 +124,8 @@ pub trait Reader: Send {
     fn observe(&mut self, device: &str) -> Result<Value, String>;
     /// A watch: the frame now, then each change.
     fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String>;
+    /// Stops the device's reader and lets go of what it holds; `true` when one was running.
+    fn stop(&mut self, device: &str) -> Result<bool, String>;
 }
 
 /// A running watch.
@@ -143,6 +156,108 @@ impl Reader for Unavailable {
     fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
+
+    fn stop(&mut self, _: &str) -> Result<bool, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+}
+
+/// One kept reader connection per device (#2175): a read goes through the device's connection when
+/// there is one, and connects anew (once) when there is none or it fails.
+///
+/// Connections are kept only while `keep` says so: in a process that outlives each call (`simee
+/// serve`, `simee mcp`). A one-shot caller (the CLI running a call in process) closes its
+/// connection, and with it the device's `adb forward`, when the call ends: a static is never
+/// dropped, so a connection kept there would leave its forward in the adb server after the exit.
+///
+/// Calls on one device take turns, holding the device's slot across their adb and socket I/O; calls
+/// on different devices don't wait on each other. The turns are intended: a device has one reader
+/// with one UiAutomation connection, so they make one start and one forward per device, and let
+/// `observe_stop` ([`Conns::close_with`]) stop the reader with no read connecting meanwhile. The
+/// cost is that a call queues behind the device's slow one: with a hung reader, a read waits out
+/// the kept connection's answer limit (15 s) and then a fresh connection's, about 30 s, and every
+/// call on that device waits behind it.
+pub struct Conns<C> {
+    slots: Mutex<Option<HashMap<String, Slot<C>>>>,
+    keep: fn() -> bool,
+}
+
+/// One device's kept connection, if any.
+type Slot<C> = Arc<Mutex<Option<C>>>;
+
+impl<C> Conns<C> {
+    /// Connections kept while `keep` answers `true`, checked at each call.
+    pub const fn new(keep: fn() -> bool) -> Conns<C> {
+        Conns { slots: Mutex::new(None), keep }
+    }
+
+    fn slot(&self, device: &str) -> Slot<C> {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.get_or_insert_with(HashMap::new).entry(device.to_owned()).or_default().clone()
+    }
+
+    /// `op` on `device`'s kept connection; when there is none, or `op` fails on it (the reader
+    /// restarted, the device rebooted, the forward went), on a new one from `connect`, kept when
+    /// `op` succeeds on it and connections are kept. An error from the new connection is the call's.
+    pub fn with<T>(
+        &self,
+        device: &str,
+        connect: impl FnOnce() -> Result<C, String>,
+        mut op: impl FnMut(&mut C) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let slot = self.slot(device);
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = held.as_mut() {
+            match op(conn) {
+                Ok(v) => return Ok(v),
+                // Dropped before connecting anew: its forward goes first.
+                Err(_) => *held = None,
+            }
+        }
+        let mut conn = connect()?;
+        let out = op(&mut conn)?;
+        if (self.keep)() {
+            *held = Some(conn);
+        }
+        Ok(out)
+    }
+
+    /// Closes `device`'s kept connection, then runs `then` still holding the device's slot, so a
+    /// read that comes meanwhile waits for it instead of connecting to a reader `then` is stopping.
+    /// Answers whether there was a connection, and `then`'s result.
+    pub fn close_with<T>(&self, device: &str, then: impl FnOnce() -> T) -> (bool, T) {
+        let slot = self.slot(device);
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let had = held.take().is_some();
+        (had, then())
+    }
+
+    /// Closes `device`'s kept connection; `true` when there was one.
+    #[cfg(test)]
+    pub fn close(&self, device: &str) -> bool {
+        self.close_with(device, || ()).0
+    }
+
+    /// Closes every kept connection (a long-lived process's shutdown), so their forwards go.
+    pub fn close_all(&self) {
+        let slots: Vec<Slot<C>> = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.take().map(|m| m.into_values().collect()).unwrap_or_default()
+        };
+        for slot in slots {
+            slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
+    }
+}
+
+/// The connections Android's `observe` keeps, one per device, while this process outlives each
+/// call (a server, or an MCP server's in-process backend).
+static ANDROID_CONNS: Conns<sim_android::ui::UiClient> = Conns::new(crate::holds_across_calls);
+
+/// Closes every connection `observe` keeps, and with them their `adb forward`s: a long-lived
+/// process's shutdown, since a static is never dropped.
+pub(crate) fn close_kept() {
+    ANDROID_CONNS.close_all();
 }
 
 /// Android's reader: simee's UiAutomation server (`sim_android::ui`), started on first use.
@@ -192,17 +307,45 @@ fn android_start_error(sdk: Option<&std::path::Path>) -> impl FnOnce(String) -> 
     }
 }
 
+/// Starts the reader with `start`, its failure classified by `start_failed` (which may build the
+/// dex to tell `not_built` apart), then runs `then`, whose failure is the reader's own
+/// ([`reader_error`]): a connect or a first frame that fails keeps its cause and builds nothing
+/// (#2173).
+pub fn after_start<T>(
+    start: impl FnOnce() -> Result<(), String>,
+    start_failed: impl FnOnce(String) -> String,
+    then: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    start().map_err(start_failed)?;
+    then().map_err(reader_error)
+}
+
 impl Reader for AndroidReader {
     fn observe(&mut self, device: &str) -> Result<Value, String> {
-        let (adb, sdk) = self.ready(device)?;
-        adb.ui_start(sdk.as_deref()).map_err(android_start_error(sdk.as_deref()))?;
-        adb.ui_connect().and_then(|mut c| c.observe_value()).map_err(reader_error)
+        // A warm read is one round trip on the kept connection. Connecting anew checks the device
+        // first, so a device that stopped answers `not_booted`, not the old connection's failure.
+        let connect = || {
+            let (adb, sdk) = self.ready(device)?;
+            after_start(|| adb.ui_start(sdk.as_deref()).map(drop), android_start_error(sdk.as_deref()), || adb.ui_connect())
+        };
+        ANDROID_CONNS.with(device, connect, |c| c.observe_value().map_err(reader_error))
     }
 
     fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
-        let watch = adb.watch(sdk.as_deref()).map_err(android_start_error(sdk.as_deref()))?;
+        let watch = after_start(
+            || adb.ui_start(sdk.as_deref()).map(drop),
+            android_start_error(sdk.as_deref()),
+            || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
+        )?;
         Ok(Box::new(AndroidStream(watch)))
+    }
+
+    fn stop(&mut self, device: &str) -> Result<bool, String> {
+        let (adb, _) = self.ready(device)?;
+        // The kept connection goes first, and the reader stops with the device's slot held: an
+        // `observe` that comes meanwhile waits, then starts the reader anew.
+        ANDROID_CONNS.close_with(device, || adb.ui_stop()).1.map_err(reader_error)
     }
 }
 
@@ -334,6 +477,14 @@ fn call_with(
                 Found::Ended(error) => Ok(ended(error)),
                 Found::Start => Err("a watch feed was neither found nor started".into()),
             }
+        }
+        "observe_stop" => {
+            reader.available()?;
+            // The feed ends first, so the reader going away isn't its error.
+            let key = FeedKey { platform, device: device.to_owned() };
+            let watch_ended = with_feeds(feeds, |f| f.end_device(&key));
+            let stopped = reader.stop(device)?;
+            Ok(json!({"stopped": stopped, "watch_ended": watch_ended}))
         }
         other => Err(format!("`{other}` isn't an observe method")),
     }
@@ -486,6 +637,15 @@ impl Feeds {
             Some(error) => Stop::Ended(error),
             None => Stop::Unknown,
         }
+    }
+
+    /// Ends `key`'s running feed, whatever its id (`observe_stop`); `true` when one ran.
+    fn end_device(&mut self, key: &FeedKey) -> bool {
+        self.sweep();
+        let Some(feed) = self.feeds.remove(key) else { return false };
+        feed.end(None);
+        self.bury(key.clone(), feed.id, None);
+        true
     }
 
     fn insert(&mut self, key: FeedKey, id: Option<u64>, stream: Box<dyn Stream>) -> Result<Found, String> {

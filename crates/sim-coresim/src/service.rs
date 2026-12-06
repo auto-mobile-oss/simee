@@ -200,6 +200,31 @@ pub struct ExecOutput {
     pub stderr: String,
 }
 
+/// A program started inside the device by [`Device::exec_start`], not yet waited for. Holds
+/// only its pid and output pipes, so it may be waited for on any thread.
+#[derive(Debug)]
+pub struct Running {
+    pub pid: i32,
+    path: String,
+    out: std::io::PipeReader,
+    err: std::io::PipeReader,
+}
+
+impl Running {
+    /// Reads the program's output to EOF; one still running after `timeout` (none: no limit) is
+    /// killed and the call is an error.
+    pub fn wait(self, timeout: Option<std::time::Duration>) -> Result<ExecOutput> {
+        let Running { pid, path, out, err } = self;
+        let Some(read) = sim_core::bounded::read_both(out, err, timeout) else {
+            crate::procs::signal(pid, libc::SIGKILL).ok();
+            let secs = timeout.unwrap_or_default().as_secs_f64();
+            return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
+        };
+        let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
+        Ok(ExecOutput { pid, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() })
+    }
+}
+
 /// Light or dark UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appearance {
@@ -1104,6 +1129,13 @@ impl Device {
     }
 
     fn exec_with(&self, path: &str, args: &[String], env: &[(String, String)], timeout: Option<std::time::Duration>) -> Result<ExecOutput> {
+        self.exec_start(path, args, env)?.wait(timeout)
+    }
+
+    /// Starts `path` inside the device, resolved as [`Device::exec`] does, without waiting for
+    /// it: [`Running::wait`] collects its output. Several started before any is waited for run
+    /// at once (each spawn returns as soon as the device's launchd has started the program).
+    pub fn exec_start(&self, path: &str, args: &[String], env: &[(String, String)]) -> Result<Running> {
         use std::os::fd::AsRawFd;
         let candidates = self.program(path)?;
         let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
@@ -1116,14 +1148,7 @@ impl Device {
             }
         }
         drop((out_w, err_w));
-        let pid = result?;
-        let Some(read) = sim_core::bounded::read_both(out_r, err_r, timeout) else {
-            crate::procs::signal(pid, libc::SIGKILL).ok();
-            let secs = timeout.unwrap_or_default().as_secs_f64();
-            return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
-        };
-        let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
-        Ok(ExecOutput { pid, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() })
+        Ok(Running { pid: result?, path: path.to_owned(), out: out_r, err: err_r })
     }
 
     /// Starts `path` inside the device, resolved as [`Device::exec`] does, and returns its pid and

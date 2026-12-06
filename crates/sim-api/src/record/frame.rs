@@ -266,7 +266,16 @@ struct IndexEntry {
 /// `video/index.jsonl`: the sealed segments, a torn last line skipped.
 fn read_index(dir: &Path) -> Result<Vec<IndexEntry>, String> {
     let text = std::fs::read_to_string(inside(dir, "video/index.jsonl")?).map_err(|e| format!("video/index.jsonl: {e}"))?;
-    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    let mut current = String::new();
+    // Each entry names its init: the one it brings, else the one in force.
+    Ok(text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<IndexEntry>(l).ok())
+        .map(|mut e| {
+            e.init = Some(sim_core::playback::carry_init(&mut current, e.init.as_deref()).to_owned());
+            e
+        })
+        .collect())
 }
 
 /// Recently decoded frames, newest last.
@@ -399,6 +408,17 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_entry_after_an_init_change_reads_with_that_init() {
+        let dir = std::env::temp_dir().join(format!("simee-frame-index-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("video")).unwrap();
+        let lines = "{\"seq\":0,\"t_ns\":0,\"init\":\"init-0.mp4\"}\n{\"seq\":1,\"t_ns\":1}\n{\"seq\":2,\"t_ns\":2,\"init\":\"init-2.mp4\"}\n{\"seq\":3,\"t_ns\":3}\n";
+        std::fs::write(dir.join("video/index.jsonl"), lines).unwrap();
+        let inits: Vec<_> = read_index(&dir).unwrap().into_iter().map(|e| e.init.unwrap()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(inits, ["init-0.mp4", "init-0.mp4", "init-2.mp4", "init-2.mp4"]);
+    }
 
     #[test]
     fn showinfo_times_read_each_frames_pts_time() {
