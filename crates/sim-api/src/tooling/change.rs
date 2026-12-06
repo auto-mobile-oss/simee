@@ -269,15 +269,32 @@ fn use_state(inventory: &Value, id: &str) -> Use {
     }
 }
 
-/// AVDs that name the package (they keep their userdata across a switch).
-fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
+/// What `kind` (`avd`, `golden`) names the package in `inventory`.
+fn referrers_of(inventory: &Value, id: &str, kind: &str) -> Vec<String> {
     let item = inventory["items"].as_array().into_iter().flatten().find(|i| i["id"] == id);
     item.and_then(|i| i["referenced_by"].as_array())
         .into_iter()
         .flatten()
-        .filter(|r| r["kind"] == "avd")
+        .filter(|r| r["kind"] == kind)
         .filter_map(|r| r["id"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// AVDs that name the package (they keep their userdata across a switch).
+fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
+    referrers_of(inventory, id, "avd")
+}
+
+/// The golden step of a system image's switch: which goldens are stale and how to rebuild.
+fn golden_step(inventory: &Value, id: &str) -> Value {
+    if !id.starts_with("system-images;") {
+        return Value::Null;
+    }
+    match tooling_apply::GoldenPlan::new(referrers_of(inventory, id, "golden"), avds_of(inventory, id)) {
+        Some(p) => json!({"status": "stale", "stale": p.stale, "rebuild": p.command(),
+            "note": "the old golden stays until `tooling_cleanup` removes it; the rebuild (one boot to the launcher) is not run by apply"}),
+        None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
+    }
 }
 
 fn consequences(id: &str, avds: &[String]) -> Vec<String> {
@@ -290,7 +307,7 @@ fn consequences(id: &str, avds: &[String]) -> Vec<String> {
                 if avds.len() == 1 { "s" } else { "" }
             ));
         }
-        notes.push("the image's golden is rebuilt on the next `create`, which costs one first boot".into());
+        notes.push("the image's golden is rebuilt on the next `create`, which costs one first boot (`golden` says how to do it in the maintenance window)".into());
     }
     notes
 }
@@ -557,7 +574,7 @@ fn apply_one(h: &HostView, rules: &Rules, o: &ApplyOptions, inventory: &Value, i
             id,
             "applied",
             json!({"from": a.from, "to": a.to, "dir": a.dest, "rollback_copy": a.previous, "by": who, "notes": consequences(id, &avds),
-                   "undo": format!("`tooling_rollback` with item \"{id}\"")}),
+                   "golden": golden_step(inventory, id), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
         ),
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": to})),
     }
