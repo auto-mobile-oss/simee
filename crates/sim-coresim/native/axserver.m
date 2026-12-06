@@ -72,7 +72,9 @@
 // mode off (that runner's session is over: its end left both off). Unless the host sent
 // {"op":"automation","stop":true} first (it restores, and removes the marker, itself), a restore
 // that took removes the assert's marker (under its lock file, only while it still holds `token`):
-// the host died, and the next start mustn't replay it. A reporting helper never sets automation
+// the host died, and the next start mustn't replay it. Seeing something turn automation mode off
+// while asserting, it records "turned_off":true in the marker too, so the host's stop and a later
+// recovery restore both off when its answer is lost. A reporting helper never sets automation
 // mode. An observer's exit may reset the switches after the restore, and SIGKILL skips it: the
 // host runs this program again as a one-shot setter once the helper is gone,
 //   axserver --switches <automation 0|1> <app accessibility 0|1>
@@ -101,6 +103,7 @@
 #import <sys/file.h>
 #import <sys/socket.h>
 #import <pthread.h>
+#import <stdatomic.h>
 #import <sys/un.h>
 #import <unistd.h>
 
@@ -520,10 +523,17 @@ static BOOL automationOn(void) {
 
 // ---- Automation mode -----------------------------------------------------------------------
 
-// While asserting, turns automation mode back on when something turned it off.
+static void recordTurnedOff(void);
+
+// While asserting, turns automation mode back on when something turned it off, and records that in
+// the marker (the host's stop, or a later start's recovery, then restores both off even when this
+// helper's answer is lost).
 static void reassert(void) {
     if (gAssert && SetAutomationEnabled && !automationOn()) {
-        gTurnedOff = YES;
+        if (!gTurnedOff) {
+            gTurnedOff = YES;
+            recordTurnedOff();
+        }
         SetAutomationEnabled(1);
     }
 }
@@ -553,33 +563,56 @@ static NSDictionary *automation(NSDictionary *req) {
     } else if ([req[@"assert"] isEqual:@YES]) {
         if (!SetAutomationEnabled) return @{@"t": @"error", @"code": @"unavailable", @"message": @"_AXSSetAutomationEnabled"};
         forgetMarker();
-        gMarker = copyString(req[@"marker"]);
-        gMarkerLock = copyString(req[@"lock"]);
-        gMarkerToken = copyString(req[@"token"]);
-        // Off here is the prior, not something turning it off under the assert.
+        // Off here is the prior, not something turning it off under the assert (and there is no
+        // marker yet to record it in).
         BOOL wasAsserting = gAssert;
         gAssert = YES;
         if (!wasAsserting) {
             reassert();
             gTurnedOff = NO;
         }
+        gMarker = copyString(req[@"marker"]);
+        gMarkerLock = copyString(req[@"lock"]);
+        gMarkerToken = copyString(req[@"token"]);
+        if (gTurnedOff) recordTurnedOff();
     }
     return @{@"t": @"automation", @"automation": @(automationOn()), @"app_accessibility": @((BOOL)AppAxEnabled()),
              @"prior_automation": @(gPriorAutomation), @"prior_app_accessibility": @(gPriorApp),
              @"turned_off": @((BOOL)gTurnedOff)};
 }
 
-// Removes the assert's marker, under its lock file, if it still holds this assert's token.
-static void removeMarker(void) {
+// Runs `f` on the assert's marker (parsed), under its lock file, if it still holds this assert's
+// token.
+static void withMarker(void (^f)(NSDictionary *m)) {
     if (!gMarker || !gMarkerLock || !gMarkerToken) return;
     int fd = open(gMarkerLock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return;
     if (flock(fd, LOCK_EX) == 0) {
         NSData *data = [NSData dataWithContentsOfFile:@(gMarker)];
         id m = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if ([m isKindOfClass:[NSDictionary class]] && [m[@"token"] isEqual:@(gMarkerToken)]) unlink(gMarker);
+        if ([m isKindOfClass:[NSDictionary class]] && [m[@"token"] isEqual:@(gMarkerToken)]) f(m);
     }
     close(fd);
+}
+
+// Removes the assert's marker.
+static void removeMarker(void) {
+    withMarker(^(NSDictionary *m) {
+        (void)m;
+        unlink(gMarker);
+    });
+}
+
+// Records in the assert's marker that something turned automation mode off ("turned_off"), written
+// whole (a temporary file renamed into place).
+static void recordTurnedOff(void) {
+    withMarker(^(NSDictionary *m) {
+        if ([m[@"turned_off"] isEqual:@YES]) return;
+        NSMutableDictionary *updated = [m mutableCopy];
+        updated[@"turned_off"] = @YES;
+        NSData *out = [NSJSONSerialization dataWithJSONObject:updated options:0 error:nil];
+        [out writeToFile:@(gMarker) atomically:YES];
+    });
 }
 
 // How long the one-shot setter holds the switches: an observer's exit resets them a moment after
@@ -829,7 +862,9 @@ static void serve(int fd) {
 
 // Leaves the device as the helper found it: ApplicationAccessibility goes back off if it turned it
 // on, and an assert's switches go back to what they were, or both off once something turned
-// automation mode off during the assert (sim_core::a11y::ios_automation::restore_target).
+// automation mode off during the assert (sim_core::a11y::ios_automation::restore_target). A
+// restore that didn't take keeps the marker, with what it saw recorded.
+// Only stopAndExit calls it, once.
 static void restore(void) {
     if (gAssert) {
         gAssert = NO;
@@ -840,12 +875,27 @@ static void restore(void) {
         gEnabledByUs = NO;
         pthread_mutex_lock(&gRequestLock);
         if (automationOn() == a && (BOOL)AppAxEnabled() == app) removeMarker();
+        else if (gTurnedOff) recordTurnedOff();
         pthread_mutex_unlock(&gRequestLock);
     }
     if (gEnabledByUs) {
         gEnabledByUs = NO;
         SetAppAxEnabled(0);
     }
+}
+
+// Whether a stop has begun: the first of stdin's EOF, a stop signal and the accept loop's end to
+// get here restores and exits; any later one waits for that exit, so it neither restores again
+// (over the first's) nor exits before the restore is done. A test-and-set, no lock.
+static atomic_flag gStopping = ATOMIC_FLAG_INIT;
+
+static void stopAndExit(void) {
+    if (atomic_flag_test_and_set(&gStopping)) {
+        for (;;) pause();
+    }
+    restore();
+    unlink(gSocketPath);
+    _exit(0);
 }
 
 int main(int argc, char **argv) {
@@ -871,9 +921,7 @@ int main(int argc, char **argv) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             char buf[256];
             while (read(STDIN_FILENO, buf, sizeof buf) > 0) {}
-            restore();
-            unlink(gSocketPath);
-            _exit(0);
+            stopAndExit();
         });
         // A device shutdown or a plain kill sends SIGTERM (or SIGINT, SIGHUP): put the setting back
         // then too. Only SIGKILL skips it.
@@ -884,9 +932,7 @@ int main(int argc, char **argv) {
             stops[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)sigs[i], 0,
                                               dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
             dispatch_source_set_event_handler(stops[i], ^{
-                restore();
-                unlink(gSocketPath);
-                _exit(0);
+                stopAndExit();
             });
             dispatch_resume(stops[i]);
         }
@@ -907,9 +953,7 @@ int main(int argc, char **argv) {
                     close(c);
                 });
             }
-            restore();
-            unlink(gSocketPath);
-            _exit(0);
+            stopAndExit();
         });
         CFRunLoopRun();
     }

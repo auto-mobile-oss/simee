@@ -156,6 +156,11 @@ pub struct Marker {
     pub token: String,
     /// The switches before the assert.
     pub prior: Switches,
+    /// Something turned automation mode off during the assert: the helper records it here when it
+    /// sees it, so its stop, and a later start's recovery, restore both off
+    /// ([`restore_target`]) even when the helper's answer is lost.
+    #[serde(default)]
+    pub turned_off: bool,
 }
 
 impl Marker {
@@ -208,8 +213,20 @@ pub fn found(text: Option<&str>, alive: impl Fn(u32, u64) -> bool) -> Found {
     match Marker::from_json(text) {
         Err(e) => Found::Unreadable(e),
         Ok(m) if m.owner_pid != 0 && alive(m.owner_pid, m.owner_start_ns) => Found::Held { owner_pid: m.owner_pid },
-        Ok(m) => Found::Recover(m.prior.normalized()),
+        Ok(m) => Found::Recover(restore_target(m.prior, m.turned_off)),
     }
+}
+
+/// Whether something turned automation mode off during an assert, at its stop, which decides
+/// [`restore_target`]. The helper's answer to the stop request (`answer`) says it. Without one (the
+/// request failed, or the connection broke earlier), the host must not fall back to the prior
+/// switches over a helper that saw a runner's end: the assert's marker (`marker`'s text, read under
+/// its lock before the helper's stdin closes; only this claim's `token` counts) holds what the
+/// helper recorded, and automation mode read off now (`now`) while the helper still runs and
+/// asserts means something turned it off since its last reassert.
+pub fn turned_off_at_stop(answer: Option<bool>, marker: Option<&str>, token: &str, now: Option<Switches>) -> bool {
+    let recorded = marker.and_then(|t| Marker::from_json(t).ok()).is_some_and(|m| m.token == token && m.turned_off);
+    recorded || answer.unwrap_or_else(|| now.is_some_and(|s| !s.automation))
 }
 
 /// The refusal an assert gets while another simee process holds it on the device.

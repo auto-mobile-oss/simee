@@ -203,6 +203,33 @@ fn an_assert_that_outlived_a_runners_session_leaves_both_off() {
     set(&device, &program, OFF);
 }
 
+#[test]
+#[ignore = "needs a booted iPhone simulator; run with --ignored"]
+fn a_broken_connection_after_a_runners_end_leaves_both_off() {
+    let Some((device, program, state)) = setup() else { return };
+    // The runner's end seen and recorded by a reassert, then the connection breaks: no stop answer.
+    assert_eq!(set(&device, &program, ON), ON);
+    let mut server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    assert_eq!(set(&device, &program, OFF), OFF);
+    assert_eq!(server.observe().expect("observes").automation, Some(true), "turned on again");
+    let path = marker(&state, &device);
+    let held = Marker::from_json(&std::fs::read_to_string(&path).expect("marker")).expect("reads");
+    assert!(held.turned_off, "the helper recorded the runner's end in its marker");
+    server.break_connection();
+    drop(server);
+    assert_eq!(read(&device, &program), OFF, "recorded: not the prior on");
+    assert!(!path.exists());
+    // The runner's end after the last read: nothing recorded, but the device reads off at the stop.
+    assert_eq!(set(&device, &program, ON), ON);
+    let mut server = AxServer::start_with(&device, &program, AutomationMode::Assert).expect("asserts");
+    assert_eq!(set(&device, &program, OFF), OFF);
+    server.break_connection();
+    drop(server);
+    assert_eq!(read(&device, &program), OFF, "off at the stop: not the prior on");
+    assert!(!path.exists());
+    set(&device, &program, OFF);
+}
+
 /// The simee process that dies: asserts, says so, and waits to be killed. Runs only as
 /// `a_dead_simees_reader_restores_and_removes_its_marker`'s child.
 #[test]

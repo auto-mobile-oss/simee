@@ -106,11 +106,47 @@ fn a_reused_pid_or_a_released_marker_holds_nothing() {
 }
 
 #[test]
+fn a_recorded_turn_off_is_recovered_as_both_off() {
+    let m = Marker { turned_off: true, ..marker(7, 500, ON) }.to_json();
+    assert_eq!(found(Some(&m), |_, _| false), Found::Recover(OFF));
+    // A marker from before the field reads as nothing turned off.
+    let old = r#"{"udid":"AB","owner_pid":7,"owner_start_ns":500,"token":"7-500-1","prior":{"automation":true,"app_accessibility":true}}"#;
+    assert_eq!(found(Some(old), |_, _| false), Found::Recover(ON));
+}
+
+#[test]
+fn a_stop_without_the_helpers_answer_still_sees_a_runners_end() {
+    let token = "7-500-1";
+    let plain = marker(7, 500, ON).to_json();
+    let recorded = Marker { turned_off: true, ..marker(7, 500, ON) }.to_json();
+    let others = Marker { turned_off: true, token: "8-1-1".into(), ..marker(8, 1, ON) }.to_json();
+    // The helper's answer decides when there is one; a recorded turn-off counts as well.
+    assert!(turned_off_at_stop(Some(true), Some(&plain), token, Some(ON)));
+    assert!(!turned_off_at_stop(Some(false), Some(&plain), token, Some(OFF)));
+    assert!(turned_off_at_stop(Some(false), Some(&recorded), token, Some(ON)));
+    // No answer (the connection broke): the marker's record, else automation mode off now.
+    assert!(turned_off_at_stop(None, Some(&recorded), token, Some(ON)));
+    assert!(turned_off_at_stop(None, Some(&plain), token, Some(OFF)));
+    assert!(!turned_off_at_stop(None, Some(&plain), token, Some(ON)));
+    // Another claim's record, an unreadable marker or an unread device say nothing.
+    assert!(!turned_off_at_stop(None, Some(&others), token, Some(ON)));
+    assert!(!turned_off_at_stop(None, Some("{"), token, None));
+    assert!(!turned_off_at_stop(None, None, token, None));
+}
+
+#[test]
 fn the_refusal_starts_with_busy_and_names_the_owner() {
     let m = held_message("AB-CD", 4242);
     assert!(m.starts_with("busy: ") && m.contains("4242") && m.contains("AB-CD"), "{m}");
 }
 
 fn marker(owner_pid: u32, owner_start_ns: u64, prior: Switches) -> Marker {
-    Marker { udid: "E1D7914D-7241-420C-AF35-EB2D2FE5BF77".into(), owner_pid, owner_start_ns, token: "7-500-1".into(), prior }
+    Marker {
+        udid: "E1D7914D-7241-420C-AF35-EB2D2FE5BF77".into(),
+        owner_pid,
+        owner_start_ns,
+        token: "7-500-1".into(),
+        prior,
+        turned_off: false,
+    }
 }
