@@ -3,6 +3,20 @@
 How simee's iOS backend reaches parts of a simulator that the stock tools don't expose, with the
 measurements behind each design choice. `docs/api.md` is the reference for the methods themselves.
 
+## Creating devices
+
+`create` makes a new, empty simulator, as `simctl create` does; its first boot then runs the
+runtime's data migration and first-run indexing, and that is paid again for every new device. To
+make more than one device of a type, or a throwaway device per test, build that first boot once
+instead: `golden_ensure {device_type, runtime}` (`simee golden ensure`) returns the device type's
+golden on a runtime, a simulator booted once until it settled and shut down, and `clone`
+(`simee clone <golden> <name>`) or `boot_many {clone_from, count}` (`simee boot-many --clone-from
+<golden> --count N`) copies it as an APFS clone, which shares the golden's blocks until a device
+writes to them. The golden is rebuilt when its runtime's build changes and is never booted
+itself; [farm.md](farm.md#goldens) has the rules. `scripts/bench/ios-clone.sh` measures the two
+ways side by side (time from create to a booted device, cold and warm, and the volume's disk per
+device); its numbers go in `docs/benchmarks.md` once a quiet-host run exists.
+
 ## App preferences
 
 `prefs_*` on an iOS device (`crates/sim-api/src/prefs/ios.rs`) reads an app's user defaults from
