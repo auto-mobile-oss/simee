@@ -151,9 +151,13 @@ since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `li
   end
 ```
 
-The `test` block can add `assert_predicate prefix/"simee.app", :exist? if OS.mac?`. When
-`update-simee.yml` bumps the version it rewrites each `resource "desktop"` url and sha256 the same
-way as the CLI's (the `.sha256` files' first field). If the formula gains an Intel macOS CLI, its
+The `test` block can add `assert_predicate prefix/"simee.app", :exist? if OS.mac?`. Before
+this snippet goes into the tap, `update-simee.yml` needs a desktop pass of its own: today its URL
+pattern (`/download/v[^/]+/simee-v[^-]+-`) doesn't match `simee-desktop-v…`, and its sha256
+pattern would give each desktop resource the CLI tarball's digest, so the next bump would leave
+the resource on the old version with a wrong checksum. The pass rewrites each `resource "desktop"`
+url to `simee-desktop-v<version>-<target>.tar.gz`, takes its sha256 from that asset's own
+`.sha256` file, and skips the bump when a desktop asset is missing from the release. If the formula gains an Intel macOS CLI, its
 `on_intel` block takes the `x86_64-apple-darwin` desktop archive as its resource.
 
 Check a first install with `codesign --verify --deep --strict "$(brew --prefix simee)/simee.app"`:

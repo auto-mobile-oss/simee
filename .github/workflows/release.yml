@@ -390,11 +390,12 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: scripts/publish.sh
 
-  # Runs once the crates are published, whatever became of the desktop job: the desktop assets
+  # Runs once the crates are published, whatever became of the desktop job (unless the run was
+  # cancelled): the desktop assets
   # that job uploaded replace or join build's, and each one missing is a warning, not a failure.
   github-release:
     needs: [version, publish, desktop]
-    if: always() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success'
+    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
