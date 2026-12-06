@@ -3607,6 +3607,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=abfa9dbb48d3654453f2eef44dc3a12bb22eae55#abfa9dbb48d3654453f2eef44dc3a12bb22eae55"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=abfa9dbb48d3654453f2eef44dc3a12bb22eae55#abfa9dbb48d3654453f2eef44dc3a12bb22eae55"
@@ -3630,6 +3638,18 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=abfa9dbb48d3654453f2eef44dc3a12bb22eae55#abfa9dbb48d3654453f2eef44dc3a12bb22eae55"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=abfa9dbb48d3654453f2eef44dc3a12bb22eae55#abfa9dbb48d3654453f2eef44dc3a12bb22eae55"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-headless",
+ "rune-motion",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rune-media"
@@ -4212,6 +4232,7 @@ dependencies = [
  "base64 0.23.1",
  "png 0.17.16",
  "rune",
+ "rune-kit",
  "serde",
  "serde_json",
  "signal-hook",
