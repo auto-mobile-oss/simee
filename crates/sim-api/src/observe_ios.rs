@@ -79,13 +79,15 @@ impl Helper {
 
     /// Replaces the helper in place, for every holder: the old one stops first (an assert's
     /// switches go back and its marker goes, so the new one's assert never meets this process's
-    /// own marker), then `start` starts the new one, a new reader instance. A `start` that fails
-    /// leaves the stopped helper, whose requests fail: the next call restarts it again, and the
-    /// feed ends.
-    fn restart(&self, start: impl FnOnce() -> Result<AxServer, String>) -> Result<(), String> {
+    /// own marker), then `start` starts the new one, a new reader instance, told whether the old
+    /// one asserted: a restart a reporting `observe` set off keeps a feed's assert. A `start` that
+    /// fails leaves the stopped helper, whose requests fail: the next call restarts it again, and
+    /// the feed ends.
+    fn restart(&self, start: impl FnOnce(bool) -> Result<AxServer, String>) -> Result<(), String> {
         let mut server = self.lock();
+        let asserted = server.automation_mode() == AutomationMode::Assert;
         server.stop();
-        *server = start()?;
+        *server = start(asserted)?;
         self.epoch.store(new_epoch(), Ordering::SeqCst);
         self.seq.store(0, Ordering::SeqCst);
         Ok(())
@@ -172,13 +174,19 @@ impl IosReader {
         IOS_CONNS.with_renew(
             udid,
             || self.start(udid, assert).map(|server| Helper::new(server, udid)),
-            |h| h.restart(|| self.start(udid, assert)),
+            |h| h.restart(|asserted| self.start(udid, restart_asserts(asserted, assert))),
             |h| {
                 let mut server = h.lock();
                 op(h, &mut server)
             },
         )?
     }
+}
+
+/// Whether a restarted helper asserts: when the one it replaces did (a feed's assert outlives a
+/// reporting call's restart), or when the call asks to.
+fn restart_asserts(was_asserting: bool, asked: bool) -> bool {
+    was_asserting || asked
 }
 
 /// Asserts on `server` when `assert`. A helper that doesn't answer is the outer error (it is
@@ -301,6 +309,11 @@ impl Stream for IosStream {
         let Some(change) = got.map_err(ios_error)? else { return Ok(None) };
         let value = {
             let server = self.helper.lock();
+            // A restart that landed after the check above: this change is the old helper's.
+            if self.restarted() {
+                drop(server);
+                return self.resync();
+            }
             self.helper.frame(&server, &change.observation)
         };
         let next = Frame::new(&value).map_err(|e| coded(code::EXTRACT, e))?;
@@ -314,5 +327,18 @@ impl Stream for IosStream {
         self.frame = next;
         self.automation = change.observation.automation;
         Ok(Some(Change::Diff(diff)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restart_asserts;
+
+    #[test]
+    fn a_restart_keeps_a_feeds_assert_and_takes_up_a_calls() {
+        assert!(restart_asserts(true, false), "a reporting observe's restart keeps the feed's assert");
+        assert!(restart_asserts(false, true));
+        assert!(restart_asserts(true, true));
+        assert!(!restart_asserts(false, false));
     }
 }
