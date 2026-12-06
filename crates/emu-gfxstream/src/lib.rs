@@ -620,7 +620,7 @@ impl Renderer {
     /// table's other entries are kept.
     ///
     /// Fails, changing nothing, when the renderer's revision isn't one whose table is known to
-    /// be [`WindowOps`] ([`window_ops_known`]) or it lacks the two symbols.
+    /// be `WindowOps` (`window_ops_known`) or it lacks the two symbols.
     pub fn run_ui_tasks_inline(&self) -> Result<()> {
         window_ops_known(self.revision.as_deref()).map_err(Error::Unavailable)?;
         let h = self.handle;
