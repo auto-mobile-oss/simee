@@ -231,12 +231,12 @@ jobs:
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       # The desktop is its own workspace (Rune), so it builds apart, with no `dist` profile:
-      # `release`. desktop-app.sh builds into desktop/target/app.
-      - name: Cache the desktop's build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ runner.os == 'macOS' && 'desktop -> target/app' || 'desktop' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # `release`. desktop-app.sh builds into desktop/target/app. It builds cold, with no
+      # rust-cache entry (#1977): saved on main at each version bump, its four release-profile
+      # entries held gigabytes of the 10 GB cache for a build that runs every few days against a
+      # newer lockfile, and without a `shared-key` the macOS one took ci.yml's `desktop` key
+      # prefix (rust-cache names an unshared key after the job), so cache-prune.sh would delete
+      # one or the other.
       - name: Build the desktop
         if: runner.os != 'macOS'
         working-directory: desktop

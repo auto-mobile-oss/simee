@@ -1378,18 +1378,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?",
+        "device; iOS: set?, automation?(report|assert)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
-         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: not yet (#2118). \
-         No fallback: an error starts with its code, busy (another UiAutomation client holds the connection), not_booted, \
-         not_built (the reader's dex can't be built), unsupported or extract",
+         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: \
+         simee's accessibility helper in the simulator (built for its SDK on first use), kept per device by a long-lived \
+         process; every iOS frame says automation (whether the device's automation mode was on). automation: \"assert\" \
+         turns automation mode on and holds it until observe_stop puts the switches back (a set; report, the default, \
+         never writes them). No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
+         Android's dex, iOS's helper), unsupported or extract",
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(report|assert)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -1397,7 +1401,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor \
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
-         runs). Errors as observe's",
+         runs). iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         automation as observe's. Errors as observe's",
     ),
     (
         "observe_stop",
@@ -1406,7 +1411,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device's one UiAutomation connection and exits, so uiautomator, instrumentation tests and AutoMobile can connect. \
          The device's watch feed ends (its cursor answers ended: true) and this process's observe connection closes. Answers \
          {stopped: whether a reader was running, watch_ended: whether a watch feed was}; the next observe or watch starts \
-         the reader again. iOS: not yet (#2118). Errors as observe's",
+         the reader again. iOS: the device's accessibility helper exits, and puts back the automation switches an assert \
+         changed. Errors as observe's",
     ),
     (
         "db_list",
@@ -3919,6 +3925,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::observe::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            if platform == Platform::Ios {
+                s.observe.ios.use_set(s.ios.set()?);
+            }
             crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
         }
         m if METHODS.iter().any(|(name, ..)| *name == m) => {

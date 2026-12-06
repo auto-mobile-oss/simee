@@ -993,3 +993,7 @@ impl Frame {
 #[cfg(test)]
 #[path = "wire_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automobile_fixture_tests.rs"]
+mod automobile_fixture_tests;

@@ -17,6 +17,7 @@ use serde_json::Value;
 pub mod ax;
 pub mod ios_automation;
 pub mod ios_ax;
+pub mod ios_wire;
 pub mod uiautomator;
 pub mod watch;
 pub mod wire;

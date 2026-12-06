@@ -1798,8 +1798,9 @@ fn scene_selects(argv: &[String]) -> Option<String> {
 /// that lacks it. The panes' width-dependent layout no longer needs it (the view reads
 /// `Cx::window_size`, #1364), but 22 of the 382 scenes still differ on their first frame, each
 /// from a layout read back through `on_layout`: the virtualized device lists and grids
-/// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' rooms
-/// (`split-*`, #851).
+/// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' titles,
+/// which fit their buttons to each pane's width as laid out (`split-*`; the panes themselves are
+/// in place on the first frame, #851).
 fn rune_args(argv: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut argv: Vec<String> = argv.into_iter().collect();
     let capture = argv.iter().any(|a| a == "--snap" || a == "--tree");

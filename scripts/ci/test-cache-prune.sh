@@ -7,12 +7,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-cache-prune.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fails=0
-entry() { # id, key, created_at, ref
-  printf '{"id":%s,"key":"%s","created_at":"%s","ref":"%s","size_in_bytes":1000000000}' "$1" "$2" "$3" "${4:-refs/heads/main}"
+entry() { # id, key, created_at, ref, last_accessed_at
+  printf '{"id":%s,"key":"%s","created_at":"%s","last_accessed_at":"%s","ref":"%s","size_in_bytes":1000000000}' \
+    "$1" "$2" "$3" "${5:-$3}" "${4:-refs/heads/main}"
 }
 {
-  printf '{"total_count":8,"actions_caches":['
-  entry 1 v0-rust-desktop-Darwin-arm64-aa8383e4-da2095e8 2026-12-04T05:36:00Z
+  printf '{"total_count":16,"actions_caches":['
+  # Older, but a pull request still on the old lockfile restored it after main saved entry 2.
+  entry 1 v0-rust-desktop-Darwin-arm64-aa8383e4-da2095e8 2026-12-04T05:36:00Z refs/heads/main 2026-12-05T09:00:00Z
   printf ,
   entry 2 v0-rust-desktop-Darwin-arm64-aa8383e4-e4b42034 2026-12-05T08:32:04Z
   printf ,
@@ -30,7 +32,19 @@ entry() { # id, key, created_at, ref
   printf ,
   entry 9 rustup-1.99.1-aarch64-apple-darwin-ca46dc2f 2026-12-01T00:00:00Z
   printf ,
-  entry 10 rustup-1.99.1-aarch64-apple-darwin-0badf00d 2026-12-02T00:00:00Z
+  entry 10 rustup-1.100.0-aarch64-apple-darwin-0badf00d 2026-12-02T00:00:00Z
+  printf ,
+  entry 11 rustup-1.99.1-x86_64-apple-darwin-ca46dc2f 2026-12-01T00:00:00Z
+  printf ,
+  entry 12 chrome-macOS-ARM64-140.0.7339.80 2026-12-01T00:00:00Z
+  printf ,
+  entry 13 chrome-macOS-ARM64-141.0.7390.54 2026-12-03T00:00:00Z
+  printf ,
+  entry 14 chrome-Linux-X64-140.0.7339.80 2026-12-01T00:00:00Z
+  printf ,
+  entry 15 qemu-9.2.0-x86_64-Linux-v1 2026-12-01T00:00:00Z
+  printf ,
+  entry 16 golden-android-36-default-x86_64-abc-def-v1 2026-12-01T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -53,9 +67,12 @@ has "an older environment hash goes" "would delete 5 "
 for id in 2 4 6; do lacks "the newest of each prefix stays ($id)" "delete $id "; done
 lacks "another ref's entry is left alone" "delete 7 "
 lacks "main's only entry of a prefix stays" "delete 8 "
-lacks "non-rust-cache entries are left alone" "delete 9 "
-lacks "non-rust-cache entries are left alone" "delete 10 "
-has "reports the total" "3.00 GB"
+has "an older toolchain goes" "would delete 9 "
+has "an older Chrome goes" "would delete 12 "
+for id in 10 11 13 14; do lacks "the newest toolchain or Chrome per platform stays ($id)" "delete $id "; done
+lacks "QEMU is left alone" "delete 15 "
+lacks "golden images are left alone" "delete 16 "
+has "reports the total" "5.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?
@@ -66,7 +83,7 @@ mkdir "$work/bin"
 cat >"$work/bin/gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
-  *--paginate*) cat "$work/caches.json" ;;
+  *page=1) cat "$work/caches.json" ;;
   *caches/1) ;;
   *caches/3) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
