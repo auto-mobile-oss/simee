@@ -219,7 +219,6 @@ impl AxServer {
     /// `marker` (created, never overwritten) and turns automation mode on. `restorer` puts the
     /// switches back when the server is dropped.
     pub(crate) fn begin_automation(&mut self, mode: AutomationMode, marker: Option<PathBuf>, restorer: Restorer) -> Result<()> {
-        let udid = self.udid.clone().unwrap_or_default();
         let found = match self.request_raw(&ios_automation::request(AutomationMode::Report), Duration::ZERO) {
             Ok(body) => ios_automation::parse_answer(&body).map_err(|e| automation_error(&e)),
             Err(e) => Err(e),
@@ -240,19 +239,46 @@ impl AxServer {
         if mode == AutomationMode::Report {
             return Ok(());
         }
+        self.assert_with(marker)
+    }
+
+    /// Turns a reporting server into an asserting one ([`AutomationMode::Assert`], as
+    /// [`AxServer::start_with`] would have started it): it reads the switches again (the prior an
+    /// assert puts back is what they are now), claims the device and turns automation mode on.
+    /// Nothing happens when it already asserts. Refused as `start_with` refuses an assert; a
+    /// refusal leaves it reporting.
+    pub fn assert_automation(&mut self) -> Result<()> {
+        let marker = self.udid.as_deref().and_then(marker_path);
+        self.assert_automation_at(marker)
+    }
+
+    /// [`AxServer::assert_automation`] with its marker at `marker`.
+    fn assert_automation_at(&mut self, marker: Option<PathBuf>) -> Result<()> {
+        if self.automation.mode == AutomationMode::Assert {
+            return Ok(());
+        }
+        if self.automation.restorer.is_none() {
+            return Err(automation_error("this runtime's helper can't say whether automation mode is on, so it can't assert it"));
+        }
+        let body = self.request_raw(&ios_automation::request(AutomationMode::Report), Duration::ZERO)?;
+        let answer = ios_automation::parse_answer(&body).map_err(|e| automation_error(&e))?;
+        self.automation.prior = Some(answer.prior);
+        self.automation.last = Some(answer.now.automation);
+        self.assert_with(marker)
+    }
+
+    /// The assert half of [`AxServer::begin_automation`], once the prior is known.
+    fn assert_with(&mut self, marker: Option<PathBuf>) -> Result<()> {
+        let udid = self.udid.clone().unwrap_or_default();
+        let Some(prior) = self.automation.prior else {
+            return Err(automation_error("the device's switches weren't read, so an assert couldn't put them back"));
+        };
         let path = marker.ok_or_else(|| {
             Error::Invalid("asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)".into())
         })?;
         let me = owner();
         let token = format!("{}-{}-{}", me.0, me.1, NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
-        let marker = Marker {
-            udid: udid.clone(),
-            owner_pid: me.0,
-            owner_start_ns: me.1,
-            token: token.clone(),
-            prior: answer.prior,
-            turned_off: false,
-        };
+        let marker = Marker { udid: udid.clone(), owner_pid: me.0, owner_start_ns: me.1, token: token.clone(), prior, turned_off: false };
         claim(&path, &marker, &udid)?;
         // Held from here: a failure below still puts the switches back when the server drops.
         self.automation.mode = AutomationMode::Assert;
@@ -299,6 +325,11 @@ impl AxServer {
     /// The helper's pid inside the device.
     pub fn pid(&self) -> Option<i32> {
         self.pid
+    }
+
+    /// The screen the helper's frames are converted for (pixels per point, size in pixels).
+    pub fn screen(&self) -> Screen {
+        self.screen
     }
 
     /// The device's UDID; `None` for a test's stand-in.
@@ -912,6 +943,26 @@ mod tests {
         let seen = helper.join().expect("helper");
         assert!(asked.lock().expect("lock").is_empty(), "the value it last read may be stale: another client owns it");
         assert!(!seen.iter().any(|r| r["stop"] == true), "a reporter's drop asks nothing");
+    }
+
+    #[test]
+    fn a_reporter_turned_asserting_claims_the_device_and_puts_the_switches_back() {
+        let marker = TempMarker::new("upgrade");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        server.assert_automation_at(Some(marker.0.clone())).expect("asserts");
+        assert_eq!((server.automation_mode(), server.automation()), (AutomationMode::Assert, Some(true)));
+        assert!(marker.0.exists(), "claimed");
+        // Asserting again changes nothing.
+        server.assert_automation_at(Some(marker.0.clone())).expect("already asserts");
+        drop(server);
+        let seen = helper.join().expect("helper");
+        let asserts = seen.iter().filter(|r| r["assert"] == true).count();
+        assert_eq!(asserts, 1, "one assert request");
+        assert_eq!(*asked.lock().expect("lock"), [OFF], "the switches as they were before the assert");
+        assert!(!marker.0.exists(), "released");
     }
 
     /// A stand-in helper on a device whose automation mode a runner's session had on when the

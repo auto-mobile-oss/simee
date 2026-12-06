@@ -268,6 +268,37 @@ fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
 }
 
 #[test]
+fn a_kept_window_goes_back_at_its_own_processs_place() {
+    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let of = |pid: i32, label: &str| {
+        let mut w = window(label, b, "{pid=0} {uid=0}");
+        w.pid = pid;
+        w.focused = false;
+        w
+    };
+    let pids = |o: &Observation| o.windows.iter().map(|w| w.pid).collect::<Vec<_>>();
+    // SpringBoard (pid 1) with one window, the app (pid 9) with two, another app (pid 12) with one.
+    let mut previous = obs(of(1, "Clock"));
+    previous.windows.extend([of(9, "A"), of(9, "B"), of(12, "C")]);
+    // The app's read failed while SpringBoard put up two more windows (an alert, a banner).
+    let mut next = obs(of(1, "Clock"));
+    next.windows.extend([of(1, "Alert"), of(1, "Banner"), of(12, "C")]);
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "-25218".into() });
+    keep_failed(&previous, &mut next);
+    // At index 1 (its old place) it would split SpringBoard's windows.
+    assert_eq!(pids(&next), [1, 1, 1, 9, 9, 12]);
+    let labels: Vec<_> = next.windows.iter().map(|w| w.root.children[0].label.clone().unwrap_or_default()).collect();
+    assert_eq!(labels, ["Clock", "Alert", "Banner", "A", "B", "C"]);
+
+    // A failed first process goes first; two failed processes keep their order.
+    let mut next = obs(of(12, "C"));
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 1, bundle_id: None, error: "x".into() });
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
+    keep_failed(&previous, &mut next);
+    assert_eq!(pids(&next), [1, 9, 9, 12]);
+}
+
+#[test]
 fn the_helpers_watch_frames_parse() {
     assert_eq!(
         parse_ios_watch(br#"{"t":"watching","automation":false,"enabled_app_accessibility":true}"#),

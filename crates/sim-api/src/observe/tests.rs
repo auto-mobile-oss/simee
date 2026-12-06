@@ -34,6 +34,8 @@ struct Fake {
     senders: Arc<Mutex<Vec<Sender<Step>>>>,
     /// What `observe` and `watch` refuse with, when set.
     refuse: Arc<Mutex<Option<String>>>,
+    /// Each call's ask to assert automation mode: (`observe`, `watch` or `assert`, whether).
+    asserts: Arc<Mutex<Vec<(&'static str, bool)>>>,
 }
 
 impl Fake {
@@ -54,14 +56,16 @@ struct FakeStream {
 }
 
 impl Reader for Fake {
-    fn observe(&mut self, _: &str) -> Result<Value, String> {
+    fn observe(&mut self, _: &str, assert: bool) -> Result<Value, String> {
+        self.asserts.lock().expect("lock").push(("observe", assert));
         match self.refuse.lock().expect("lock").clone() {
             Some(e) => Err(e),
             None => Ok(frame(7, "now")),
         }
     }
 
-    fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
+    fn watch(&mut self, _: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
+        self.asserts.lock().expect("lock").push(("watch", assert));
         if let Some(e) = self.refuse.lock().expect("lock").clone() {
             return Err(e);
         }
@@ -69,6 +73,11 @@ impl Reader for Fake {
         let (tx, rx) = channel();
         self.senders.lock().expect("lock").push(tx);
         Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
+    }
+
+    fn assert_automation(&mut self, _: &str) -> Result<(), String> {
+        self.asserts.lock().expect("lock").push(("assert", true));
+        Ok(())
     }
 
     fn stop(&mut self, _: &str) -> Result<bool, String> {
@@ -160,16 +169,38 @@ fn errors_carry_a_code() {
 }
 
 #[test]
-fn ios_says_not_yet_with_its_issue() {
-    let mut s = Session::default();
+fn a_platform_without_a_reader_here_says_so() {
+    let mut none = Unavailable { why: IOS_NOT_HERE };
     for method in METHODS {
-        let e = call(s.reader(Platform::Ios), Platform::Ios, "booted", method, &json!({})).expect_err(method);
-        assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{method}: {e}");
+        let e = call(&mut none, Platform::Ios, "booted", method, &json!({})).expect_err(method);
+        assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{method}: {e}");
     }
     // `stop` too: it says the platform has no reader, not that a feed ended.
-    let e =
-        call(s.reader(Platform::Ios), Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
-    assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{e}");
+    let e = call(&mut none, Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
+    assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{e}");
+}
+
+#[test]
+fn automation_assert_reaches_the_reader_on_ios_and_is_refused_on_android() {
+    assert_eq!(automation_arg(&json!({}), Platform::Ios), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "report"}), Platform::Android), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "assert"}), Platform::Ios), Ok(true));
+    assert!(automation_arg(&json!({"automation": "assert"}), Platform::Android).expect_err("Android").contains("iOS's"));
+    assert!(automation_arg(&json!({"automation": true}), Platform::Ios).expect_err("a bool").contains("`report` or `assert`"));
+
+    let mut fake = Fake::default();
+    let dev = device("automation");
+    let assert = json!({"automation": "assert"});
+    call(&mut fake, Platform::Ios, &dev, "observe", &assert).expect("observe");
+    let e = call(&mut fake, Platform::Android, &dev, "observe", &assert).expect_err("Android");
+    assert!(e.contains("iOS's") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "a bad parameter, no code: {e}");
+    // A watch that starts the feed asks its reader to assert; one that joins it asserts on the
+    // running reader; one that doesn't ask changes nothing.
+    let c = cursor(&call(&mut fake, Platform::Ios, &dev, "watch", &assert).expect("watch"));
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c, "automation": "assert"})).expect("joins");
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c})).expect("joins");
+    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", true), ("watch", true), ("assert", true)]);
+    call(&mut fake, Platform::Ios, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 #[test]
@@ -427,7 +458,7 @@ fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
 #[test]
 fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let mut fake = Fake::default();
-    let stream = fake.watch("x").expect("a stream");
+    let stream = fake.watch("x", false).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
     let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
@@ -508,7 +539,7 @@ fn a_waiting_caller_wakes_when_the_feed_ends() {
 #[test]
 fn a_feed_nobody_reads_ends_on_its_own() {
     let mut fake = Fake::default();
-    let feed = Feed::start(fake.watch("x").expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
+    let feed = Feed::start(fake.watch("x", false).expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !feed.state().ended && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));

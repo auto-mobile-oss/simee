@@ -7,7 +7,8 @@ the JSON-lines unix socket API:
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)
 - `METHODS` table and dispatcher (`methods.rs`)
 - parameter parsing (`params.rs`)
-- `observe.rs` (`observe` and `watch`, #2121: the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS `unsupported` until #2118; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
+- `observe.rs` (`observe` and `watch`, #2121: the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS's in `observe_ios.rs` (`unsupported` off macOS); `automation: "assert"`; `observe_stop`; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
+- `observe_ios.rs` (macOS: iOS's `observe` and `watch` reader, #2180: one accessibility helper per device kept by a long-lived process and shared by `observe` and the watch feed, v1 frames through `sim_core::a11y::ios_wire`, diffs from `sim_coresim::Watch`'s changes, the opt-in automation assert, `observe_stop` stopping the helper)
 - `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods
   - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);
   - `feed.rs` `record_feed`'s sending queue;

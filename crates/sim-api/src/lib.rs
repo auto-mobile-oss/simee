@@ -77,6 +77,8 @@ mod mem_artifacts;
 mod memtools;
 mod methods;
 mod observe;
+#[cfg(target_os = "macos")]
+mod observe_ios;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
