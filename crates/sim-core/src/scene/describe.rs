@@ -35,6 +35,9 @@ pub struct Ask {
     pub shown: Option<(u32, u32)>,
     /// The angle the hinge is drawn at, degrees; none for where the placement rests.
     pub hinge: Option<f32>,
+    /// The turn as the renderer's angles partway through a change ([`super::Scene::at`]); none
+    /// for `turn`'s own.
+    pub angles: Option<camera::Turn>,
 }
 
 /// An [`Ask`] solved: the body's mesh, where the frame lies, and the camera for the slot.
@@ -97,7 +100,7 @@ pub fn solve(a: &Ask) -> Result<Solved, String> {
     let size = (a.size.0 as f32, a.size.1 as f32);
     let aspect = shown.0 as f32 / shown.1.max(1) as f32;
     let flat = frame::stage(&s, size, aspect);
-    let shot = frame::solve_staged(&s, &camera_of(a.pose), turn_of(a.turn), size, aspect);
+    let shot = frame::solve_staged(&s, &camera_of(a.pose), a.angles.unwrap_or_else(|| turn_of(a.turn)), size, aspect);
     Ok(Solved { mesh: mesh.clone(), placement, hinge, flat, shot })
 }
 
@@ -262,7 +265,16 @@ mod tests {
 
     fn ask(id: &str) -> Ask {
         let body = body::get(id).expect("a body");
-        Ask { finish: body.finish, body, pose: CameraPose::default(), turn: Turn::default(), size: (640, 400), shown: None, hinge: None }
+        Ask {
+            finish: body.finish,
+            body,
+            pose: CameraPose::default(),
+            turn: Turn::default(),
+            size: (640, 400),
+            shown: None,
+            hinge: None,
+            angles: None,
+        }
     }
 
     #[test]

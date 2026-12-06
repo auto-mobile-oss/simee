@@ -19,7 +19,7 @@ use std::time::Duration;
 use rune::Tx;
 use serde_json::Value;
 use sim_core::scene::timeline::{self, Plan, Script};
-use sim_core::scene::{Edit, Scene, View as Named};
+use sim_core::scene::{Ease, Edit, Scene, View as Named};
 
 use super::follow;
 use crate::State;
@@ -233,6 +233,7 @@ fn edit_of(p: &Value) -> Edit {
         spin: p.get("spin").and_then(Value::as_i64),
         hinge: num("hinge"),
         duration_ms: p.get("duration_ms").and_then(Value::as_u64).map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
+        ease: p.get("ease").and_then(Value::as_str).and_then(Ease::parse),
     }
 }
 
@@ -389,6 +390,23 @@ mod tests {
         assert_eq!(pose_of(view.camera.target()), front, "the camera stays");
         assert_eq!(pose_of(view.camera.at(0.5)), front, "and doesn't swing on the way");
         assert!((view.flip.target().abs() - std::f32::consts::PI).abs() < 1e-4, "{}", view.flip.target());
+    }
+
+    /// #2154: a step's `ease` reaches the capture: a linear yaw is a quarter of the way at a
+    /// quarter of its time, an in-cubic one far behind.
+    #[test]
+    fn a_steps_ease_moves_the_capture_along_its_curve() {
+        for (ease, want) in [("linear", 0.25), ("in_cubic", Ease::InCubic.apply(0.25))] {
+            let mut view = View::new(Preset::Front);
+            let text = format!(r#"[{{"yaw": 80, "duration_ms": 1000, "ease": "{ease}"}}]"#);
+            let mut run = run(&text, Some("dev"), 0.0, &view);
+            for d in run.due(0.0, Some("dev")).expect("due") {
+                assert_eq!(d.scene.ease, Ease::parse(ease));
+                follow::apply(&mut view, &d.scene, Some("dev"), d.at);
+            }
+            let yaw = pose_of(view.camera.at(0.25)).yaw;
+            assert!((yaw - 80.0 * want).abs() < 1e-3, "{ease}: {yaw}");
+        }
     }
 
     /// An instant change at a frame-aligned time lands on that frame, though Rune's clock reaches

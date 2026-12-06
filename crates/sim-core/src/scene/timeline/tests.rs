@@ -105,3 +105,13 @@ fn the_row_takes_each_device_in_turn() {
     assert!(p.actions[..first_b].iter().all(|a| a.params["device"] != "b"));
     assert!(plan(&demo("row", &[]).expect("demo"), None).is_ok(), "no devices: the camera only");
 }
+
+#[test]
+fn a_step_carries_its_ease_to_the_call() {
+    let p = plan(&script(json!([{"yaw": 90, "duration_ms": 800, "ease": "In-Cubic"}, {"zoom": 1}])), None).expect("plan");
+    assert_eq!(p.actions[0].params, json!({"yaw": 90.0, "duration_ms": 800, "ease": "in_cubic"}), "by its canonical name");
+    assert!(p.actions[1].params.get("ease").is_none(), "none named: the follower's own");
+    let bad = |v: Value| plan(&script(v), Some("d")).expect_err("bad");
+    assert!(bad(json!([{"yaw": 1}, {"yaw": 2, "ease": "bounce"}])).contains("step 2: unknown ease `bounce`"));
+    assert!(bad(json!([{"wait_ms": 100, "ease": "linear"}])).contains("step 1: `ease` is for a change"));
+}
