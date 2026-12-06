@@ -6,8 +6,9 @@
 //! Each planned call lands at its own time on the capture clock, not at the poll that first sees
 //! it: the change sets off from `start + at_ms` ([`follow::apply`] and the hinge's track read any
 //! time), so the frames don't depend on the frame rate. The script plays into a scene of its own
-//! (no API socket, no device): the camera and the selected device's turn ease as the window
-//! follows a client's `scene_set`, and a `hinge` step moves the drawn hinge of the selected
+//! (no API socket, no device) that starts from the view's own pose, as a live `scene_play` starts
+//! from the scene the window published: the camera and the selected device's turn ease as the
+//! window follows a client's `scene_set`, and a `hinge` step moves the drawn hinge of the selected
 //! foldable on its own profile, the way the window's slider does. While it plays, the environment's
 //! motion is drawn at the capture clock's time and its quality is pinned (the settings' own, else
 //! high), and its HUD holds one line: nothing drawn reads the wall clock or the frame times.
@@ -32,8 +33,16 @@ const CAPTURES: [&str; 4] = ["--video", "--out", "--snap", "--frames"];
 /// What the HUD says while a script plays, instead of the frame times.
 pub const HUD_LINE: &str = "scripted capture · motion and quality pinned";
 
-/// The script `main` read, until the first poll starts it.
-static PENDING: Mutex<Option<Script>> = Mutex::new(None);
+/// How far before a call's time a frame still lands it: Rune's capture clock adds `1/fps` a frame,
+/// so a frame-aligned time comes a rounding error early (30 fps: frame 6 at 0.19999999999999998).
+/// Rune's own script events use the same tolerance.
+const EARLY: f64 = 1e-9;
+
+/// Rune's frame rate when the run names none.
+const RUNE_FPS: f64 = 60.0;
+
+/// The plan `main` made, until the first poll starts it.
+static PENDING: Mutex<Option<Plan>> = Mutex::new(None);
 
 /// The flag's file in `argv`: none without the flag, an error for a flag with no file.
 pub fn path_in(argv: &[String]) -> Result<Option<String>, String> {
@@ -48,8 +57,24 @@ pub fn path_in(argv: &[String]) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// `argv` for Rune: without the flag and its file, and with `--duration` the script's length
-/// (`total_ms`) when the run gives neither `--duration` nor `--frames`.
+/// The value after `flag` in `argv`.
+fn value_of<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    argv.iter().position(|a| a == flag).and_then(|i| argv.get(i + 1)).map(String::as_str)
+}
+
+/// How many frames Rune renders so the last one is at or after `total_ms` on its capture clock:
+/// frame `n` is at `n / fps`, counted from `--start`'s frame.
+pub fn frames_for(total_ms: u64, fps: f64, start: f64) -> usize {
+    let fps = fps.max(1.0);
+    let last = (total_ms as f64 * fps / 1000.0 - EARLY).ceil().max(0.0) as usize;
+    last.saturating_sub((start * fps).round().max(0.0) as usize) + 1
+}
+
+/// `argv` for Rune: without the flag and its file, and with the run's length when it gives none.
+/// A run with no `--frames`, no `--duration` or `--duration auto` lasts the script, its end frame
+/// included (`--frames`, from `--fps` and `--start`). A run with Rune's own `--script` and no
+/// length keeps Rune's rule (its `end` mark, else a second after its last event); a length the
+/// run gives is kept as it is.
 pub fn rune_args(argv: Vec<String>, total_ms: u64) -> Vec<String> {
     let mut out = Vec::with_capacity(argv.len() + 2);
     let mut it = argv.into_iter();
@@ -63,10 +88,21 @@ pub fn rune_args(argv: Vec<String>, total_ms: u64) -> Vec<String> {
         }
         out.push(a);
     }
-    if !out.iter().any(|a| a == "--duration" || a == "--frames") {
-        out.push("--duration".into());
-        out.push(format!("{}", total_ms as f64 / 1000.0));
+    if out.iter().any(|a| a == "--frames" || a == "--script") {
+        return out;
     }
+    match out.iter().position(|a| a == "--duration") {
+        Some(i) if out.get(i + 1).is_some_and(|v| v == "auto") => {
+            out.drain(i..i + 2);
+        }
+        Some(_) => return out,
+        None => {}
+    }
+    let fps = value_of(&out, "--fps").and_then(|v| v.parse::<f64>().ok()).unwrap_or(RUNE_FPS);
+    let start = value_of(&out, "--start").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let frames = frames_for(total_ms, fps, start);
+    out.push("--frames".into());
+    out.push(frames.to_string());
     out
 }
 
@@ -76,21 +112,52 @@ pub fn captures(argv: &[String]) -> bool {
 }
 
 /// Parses `text` as a script and checks every step (a stand-in device for steps that need one;
-/// the scene's selected device plays them). The script and how long it runs, milliseconds.
-pub fn load(text: &str) -> Result<(Script, u64), String> {
+/// [`prepare`] plans it for the scene's own).
+pub fn load(text: &str) -> Result<Script, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("script: not JSON: {e}"))?;
     let script = timeline::parse(&v)?;
-    let plan = timeline::plan(&script, Some("selected"))?;
-    Ok((script, plan.total_ms))
+    timeline::plan(&script, Some("selected"))?;
+    Ok(script)
 }
 
-/// Hands the script to the first poll.
-pub fn set_pending(script: Script) {
-    *PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(script);
+/// Whether some step names no device and the script none either: it turns the scene's selected
+/// device, which [`prepare`] then needs.
+pub fn needs_device(script: &Script) -> bool {
+    timeline::plan(script, None).is_err()
 }
 
-fn take_pending() -> Option<Script> {
+/// `script` planned for `device` (the scene's selected one) and played through once on a scene
+/// of its own, so a script the run can't play fails here, before Rune starts, and never mid-run.
+pub fn prepare(script: &Script, device: Option<&str>) -> Result<Plan, String> {
+    let plan = timeline::plan(script, device).map_err(|e| match device {
+        None if needs_device(script) => format!("{e} (the scene selects no device: name one in the script or its steps)"),
+        _ => e,
+    })?;
+    Run::new(plan.clone(), 0.0, Scene::default()).due(f64::INFINITY, device)?;
+    Ok(plan)
+}
+
+/// Hands the plan to the first poll.
+pub fn set_pending(plan: Plan) {
+    *PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan);
+}
+
+fn take_pending() -> Option<Plan> {
     PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+/// The scene the view shows for `device`: its camera and that device's turn (where each is
+/// going). A script plays from here, as a live `scene_play` does from the scene the window
+/// published, so a flip-only script keeps the camera the run started with.
+pub fn seed(view: &super::View, device: Option<&str>) -> Scene {
+    let mut scene = Scene::default();
+    // The view's own pose: finite, and its device the scene's own; a refusal keeps the default.
+    if let Some(e) = follow::diff(view, &scene, device)
+        && scene.apply(&e).is_err()
+    {
+        scene = Scene::default();
+    }
+    scene
 }
 
 /// A script playing: its plan on the capture clock from `start`, and the scene it has made.
@@ -116,17 +183,17 @@ pub struct Due {
 }
 
 impl Run {
-    /// `script` planned for `device` (the scene's selected one), starting at clock `start`.
-    pub fn new(script: &Script, device: Option<&str>, start: f64) -> Result<Run, String> {
-        Ok(Run { plan: timeline::plan(script, device)?, start, next: 0, scene: Scene::default(), hinge: None })
+    /// `plan` starting at clock `start` from scene `from` (the view's, [`seed`]).
+    pub fn new(plan: Plan, start: f64, from: Scene) -> Run {
+        Run { plan, start, next: 0, scene: from, hinge: None }
     }
 
-    /// The calls due by clock `now`, in order, each applied to the run's scene.
+    /// The calls due by clock `now` (within [`EARLY`]), in order, each applied to the run's scene.
     pub fn due(&mut self, now: f64, device: Option<&str>) -> Result<Vec<Due>, String> {
         let mut out = Vec::new();
         while let Some(a) = self.plan.actions.get(self.next) {
             let at = self.start + a.at_ms as f64 / 1000.0;
-            if at > now {
+            if at > now + EARLY {
                 break;
             }
             let e = edit_of(&a.params);
@@ -169,20 +236,26 @@ fn edit_of(p: &Value) -> Edit {
     }
 }
 
-/// `poll` at capture clock `t`, before the view steps: starts the pending script at the first
-/// poll, then lands every call due by `t` at its own time. True when the frame must draw. A script
-/// the scene can't play (a `flip` with no device selected) ends the run with exit status 2.
+/// `poll` at capture clock `t`, before the view steps: starts the pending plan at the first poll
+/// from the view's own pose, then lands every call due by `t` at its own time. True when the frame
+/// must draw. `main` played the plan through before Rune started, so a call the scene refuses
+/// here can't happen; if one did, the script would stop there and the capture carry on.
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    if s.scene.script.is_none() {
-        let Some(script) = take_pending() else { return false };
-        match Run::new(&script, s.selected.as_deref(), t) {
-            Ok(run) => s.scene.script = Some(run),
-            Err(e) => fail(&e),
-        }
-    }
     let device = s.selected.clone();
+    if s.scene.script.is_none() {
+        let Some(plan) = take_pending() else { return false };
+        let from = seed(&s.scene.view3d.view, device.as_deref());
+        s.scene.script = Some(Run::new(plan, t, from));
+    }
     let Some(run) = s.scene.script.as_mut() else { return false };
-    let due = run.due(t, device.as_deref()).unwrap_or_else(|e| fail(&e));
+    let due = match run.due(t, device.as_deref()) {
+        Ok(due) => due,
+        Err(e) => {
+            eprintln!("simee-desktop: {FLAG}: {e}; the script stops here");
+            run.plan.actions.clear();
+            Vec::new()
+        }
+    };
     let next = run.next_at();
     let mut changed = false;
     for d in due {
@@ -222,18 +295,19 @@ pub fn pin(s: &mut State, t: f64) {
     }
 }
 
-fn fail(e: &str) -> ! {
-    eprintln!("simee-desktop: {FLAG}: {e}");
-    std::process::exit(2);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::follow::pose_of;
+    use crate::scene::{Preset, View};
 
     fn script(text: &str) -> Script {
-        load(text).expect("loads").0
+        load(text).expect("loads")
+    }
+
+    /// `text` planned for `device`, starting at clock `start` from `view`'s pose.
+    fn run(text: &str, device: Option<&str>, start: f64, view: &View) -> Run {
+        Run::new(prepare(&script(text), device).expect("plans"), start, seed(view, device))
     }
 
     const TOUR: &str = r#"{"name": "t", "steps": [
@@ -246,8 +320,8 @@ mod tests {
 
     /// The camera and turn a run shows at each of `samples`, polling every `step` seconds.
     fn play(step: f64, samples: &[f64]) -> Vec<(sim_core::scene::CameraPose, f32)> {
-        let mut run = Run::new(&script(TOUR), Some("dev"), 0.0).expect("plans");
-        let mut view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
+        let mut view = View::new(Preset::ThreeQuarter);
+        let mut run = run(TOUR, Some("dev"), 0.0, &view);
         let mut out = Vec::new();
         let mut want = samples.iter().copied().peekable();
         for i in 0..10_000 {
@@ -288,7 +362,7 @@ mod tests {
 
     #[test]
     fn calls_land_at_their_own_time_and_say_the_next() {
-        let mut run = Run::new(&script(TOUR), Some("dev"), 2.0).expect("plans");
+        let mut run = run(TOUR, Some("dev"), 2.0, &View::new(Preset::ThreeQuarter));
         assert_eq!(run.next_at(), Some(2.0));
         assert!(run.due(1.9, Some("dev")).expect("due").is_empty());
         // A late poll lands everything due at its own time.
@@ -301,26 +375,95 @@ mod tests {
         assert!((run.seconds(1.0)).abs() < f32::EPSILON && (run.seconds(3.0) - 1.0).abs() < 1e-6);
     }
 
+    /// A flip-only script turns the body and leaves the camera where the run started it (here the
+    /// front view `SIMEE_SCENE_CAMERA=front` gives), as a live `scene_play` does.
+    #[test]
+    fn a_script_starts_from_the_views_own_pose() {
+        let mut view = View::new(Preset::Front);
+        let front = pose_of(view.camera.target());
+        assert_ne!(front, sim_core::scene::CameraPose::preset(Named::ThreeQuarter), "not the default");
+        let mut run = run(r#"[{"flip": true, "duration_ms": 1000}]"#, Some("dev"), 0.0, &view);
+        for d in run.due(0.0, Some("dev")).expect("due") {
+            follow::apply(&mut view, &d.scene, Some("dev"), d.at);
+        }
+        assert_eq!(pose_of(view.camera.target()), front, "the camera stays");
+        assert_eq!(pose_of(view.camera.at(0.5)), front, "and doesn't swing on the way");
+        assert!((view.flip.target().abs() - std::f32::consts::PI).abs() < 1e-4, "{}", view.flip.target());
+    }
+
+    /// An instant change at a frame-aligned time lands on that frame, though Rune's clock reaches
+    /// it a rounding error early (30 fps, 200 ms: frame 6 at 0.19999999999999998).
+    #[test]
+    fn an_instant_change_lands_on_its_own_frame() {
+        let view = View::new(Preset::ThreeQuarter);
+        let mut run = run(r#"[{"wait_ms": 200}, {"yaw": 45, "duration_ms": 0}]"#, Some("dev"), 0.0, &view);
+        let mut t = 0.0_f64;
+        let mut landed = None;
+        for frame in 0..10 {
+            if !run.due(t, Some("dev")).expect("due").is_empty() {
+                landed = Some(frame);
+                break;
+            }
+            t += 1.0 / 30.0;
+        }
+        assert_eq!(landed, Some(6));
+        assert!(t < 0.2, "the clock is early: {t}");
+    }
+
     #[test]
     fn a_hinge_is_for_the_selected_device_only() {
         let text = r#"{"steps": [{"hinge": 90, "duration_ms": 500}, {"hinge": 10, "device": "other", "duration_ms": 500}]}"#;
-        let mut run = Run::new(&script(text), Some("fold"), 0.0).expect("plans");
+        let mut run = run(text, Some("fold"), 0.0, &View::new(Preset::ThreeQuarter));
         let due = run.due(10.0, Some("fold")).expect("due");
         assert_eq!(due.iter().map(|d| d.hinge).collect::<Vec<_>>(), [Some(90.0), None]);
     }
 
+    fn argv(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
     #[test]
     fn the_flag_reads_its_file_and_rune_never_sees_it() {
-        let argv = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(path_in(&argv(&["--scene", "demo", FLAG, "a.json"])), Ok(Some("a.json".into())));
         assert_eq!(path_in(&argv(&["--scene-script=b.json"])), Ok(Some("b.json".into())));
         assert!(path_in(&argv(&[FLAG])).is_err() && path_in(&argv(&[FLAG, "--video"])).is_err());
         assert_eq!(path_in(&argv(&["--script", "x.json"])), Ok(None));
-        let out = rune_args(argv(&["--scene", "demo", FLAG, "a.json", "--video", "o.mp4"]), 2500);
-        assert_eq!(out, argv(&["--scene", "demo", "--video", "o.mp4", "--duration", "2.5"]));
+        let out = rune_args(argv(&["--scene", "demo", FLAG, "a.json", "--video", "o.mp4", "--fps", "30"]), 2500);
+        assert_eq!(out, argv(&["--scene", "demo", "--video", "o.mp4", "--fps", "30", "--frames", "76"]));
+        assert!(captures(&argv(&["--out", "d"])) && !captures(&argv(&["--scene", "demo"])));
+    }
+
+    /// The run's last frame is at or after the script's end: Rune renders frame `n` at `n / fps`.
+    #[test]
+    fn the_default_length_renders_the_scripts_last_frame() {
+        for (ms, fps, start) in [(2500, 30.0, 0.0), (1010, 30.0, 0.0), (1000, 60.0, 0.0), (333, 24.0, 0.0), (2500, 30.0, 0.5)] {
+            let n = frames_for(ms, fps, start);
+            let first = (start * fps).round();
+            let last = (first + n as f64 - 1.0) / fps;
+            assert!(last >= ms as f64 / 1000.0 - 1e-9, "{ms} ms at {fps}: last frame {last}");
+            assert!(last - 1.0 / fps < ms as f64 / 1000.0, "{ms} ms at {fps}: one frame past at most ({last})");
+        }
+        assert_eq!(frames_for(2500, 30.0, 0.0), 76);
+        assert_eq!(frames_for(1010, 30.0, 0.0), 32);
+        // Rune's own rate when the run names none.
+        assert_eq!(rune_args(argv(&["--video", "o.mp4"]), 1000), argv(&["--video", "o.mp4", "--frames", "61"]));
+        assert_eq!(rune_args(argv(&["--snap", "s.png", "--fps", "30", "--start", "0.5"]), 2500).last().map(String::as_str), Some("61"));
+    }
+
+    /// `--duration auto` means the script's length; a length the run gives is its own, and Rune's
+    /// own `--script` keeps Rune's rule for how long it runs.
+    #[test]
+    fn a_given_length_or_runes_script_wins() {
+        let auto = rune_args(argv(&["--video", "o.mp4", "--duration", "auto", "--fps", "30"]), 2500);
+        assert_eq!(auto, argv(&["--video", "o.mp4", "--fps", "30", "--frames", "76"]));
         let kept = rune_args(argv(&["--scene-script=a.json", "--video", "o.mp4", "--duration", "4"]), 2500);
         assert_eq!(kept, argv(&["--video", "o.mp4", "--duration", "4"]));
-        assert!(captures(&argv(&["--out", "d"])) && !captures(&argv(&["--scene", "demo"])));
+        let frames = argv(&["--out", "d", "--frames", "10"]);
+        assert_eq!(rune_args(frames.clone(), 2500), frames);
+        let rune_script = argv(&["--video", "o.mp4", "--script", "in.json"]);
+        assert_eq!(rune_args(rune_script.clone(), 2500), rune_script);
+        let rune_auto = argv(&["--video", "o.mp4", "--script", "in.json", "--duration", "auto"]);
+        assert_eq!(rune_args(rune_auto.clone(), 2500), rune_auto);
     }
 
     #[test]
@@ -328,9 +471,20 @@ mod tests {
         assert!(load("[").expect_err("not JSON").contains("not JSON"));
         assert!(load(r#"{"steps": [{"view": "top"}]}"#).expect_err("view").contains("unknown view"));
         assert!(load(r#"{"steps": [{"lens_mm": 50}]}"#).expect_err("field").contains("lens_mm"));
-        // A flip needs a device: the scene's selected one, which a run without one lacks.
-        assert!(Run::new(&script(r#"[{"flip": true}]"#), None, 0.0).is_err());
-        assert_eq!(load(r#"[{"flip": true, "duration_ms": 1500}, {"wait_ms": 500}]"#).expect("loads").1, 2000);
+        let plan = prepare(&script(r#"[{"flip": true, "duration_ms": 1500}, {"wait_ms": 500}]"#), Some("dev")).expect("plans");
+        assert_eq!(plan.total_ms, 2000);
+    }
+
+    /// A flip needs a device: the scene's selected one, which a run without one lacks. `main`
+    /// asks before Rune starts, so the run ends there (exit 2) and leaves no capture behind.
+    #[test]
+    fn a_script_the_scene_cant_play_fails_before_the_run() {
+        let flip = script(r#"[{"flip": true}]"#);
+        assert!(needs_device(&flip));
+        assert!(prepare(&flip, None).expect_err("no device").contains("selects no device"));
+        assert!(prepare(&flip, Some("dev")).is_ok());
+        let named = script(r#"{"device": "pixel_9", "steps": [{"flip": true}]}"#);
+        assert!(!needs_device(&named) && prepare(&named, None).is_ok());
     }
 
     /// While a script plays, the environment's motion is the script's time, its quality pinned
@@ -340,7 +494,7 @@ mod tests {
         let mut s = crate::init();
         s.scene.envfx.fix(&sim_core::environment::Settings { name: "jogging".into(), ..Default::default() });
         s.scene.envfx.started = Some(std::time::Instant::now());
-        s.scene.script = Some(Run::new(&script(TOUR), Some("dev"), 1.0).expect("plans"));
+        s.scene.script = Some(run(TOUR, Some("dev"), 1.0, &View::new(Preset::ThreeQuarter)));
         pin(&mut s, 3.5);
         assert!((super::super::environment::elapsed(&s) - 2.5).abs() < 1e-6);
         let r = s.scene.envfx.resolved().expect("resolved");

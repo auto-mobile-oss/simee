@@ -450,8 +450,14 @@ Each call lands at its own time on that clock (the frames don't depend on `--fps
 hinge on its own profile (as the slider does; the step's `duration_ms` doesn't time it). While it
 plays, the environment's motion is drawn at the script's time, its quality is pinned (the
 settings' own, else high) and its HUD holds one line, so the same script renders byte-identical
-frames twice. Without `--duration` or `--frames` the run lasts the script. It needs a capture
-flag; a missing or invalid script ends the run with exit status 2. `scripts/media/loops.sh`
+frames twice. The script starts from the run's own view (its camera and the body's turn), so a
+flip-only script under `SIMEE_SCENE_CAMERA=front` keeps the front camera. Without `--frames` or
+`--duration`, or with `--duration auto`, the run lasts the script, its end frame included (the
+frame at the script's end or the first after it); a `--frames` or `--duration` the run gives is
+kept, and with Rune's own `--script` and no length Rune's rule holds (its `end` mark, else a second
+after its last event), so give that script an `end` mark at or after the scene script's end. It
+needs a capture flag; a missing or invalid script, or one the scene can't play (a `flip` with no
+device selected), ends the run with exit status 2 before Rune starts, leaving no capture behind. `scripts/media/loops.sh`
 renders its loops this way.
 
 **Scripted windows (#251).** A window started with `--window-script` is driven by its script
