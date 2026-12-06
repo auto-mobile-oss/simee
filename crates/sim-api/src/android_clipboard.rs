@@ -28,7 +28,10 @@ pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String>
         "clipboard_set" => {
             let text = need_str(p, "text")?;
             clip::check_text(text)?;
-            set(d, text, WAIT).map(|()| Value::Null)
+            set(d, text, WAIT)?;
+            // Set whole, but an app can't read that much back (#1420): say so rather than let a
+            // paste kill the app.
+            Ok(clip::android_size_warning(text.len()).map_or(Value::Null, |w| json!({ "warning": w })))
         }
         other => Err(format!("`{other}` isn't a clipboard method")),
     }
@@ -118,6 +121,20 @@ mod tests {
         assert_eq!(log, [set.as_str(), "clipboard status", "clipboard status", "clipboard get-hex"]);
         assert_eq!(run(&mut s, "clipboard_set", json!({ "text": "" })), Ok(Value::Null), "empty text clears");
         assert_eq!(run(&mut s, "clipboard_get", json!({})), Ok(json!({ "text": "" })));
+    }
+
+    #[test]
+    fn a_set_too_big_for_an_app_to_read_is_set_whole_with_a_warning() {
+        let (mut s, _emulator) = session("big", fake_emulator);
+        let at_cap = "a".repeat(sim_core::clipboard::ANDROID_APP_READ_MAX);
+        assert_eq!(run(&mut s, "clipboard_set", json!({ "text": at_cap })), Ok(Value::Null));
+        let big = "a".repeat(1 << 20);
+        let answer = run(&mut s, "clipboard_set", json!({ "text": big })).expect("set");
+        let warning = answer["warning"].as_str().expect("warning");
+        assert!(warning.contains("1048576 bytes") && warning.contains("kills the app"), "{warning}");
+        assert!(!warning.contains("aaaa"), "never the text");
+        let got = run(&mut s, "clipboard_get", json!({})).expect("get");
+        assert_eq!(got["text"].as_str().map(str::len), Some(1 << 20), "set whole, not truncated");
     }
 
     #[test]
