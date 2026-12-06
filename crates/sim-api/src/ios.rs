@@ -1175,6 +1175,9 @@ struct Input {
     /// The buttons `pointer` holds (and where the pointer is while it holds one) in this boot: the
     /// moves of a drag start there instead of being homed.
     pointer: HeldPointer,
+    /// The device's pointer mark, locked, while `pointer` holds (or may hold) a button: no other
+    /// simee process moves the pointer until this one lets go ([`PointerMark`]).
+    held_mark: Option<std::fs::File>,
     /// An iPhone Duo's hinge relay (`fold {continuous: true}`): started on first use, kept for the
     /// boot, and ended (its program with it) on `shutdown`, `erase` or `delete`, on a failure, or
     /// when the idle worker lets go.
@@ -2717,7 +2720,8 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
 /// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
 /// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
 /// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
-/// (drag instead) on anything but an iPad, while `pointer` holds a button, or where the runtime
+/// (drag instead) on anything but an iPad, while `pointer` holds a button (on this process, or on
+/// another: the device's [`PointerMark`] says so, #2192), or where the runtime
 /// can't scroll the pointer ([`Hid::can_pointer_scroll`], checked before the pointer moves, so a
 /// device that drags never homes it). The device's pointer mark ([`PointerMark`]) is held from the
 /// move to the scroll's end, so another simee process's pointer can't move in between. A failure
@@ -2737,7 +2741,9 @@ fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Resul
     if plan.is_empty() {
         return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
     }
-    let mut mark = PointerMark::hold(input, udid)?;
+    let Some(mut mark) = PointerMark::hold(input, udid)? else {
+        return Ok(None);
+    };
     pointer_marked(input, udid, &json!({"x": at.x, "y": at.y}), &mut mark)?;
     let sent = input.run(udid, false, |hid, _| {
         let started = Instant::now();
@@ -2910,28 +2916,48 @@ const MARK_WAIT: Duration = Duration::from_secs(30);
 
 /// A device's pointer mark, held: `<data>/simee/pointer-mark` holds the [`Mover`] that last moved
 /// the pointer, and its `flock`, held from before a call's first move to its end, keeps two simee
-/// processes (a server, the desktop, a CLI call) from moving one pointer at once. Released on drop.
+/// processes (a server, the desktop, a CLI call) from moving one pointer at once. Released on drop,
+/// or ([`PointerMark::finish`]) kept by the input worker while a button is held, so no other process
+/// homes through it (#2192): a process exiting lets go of its lock.
 struct PointerMark {
     file: std::fs::File,
     /// The mark as read when taken (`None`: none yet, or unreadable, so the call homes).
     last: Option<Mover>,
+    /// The mark this call wrote ([`PointerMark::claim`]), rewritten once it ends to say what it
+    /// left held.
+    mine: Option<Mover>,
 }
 
+/// Why a `pointer` call can't run while another process holds a button.
+const HELD_ELSEWHERE: &str = "another simee process (a server's `pointer {action: down}`) holds a pointer button on this \
+     device, and moving the pointer now would drag it: that process's `pointer {action: up}` lets go (so does that process \
+     exiting)";
+
 impl PointerMark {
-    /// Takes `udid`'s mark, waiting up to [`MARK_WAIT`] for another process that holds it.
-    fn hold(input: &mut Input, udid: &str) -> Result<Self, String> {
+    /// Takes `udid`'s mark, waiting up to [`MARK_WAIT`] for another process that holds it; `None`
+    /// at once when that process holds a pointer button ([`pointer::held_elsewhere`]), which
+    /// a wait wouldn't end. The mark this process kept while it holds a button is its own already.
+    fn hold(input: &mut Input, udid: &str) -> Result<Option<Self>, String> {
         input.boot(udid)?;
         let data = input.device.as_ref().map(Device::data_path).ok_or("no device")?;
         let path = Path::new(&data).join("simee").join("pointer-mark");
         let fail = |e: std::io::Error| format!("taking the device's pointer mark ({}): {e}", path.display());
+        if let Some(file) = input.held_mark.take() {
+            return Ok(Some(Self::read(file)));
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(fail)?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(fail)?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(fail)?;
         let deadline = Instant::now() + MARK_WAIT;
         loop {
             match file.try_lock() {
                 Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock)
+                    if pointer::held_elsewhere(&std::fs::read_to_string(&path).unwrap_or_default(), mark_owner()) =>
+                {
+                    return Ok(None);
+                }
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
                 Err(std::fs::TryLockError::WouldBlock) => {
                     return Err(format!(
@@ -2942,19 +2968,46 @@ impl PointerMark {
                 Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
             }
         }
-        let mut text = String::new();
-        let last = std::io::Read::read_to_string(&mut file, &mut text).ok().and_then(|_| Mover::parse(&text));
-        Ok(Self { file, last })
+        Ok(Some(Self::read(file)))
     }
 
-    /// Writes this process's next mark, before the call moves the pointer: the mark written, or
-    /// `None` when it couldn't be (the next call homes).
-    fn claim(&mut self) -> Option<Mover> {
+    /// The locked mark `file`, with the mark it holds read from its start.
+    fn read(mut file: std::fs::File) -> Self {
+        use std::io::{Read, Seek};
+        let mut text = String::new();
+        let last = file.rewind().and_then(|()| file.read_to_string(&mut text)).ok().and_then(|_| Mover::parse(&text));
+        Self { file, last, mine: None }
+    }
+
+    fn write(&mut self, mark: Mover) -> bool {
         use std::io::{Seek, Write};
-        let mine = Mover::next(self.last, mark_owner());
-        let written = self.file.set_len(0).and_then(|()| self.file.rewind()).and_then(|()| self.file.write_all(mine.render().as_bytes()));
+        self.file.set_len(0).and_then(|()| self.file.rewind()).and_then(|()| self.file.write_all(mark.render().as_bytes())).is_ok()
+    }
+
+    /// Writes this process's next mark, before the call moves the pointer, saying whether a button
+    /// may be held during it (`held`): the mark written, or `None` when it couldn't be (the next
+    /// call homes).
+    fn claim(&mut self, held: bool) -> Option<Mover> {
+        let mine = Mover { held, ..Mover::next(self.last, mark_owner()) };
+        let written = self.write(mine);
         self.last = Some(mine);
-        written.is_ok().then_some(mine)
+        self.mine = Some(mine);
+        written.then_some(mine)
+    }
+
+    /// Ends a call in `boot`: the mark says whether it left a button held (or may have, after a
+    /// failure), and while it did, the input worker keeps the mark's lock so no other process moves
+    /// the pointer; else the lock goes with the mark.
+    fn finish(mut self, input: &mut Input, boot: Option<BootKey>) {
+        let held = input.pointer.get(boot) != Held::Nothing;
+        if let Some(mine) = self.mine
+            && mine.held != held
+        {
+            self.write(Mover { held, ..mine });
+        }
+        if held {
+            input.held_mark = Some(self.file);
+        }
     }
 }
 
@@ -2966,16 +3019,21 @@ impl PointerMark {
 /// neither is known: the first call, after another process's move, a failure or a rotation, and every
 /// [`pointer::REHOME_EVERY`] calls (touches, the only other input, don't move the pointer). A
 /// `down` that no later call could see (a CLI call run in its own process), an `up` with nothing held, and a
-/// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]).
+/// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]), and so
+/// is any call while another simee process holds a button (#2192: homing through it would drag).
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     pointer_request(p)?;
-    let mut mark = PointerMark::hold(input, udid)?;
-    pointer_marked(input, udid, p, &mut mark)
+    let boot = input.boot(udid)?;
+    let mut mark = PointerMark::hold(input, udid)?.ok_or(HELD_ELSEWHERE)?;
+    let result = pointer_marked(input, udid, p, &mut mark);
+    mark.finish(input, boot);
+    result
 }
 
 /// [`pointer_on`] holding the device's pointer mark: it moves on from where this process left the
 /// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
-/// writes its own before it sends anything.
+/// writes its own before it sends anything. A mark left saying another process held a button (it
+/// exited holding one) lets go of the buttons before the pointer homes.
 fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMark) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
     let boot = input.boot(udid)?;
@@ -2984,7 +3042,9 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
     let last = mark.last;
-    let mine = mark.claim();
+    let left_down = last.is_some_and(|m| m.left_down(mark_owner()));
+    let pressing = drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down);
+    let mine = mark.claim(held != Held::Nothing || pressing);
     let result = input.run(udid, true, |hid, screen| {
         let screen = screen.ok_or("no screen size")?;
         // Where the pointer is known to be, under the interface orientation the screen shows now:
@@ -3000,10 +3060,11 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         let to = in_points(at);
         let mut buttons = match held {
             Held::Down { buttons, .. } => buttons,
-            Held::Nothing => 0,
-            Held::Lost => {
-                // Let go of whatever the guest may hold, where the pointer is, before homing: a
-                // held button would drag along the edges.
+            Held::Nothing if !left_down => 0,
+            Held::Nothing | Held::Lost => {
+                // Let go of whatever the guest may hold (here after a failure, or by a process that
+                // exited holding a button), where the pointer is, before homing: a held button
+                // would drag along the edges.
                 for b in [PointerButton::Primary, PointerButton::Secondary] {
                     hid.pointer_button(b, false, 0).map_err(err)?;
                 }
@@ -3057,7 +3118,7 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
     match result {
         Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch, mine),
         Err(e) => {
-            input.pointer.failed(boot, held, drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down));
+            input.pointer.failed(boot, held, pressing);
             return Err(e);
         }
     }
