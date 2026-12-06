@@ -1,0 +1,384 @@
+//! iOS goldens (#1100): `golden_ensure`, `golden_list` and `boot_many {clone_from, count}`'s
+//! clones. What a golden is, the registry file and every decision are `sim_core::ios_golden`;
+//! this module asks the simulator service and does the work.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+use sim_core::device::{DeviceState, RuntimeInfo};
+use sim_core::ios_golden::{self as reg, Ensure, Golden, Validity};
+use sim_coresim::{Context, Device};
+
+use super::{Session, boot_device, boot_plan, shutdown_device};
+use crate::params::{err, need_str, opt_bool, str_param};
+use crate::settle::round;
+
+/// How long a golden's shutdown may take before the build gives up.
+const SHUTDOWN: Duration = Duration::from_secs(120);
+
+/// How long a call waits for the build lock (another golden being built) or a golden's clones.
+const LOCK_WAIT: Duration = Duration::from_secs(600);
+
+fn lock_deadline() -> Instant {
+    Instant::now() + LOCK_WAIT
+}
+
+/// The state directory the registry lives in.
+fn state() -> Result<PathBuf, String> {
+    crate::state_dir().ok_or_else(|| "no state directory for the golden registry: set HOME or SIMEE_STATE_DIR".into())
+}
+
+/// The registry as it is, or empty when there is no state directory or the file can't be read:
+/// for labeling a listing only. Never for a decision that protects a golden.
+pub(crate) fn registry_or_empty() -> reg::Registry {
+    state().ok().and_then(|s| reg::read(&s).ok()).unwrap_or_default()
+}
+
+/// `boot_many`'s refusal of a golden among the devices it was given (exact UDIDs and names). A
+/// registry that can't be read is an error naming the file: a golden can't be told from another
+/// device, and booting one changes what every clone starts from.
+pub(crate) fn refuse_goldens(devices: &[(String, String)]) -> Result<(), String> {
+    refuse_goldens_in(crate::state_dir().as_deref(), devices)
+}
+
+fn refuse_goldens_in(state: Option<&Path>, devices: &[(String, String)]) -> Result<(), String> {
+    // No state directory: no registry was ever written, so no golden exists.
+    let r = match state {
+        Some(dir) => reg::read(dir).map_err(|e| format!("boot_many can't tell whether a device is a golden: {e}"))?,
+        None => reg::Registry::default(),
+    };
+    reg::refuse_goldens(&r, devices.iter().map(|(u, n)| (u.as_str(), n.as_str())))
+}
+
+/// The Xcode simee uses, as `27.2.0 (27B52)`, when its `version.plist` can be read.
+fn xcode_label() -> Option<String> {
+    let dir = sim_core::xcode_host::developer_dir().ok()?;
+    let app = sim_core::support::xcode_app(&dir)?;
+    let plist = std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?;
+    let (v, build) = sim_core::support::xcode_version(&plist)?;
+    let version = format!("{}.{}.{}", v.major, v.minor, v.patch);
+    Some(match build {
+        Some(b) => format!("{version} ({b})"),
+        None => version,
+    })
+}
+
+/// The usable runtime `query` names: by identifier first, then by name (ignoring case).
+fn runtime<'a>(runtimes: &'a [RuntimeInfo], query: &str) -> Result<&'a RuntimeInfo, String> {
+    let usable = || runtimes.iter().filter(|r| r.available);
+    usable()
+        .find(|r| r.identifier.eq_ignore_ascii_case(query))
+        .or_else(|| usable().find(|r| r.name.eq_ignore_ascii_case(query)))
+        .ok_or_else(|| sim_core::device::runtime_not_installed(runtimes, query))
+}
+
+/// How `g` stands on this host: whether its device is in the set and the build installed under
+/// its runtime's identifier.
+fn judge(ctx: &Context, runtimes: &[RuntimeInfo], g: &Golden) -> Validity {
+    let build = runtimes.iter().find(|r| r.available && r.identifier.eq_ignore_ascii_case(&g.runtime)).map(|r| r.build.as_str());
+    reg::validity(g, ctx.device(&g.udid).is_ok(), build)
+}
+
+fn golden_json(g: &Golden, v: &Validity) -> Value {
+    json!({
+        "udid": g.udid,
+        "name": g.name,
+        "device_type": g.device_type,
+        "runtime": g.runtime,
+        "runtime_build": g.runtime_build,
+        "xcode": g.xcode,
+        "created_unix": g.created_unix,
+        "set": g.set,
+        "valid": v.is_valid(),
+        "stale_reason": v.reason(),
+    })
+}
+
+/// `golden_list`: the goldens of the call's device set, each judged now.
+pub(super) fn list(s: &mut Session) -> Result<Value, String> {
+    let set = s.set()?;
+    let r = reg::read(&state()?)?;
+    let ctx = s.ctx()?;
+    let runtimes = ctx.runtimes().map_err(err)?;
+    Ok(Value::Array(r.goldens.iter().filter(|g| g.set == set).map(|g| golden_json(g, &judge(ctx, &runtimes, g))).collect()))
+}
+
+/// The settle and timeout options of `p` for the golden's one boot: settle always on, nothing
+/// else of a farm boot (no profile, shaper or environment: a clone inherits none of them).
+fn boot_params(p: &Value) -> Value {
+    let mut b = json!({"settle": true});
+    for (k, v) in p.as_object().into_iter().flatten() {
+        if k == "timeout_s" || (k.starts_with("settle_") && k != "settle") {
+            b[k] = v.clone();
+        }
+    }
+    b
+}
+
+/// What `golden_ensure` reads of `p` besides the device type and runtime, as text: what the
+/// schema's defaults are checked against.
+#[cfg(test)]
+pub(crate) fn options_text(p: &Value) -> Result<String, String> {
+    let rebuild = opt_bool(p, "rebuild")?.unwrap_or(false);
+    boot_plan(&boot_params(p), 1, true, || Ok(Vec::new())).map(|plan| format!("rebuild {rebuild}, {plan:?}"))
+}
+
+/// Boots `d` until it settles, then shuts it down: a golden's one boot. Returns the boot's
+/// timings; a boot that didn't settle is an error (its data may still be mid-migration).
+fn boot_once(d: &Device, p: &Value) -> Result<Value, String> {
+    let plan = boot_plan(&boot_params(p), 1, true, || Ok(Vec::new()))?;
+    let timed = boot_device(d, &plan, &crate::progress::launching)?;
+    if timed["settled"] != json!(true) {
+        let why = timed["settle_error"].as_str().unwrap_or("it didn't settle");
+        return Err(format!("the golden booted but didn't settle ({why}); raise settle_timeout_s on a busy host"));
+    }
+    if crate::progress::call_canceled() {
+        return Err("canceled after the boot".into());
+    }
+    shutdown_device(d)?;
+    let deadline = Instant::now() + SHUTDOWN;
+    while d.state() != DeviceState::Shutdown {
+        if Instant::now() >= deadline {
+            return Err(format!("the golden didn't shut down within {} s", SHUTDOWN.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(timed)
+}
+
+/// Deletes a device a build or a farm made and couldn't finish, shutting it down first.
+fn discard(ctx: &Context, d: &Device) -> String {
+    if d.state() != DeviceState::Shutdown {
+        let _ = shutdown_device(d);
+    }
+    match ctx.delete(d) {
+        Ok(()) => "the device was deleted".into(),
+        Err(e) => format!("deleting the device failed too ({e})"),
+    }
+}
+
+/// `golden_ensure {device_type, runtime, name?, rebuild?, timeout_s?, settle_*?}`: the valid
+/// golden of that device type and runtime in the call's set, or a new one: created, booted once
+/// until settled, shut down, then recorded. A stale one (its runtime's build changed, its device
+/// gone) is deleted and replaced. One build runs at a time on the host (the registry's build
+/// lock), and a golden of the same key built meanwhile is returned.
+pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let state = state()?;
+    let set = s.set()?;
+    if let Some(set) = &set {
+        std::fs::create_dir_all(set).map_err(|e| format!("the device set {set}: {e}"))?;
+    }
+    let rebuild = opt_bool(p, "rebuild")?.unwrap_or(false);
+    let ctx = s.ctx()?;
+    let dt_query = need_str(p, "device_type")?;
+    let types = ctx.device_types().map_err(err)?;
+    let dt = types
+        .iter()
+        .find(|t| t.identifier.eq_ignore_ascii_case(dt_query))
+        .or_else(|| types.iter().find(|t| t.name.eq_ignore_ascii_case(dt_query)))
+        .ok_or_else(|| format!("no device type `{dt_query}` (see `device_types`)"))?
+        .clone();
+    let runtimes = ctx.runtimes().map_err(err)?;
+    let rt = runtime(&runtimes, need_str(p, "runtime")?)?.clone();
+    let _building = reg::hold_build(&state, lock_deadline(), &crate::progress::call_canceled)?;
+    let now = reg::read(&state)?;
+    // The golden this one replaces stays, record and device, until the new one has settled and
+    // shut down: a failed build leaves the old golden usable.
+    let stale = match reg::ensure(&now, set.as_deref(), &dt.identifier, &rt.identifier, rebuild, |g| judge(ctx, &runtimes, g)) {
+        Ensure::Use(g) => return Ok(json!({"golden": golden_json(&g, &Validity::Valid), "built": false})),
+        Ensure::Build { stale } => stale,
+    };
+    if let Some((old, _)) = &stale
+        && let Ok(d) = ctx.device(&old.udid)
+        && d.state() != DeviceState::Shutdown
+    {
+        return Err(format!("the golden {} ({}) is running; shut it down before it is rebuilt", old.name, old.udid));
+    }
+    let name = str_param(p, "name").map_or_else(|| reg::default_name(&dt.name, &rt.name), str::to_owned);
+    let start = Instant::now();
+    let d = ctx.create(&name, &dt.identifier, &rt.identifier).map_err(err)?;
+    let udid = d.info().udid;
+    let boot = match boot_once(&d, p) {
+        Ok(t) => t,
+        Err(e) => return Err(format!("building the golden {name} ({udid}) failed: {e}; {}", discard(ctx, &d))),
+    };
+    let created_unix = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let g = Golden {
+        udid: udid.clone(),
+        name,
+        device_type: dt.identifier.clone(),
+        runtime: rt.identifier.clone(),
+        runtime_build: rt.build.clone(),
+        xcode: xcode_label(),
+        created_unix,
+        set: set.clone(),
+    };
+    // No clone of the old golden may be in flight while it is swapped out.
+    let held_old = match &stale {
+        Some((old, _)) => match reg::hold_exclusive(&state, &old.udid, lock_deadline(), &crate::progress::call_canceled) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                return Err(format!(
+                    "built the golden {udid} but couldn't replace the old one: {e}; the old golden is kept; {}",
+                    discard(ctx, &d)
+                ));
+            }
+        },
+        None => None,
+    };
+    if let Err(e) = reg::update(&state, |r| r.record(g.clone())) {
+        return Err(format!("built the golden {udid} but recording it failed: {e}; the old golden is kept; {}", discard(ctx, &d)));
+    }
+    let replaced = stale.map(|(old, why)| {
+        let mut r = json!({"udid": old.udid, "runtime_build": old.runtime_build, "why": why.reason().unwrap_or_else(|| "rebuild".into())});
+        // The record is already the new golden's: a device that can't be deleted is only left over.
+        if let Ok(od) = ctx.device(&old.udid)
+            && let Err(e) = ctx.delete(&od)
+        {
+            r["delete_error"] = json!(format!("deleting the old golden's device {} failed ({e}); delete it by hand", old.udid));
+        }
+        r
+    });
+    drop(held_old);
+    let mut out = json!({"golden": golden_json(&g, &Validity::Valid), "built": true, "build_s": round(start.elapsed().as_secs_f64()),
+        "boot": boot});
+    if let Some(r) = replaced {
+        out["replaced"] = r;
+    }
+    Ok(out)
+}
+
+/// `boot_many`'s `count`: how many clones `clone_from` makes (1 to 100).
+fn count(p: &Value) -> Result<usize, String> {
+    match p.get("count") {
+        None | Some(Value::Null) => Err("`clone_from` needs `count`: how many clones to make and boot".into()),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .map(|n| n as usize)
+            .ok_or_else(|| "count must be a whole number from 1 to 100".into()),
+    }
+}
+
+/// `boot_many {clone_from, count}`'s clones, made before the boot: `count` clones of the golden
+/// `clone_from` names, in the call's set, named `<golden> clone <n>` with the lowest free `n`s.
+/// `None` when the call has no `clone_from`. The golden must be recorded, valid and shut down,
+/// and the call must not also name `devices`. Its clone lock is held (shared) while they are made;
+/// a clone that fails deletes the ones made before it.
+pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<Vec<Value>>, String> {
+    let Some(query) = str_param(p, "clone_from") else { return Ok(None) };
+    if p.get("devices").is_some_and(|d| !d.is_null()) {
+        return Err("give `devices` or `clone_from`, not both".into());
+    }
+    let n = count(p)?;
+    let state = state()?;
+    let r = reg::read(&state)?;
+    let ctx = s.ctx()?;
+    let (golden_dev, info) = ctx.resolve(query).map_err(err)?;
+    let g = r
+        .by_udid(&info.udid)
+        .ok_or_else(|| format!("{} ({}) isn't a golden: make one with `golden_ensure {{device_type, runtime}}`", info.name, info.udid))?;
+    let runtimes = ctx.runtimes().map_err(err)?;
+    if let Some(why) = judge(ctx, &runtimes, g).reason() {
+        return Err(format!("the golden {} can't be cloned: {why}", g.name));
+    }
+    if golden_dev.state() != DeviceState::Shutdown {
+        return Err(format!("the golden {} must be shut down to clone it", g.name));
+    }
+    // Names are picked under the naming lock, which is kept while the clones are made: shared
+    // clone locks overlap, so two calls would otherwise both pick `clone 1`.
+    let _naming = reg::hold_names(&state, &g.udid, lock_deadline(), &crate::progress::call_canceled)?;
+    let _held = reg::hold_for_clone(&state, &g.udid)?;
+    let taken: Vec<String> = ctx.devices().map_err(err)?.iter().map(|d| d.info().name).collect();
+    let names = reg::clone_names(&g.name, n, taken.iter().map(String::as_str));
+    let mut made: Vec<(Device, Value)> = Vec::with_capacity(n);
+    for name in names {
+        let t = Instant::now();
+        let cloned =
+            if crate::progress::call_canceled() { Err("canceled".to_owned()) } else { ctx.clone_device(&golden_dev, &name).map_err(err) };
+        match cloned {
+            Ok(d) => {
+                let v = json!({"device": d.info().udid, "name": name, "clone_s": round(t.elapsed().as_secs_f64())});
+                made.push((d, v));
+            }
+            Err(e) => {
+                let undone: Vec<String> = made.iter().map(|(d, _)| discard(ctx, d)).collect();
+                return Err(format!(
+                    "cloning {} as {name} failed: {e}; the {} clones made before it were removed ({})",
+                    g.name,
+                    made.len(),
+                    if undone.is_empty() { "none".into() } else { undone.join("; ") }
+                ));
+            }
+        }
+    }
+    Ok(Some(made.into_iter().map(|(_, v)| v).collect()))
+}
+
+/// Deletes the clones `clones_for_boot` made, when the boot that was to use them failed.
+pub(crate) fn discard_clones(s: &mut Session, clones: &[Value]) -> String {
+    let Ok(ctx) = s.ctx() else { return "the clones it made couldn't be reached to delete them".into() };
+    let mut gone = 0;
+    for udid in clones.iter().filter_map(|c| c["device"].as_str()) {
+        if let Ok(d) = ctx.device(udid)
+            && discard(ctx, &d) == "the device was deleted"
+        {
+            gone += 1;
+        }
+    }
+    format!("{gone} of the {} clones it made were deleted", clones.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_many_with_an_unreadable_registry_names_the_file() {
+        let dir = std::env::temp_dir().join(format!("simee-golden-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let devices = [("A-1".to_owned(), "farm".to_owned())];
+        assert!(refuse_goldens_in(Some(&dir), &devices).is_ok(), "no file: no goldens");
+        assert!(refuse_goldens_in(None, &devices).is_ok());
+        std::fs::write(reg::path(&dir), b"{torn").expect("write");
+        let e = refuse_goldens_in(Some(&dir), &devices).expect_err("unreadable");
+        assert!(e.contains(reg::FILE), "{e}");
+        std::fs::write(reg::path(&dir), br#"{"schema_version": 9, "goldens": []}"#).expect("write");
+        assert!(refuse_goldens_in(Some(&dir), &devices).expect_err("newer").contains(reg::FILE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_goldens_boot_takes_only_settle_and_timeout_options() {
+        let p = json!({"device_type": "iPhone 17", "runtime": "iOS 27.2", "timeout_s": 600, "settle_timeout_s": 900,
+            "settle_cpu_pct": 20, "profile": "slim", "shaped": true, "env": {"A": "1"}, "settle": false});
+        assert_eq!(boot_params(&p), json!({"settle": true, "timeout_s": 600, "settle_timeout_s": 900, "settle_cpu_pct": 20}));
+    }
+
+    #[test]
+    fn count_is_bounded() {
+        assert!(count(&json!({})).expect_err("no count").contains("needs `count`"));
+        assert_eq!(count(&json!({"count": 8})), Ok(8));
+        for bad in [json!(0), json!(101), json!("4"), json!(-1)] {
+            assert!(count(&json!({"count": bad})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_runtime_is_found_by_identifier_before_name() {
+        let rt = |id: &str, name: &str, build: &str, available: bool| RuntimeInfo {
+            identifier: id.into(),
+            name: name.into(),
+            version: "27.2".into(),
+            build: build.into(),
+            available,
+            platform: sim_core::platform::Platform::Ios,
+        };
+        let list = [rt("beta.iOS-27-2", "iOS 27.2", "24B1", true), rt("com.apple.iOS-27-2", "iOS 27.2", "24B8117", true)];
+        assert_eq!(runtime(&list, "COM.APPLE.iOS-27-2").map(|r| r.build.as_str()), Ok("24B8117"));
+        assert_eq!(runtime(&list, "iOS 27.2").map(|r| r.build.as_str()), Ok("24B1"), "the first by name");
+        assert!(runtime(&[rt("x", "iOS 26.0", "1", false)], "x").is_err(), "an unusable runtime isn't one");
+    }
+}

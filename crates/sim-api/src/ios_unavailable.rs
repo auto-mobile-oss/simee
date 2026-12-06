@@ -50,6 +50,24 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progre
     call(s, "boot_many", p)
 }
 
+/// No goldens here: `clone_from` is refused, and without it there is nothing to clone.
+pub(crate) fn clones_for_boot(_: &mut Session, p: &Value) -> Result<Option<Vec<Value>>, String> {
+    match str_param(p, "clone_from") {
+        Some(_) => Err(format!("cannot clone an iOS golden: {REASON}")),
+        None => Ok(None),
+    }
+}
+
+/// Never reached: no clones are made here.
+pub(crate) fn discard_clones(_: &mut Session, _: &[Value]) -> String {
+    String::new()
+}
+
+/// No goldens on this host.
+pub(crate) fn golden_registry() -> sim_core::ios_golden::Registry {
+    sim_core::ios_golden::Registry::default()
+}
+
 /// No simulator is ever parked here: nothing to continue before a method.
 pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<crate::park::Prior, String> {
     Ok(crate::park::Prior::Untouched)
@@ -68,7 +86,8 @@ pub(crate) fn parked_states(_: &[String]) -> std::collections::HashMap<String, (
 /// Listings are empty; every other method names a device that can't exist here.
 pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "devices" | "runtimes" | "device_types" => Ok(Value::Array(Vec::new())),
+        "devices" | "runtimes" | "device_types" | "golden_list" => Ok(Value::Array(Vec::new())),
+        "golden_ensure" => Err(format!("cannot build an iOS golden: {REASON}")),
         "create" => Err(format!("cannot create an iOS device: {REASON}")),
         "boot_many" => Err(format!("cannot boot iOS devices: {REASON}")),
         "import" => Err(format!("cannot import an iOS device: {REASON}")),

@@ -418,6 +418,9 @@ const NEVER: &[&str] = &[
     "admission_check",
     "import",
     "boot_many",
+    // A device set's goldens (#1100): name no device; a golden is never booted, so never parked.
+    "golden_ensure",
+    "golden_list",
     "camera_sources",
     "streams",
     "stream_status",

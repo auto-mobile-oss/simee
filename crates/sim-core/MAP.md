@@ -43,6 +43,7 @@
 - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap)
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)
 - `inspector.rs` (what the desktop's device inspector offers a device: tools, Tools sections and panes by (platform, form factor), each hidden one with its reason; #1350)
+- `ios_golden.rs` (iOS goldens, #1100: the registry `<state dir>/ios-goldens.json`, changed only under its lock by read-modify-write; a golden stale when its runtime's build changed; what `golden_ensure` does; clone names; never in `boot_many`'s set; the clone and build locks)
 - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101)
 - `ivf.rs` (the IVF container's file and frame headers: how the player's decoder frames each unit for ffmpeg; #1054)
 - `log_stream.rs` (iOS `logs {stream: true}`'s kept `log stream`, #139: the compact lines' own timestamps, windows cut at them with continuation lines kept with their first, the ring's budget counting each line's overhead, and the one `predicate` every reader asks for that the device filters by)

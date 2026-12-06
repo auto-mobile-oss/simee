@@ -168,6 +168,7 @@ fn kind_of(source: &str) -> Option<(Kind, Platform)> {
         "system_image" => (Kind::Image, Platform::Android),
         "sim_runtime" => (Kind::Runtime, Platform::Ios),
         "golden" => (Kind::Snapshot, Platform::Android),
+        "ios_golden" => (Kind::Snapshot, Platform::Ios),
         "renderer" | "downloads" => (Kind::Cache, Platform::Android),
         _ => return None,
     })
@@ -195,7 +196,7 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
     let path = text(i, "path");
     let depends_on = match source.as_str() {
         "avd" | "golden" => text(i, "image"),
-        "sim_device" => text(i, "runtime"),
+        "sim_device" | "ios_golden" => text(i, "runtime"),
         _ => None,
     };
     // An AVD says whether its image is installed (`image_installed`, resolved the way it boots: an
@@ -203,7 +204,7 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
     let depends_on_installed = match source.as_str() {
         "avd" => i["image_installed"].as_bool(),
         "golden" => i["image_installed"].as_bool().or_else(|| depends_on.as_ref().map(|d| installed.contains(d))),
-        "sim_device" => i["runtime_installed"].as_bool().or_else(|| depends_on.as_ref().map(|d| installed.contains(d))),
+        "sim_device" | "ios_golden" => i["runtime_installed"].as_bool().or_else(|| depends_on.as_ref().map(|d| installed.contains(d))),
         _ => None,
     };
     let used_by = i["referenced_by"]
@@ -931,6 +932,17 @@ mod tests {
         let items = items();
         let rule = Rule { items: vec!["pixel".into(), "nope".into()], ..Rule::default() };
         assert_eq!(unknown_names(&items, &rule), vec!["nope"]);
+    }
+
+    #[test]
+    fn an_iphone_whose_use_is_unknown_is_never_selected_by_unused_days() {
+        let mut items = items();
+        let rule = Rule { unused_days: Some(14), ..Rule::default() };
+        let udid = items.iter().position(|i| i.id == "UDID-1").expect("device");
+        assert!(select(&items, &rule, NOW).selected.contains(&udid), "a plain unused device is selected");
+        items[udid].in_use = None;
+        let s = select(&items, &rule, NOW);
+        assert!(!s.selected.contains(&udid) && s.kept.iter().any(|(i, _)| *i == udid), "unknown use keeps it");
     }
 
     #[test]

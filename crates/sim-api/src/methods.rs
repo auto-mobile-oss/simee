@@ -54,11 +54,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
-         sim_runtime|sim_device), sizes?(true)",
+         sim_runtime|sim_device|ios_golden), sizes?(true)",
         "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator \
          package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and \
          goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device \
-         set, and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated \
+         set (goldens `golden_ensure` recorded listed as `ios_golden`, in use while booted or cloned), and `mismatches`, SDKs paired with a \
+         runtime build that isn't installed. Each item has its revision, allocated \
          bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the \
          size walk",
     ),
@@ -277,11 +278,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot_many",
-        "devices, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), \
-         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), park_spare?, set?; Android: first_port?(5554)",
+        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
+         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), park_spare?, set?; \
+         Android: first_port?(5554)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
-         failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once \
+         failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
+         devices make count clones of the golden first (`cloned`: each clone's device, name and clone_s) and boot those; a boot \
+         that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
          they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
@@ -433,6 +437,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the \
          first-boot work. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns \
          the copy with `admission`, as `create` does",
+    ),
+    (
+        "golden_ensure",
+        "device_type, runtime, name?, rebuild?(false), timeout_s?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), \
+         settle_timeout_s?, set?",
+        "The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many \
+         {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once \
+         until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, \
+         the Xcode, the date and its UDID (`built: true`, `build_s`, the boot's timings). A golden whose runtime build changed, or \
+         whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. One build at a time per \
+         host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them \
+         as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one",
+    ),
+    (
+        "golden_list",
+        "set?",
+        "The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, \
+         created_unix, and whether each can still be cloned (`valid`, else `stale_reason`)",
     ),
     (
         "rename",
@@ -2636,9 +2658,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     let mode = admission_mode(method, p)?;
     if method == "boot_many" {
-        let result = boot_many_admitted(s, p, mode)?;
-        note_boot_many(s, p, &result);
-        return Ok(result);
+        return boot_many_cloned(s, p, mode);
     }
     // The device this `boot` starts (it isn't running), with its platform.
     let mut booting = None;
@@ -2723,6 +2743,39 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
     Ok(with_admission(result, &a, pacing))
+}
+
+/// `boot_many` with its admission, after making `clone_from`'s clones when it names a golden
+/// (#1100): those clones become its `devices`, the result lists them as `cloned`, and a boot that
+/// fails as a whole deletes them again.
+fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if given("count") && !given("clone_from") {
+        return Err("`count` goes with `clone_from` (an iOS golden): give both, or only `devices`".into());
+    }
+    if given("clone_from") && opt_platform(p)? == Some(Platform::Android) {
+        return Err("`clone_from` names an iOS golden; Android's farm clones are `clone` of a golden AVD".into());
+    }
+    let Some(cloned) = crate::ios::clones_for_boot(&mut s.ios, p)? else {
+        let result = boot_many_admitted(s, p, mode)?;
+        note_boot_many(s, p, &result);
+        return Ok(result);
+    };
+    let mut q = p.clone();
+    if let Some(o) = q.as_object_mut() {
+        o.remove("clone_from");
+        o.remove("count");
+        o.insert("platform".into(), json!("ios"));
+        o.insert("devices".into(), cloned.iter().map(|c| c["device"].clone()).collect());
+    }
+    match boot_many_admitted(s, &q, mode) {
+        Ok(mut result) => {
+            note_boot_many(s, &q, &result);
+            result["cloned"] = Value::Array(cloned);
+            Ok(result)
+        }
+        Err(e) => Err(format!("{e}; {}", crate::ios::discard_clones(&mut s.ios, &cloned))),
+    }
 }
 
 /// Records each device a `boot_many` booted (or found running) as used now, for `storage`'s last
@@ -3143,15 +3196,19 @@ trait Booter: Send + Sync + 'static {
 #[derive(Clone)]
 struct Fleet {
     android: sim_android::Android,
+    /// The caller's iOS device set: a thread's own session works in it, not the default set.
+    ios_set: Result<Option<String>, String>,
 }
 
 impl Fleet {
     fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
-        std::sync::Arc::new(Fleet { android: s.android.backend().clone() })
+        std::sync::Arc::new(Fleet { android: s.android.backend().clone(), ios_set: s.ios.set() })
     }
 
     fn session(&self) -> Session {
-        Session::with_android(self.android.clone())
+        let mut s = Session::with_android(self.android.clone());
+        s.ios.use_set(self.ios_set.clone());
+        s
     }
 }
 
@@ -3644,9 +3701,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
             // Each device's links (#427), read from the files and the pairs only: no guest is asked.
             let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
+            // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+            let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
             for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
                 crate::links::put_links(&links, v);
                 if d.platform == Platform::Ios {
+                    put_golden(v, goldens.by_udid(&d.udid));
                     put_parked(v, parked.get(&d.udid).copied());
                     if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
                         v["displays"] = displays;
@@ -3744,6 +3804,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Name no device: the device set's goldens (#1100).
+        "golden_ensure" | "golden_list" => {
+            if opt_platform(p)? == Some(Platform::Android) {
+                return Err(format!(
+                    "`{method}` is iOS's: Android goldens are made with `emu -create-avd` and listed by `tooling_inventory`"
+                ));
+            }
+            crate::ios::call(&mut s.ios, method, p)
+        }
         // Resolves `device` itself: the host's sqlite3 on iOS, the guest's on Android.
         m if crate::db::is_method(m) => crate::db::call(s, m, p),
         m if crate::prefs::is_method(m) => {
@@ -3794,6 +3863,24 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         other => Err(format!("unknown method `{other}`; call `help`")),
+    }
+}
+
+/// The iOS golden registry (#1100) for labeling `devices`: a test's state directory, else the
+/// process's; empty when it can't be read.
+fn golden_registry(s: &Session) -> sim_core::ios_golden::Registry {
+    #[cfg(test)]
+    if let Some(dir) = &s.fake_state_dir {
+        return sim_core::ios_golden::read(dir).unwrap_or_default();
+    }
+    let _ = s;
+    crate::ios::golden_registry()
+}
+
+/// A golden's `golden` in its `devices` entry: what it was built from and when.
+fn put_golden(v: &mut Value, g: Option<&sim_core::ios_golden::Golden>) {
+    if let Some(g) = g {
+        v["golden"] = json!({"runtime": g.runtime, "runtime_build": g.runtime_build, "xcode": g.xcode, "created_unix": g.created_unix});
     }
 }
 
@@ -5483,6 +5570,19 @@ pub(crate) mod tests {
     /// A boot time in [`FakeFleet::ms`] that lasts until the fleet is `released`.
     const HOLD: u64 = u64::MAX;
 
+    /// `boot_many`'s threads boot in the caller's iOS device set, not the default one: a device
+    /// made in `--set DIR` was "no device matches" when the boot looked it up again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_fleets_sessions_keep_the_callers_ios_device_set() {
+        let mut s = Session::default();
+        s.ios.use_set(Ok(Some("/farm/sims".into())));
+        let fleet = Fleet::of(&mut s);
+        assert_eq!(fleet.session().ios.set(), Ok(Some("/farm/sims".into())));
+        s.ios.use_set(Err("relative".into()));
+        assert_eq!(Fleet::of(&mut s).session().ios.set(), Err("relative".into()), "an unusable set stays unusable");
+    }
+
     /// A fleet whose device `d<i>` takes `ms[i]` milliseconds to boot (none past the end; [`HOLD`]
     /// until `released`), booting `boot_many`'s devices in a sliding window as the backends do. It
     /// records each `boot_many` call's devices, each device it started and each it shut down.
@@ -6592,5 +6692,33 @@ pub(crate) mod tests {
         let launch = crate::input_schema("launch").expect("schema");
         assert_eq!(launch["properties"]["malloc_stack_logging"]["type"], "boolean");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn goldens_are_labeled_and_their_options_checked() {
+        let g = sim_core::ios_golden::Golden {
+            udid: "U-1".into(),
+            name: "simee golden iPhone 17 iOS 27.2".into(),
+            device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17".into(),
+            runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-2".into(),
+            runtime_build: "24B8117".into(),
+            xcode: None,
+            created_unix: 7,
+            set: None,
+        };
+        let mut v = json!({"udid": "U-1"});
+        put_golden(&mut v, Some(&g));
+        assert_eq!(v["golden"]["runtime_build"], "24B8117");
+        let mut plain = json!({"udid": "U-2"});
+        put_golden(&mut plain, None);
+        assert!(plain.get("golden").is_none());
+        let (mut s, root) = android_session("golden-options");
+        let e = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "count": 2})).expect_err("count alone");
+        assert!(e.contains("`count` goes with `clone_from`"), "{e}");
+        let e = call(&mut s, "boot_many", &json!({"clone_from": "g", "count": 2, "platform": "android"})).expect_err("android");
+        assert!(e.contains("iOS golden"), "{e}");
+        let e = call(&mut s, "golden_ensure", &json!({"device_type": "x", "runtime": "y", "platform": "android"})).expect_err("android");
+        assert!(e.contains("iOS's"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

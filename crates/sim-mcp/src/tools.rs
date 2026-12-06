@@ -38,6 +38,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "keyboard_layout",
     "create",
     "clone",
+    // Builds a golden when none is valid: a create, a first boot until settled (20 s to minutes) and a shutdown (#1100).
+    "golden_ensure",
     "install",
     // Android: an `adb push` per file (up to 300 s for a long video), then up to 15 s for the media store to list them.
     "add_media",

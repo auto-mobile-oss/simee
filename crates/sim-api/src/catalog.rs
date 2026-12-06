@@ -144,6 +144,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Disk use (#1495): the listing reads; marks set; a reclaim's plan reads and its run deletes (`call_effect`).
         "storage" => Read,
         "storage_mark" => Set,
+        // iOS goldens (#1100): ensure returns the valid one or builds it (and replaces a stale one);
+        // asking again changes nothing more.
+        "golden_ensure" => Set,
+        "golden_list" => Read,
         "reclaim" => Destroy,
         "tooling_setup" => Danger,
         // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
@@ -393,6 +397,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
+        "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"

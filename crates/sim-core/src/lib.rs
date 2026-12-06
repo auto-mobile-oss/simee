@@ -82,6 +82,7 @@ pub mod image_features;
 pub mod indigo;
 pub mod inspector;
 pub mod ios_display;
+pub mod ios_golden;
 pub mod ios_memory;
 pub mod ivf;
 pub mod keyboard_layout;

@@ -10,15 +10,14 @@ averages of 10-500 during the runs: treat single numbers as ±30 %).
 ### Quick start
 
 ```bash
-# Once: a template that has done its first boot (data migration, indexing) and is shut down.
-T=$(simee create farm-template "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-27-2)
-simee boot "$T" --settle --timeout 600 && simee shutdown "$T"
+# The golden: a device that has done its first boot (data migration, indexing) and is shut down.
+# Built once (20 s to a few minutes), then reused; rebuilt when the runtime's build changes.
+G=$(simee golden ensure "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-27-2)
 
-# Per farm: clones (APFS: ~15 MB of disk each), booted four at a time, each waited for until quiet,
-# optionally with the slim profile (per device: a clone doesn't inherit it; written before the
-# boot, so the clone never starts those daemons).
-for i in 1 2 3 4 5 6 7 8; do simee clone "$T" farm-$i; done
-simee boot-many farm-1 farm-2 farm-3 farm-4 farm-5 farm-6 farm-7 farm-8 --profile slim
+# Per farm: eight clones of it (APFS: ~15 MB of disk each), booted four at a time, each waited for
+# until quiet, optionally with the slim profile (per device: a clone doesn't inherit it; written
+# before the boot, so the clone never starts those daemons).
+simee boot-many --clone-from "$G" --count 8 -j 4 --profile slim
 ```
 
 `boot-many` waits for each device to settle by default (`--no-settle` doesn't); `--settle` is
@@ -146,6 +145,26 @@ worker starts: K workers building it at once would race on the same cache files.
 copies a shut-down device: its data, settings and apps, as APFS clones. 4 s per clone; `du` says
 2.2 GB per device but the volume's used space grows ~10-30 MB per clone. A clone of a template
 that has done its first boot skips the data migration and indexing storm.
+
+### Goldens
+
+`golden_ensure {device_type, runtime}` (`simee golden ensure`) keeps that template for you: the
+golden of a device type on a runtime in the device set, recorded in
+`<state dir>/ios-goldens.json` with the runtime's identifier and build, the Xcode that built it,
+the date and its UDID. While the runtime's build is unchanged it returns the recorded golden at
+once; otherwise (none yet, its device deleted, a runtime update) it creates one, boots it once
+until it settles, shuts it down and records it, deleting a stale one first. A boot that doesn't
+settle deletes the device and fails (raise `settle_timeout_s` on a busy host): a golden is only
+useful once its first boot finished. One build runs at a time on a host.
+
+`boot_many {clone_from, count}` (`simee boot-many --clone-from G --count N`) makes N clones of
+the golden, named `<golden> clone <n>`, and boots them as `boot_many` boots any devices (`cloned`
+lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. A
+golden is never booted: `boot_many` refuses one named in `devices`, `devices` labels it (`golden`),
+`tooling_inventory` lists it as `ios_golden` (in use while it is booted or being cloned), and
+`tooling_cleanup` never offers it or its caches. `simee golden list` shows the recorded goldens
+and whether each can still be cloned. Delete a golden's device to drop it; the next
+`golden_ensure` builds a new one.
 
 ### The `slim` profile
 

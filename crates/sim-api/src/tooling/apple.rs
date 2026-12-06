@@ -81,8 +81,12 @@ mod mac {
         let wants = |k: &str| kind.is_none_or(|w| w == k);
         let xcodes = xcodes(simee_dir.as_deref(), sizes.of("xcode") && wants("xcode"));
         let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o));
-        let sets = if wants("sim_runtime") || wants("sim_device") { device_sets() } else { Vec::new() };
-        let mut out = at::inventory(&Inventory { xcodes, runtimes, sets, sizes: sizes.any() }, kind);
+        let sets = if wants("sim_runtime") || wants("sim_device") || wants("ios_golden") { device_sets() } else { Vec::new() };
+        let (goldens, goldens_error) = match golden_marks() {
+            Ok(g) => (g, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let mut out = at::inventory(&Inventory { xcodes, runtimes, sets, sizes: sizes.any(), goldens, goldens_error }, kind);
         out["developer_dir"] = match &resolution.chosen {
             Ok(c) => json!({"dir": c.dir, "source": c.source.label(), "reason": c.reason}),
             Err(e) => json!({"error": e}),
@@ -100,6 +104,22 @@ mod mac {
             .collect::<Vec<_>>()
         );
         Ok(out)
+    }
+
+    /// The goldens the registry records (#1100), each with whether a clone of it is in flight.
+    /// An unreadable registry is an error, never an empty list: the inventory then says no
+    /// device's use is known (a golden must not pass for a plain device).
+    fn golden_marks() -> Result<Vec<at::GoldenMark>, String> {
+        let Some(state) = crate::state_dir() else { return Ok(Vec::new()) };
+        let reg = sim_core::ios_golden::read(&state)?;
+        Ok(reg
+            .goldens
+            .into_iter()
+            .map(|golden| {
+                let cloning = sim_core::ios_golden::cloning(&state, &golden.udid);
+                at::GoldenMark { golden, cloning }
+            })
+            .collect())
     }
 
     /// Deletes one runtime disk image. `image_id` is a UUID from the inventory, checked here too:

@@ -49,6 +49,20 @@ pub const ORDER: &[&str] = &[
     "avd",
 ];
 
+/// Inventory kinds a plan never names, whatever the options: an iOS golden (#1100,
+/// `crate::ios_golden`) is the device farm clones start from, not an orphan or a cache to clear.
+pub const NEVER_PLANNED: &[&str] = &["ios_golden"];
+
+/// Whether a plan may name an item of inventory kind `kind`.
+pub fn plannable(kind: &str) -> bool {
+    !NEVER_PLANNED.contains(&kind)
+}
+
+/// Why an inventory item of a [`NEVER_PLANNED`] kind is kept, for the plan's `kept` list.
+pub fn never_planned_why(kind: &str) -> Option<&'static str> {
+    (!plannable(kind)).then_some("a golden: farm devices are cloned from it; delete the device itself to drop it")
+}
+
 /// One thing a cleanup would change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -140,6 +154,7 @@ pub fn select<'a>(
     }
     let picked = plan
         .iter()
+        .filter(|c| plannable(&c.kind))
         .filter(|c| {
             if c.device { all_devices || devices.iter().any(|d| c.named(d)) } else { only.is_none_or(|o| o.iter().any(|n| c.named(n))) }
         })
@@ -223,6 +238,17 @@ mod tests {
         assert_eq!(one.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["i", "Tv"]);
         let (bulk, _) = select(&plan, Some(&[]), &[], true);
         assert_eq!(bulk.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["Pixel", "Tv"]);
+    }
+
+    #[test]
+    fn a_golden_is_never_planned_or_picked() {
+        assert!(!plannable("ios_golden") && plannable("sim_device") && plannable("golden"));
+        assert!(never_planned_why("ios_golden").is_some_and(|w| w.contains("golden")));
+        assert_eq!(never_planned_why("sim_runtime"), None);
+        // Even a saved plan that names one (an old or edited file) runs nothing for it.
+        let plan = vec![cand(Step::Delete, "ios_golden", "G-1", false), cand(Step::Delete, "ios_golden", "G-2", true)];
+        let (picked, _) = select(&plan, None, &["G-2".into()], true);
+        assert!(picked.is_empty());
     }
 
     #[test]
