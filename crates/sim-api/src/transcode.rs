@@ -435,12 +435,19 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
             return Ok(done);
         };
         while let Some(m) = next_pending(store, &tried)? {
+            // A shutdown starts no job: each would be killed at once, spending a retry.
+            if (env.stop)() {
+                return Ok(done);
+            }
             tried.push((m.device.id.clone(), m.id.clone()));
             run_job(store, env, &m.device.id, &m.id)?;
             done += 1;
         }
         // Then the audio an earlier transcode kept, once each per worker.
         while let Some(m) = next_audio_pending(store, &tried_audio)? {
+            if (env.stop)() {
+                return Ok(done);
+            }
             tried_audio.push((m.device.id.clone(), m.id.clone()));
             retry_audio(store, env, &m.device.id, &m.id)?;
             done += 1;
@@ -534,13 +541,42 @@ impl Kicker {
             state.pending.clear();
         }
     }
+
+    /// Waits until no worker thread runs, or `timeout` passes; whether none runs.
+    pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !self.0.lock().unwrap_or_else(|p| p.into_inner()).running {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
+
+/// This process's worker threads.
+static KICKER: OnceLock<Kicker> = OnceLock::new();
+
+/// How long a shutdown waits for the transcode worker: its watcher kills ffmpeg within
+/// `STOP_POLL`, then the job writes its `transcode_interrupted` warning.
+pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 /// Starts [`drain`] on a low-priority thread of this process unless one is running; a kick while
 /// it runs makes it scan again.
 pub(crate) fn kick(root: PathBuf) {
-    static KICKER: OnceLock<Kicker> = OnceLock::new();
     KICKER.get_or_init(Kicker::default).kick(root, work);
+}
+
+/// For a shutdown: waits up to [`SHUTDOWN_WAIT`] for this process's worker to kill its ffmpeg and
+/// requeue the job. Without it the process exits first, leaving ffmpeg running and the recording
+/// `transcoding` with no warning, for the next startup to treat as a crash.
+pub(crate) fn wait_for_shutdown() {
+    if let Some(kicker) = KICKER.get() {
+        kicker.wait_idle(SHUTDOWN_WAIT);
+    }
 }
 
 /// Transcodes one recording. `Err` is a host problem that leaves it queued; `Ok(Failed)` is this
