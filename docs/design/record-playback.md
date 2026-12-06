@@ -650,7 +650,7 @@ overlay:
 
 - **Button**: bottom of the stage, centered under the screen: a circle (record), becoming a rounded
   square with elapsed time while recording; click toggles `record_start` / `record_stop`. Shift-
-  click starts with audio (iOS; on Android it says audio isn't recorded yet and starts nothing, until #1058). Keyboard: ⌘⌥R. It is on **every platform and form factor** that has a
+  click starts with audio (iOS and Android). Keyboard: ⌘⌥R. It is on **every platform and form factor** that has a
   display (the same rule the toolbar follows in `controls.rs`), and in pop-outs.
 - **Ring indicator**: when a ring is armed for the device, a small steady dot beside the button (the
   mark's activity colors; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**

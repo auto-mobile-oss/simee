@@ -62,8 +62,6 @@ pub const BUTTON_KEY: &str = "record-button";
 pub const TIME_KEY: &str = "record-time";
 /// The ring dot.
 pub const RING_KEY: &str = "record-ring";
-/// What a shift-click on an Android device says: its audio isn't recorded yet (#1058).
-pub const AUDIO_UNAVAILABLE: &str = "Can't record audio on Android yet: click without Shift to record the video";
 /// The Tools pane's section for the three tools.
 const SECTION: &str = "capture";
 
@@ -404,15 +402,10 @@ impl Rec {
         self.toggle_with(device, json!({"lease_s": 0}));
     }
 
-    /// A shift-press on the button, for a `platform` device: a take with its audio where the
-    /// device has any to record (iOS, #1057). Android's audio isn't recorded yet (#1058): the press
-    /// says so and starts nothing, rather than a take that silently lacks it. Stopping is the same.
-    pub fn toggle_audio(&mut self, device: &str, platform: Platform) {
-        if self.recording() || platform == Platform::Ios {
-            self.toggle_with(device, json!({"lease_s": 0, "audio": true}));
-        } else if !self.starting() && !self.stopping {
-            self.note = Some(AUDIO_UNAVAILABLE.into());
-        }
+    /// A shift-press on the button: a take with the device's audio (iOS #1057, Android's emu tee
+    /// #1058), or stopping the one running.
+    pub fn toggle_audio(&mut self, device: &str, _platform: Platform) {
+        self.toggle_with(device, json!({"lease_s": 0, "audio": true}));
     }
 
     fn toggle_with(&mut self, device: &str, start: Value) {
@@ -1472,14 +1465,13 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_press_on_an_android_device_says_audio_isnt_there_yet_and_sends_nothing() {
+    fn a_shift_press_on_an_android_device_starts_a_take_with_its_audio() {
         let _g = serial();
         let mut rec = started();
         rec.toggle_audio("A1", Platform::Android);
-        assert!(!rec.starting(), "no take is asked for");
-        assert!(calls().is_empty(), "{:?}", calls());
-        let note = rec.take_note().expect("it says why");
-        assert!(note.contains("audio") && note.contains("Android"), "{note}");
+        until(&mut rec, "the start finished", |r| !r.starting);
+        assert_eq!(calls(), [("record_start".to_owned(), json!({"device": "A1", "lease_s": 0, "audio": true}))]);
+        assert!(rec.take_note().is_none());
     }
 
     #[test]
