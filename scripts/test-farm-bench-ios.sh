@@ -12,7 +12,7 @@ check() { # description, expected, actual
     fails=$((fails + 1))
   fi
 }
-eval "$(sed -n '/^device_dir() {/,/^}/p' "$here/farm-bench-ios.sh")"
+eval "$(sed -n '/^set_dir() {/,/^}/p;/^device_dir() {/,/^}/p' "$here/farm-bench-ios.sh")"
 HOME=/home/u
 U=AAAAAAAA-0000-0000-0000-000000000000
 
@@ -22,8 +22,16 @@ SIMEE_IOS_DEVICE_SET=
 check "empty: the default set" "/home/u/Library/Developer/CoreSimulator/Devices/$U" "$(device_dir "$U")"
 SIMEE_IOS_DEVICE_SET=/farm/set
 check "a set" "/farm/set/$U" "$(device_dir "$U")"
-SIMEE_IOS_DEVICE_SET=/farm//set/./
-check "plain slashes and dots" "/farm/set/$U" "$(device_dir "$U")"
+SIMEE_IOS_DEVICE_SET=/farm/set/
+check "a trailing slash" "/farm/set/$U" "$(device_dir "$U")"
+# shellcheck disable=SC2034 # read by device_dir, which the eval above defines
+SIMEE_IOS_DEVICE_SET=/
+device_dir "$U" >/dev/null 2>&1
+check "the root is refused" 1 $?
+# shellcheck disable=SC2034 # read by device_dir, which the eval above defines
+SIMEE_IOS_DEVICE_SET=//
+device_dir "$U" >/dev/null 2>&1
+check "slashes alone are refused" 1 $?
 # shellcheck disable=SC2034 # read by device_dir, which the eval above defines
 SIMEE_IOS_DEVICE_SET=relative/set
 device_dir "$U" >/dev/null 2>&1

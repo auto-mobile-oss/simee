@@ -54,20 +54,33 @@ on_exit() {
   cleanup_devices >&2
 }
 
-# The directory of device $1 in the farm's device set: $SIMEE_IOS_DEVICE_SET as simee's
-# `device_set` reads it (an absolute path, `.` and doubled slashes dropped), else the default set.
-device_dir() {
+# The device set the farm works in: $SIMEE_IOS_DEVICE_SET as every simee command reads it (an
+# absolute path), else the default set. A relative path or `/` is refused, as simee does.
+set_dir() {
   local set=${SIMEE_IOS_DEVICE_SET:-}
   if [ -z "$set" ]; then
-    echo "$HOME/Library/Developer/CoreSimulator/Devices/$1"
+    echo "$HOME/Library/Developer/CoreSimulator/Devices"
     return
   fi
-  if [ "${set#/}" = "$set" ]; then
-    echo "SIMEE_IOS_DEVICE_SET must be an absolute path, not $set" >&2
+  if [ "${set#/}" = "$set" ] || [ -z "${set#"${set%%[!/]*}"}" ]; then
+    echo "SIMEE_IOS_DEVICE_SET must be an absolute path to a device set's directory, not $set" >&2
     return 1
   fi
-  set=$(echo "$set" | tr -s / | sed -e 's|/\./|/|g' -e 's|/\.$||' -e 's|\(.\)/$|\1|')
+  echo "${set%/}"
+}
+# The directory of device $1 in the farm's device set.
+device_dir() {
+  local set
+  set=$(set_dir) || return 1
   echo "$set/$1"
+}
+# Used space, MB, of the volume the farm's device set is on (its nearest existing ancestor: the
+# set is made by the first `create`).
+disk_used_mb() {
+  local d
+  d=$(set_dir) || return 1
+  while [ ! -d "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done
+  df -m "$d" | awk 'NR == 2 { print $3 }'
 }
 
 now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
@@ -215,7 +228,7 @@ measure() {
 
 for n in "$@"; do
   udids=()
-  disk0=$(df -m "$HOME" | awk 'NR == 2 { print $3 }')
+  disk0=$(disk_used_mb) || exit 2
   t_create=$(now)
   for i in $(seq 1 "$n"); do
     name="$PREFIX$LABEL-$i"
@@ -231,7 +244,7 @@ for n in "$@"; do
   create_s=$(since "$t_create")
   # Disk: `du` of each device's directory (an APFS clone's shared blocks count in full) and the
   # volume's used space before and after creating them (what the copies really took).
-  disk_mb=$(( $(df -m "$HOME" | awk 'NR == 2 { print $3 }') - disk0 ))
+  disk_mb=$(( $(disk_used_mb) - disk0 ))
   data_mb=0
   for u in "${udids[@]}"; do
     dir=$(device_dir "$u") || exit 2
