@@ -28,8 +28,8 @@
 //! out through its outer edge while the stage widens with it, and back ([`SLIDE_OPEN`],
 //! [`SLIDE_CLOSE`]). Reduce Motion and instant commits land at once.
 //!
-//! rune-kit's `SplitView` would do this, but rune-kit isn't one of the desktop's dependencies,
-//! so the handles are the small ones here.
+//! rune-kit's `SplitView` would do this; the desktop took rune-kit on for the split canvas's
+//! `SplitPane` (#851), and these handles, which predate it, are still the small ones here.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
