@@ -1,0 +1,561 @@
+//! `observe` and `watch` (#2104): the whole accessibility hierarchy of a device, every window on
+//! every display, from simee's own UiAutomation server (`native/SimeeUi.java`), with no APK
+//! installed.
+//!
+//! The server is Java, built on this host with `javac` and the SDK's `d8` once per source version
+//! and cached by source hash ([`dex`]). It is pushed to `/data/local/tmp` and runs as the shell
+//! user, detached with `setsid` (`CLASSPATH=<dex> app_process /system/bin SimeeUi <version>`), the
+//! way scrcpy runs its server. It holds the device's one UiAutomation connection while it runs, so
+//! `uiautomator dump`, instrumentation tests and AutoMobile's PointerInstrumentation can't connect
+//! until [`Adb::ui_stop`] (or [`UiClient::release`]) lets it go; when another client holds it the
+//! server can't start and [`Adb::ui_start`] says so.
+//!
+//! The host reaches it through `adb forward tcp:0 localabstract:simee-ui` ([`Adb::forward_abstract`]).
+//! The protocol, the screen model and the mapping onto the shared node model are
+//! `sim_core::a11y::wire`.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use sim_core::a11y::wire::{self, Diff, FrameReader, Message, Request, Screen, Snapshot};
+
+use crate::apps::{Adb, failure};
+use crate::compose_inspector::fnv1a;
+
+/// The server's Java source, compiled on demand.
+pub const SOURCE: &str = include_str!("../native/SimeeUi.java");
+/// The server's main class (the source has no package).
+const CLASS: &str = "SimeeUi";
+const DEVICE_TMP: &str = "/data/local/tmp";
+const LOG: &str = "/data/local/tmp/simee-ui.log";
+/// Written by the server once it serves: `<pid> <version>`.
+const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
+/// How long the server gets to start: a JVM on a loaded guest.
+const START_LIMIT: Duration = Duration::from_secs(20);
+/// How long a stopped server gets to exit.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(50);
+/// How long one `observe` may take, and the base frame of a `watch`.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(15);
+/// The lowest API the server runs on (`d8 --min-api`).
+const MIN_API: u32 = 29;
+
+/// The server's version: its source's hash, in its dex's name and on its command line, so a device
+/// never runs a stale build.
+pub fn version() -> String {
+    format!("{:016x}", fnv1a(SOURCE))
+}
+
+/// The dex's file name, on the host and on the device.
+pub fn dex_name() -> String {
+    format!("simee-ui-{}.dex", version())
+}
+
+/// Where built servers are kept on the host.
+pub fn cache_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    home.join("Library/Caches/simee/ui-server")
+}
+
+// ---- Building ------------------------------------------------------------------------------
+
+/// What the server is built with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toolchain {
+    pub javac: PathBuf,
+    pub d8: PathBuf,
+    /// A platform's `android.jar`, API 30 or later (`getWindowsOnAllDisplays`).
+    pub android_jar: PathBuf,
+}
+
+/// The entries of `dir` ordered by the version in their names (`36.0.0`, `android-37.1`), newest last.
+fn by_version(dir: &Path) -> Vec<PathBuf> {
+    let key = |p: &PathBuf| -> Vec<u32> {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        name.trim_start_matches(|c: char| !c.is_ascii_digit()).split(['.', '-']).map(|s| s.parse().unwrap_or(0)).collect()
+    };
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    entries.sort_by_key(key);
+    entries
+}
+
+/// The platform API in a `platforms/` entry's name (`android-36`, `android-37.1`).
+fn platform_api(dir: &Path) -> Option<u32> {
+    dir.file_name()?.to_str()?.strip_prefix("android-")?.split('.').next()?.parse().ok()
+}
+
+impl Toolchain {
+    /// `$SIMEE_JAVAC` or `$JAVA_HOME/bin/javac` or `javac` on the PATH; the newest build-tools'
+    /// `d8`; the newest platform's `android.jar` from API 30 on. The error names what is missing.
+    pub fn find(sdk_root: Option<&Path>) -> Result<Toolchain, String> {
+        let file = |p: PathBuf| p.is_file().then_some(p);
+        let javac = std::env::var_os("SIMEE_JAVAC")
+            .map(PathBuf::from)
+            .and_then(file)
+            .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(exe("javac"))).and_then(file))
+            .or_else(|| {
+                let javac = PathBuf::from(exe("javac"));
+                Command::new(&javac).arg("-version").output().is_ok_and(|o| o.status.success()).then_some(javac)
+            })
+            .ok_or(
+                "the UI server is compiled on this host and found no javac: install a JDK (11 or later), or set SIMEE_JAVAC or JAVA_HOME",
+            )?;
+        let sdk =
+            sdk_root.ok_or("the UI server is built with the Android SDK's d8 and android.jar, and no SDK was found: set ANDROID_HOME")?;
+        let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
+        let d8 = by_version(&sdk.join("build-tools")).into_iter().rev().map(|d| d.join(d8_name)).find(|p| p.is_file()).ok_or_else(|| {
+            format!("the UI server is dexed with d8 and {} has none: install build-tools (`emu -provision` or sdkmanager \"build-tools;36.0.0\")", sdk.join("build-tools").display())
+        })?;
+        let android_jar = by_version(&sdk.join("platforms"))
+            .into_iter()
+            .rev()
+            .filter(|d| platform_api(d).is_some_and(|api| api >= 30))
+            .map(|d| d.join("android.jar"))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API 30 or later) and {} has none: install one (sdkmanager \"platforms;android-36\")", sdk.join("platforms").display()))?;
+        Ok(Toolchain { javac, d8, android_jar })
+    }
+
+    /// Compiles `source` (a `SimeeUi.java`) and dexes it into `out_dir/classes.dex`.
+    fn build(&self, source: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+        let classes = out_dir.join("classes");
+        std::fs::create_dir_all(&classes).map_err(|e| format!("{}: {e}", classes.display()))?;
+        run(Command::new(&self.javac)
+            .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
+            .arg(&self.android_jar)
+            .arg("-d")
+            .arg(&classes)
+            .arg(source))?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&classes)
+            .map_err(|e| format!("{}: {e}", classes.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "class"))
+            .collect();
+        files.sort();
+        run(Command::new(&self.d8)
+            .args(["--min-api", &MIN_API.to_string(), "--lib"])
+            .arg(&self.android_jar)
+            .arg("--output")
+            .arg(out_dir)
+            .args(&files))?;
+        Ok(out_dir.join("classes.dex"))
+    }
+}
+
+fn exe(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+}
+
+fn run(cmd: &mut Command) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        Err(format!("{cmd:?} failed: {}", text.trim()))
+    }
+}
+
+/// Builds in this process so far: with the process id, what makes each build's directory unique.
+static BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// Builds (or reuses) the server's dex and returns its path on the host.
+pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
+    dex_in(&cache_dir(), sdk_root)
+}
+
+fn dex_in(dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
+    let out = dir.join(dex_name());
+    if out.is_file() {
+        return Ok(out);
+    }
+    let tools = Toolchain::find(sdk_root)?;
+    build_cached(dir, &tools)
+}
+
+/// Builds into a directory of this build's own and renames the dex into place, so concurrent
+/// builds never see each other's files; a build that fails while another put the dex in place
+/// returns that one.
+fn build_cached(dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
+    let out = dir.join(dex_name());
+    let work = dir.join(format!("build.{}.{}", std::process::id(), BUILDS.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let source = work.join(format!("{CLASS}.java"));
+    let built = std::fs::write(&source, SOURCE)
+        .map_err(|e| format!("{}: {e}", source.display()))
+        .and_then(|()| tools.build(&source, &work))
+        .and_then(|dex| std::fs::rename(&dex, &out).map_err(|e| format!("{}: {e}", out.display())));
+    let _ = std::fs::remove_dir_all(&work);
+    match built {
+        Ok(()) => Ok(out),
+        Err(_) if out.is_file() => Ok(out),
+        Err(e) => Err(e),
+    }
+}
+
+// ---- Running on the device -------------------------------------------------------------------
+
+/// A server that serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiServer {
+    pub pid: u32,
+    /// The guest's API level.
+    pub api: u32,
+    /// It was already running (this source version), not started now.
+    pub reused: bool,
+}
+
+/// What one probe of the device said.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Probe {
+    api: u32,
+    /// From the pid file: the pid, the version, and whether that process is a `SimeeUi` server.
+    running: Option<(u32, String, bool)>,
+    pushed: bool,
+}
+
+/// The probe's shell line: every answer on a line of its own, keyed.
+fn probe_script() -> String {
+    format!(
+        "echo api $(getprop ro.build.version.sdk); \
+         if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
+         if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS}; then echo alive; fi; fi; \
+         [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
+        dex = dex_name()
+    )
+}
+
+fn parse_probe(out: &str) -> Probe {
+    let mut probe = Probe::default();
+    let mut pid = None;
+    let mut alive = false;
+    for line in out.lines() {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("api") => probe.api = words.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            Some("pid") => {
+                if let (Some(p), Some(v)) = (words.next().and_then(|p| p.parse::<u32>().ok()), words.next()) {
+                    pid = Some((p, v.to_owned()));
+                }
+            }
+            Some("alive") => alive = true,
+            Some("pushed") => probe.pushed = true,
+            _ => {}
+        }
+    }
+    probe.running = pid.map(|(p, v)| (p, v, alive));
+    probe
+}
+
+/// What the server's log says about its start: `None` while it says nothing yet.
+fn parse_start(log: &str) -> Option<Result<(u32, u32), String>> {
+    for line in log.lines() {
+        if let Some(rest) = line.strip_prefix("simee-ui ready ") {
+            let field = |name: &str| rest.split_whitespace().find_map(|w| w.strip_prefix(name)?.parse::<u32>().ok());
+            return Some(match (field("pid="), field("api=")) {
+                (Some(pid), Some(api)) => Ok((pid, api)),
+                _ => Err(format!("the UI server's ready line is malformed: {line}")),
+            });
+        }
+        if let Some(rest) = line.strip_prefix("simee-ui error ") {
+            return Some(Err(rest.to_owned()));
+        }
+    }
+    None
+}
+
+/// Processes in `ps -A -o PID,ARGS` that hold or want UiAutomation: `uiautomator` and instrumentation.
+fn holders(ps: &str) -> Vec<String> {
+    ps.lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|l| l.contains("uiautomator") || l.contains("am instrument") || l.contains("instrument "))
+        .filter(|l| !l.contains("ps -A"))
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Adb {
+    /// Starts the UI server unless this version already runs: builds and pushes it when needed,
+    /// stops a server of another version, and waits for it to serve. When another UiAutomation
+    /// client holds the connection the error says so and names the processes that look like one.
+    pub fn ui_start(&self, sdk_root: Option<&Path>) -> Result<UiServer, String> {
+        let query = self.deadlines.query;
+        let probe = parse_probe(&self.shell(&probe_script(), query)?);
+        if probe.api != 0 && probe.api < MIN_API {
+            return Err(format!("the UI server needs API {MIN_API} or later; this device is API {}", probe.api));
+        }
+        let version = version();
+        if let Some((pid, running_version, true)) = &probe.running {
+            if *running_version == version {
+                return Ok(UiServer { pid: *pid, api: probe.api, reused: true });
+            }
+            self.ui_stop()?;
+        }
+        if !probe.pushed {
+            let local = dex(sdk_root)?;
+            // Servers of other source versions are of no use any more.
+            let _ = self.shell(&format!("rm -f {DEVICE_TMP}/simee-ui-*.dex"), query);
+            let (ok, text) =
+                self.run(&["push", &local.to_string_lossy(), &format!("{DEVICE_TMP}/{}", dex_name())], self.deadlines.start)?;
+            if !ok {
+                return Err(failure("adb push", &text));
+            }
+        }
+        // Detached: its own session, every stream to the log, so adb's shell returns at once.
+        let start = format!(
+            "rm -f {LOG}; CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{LOG} 2>&1 &",
+            dex = dex_name()
+        );
+        self.shell(&start, query)?;
+        let deadline = Instant::now() + START_LIMIT;
+        loop {
+            let log = self.shell(&format!("cat {LOG} 2>/dev/null; true"), query)?;
+            match parse_start(&log) {
+                Some(Ok((pid, api))) => return Ok(UiServer { pid, api, reused: false }),
+                Some(Err(why)) => return Err(self.start_refusal(&why)),
+                None if Instant::now() >= deadline => {
+                    let tail: Vec<&str> = log.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+                    return Err(format!(
+                        "the UI server didn't start within {START_LIMIT:?}; its log: {}",
+                        if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
+                    ));
+                }
+                None => std::thread::sleep(POLL),
+            }
+        }
+    }
+
+    fn start_refusal(&self, why: &str) -> String {
+        if !why.starts_with("busy") {
+            return format!("the UI server couldn't start: {why}");
+        }
+        let found = self.shell("ps -A -o PID,ARGS", self.deadlines.query).map(|ps| holders(&ps)).unwrap_or_default();
+        let named = if found.is_empty() { String::new() } else { format!("; running now: {}", found.join(", ")) };
+        format!("the UI server couldn't start: {}{named}", why.trim_start_matches("busy: "))
+    }
+
+    /// Stops the UI server if one runs: asks it to release UiAutomation and exit, and kills it when it
+    /// doesn't answer (only the process the pid file names, and only if it is a `SimeeUi` server).
+    /// `true` when one was running.
+    pub fn ui_stop(&self) -> Result<bool, String> {
+        let query = self.deadlines.query;
+        let probe = parse_probe(&self.shell(&probe_script(), query)?);
+        let Some((pid, _, true)) = probe.running else {
+            let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
+            return Ok(false);
+        };
+        let released = self.ui_connect().and_then(|mut c| c.release()).is_ok();
+        if !released {
+            self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+        }
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            let alive = self
+                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
+            if !alive.contains("alive") {
+                let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
+                return Ok(true);
+            }
+            std::thread::sleep(POLL);
+        }
+        Err(format!("the UI server (pid {pid}) didn't exit within {STOP_LIMIT:?}"))
+    }
+
+    /// Connects to a running UI server through a fresh `adb forward`, removed when the client drops.
+    pub fn ui_connect(&self) -> Result<UiClient, String> {
+        let port = self.forward_abstract(wire::SOCKET)?;
+        match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+            Ok(stream) => {
+                let mut client = UiClient::new(stream)?;
+                client.forward = Some((self.clone(), port));
+                Ok(client)
+            }
+            Err(e) => {
+                let _ = self.remove_forward(port);
+                Err(format!("couldn't reach the UI server through adb's port {port}: {e}"))
+            }
+        }
+    }
+
+    /// One snapshot of every window, starting the server first when it isn't running.
+    pub fn observe(&self, sdk_root: Option<&Path>) -> Result<Snapshot, String> {
+        self.ui_start(sdk_root)?;
+        self.ui_connect()?.observe()
+    }
+
+    /// A watch on every window, starting the server first when it isn't running.
+    pub fn watch(&self, sdk_root: Option<&Path>) -> Result<Watch, String> {
+        self.ui_start(sdk_root)?;
+        self.ui_connect()?.watch()
+    }
+}
+
+// ---- The client ------------------------------------------------------------------------------
+
+/// One connection to the UI server. Use it either for `observe` calls or for one `watch`.
+#[derive(Debug)]
+pub struct UiClient {
+    stream: TcpStream,
+    reader: FrameReader,
+    /// The forward this client goes through, removed on drop.
+    forward: Option<(Adb, u16)>,
+}
+
+impl UiClient {
+    /// A client on a stream that reaches the server (adb's forward, or a test's).
+    pub fn new(stream: TcpStream) -> Result<UiClient, String> {
+        let _ = stream.set_nodelay(true);
+        Ok(UiClient { stream, reader: FrameReader::new(), forward: None })
+    }
+
+    fn send(&mut self, request: Request) -> Result<(), String> {
+        self.stream.write_all(&request.frame()).map_err(|e| format!("couldn't send `{}` to the UI server: {e}", request.op()))
+    }
+
+    /// The next message, or `None` when `deadline` passes first.
+    fn recv(&mut self, deadline: Instant) -> Result<Option<Message>, String> {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            if let Some(body) = self.reader.next_frame()? {
+                return Message::parse(&body).map(Some);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.stream.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+            match self.stream.read(&mut buf) {
+                Ok(0) => return Err("the UI server closed the connection (is it running? `ui_start` starts it)".to_owned()),
+                Ok(n) => self.reader.push(&buf[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Ok(None),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("reading from the UI server: {e}")),
+            }
+        }
+    }
+
+    /// The next message by `deadline`, or why not.
+    fn expect(&mut self, what: &str, deadline: Instant) -> Result<Message, String> {
+        match self.recv(deadline)? {
+            Some(Message::Error { code, msg }) => Err(format!("the UI server refused `{what}` ({code}): {msg}")),
+            Some(m) => Ok(m),
+            None => Err(format!("the UI server didn't answer `{what}` within {ANSWER_LIMIT:?}")),
+        }
+    }
+
+    /// Every window with its node tree, now.
+    pub fn observe(&mut self) -> Result<Snapshot, String> {
+        self.send(Request::Observe)?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.expect("observe", deadline)? {
+                Message::Observe(s) => return Ok(s),
+                // A diff from an earlier watch on this connection: not the answer.
+                Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
+                other => return Err(format!("the UI server answered `observe` with {other:?}")),
+            }
+        }
+    }
+
+    /// The guest's uptime in ms, from a round trip.
+    pub fn ping(&mut self) -> Result<u64, String> {
+        self.send(Request::Ping)?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            if let Message::Pong { up } = self.expect("ping", deadline)? {
+                return Ok(up);
+            }
+        }
+    }
+
+    /// Starts watching: the screen now, then [`Watch::next`] for each change.
+    pub fn watch(mut self) -> Result<Watch, String> {
+        self.send(Request::Watch)?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.expect("watch", deadline)? {
+                Message::Observe(s) => return Ok(Watch { screen: Screen::new(&s), client: self }),
+                Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
+                other => return Err(format!("the UI server answered `watch` with {other:?}")),
+            }
+        }
+    }
+
+    /// Asks the server to release UiAutomation and exit.
+    pub fn release(&mut self) -> Result<(), String> {
+        self.send(Request::Release)?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.recv(deadline) {
+                Ok(Some(Message::Released)) => return Ok(()),
+                // The server exits right after answering; a close that wins the race is the same answer.
+                Err(e) if e.contains("closed the connection") => return Ok(()),
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(format!("the UI server didn't answer `release` within {ANSWER_LIMIT:?}")),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for UiClient {
+    fn drop(&mut self) {
+        if let Some((adb, port)) = self.forward.take() {
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+            let _ = adb.remove_forward(port);
+        }
+    }
+}
+
+/// A running watch: the screen as of the last diff.
+#[derive(Debug)]
+pub struct Watch {
+    client: UiClient,
+    screen: Screen,
+}
+
+impl Watch {
+    /// The screen as of the last frame.
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    /// The next diff within `timeout`, applied to [`Watch::screen`]; `None` when nothing changed.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Diff>, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.client.recv(deadline)? {
+                None => return Ok(None),
+                Some(Message::Diff(d)) => {
+                    self.screen.apply(&d)?;
+                    return Ok(Some(d));
+                }
+                Some(Message::Error { code, msg }) => return Err(format!("the UI server's watch failed ({code}): {msg}")),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Stops the diffs and gives the connection back.
+    pub fn stop(mut self) -> Result<UiClient, String> {
+        self.client.send(Request::Unwatch)?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.client.recv(deadline)? {
+                Some(Message::Unwatched) => return Ok(self.client),
+                Some(_) => {}
+                None => return Err(format!("the UI server didn't answer `unwatch` within {ANSWER_LIMIT:?}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_tests.rs"]
+mod tests;

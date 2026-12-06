@@ -39,6 +39,7 @@ pub mod state;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
+pub mod ui;
 pub mod wear;
 pub mod wear_debug;
 pub mod wear_direct;

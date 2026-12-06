@@ -1,6 +1,7 @@
 //! The accessibility tree (#671): one node model for both platforms, and the logic around it.
 //!
-//! The readers differ: Android's is `uiautomator dump` (`uiautomator.rs`), iOS's is the
+//! The readers differ: Android's are `uiautomator dump` (`uiautomator.rs`) and simee's own
+//! UiAutomation server (`wire.rs`, #2104), iOS's is the
 //! AccessibilityPlatformTranslation tree the simulator service answers (`ax.rs`). Each converts
 //! into [`A11yNode`], so the API, the CLI and the inspector see one schema. A field a platform
 //! can't fill is `None` (JSON null); `docs/api.md` "a11y_tree" says which.
@@ -15,6 +16,7 @@ use serde_json::Value;
 
 pub mod ax;
 pub mod uiautomator;
+pub mod wire;
 
 /// A box in `screen` pixels, the space `tap` takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +185,16 @@ impl A11yNode {
 pub fn finish(root: &mut A11yNode, sort: bool) {
     if sort {
         sort_siblings(root);
+    }
+    let mut next = 0;
+    number(root, "0".to_string(), &mut next);
+}
+
+/// [`finish`] for a root whose children are windows in stacking order (bottom first): each
+/// window's tree is put in reading order, the windows keep theirs, so a later window stays on top.
+pub fn finish_windows(root: &mut A11yNode) {
+    for window in &mut root.children {
+        sort_siblings(window);
     }
     let mut next = 0;
     number(root, "0".to_string(), &mut next);
