@@ -15,6 +15,7 @@ pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
 pub mod art_trace;
+pub mod audio_tee;
 pub mod autostart;
 pub mod avcc_stream;
 pub mod backoff;

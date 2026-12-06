@@ -1,5 +1,6 @@
 //! The audio tap of a take (#1057; design: docs/design/record-playback.md, "Ownership" and "The
-//! files"): an [`AudioSource`] (an iOS device's own `sim-audio` stream tap, a fake in tests) read
+//! files"): an [`AudioSource`] (an iOS device's own `sim-audio` stream tap, an Android device's
+//! emu tee (#1058), a fake in tests) read
 //! on a thread of its own into `audio/` by `sim_core::recording::audio::Writer`.
 //!
 //! The recorder starts its **own** tap, independent of `audio_capture_*` (which belong to their
@@ -8,8 +9,10 @@
 //! `record_start` up: the audio track begins at its first buffer, whose time says so.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use sim_audio::stream::Buffer;
 use sim_core::platform::Platform;
@@ -31,12 +34,54 @@ pub type AudioSources = dyn Fn(&str, Platform) -> Result<AudioSource, String> + 
 #[cfg(target_os = "macos")]
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The host's sources: an iOS device's stream tap; Android's is #1058.
-pub(crate) fn host_sources(udid: &str, platform: Platform) -> Result<AudioSource, String> {
+/// The host's sources: an iOS device's stream tap, an Android device's emu tee (#1058).
+pub(crate) fn host_sources(device: &str, platform: Platform) -> Result<AudioSource, String> {
     match platform {
-        Platform::Ios => ios_source(udid),
-        _ => Err(format!("unsupported: audio of a {platform:?} device isn't recorded yet (#1058); record without audio")),
+        Platform::Ios => ios_source(device),
+        Platform::Android => android_source(device),
     }
+}
+
+/// How often an Android tee's ring is read while it has nothing new (emu writes one record per
+/// guest period, about 10 ms).
+const TEE_POLL: Duration = Duration::from_millis(10);
+
+/// An Android device's audio: a hold on its emu's tee, named for this process and take so two
+/// takes of one device share the ring and neither ends the other's.
+fn android_source(device: &str) -> Result<AudioSource, String> {
+    static TAKES: AtomicU64 = AtomicU64::new(0);
+    let holder = format!("rec-{}-{}", std::process::id(), TAKES.fetch_add(1, Ordering::Relaxed));
+    let android = sim_android::Android::from_env();
+    let tee = android.device(device)?.audio_tee(&holder)?;
+    Ok(tee_source(tee, TEE_POLL))
+}
+
+/// A tee as a source: each record as a buffer, reading again every `poll` while there is nothing
+/// new. The stop lets go of the hold; `next` then gives what was written before it and ends.
+pub(crate) fn tee_source(tee: sim_android::audio::AudioTee, poll: Duration) -> AudioSource {
+    let (mut reader, hold) = tee.into_parts();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stop = {
+        let stopped = stopped.clone();
+        // Owned by the stop: dropped uncalled (a refused take), the hold lets go on drop.
+        move || {
+            stopped.store(true, Ordering::Release);
+            let _ = hold.release();
+        }
+    };
+    let next = move || loop {
+        // Read first: what the guest played before the stop still lands.
+        let done = stopped.load(Ordering::Acquire);
+        match reader.read_next() {
+            Ok(Some(r)) => {
+                return Ok(Some(Buffer { t_mono_ns: r.t_mono_ns, sample_rate: r.rate, pcm: r.pcm, discontinuity: r.discontinuity }));
+            }
+            Ok(None) if done => return Ok(None),
+            Ok(None) => std::thread::sleep(poll),
+            Err(e) => return Err(format!("audio tee: {e}")),
+        }
+    };
+    AudioSource { next: Box::new(next), stop: Box::new(stop) }
 }
 
 #[cfg(target_os = "macos")]

@@ -7,7 +7,8 @@
 //! counted in frames. The tap sits ahead of the host's ring, so it works under `-no-audio`.
 //!
 //! A capture holds what the guest plays, not wall-clock time: silence the guest doesn't queue is
-//! not in it. A stream that changes format mid-capture has the frames in the new format dropped
+//! not in it. Listeners also get each buffer's host time ([`Played::t_mono_ns`]: when
+//! the card plays its first frame), which the audio tee (`tee.rs`, #1058) keeps for recordings. A stream that changes format mid-capture has the frames in the new format dropped
 //! (and counted), because one WAV file or raw stream has one format.
 use std::borrow::Cow;
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
@@ -127,8 +128,19 @@ pub struct Tap {
 
 struct Listener {
     id: u64,
-    tx: SyncSender<(PcmFormat, Vec<u8>)>,
+    tx: SyncSender<Played>,
     dropped: Arc<AtomicU64>,
+}
+
+/// One buffer the guest played, as a listener gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Played {
+    pub format: PcmFormat,
+    /// Whole frames, as the guest wrote them.
+    pub data: Vec<u8>,
+    /// When its first frame plays on the card's clock, host monotonic nanoseconds
+    /// (`sim_hostclock::mono_ns`); 0 when the caller placed it nowhere ([`Tap::offer`]).
+    pub t_mono_ns: u64,
 }
 
 /// A live copy of what the guest plays, until dropped: each buffer whole, in the guest's format.
@@ -137,13 +149,18 @@ struct Listener {
 pub struct Subscription {
     tap: Arc<Tap>,
     id: u64,
-    rx: Receiver<(PcmFormat, Vec<u8>)>,
+    rx: Receiver<Played>,
     dropped: Arc<AtomicU64>,
 }
 
 impl Subscription {
     /// The next buffer, waiting at most `timeout`.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<(PcmFormat, Vec<u8>), RecvTimeoutError> {
+        self.rx.recv_timeout(timeout).map(|p| (p.format, p.data))
+    }
+
+    /// The next buffer with its time, waiting at most `timeout`.
+    pub fn recv_played(&self, timeout: Duration) -> Result<Played, RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
 
@@ -278,9 +295,16 @@ impl Tap {
         }
     }
 
-    /// The card: one playback buffer of `data` (whole frames of `format`; a trailing partial frame
-    /// is ignored). Never blocks: a full queue, a busy lock or a dead writer drops the buffer.
+    /// [`offer_at`](Tap::offer_at) a buffer placed nowhere in time (stamp 0): for callers with no
+    /// clock, such as tests. A capture file doesn't keep stamps; listeners see 0.
     pub fn offer(&self, format: PcmFormat, data: &[u8]) {
+        self.offer_at(format, data, 0);
+    }
+
+    /// The card: one playback buffer of `data` (whole frames of `format`; a trailing partial frame
+    /// is ignored) whose first frame plays at `t_mono_ns` (host monotonic, for listeners). Never
+    /// blocks: a full queue, a busy lock or a dead writer drops the buffer.
+    pub fn offer_at(&self, format: PcmFormat, data: &[u8], t_mono_ns: u64) {
         let frame = format.frame_bytes();
         let data = &data[..data.len() - data.len() % frame];
         if self.listening.load(Ordering::Relaxed) > 0
@@ -288,7 +312,7 @@ impl Tap {
         {
             for l in listeners.iter() {
                 // Full: that listener is behind and loses this buffer; gone: its Drop removes it.
-                if let Err(TrySendError::Full(_)) = l.tx.try_send((format, data.to_vec())) {
+                if let Err(TrySendError::Full(_)) = l.tx.try_send(Played { format, data: data.to_vec(), t_mono_ns }) {
                     l.dropped.fetch_add((data.len() / frame) as u64, Ordering::Relaxed);
                 }
             }
@@ -509,6 +533,17 @@ mod tests {
     use super::*;
 
     const S16: PcmFormat = PcmFormat { rate: 48_000, channels: 2, format: Format::S16 };
+
+    /// #1058: a listener gets the card's stamp with each buffer.
+    #[test]
+    fn listeners_get_each_buffers_stamp() {
+        let tap = Arc::new(Tap::default());
+        let a = tap.subscribe(4);
+        tap.offer_at(S16, &[1, 0, 2, 0], 123_456);
+        tap.offer(S16, &[3, 0, 4, 0]);
+        assert_eq!(a.recv_played(Duration::ZERO), Ok(Played { format: S16, data: vec![1, 0, 2, 0], t_mono_ns: 123_456 }));
+        assert_eq!(a.recv_played(Duration::ZERO).map(|p| p.t_mono_ns), Ok(0), "unstamped");
+    }
 
     #[test]
     fn listeners_get_whole_buffers_beside_a_capture_and_drop_when_behind() {

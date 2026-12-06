@@ -641,6 +641,7 @@ fn boot(
             network: inst.network.clone(),
             nat_flows: inst.nat_flows.clone(),
             audio: inst.audio_tap.clone(),
+            audio_tee: console::audio_tee(&avd.dir, &inst.audio_tap),
             fold: fold.clone(),
             balloon: inst.balloon.clone(),
             guest_ram_bytes: inst.plan(opts).ram_bytes,

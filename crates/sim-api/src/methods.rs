@@ -731,9 +731,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
          and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false; iOS) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
-         of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus) through a process tap of its own, beside any \
-         audio_capture_start; macOS 14.2 or later, as the audio tools, and an Android device's audio is #1058. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
+         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
+         a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
+         buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
          ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
          OpenH264 in a build with `--features openh264` (Android devices only)",
     ),

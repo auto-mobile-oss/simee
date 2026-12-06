@@ -304,6 +304,22 @@ impl<T> Pcm<T> {
             .is_some_and(|p| bytes <= u64::from(p.max_io_bytes()))
     }
 
+    /// When the first frame of a buffer queued on stream `id` at `now` plays, by this card's
+    /// pacing: after everything already queued, from the stream's cursor (or from `now`, when the
+    /// stream has run dry, as [`queue`](Pcm::queue) restarts it, or hasn't started: ALSA's prefill
+    /// starts at `START`, a moment later). The tee stamps each buffer with it (#1058).
+    pub fn starts_at(&self, id: usize, now: Instant) -> Instant {
+        let Some(s) = self.streams.get(id) else { return now };
+        let Some(p) = s.params else { return now };
+        // The cursor is where the first queued buffer started (it may be playing now).
+        let from = match (s.running, s.pending.is_empty()) {
+            (true, false) => s.cursor,
+            (true, true) => s.cursor.max(now),
+            (false, _) => now,
+        };
+        s.pending.iter().fold(from, |t, io| t + p.duration(io.bytes))
+    }
+
     /// Queues an I/O buffer for `stream_id`, which must be a stream of `direction` (tx buffers
     /// go to the output stream, rx buffers to the input one). Bad buffers complete at once.
     pub fn queue(&mut self, stream_id: u32, direction: u8, io: Io<T>, now: Instant, done: &mut Vec<Done<T>>) {
@@ -345,6 +361,14 @@ impl<T> Pcm<T> {
             }
         }
         next
+    }
+}
+
+/// `at` on the host's monotonic clock, given that clock read `mono_now` at `now`.
+fn mono_at(at: Instant, now: Instant, mono_now: u64) -> u64 {
+    match at.checked_duration_since(now) {
+        Some(ahead) => mono_now.saturating_add(ahead.as_nanos() as u64),
+        None => mono_now.saturating_sub(now.duration_since(at).as_nanos() as u64),
     }
 }
 
@@ -628,8 +652,9 @@ impl Worker {
     }
 
     /// Playback: the guest's audio in `chain` (after its 4-byte header) into the stream's ring.
-    /// Reads at most the header and [`Params::max_io_bytes`].
-    fn play(&mut self, id: usize, chain: &Chain) {
+    /// Reads at most the header and [`Params::max_io_bytes`]. The tap gets a copy stamped with
+    /// when its first frame plays ([`Pcm::starts_at`]), on the host clock a recording uses.
+    fn play(&mut self, id: usize, chain: &Chain, now: Instant) {
         let Some(p) = self.pcm.params(id).filter(|_| self.pcm.direction(id) == Some(D_OUTPUT)) else { return };
         let (tapping, playing) = (self.tap.is_active(), self.enabled(D_OUTPUT));
         if !tapping && !playing {
@@ -641,7 +666,8 @@ impl Worker {
             return;
         }
         if tapping {
-            self.tap.offer(PcmFormat { rate: p.hz(), channels: p.channels, format }, &self.bytes[4..]);
+            let t = mono_at(self.pcm.starts_at(id, now), Instant::now(), sim_hostclock::mono_ns());
+            self.tap.offer_at(PcmFormat { rate: p.hz(), channels: p.channels, format }, &self.bytes[4..], t);
         }
         if !playing {
             return;
@@ -719,7 +745,7 @@ impl Worker {
                     // Oversized buffers are refused before anything is read from them.
                     Some(id) if writable >= status && self.pcm.accepts(id, direction, bytes) => {
                         if direction == D_OUTPUT {
-                            self.play(id as usize, &chain);
+                            self.play(id as usize, &chain, now);
                         }
                         let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
                         self.pcm.queue(id, direction, Io { handle: (queue, chain), bytes }, now, &mut done);
@@ -829,6 +855,35 @@ mod tests {
         assert_eq!(call(req(&[R_PCM_STOP, 0])), S_OK);
         assert_eq!(call(req(&[R_PCM_RELEASE, 0])), S_OK);
         assert_eq!(call(req(&[R_PCM_START, 0])), S_BAD_MSG, "released");
+    }
+
+    /// #1058: the tee's stamp is when a buffer's first frame plays by the card's pacing.
+    #[test]
+    fn a_buffer_starts_after_everything_queued_before_it() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut pcm = Pcm::<u32>::new(t0);
+        let mut done = Vec::new();
+        assert_eq!(pcm.starts_at(0, t0 + ms(3)), t0 + ms(3), "no parameters: now");
+        pcm.control(&set_params(0, 7680, 1920, 2, 5, 7), t0, &mut done);
+        pcm.control(&req(&[R_PCM_PREPARE, 0]), t0, &mut done);
+        // Prefill (10 ms each): before START, after what is queued from now.
+        assert_eq!(pcm.starts_at(0, t0), t0);
+        pcm.queue(0, D_OUTPUT, Io { handle: 1, bytes: 1920 }, t0, &mut done);
+        assert_eq!(pcm.starts_at(0, t0 + ms(1)), t0 + ms(11));
+        pcm.queue(0, D_OUTPUT, Io { handle: 2, bytes: 1920 }, t0, &mut done);
+        let start = t0 + ms(2);
+        pcm.control(&req(&[R_PCM_START, 0]), start, &mut done);
+        // Running: from the cursor, wherever now is within the first buffer.
+        assert_eq!(pcm.starts_at(0, start + ms(4)), start + ms(20));
+        pcm.tick(start + ms(10), &mut done);
+        assert_eq!(pcm.starts_at(0, start + ms(15)), start + ms(20), "one buffer left, playing since 10 ms");
+        pcm.tick(start + ms(20), &mut done);
+        // Dry: from now, as `queue` restarts the cursor.
+        assert_eq!(pcm.starts_at(0, start + ms(50)), start + ms(50));
+        assert_eq!(pcm.starts_at(1, start), start, "capture has no parameters");
+        assert_eq!(mono_at(start + ms(5), start, 1_000_000_000), 1_005_000_000);
+        assert_eq!(mono_at(start, start + ms(5), 1_000_000_000), 995_000_000);
     }
 
     #[test]
