@@ -4,17 +4,25 @@ Each [release](https://github.com/kaeawc/simee/releases) carries the command-lin
 desktop window for every host it supports. Every file has a `.sha256` beside it
 (`shasum -a 256 -c <file>.sha256` checks it).
 
-| Host | Command line (`simee`, `emu`) | Desktop window |
-| --- | --- | --- |
-| macOS, Apple silicon | `brew install kaeawc/tap/simee`, or `simee-v<version>-aarch64-apple-darwin.tar.gz` | `simee-v<version>-aarch64-apple-darwin.dmg`, or `brew install --cask kaeawc/tap/simee-desktop` |
-| macOS, Intel | `simee-v<version>-x86_64-apple-darwin.tar.gz` | `simee-v<version>-x86_64-apple-darwin.dmg` |
-| Linux x86_64 | `brew install kaeawc/tap/simee`, or `simee-v<version>-x86_64-unknown-linux-gnu.tar.gz` | `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux arm64 | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz` | not built yet |
-| Windows x86_64 (Android only) | `scoop install simee`, or `simee-v<version>-x86_64-pc-windows-msvc.zip` | `simee-v<version>-x86_64-pc-windows-msvc.msi` (both), or Scoop's "simee" Start menu entry |
+Homebrew and Scoop install the desktop window with the command line, and `simee ui` opens it:
 
-The `simee-desktop-v<version>-<target>` archives (`.tar.gz`, `.zip` on Windows) hold the desktop
-alone, at the archive's root: `simee.app` on macOS, `simee-desktop` on Linux, `simee-desktop.exe`
-on Windows. `simee desktop` downloads them; you rarely need them by hand.
+```sh
+brew install kaeawc/tap/simee && simee ui     # macOS (Apple silicon), Linux x86_64
+scoop install simee && simee ui               # Windows
+```
+
+| Host | Command line (`simee`, `emu`) and desktop | Other downloads |
+| --- | --- | --- |
+| macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop), or `brew install --cask kaeawc/tap/simee-desktop` for the app in `/Applications` |
+| macOS, Intel | `simee-v<version>-x86_64-apple-darwin.tar.gz` | `simee-v<version>-x86_64-apple-darwin.dmg` (desktop) |
+| Linux x86_64 | `brew install kaeawc/tap/simee` | `simee-v<version>-x86_64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux arm64 | `brew install kaeawc/tap/simee` (no desktop yet) | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 (Android only) | `scoop install simee` (and a "simee" Start menu entry) | `simee-v<version>-x86_64-pc-windows-msvc.zip`, or `simee-v<version>-x86_64-pc-windows-msvc.msi` |
+
+`simee ui` looks for the desktop beside the CLI first (where Homebrew and Scoop put it), then in
+`/Applications` and `~/Applications` on macOS. The `simee-desktop-v<version>-<target>` archives
+(`.tar.gz`, `.zip` on Windows) hold the desktop alone, at the archive's root: `simee.app` on
+macOS, `simee-desktop` on Linux, `simee-desktop.exe` on Windows; you rarely need them by hand.
 
 ## macOS: the disk image
 
@@ -29,7 +37,8 @@ blocked. On macOS 15 and later:
 3. Open `simee` again and choose **Open**. macOS remembers the choice.
 
 macOS 14 and earlier also accept Control-click → **Open** in Finder. A Homebrew cask install skips
-none of this while the app is unsigned. The command-line `emu` from a tarball can need the same
+none of this while the app is unsigned; the formula's copy (`brew install kaeawc/tap/simee`, opened
+with `simee ui`) is not quarantined, so it opens without asking. The command-line `emu` from a tarball can need the same
 Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor entitlement), or
 `xattr -d com.apple.quarantine emu` on the extracted file.
 

@@ -11,7 +11,8 @@
   and `emu`.
 
   UpgradeCode never changes: MajorUpgrade makes each newer version replace the installed one.
-  Version is numeric (MSI's major.minor.build): release.yml drops a prerelease suffix.
+  Version is numeric (MSI's major.minor.build): release.yml drops a prerelease suffix, and
+  AllowSameVersionUpgrades lets the final release replace its rc of the same number.
 
   Every component lives in the user's profile, so each takes an HKCU value as its key path and
   the folders it creates are removed on uninstall (ICE38, ICE64).
@@ -26,7 +27,10 @@
       Compressed="yes"
       Language="1033">
     <SummaryInformation Description="simee: iOS simulators and Android emulators from one tool" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of simee is already installed." />
+    <!-- AllowSameVersionUpgrades: 0.3.0-rc.1 and 0.3.0 are both MSI 0.3.0, so without it the final
+         release would install beside the rc instead of replacing it. WiX warns ICE61 for it
+         (same-version upgrades are its point); release.yml's `wix build` suppresses that ICE. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of simee is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/kaeawc/simee" />

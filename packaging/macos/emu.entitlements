@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- emu's entitlements under the hardened runtime (a Developer ID release only;
+     scripts/release/macos-sign.sh). Ad-hoc and development builds keep
+     scripts/hypervisor.entitlements, which has no hardened runtime to relax.
+
+     com.apple.security.hypervisor: the VMM is Hypervisor.framework.
+     com.apple.security.cs.disable-library-validation: emu dlopens the gfxstream renderer
+     (crates/emu-gfxstream/src/loader.rs) that emu-sdk downloads on demand, which is not signed by
+     simee's Team ID; library validation would refuse to load it. -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.hypervisor</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

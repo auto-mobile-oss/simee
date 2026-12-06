@@ -92,15 +92,9 @@ jobs:
 
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
   # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
-  # API); `emu` is ad-hoc signed with the hypervisor entitlement, as `make emu-dist` does. Linux:
-  # `simee` and `emu` (KVM, or software mode without it).
-  #
-  # The desktop too, on every target `simee desktop` downloads it for (#2083):
-  # `simee-desktop-v<version>-<target>.tar.gz` (macOS: `simee.app`; Linux: `simee-desktop`) or
-  # `.zip` (Windows: `simee-desktop.exe`), each file at the archive's root; plus a `.dmg` per macOS
-  # target and a per-user `.msi` on Windows. Signing (Developer ID and notarization, Authenticode)
-  # runs only when its secrets exist and is skipped with a notice otherwise:
-  # docs/release-packages.md.
+  # API); `emu` carries the hypervisor entitlement: ad-hoc signed as `make emu-dist` does, or with a
+  # Developer ID (and notarized) when the secrets exist (docs/release-packages.md "Signing").
+  # Linux: `simee` and `emu` (KVM, or software mode without it).
   build:
     needs: version
     if: needs.version.outputs.mode != 'skip'
@@ -108,14 +102,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - {target: aarch64-apple-darwin, os: macos-26, desktop: true}
-          - {target: x86_64-apple-darwin, os: macos-15-intel, desktop: true}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest, desktop: true}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, desktop: false}
+          - {target: aarch64-apple-darwin, os: macos-26}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
+          - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest}
+          - {target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm}
           # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
-          - {target: x86_64-pc-windows-msvc, os: windows-latest, desktop: true}
+          - {target: x86_64-pc-windows-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,63 +124,18 @@ jobs:
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
         run: scripts/release/macos-sign.sh setup
-      - name: Sign simee and emu (macOS)
+      - name: Sign and notarize simee and emu (macOS)
         if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          scripts/release/macos-sign.sh emu "target/$TARGET/dist/emu"
-          scripts/release/macos-sign.sh binary "target/$TARGET/dist/simee"
-      # The desktop is its own workspace (Rune), so it builds apart, with no `dist` profile:
-      # `release`. desktop-app.sh builds into desktop/target/app.
-      - name: Desktop build dependencies (Linux)
-        if: matrix.desktop && runner.os == 'Linux'
-        run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
-        timeout-minutes: 10
-      # OpenH264's x86 assembly (#2024), as ci.yml's desktop-windows installs it.
-      - name: Install nasm (Windows)
-        if: matrix.desktop && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: Cache the desktop's build
-        if: matrix.desktop
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ runner.os == 'macOS' && 'desktop -> target/app' || 'desktop' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the desktop
-        if: matrix.desktop && runner.os != 'macOS'
-        working-directory: desktop
-        run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Build simee.app (macOS)
-        if: runner.os == 'macOS'
-        env:
-          TARGET: ${{ matrix.target }}
-        run: scripts/desktop-app.sh --target "$TARGET"
-      - name: Sign, notarize and pack simee.app (macOS)
-        if: runner.os == 'macOS'
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
-          app="desktop/target/app/$TARGET/release/simee.app"
-          scripts/release/macos-sign.sh app "$app"
-          # The app (stapled), and the bare CLI binaries, which can't carry a ticket.
-          scripts/release/macos-sign.sh notarize "$app" "target/$TARGET/dist/simee" "target/$TARGET/dist/emu"
-          mkdir -p dist
-          dmg="dist/simee-v$VERSION-$TARGET.dmg"
-          scripts/release/make-dmg.sh "$app" "$dmg"
-          scripts/release/macos-sign.sh dmg "$dmg"
-          scripts/release/macos-sign.sh notarize "$dmg"
-          (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
-          name="simee-desktop-v$VERSION-$TARGET"
-          tar czf "dist/$name.tar.gz" -C "$(dirname "$app")" simee.app
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          scripts/release/macos-sign.sh emu "target/$TARGET/dist/emu"
+          scripts/release/macos-sign.sh binary "target/$TARGET/dist/simee"
+          # Bare binaries can't carry a ticket: Gatekeeper looks it up online on first run.
+          scripts/release/macos-sign.sh notarize "target/$TARGET/dist/simee" "target/$TARGET/dist/emu"
       - name: Remove the Developer ID keychain (macOS)
         if: always() && runner.os == 'macOS'
         run: scripts/release/macos-sign.sh cleanup
@@ -197,9 +146,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: |
-          scripts/release/windows-sign.sh "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" \
-            "desktop/target/$TARGET/release/simee-desktop.exe"
+        run: scripts/release/windows-sign.sh "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe"
       - name: Package
         if: runner.os != 'Windows'
         shell: bash
@@ -219,16 +166,8 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           rm -r "$name"
-      - name: Package the desktop (Linux)
-        if: matrix.desktop && runner.os == 'Linux'
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          name="simee-desktop-v$VERSION-$TARGET"
-          tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/release" simee-desktop
-          cd dist
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      # The CLI alone. The desktop job replaces this zip with one that also carries
+      # simee-desktop.exe (Scoop's Start menu shortcut, #2013); if that job fails, this one ships.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -240,17 +179,148 @@ jobs:
           mkdir -p "dist/$name/emulator"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" "dist/$name/"
-          # The desktop's workspace has its own target directory.
-          cp "desktop/target/$TARGET/release/simee-desktop.exe" "dist/$name/"
           # simee starts emu as emulator/emu, as on the other targets; a zip has no hard links.
           cp "target/$TARGET/dist/emu.exe" "dist/$name/emulator/emu.exe"
           cd dist
           7z a -tzip "$name.zip" "$name" > /dev/null
           sha256sum "$name.zip" > "$name.zip.sha256"
           rm -r "$name"
-          # The desktop alone, for `simee desktop`: simee-desktop.exe at the zip's root.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # The desktop, on every target `simee ui` downloads it for (#2083), apart from `build` so a
+  # desktop failure never holds up the crates.io publish: github-release attaches whatever this
+  # job uploaded and warns about the rest. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
+  # `simee.app`; Linux: `simee-desktop`) or `.zip` (Windows: `simee-desktop.exe`), each file at the
+  # archive's root; a `.dmg` per macOS target; on Windows a per-user `.msi` and the CLI zip again
+  # with `simee-desktop.exe` in it, so this leg waits for `build`'s signed executables. Signing
+  # (Developer ID and notarization, Authenticode) runs only when its secrets exist and is skipped
+  # with a notice otherwise: docs/release-packages.md.
+  desktop:
+    needs: [version, build]
+    if: needs.version.outputs.mode != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-26}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
+          - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest}
+          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+    runs-on: ${{ matrix.os }}
+    # macOS notarizes twice (the app, then the dmg), each submission up to 20 minutes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 150 || 75 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add ${{ matrix.target }}
+      - name: Desktop build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
+        timeout-minutes: 10
+      # OpenH264's x86 assembly (#2024), as ci.yml's desktop-windows installs it.
+      - name: Install nasm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      # The desktop is its own workspace (Rune), so it builds apart, with no `dist` profile:
+      # `release`. desktop-app.sh builds into desktop/target/app.
+      - name: Cache the desktop's build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ runner.os == 'macOS' && 'desktop -> target/app' || 'desktop' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the desktop
+        if: runner.os != 'macOS'
+        working-directory: desktop
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Build simee.app (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/desktop-app.sh --target "$TARGET"
+      - name: Developer ID keychain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/release/macos-sign.sh setup
+      - name: Sign, notarize and pack simee.app (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          app="desktop/target/app/$TARGET/release/simee.app"
+          scripts/release/macos-sign.sh app "$app"
+          scripts/release/macos-sign.sh notarize "$app"
+          mkdir -p dist
+          dmg="dist/simee-v$VERSION-$TARGET.dmg"
+          scripts/release/make-dmg.sh "$app" "$dmg"
+          scripts/release/macos-sign.sh dmg "$dmg"
+          scripts/release/macos-sign.sh notarize "$dmg"
+          (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+          name="simee-desktop-v$VERSION-$TARGET"
+          tar czf "dist/$name.tar.gz" -C "$(dirname "$app")" simee.app
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Remove the Developer ID keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: scripts/release/macos-sign.sh cleanup
+      - name: Package the desktop (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="simee-desktop-v$VERSION-$TARGET"
+          mkdir -p dist
+          tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/release" simee-desktop
+          cd dist
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
+      - name: The CLI from build (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: cli
+      - name: Sign the desktop (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: scripts/release/windows-sign.sh "desktop/target/$TARGET/release/simee-desktop.exe"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          exe="desktop/target/$TARGET/release/simee-desktop.exe"
+          mkdir -p dist
+          7z x "cli/$name.zip" -ocli > /dev/null
+          # The CLI zip again, with simee-desktop.exe beside simee.exe: Scoop's "simee" shortcut.
+          cp "$exe" "cli/$name/"
+          (cd cli && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)
+          # The desktop alone, for `simee ui`: simee-desktop.exe at the zip's root.
           desktop="simee-desktop-v$VERSION-$TARGET"
-          (cd "../desktop/target/$TARGET/release" && 7z a -tzip "$OLDPWD/$desktop.zip" simee-desktop.exe > /dev/null)
+          (cd "$(dirname "$exe")" && 7z a -tzip "$OLDPWD/dist/$desktop.zip" simee-desktop.exe > /dev/null)
+          cd dist
+          sha256sum "$name.zip" > "$name.zip.sha256"
           sha256sum "$desktop.zip" > "$desktop.zip.sha256"
       # WiX v5, pinned: packaging/windows/simee.wxs (per-user, Start menu, PATH, MajorUpgrade).
       - name: Build the MSI (Windows)
@@ -264,20 +334,21 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          name="simee-v$VERSION-$TARGET"
           src="$RUNNER_TEMP/msi-src"
           mkdir -p "$src"
-          cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" \
-            "desktop/target/$TARGET/release/simee-desktop.exe" "$src/"
-          msi="dist/simee-v$VERSION-$TARGET.msi"
-          # MSI versions are numeric: 0.3.0-rc.1 installs as 0.3.0.
-          wix build packaging/windows/simee.wxs -arch x64 -d "Version=${VERSION%%-*}" \
+          cp "cli/$name/simee.exe" "cli/$name/emu.exe" "cli/$name/simee-desktop.exe" "$src/"
+          msi="dist/$name.msi"
+          # MSI versions are numeric: 0.3.0-rc.1 installs as 0.3.0, and the final 0.3.0 replaces
+          # it through MajorUpgrade's AllowSameVersionUpgrades; ICE61 warns about exactly that.
+          wix build packaging/windows/simee.wxs -arch x64 -sice ICE61 -d "Version=${VERSION%%-*}" \
             -d "SourceDir=$(cygpath -w "$src")" -o "$msi"
           scripts/release/windows-sign.sh "$msi"
           cd dist
           sha256sum "$(basename "$msi")" > "$(basename "$msi").sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.target }}
+          name: desktop-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -319,9 +390,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: scripts/publish.sh
 
+  # Runs once the crates are published, whatever became of the desktop job: the desktop assets
+  # that job uploaded replace or join build's, and each one missing is a warning, not a failure.
   github-release:
-    needs: [version, publish]
-    if: needs.version.outputs.mode == 'release'
+    needs: [version, publish, desktop]
+    if: always() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -335,6 +408,32 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: desktop-dist
+      - name: Add the desktop assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DESKTOP: ${{ needs.desktop.result }}
+        run: |
+          # The Windows CLI zip with simee-desktop.exe replaces build's CLI-only one.
+          if [ -d desktop-dist ]; then cp -f desktop-dist/* dist/; fi
+          missing=0
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            for f in "simee-desktop-v$VERSION-$t.tar.gz" "simee-v$VERSION-$t.dmg"; do
+              [ -f "dist/$f" ] || { echo "::warning::$f is missing: the desktop job's $t leg didn't finish"; missing=1; }
+            done
+          done
+          for f in "simee-desktop-v$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            "simee-desktop-v$VERSION-x86_64-pc-windows-msvc.zip" "simee-v$VERSION-x86_64-pc-windows-msvc.msi"; do
+            [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
+          done
+          if [ "$missing" = 1 ]; then
+            echo "::warning::desktop job: $DESKTOP; the Windows CLI zip may lack simee-desktop.exe. Rerun the desktop job's failed legs, then this job, to attach the rest"
+          fi
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}

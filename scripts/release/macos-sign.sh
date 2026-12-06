@@ -4,7 +4,8 @@
 #
 #   scripts/release/macos-sign.sh setup              # import the Developer ID certificate into a
 #                                                    # temporary keychain; exports SIMEE_SIGN_IDENTITY
-#   scripts/release/macos-sign.sh emu <path>         # the emulator: hypervisor entitlement
+#   scripts/release/macos-sign.sh emu <path>         # the emulator: hypervisor entitlement (and,
+#                                                    # with a Developer ID, no library validation)
 #   scripts/release/macos-sign.sh binary <path>...   # other command-line binaries
 #   scripts/release/macos-sign.sh app <simee.app>    # the bundle, its nested dylibs first
 #   scripts/release/macos-sign.sh dmg <file.dmg>
@@ -67,7 +68,9 @@ case $cmd in
   emu)
     path=${1:?usage: macos-sign.sh emu <path>}
     if [[ -n $identity ]]; then
-      sign --entitlements "$root/scripts/hypervisor.entitlements" "$path"
+      # The hardened runtime's library validation would refuse the downloaded gfxstream
+      # renderer: the release entitlements turn it off for emu alone.
+      sign --entitlements "$root/packaging/macos/emu.entitlements" "$path"
     else
       codesign --sign - --force --entitlements "$root/scripts/hypervisor.entitlements" "$path"
     fi
@@ -113,7 +116,7 @@ case $cmd in
     submit() {
       local out status
       out=$(xcrun notarytool submit "$1" --key "$key" --key-id "$APPLE_NOTARY_KEY_ID" \
-        --issuer "$APPLE_NOTARY_ISSUER_ID" --wait --timeout 30m --output-format json)
+        --issuer "$APPLE_NOTARY_ISSUER_ID" --wait --timeout 20m --output-format json)
       echo "$out"
       status=$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null || true)
       if [[ $status != Accepted ]]; then
@@ -152,7 +155,7 @@ case $cmd in
     exit 0
     ;;
   *)
-    sed -n '2,24p' "$0" >&2
+    sed -n '2,25p' "$0" >&2
     exit 2
     ;;
 esac
