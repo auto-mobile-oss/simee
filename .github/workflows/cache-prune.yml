@@ -1,6 +1,6 @@
 name: Cache prune
 
-# Deletes the rust-cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
+# Deletes the cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
 # #1977) right after each run on main of a workflow that saves one, so a key holds two entries for
 # minutes, not until CI's next `cache-usage` run. CI's `cache-usage` job prunes its own run's saves
 # before it measures; CI is listed here too for a run canceled after some jobs saved (a newer push
@@ -34,7 +34,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci/cache-prune.sh
+          sparse-checkout: |
+            scripts/ci/cache-prune.sh
+            scripts/ci/cache-list.sh
           sparse-checkout-cone-mode: false
       - env:
           GH_TOKEN: ${{ github.token }}

@@ -233,7 +233,7 @@ jq_ok || {
   missing=1
 }
 for t in wasm32-unknown-unknown x86_64-pc-windows-msvc aarch64-apple-darwin; do
-  if rustup target list --installed 2>/dev/null | grep -qx "$t"; then
+  if grep -qx "$t" < <(rustup target list --installed 2>/dev/null); then
     echo "  target         $t"
   else
     echo "  target         $t MISSING"

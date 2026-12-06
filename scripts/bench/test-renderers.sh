@@ -37,7 +37,7 @@ plan() { # args; sets out and rc
   out=$("$here/renderers.sh" --dry-run --arms lavapipe "$@" 2>&1)
   rc=$?
 }
-refused() { [ "$rc" = 2 ] && printf %s "$out" | grep -q "$1" && echo ok; }
+refused() { [ "$rc" = 2 ] && grep -q "$1" <<<"$out" && echo ok; }
 for port in 5554 5556 5558 5590 5680; do
   plan --port "$port"
   check "--port $port is refused (status 2, protected)" "$(refused 'protected device')"
@@ -59,9 +59,9 @@ check "a huge port is refused" "$(refused 'out of range')"
 BENCH_PROTECTED_DEVICES="emulator-5700" plan
 check "BENCH_PROTECTED_DEVICES adds to the list, default port included" "$(refused 'protected device')"
 plan
-check "the default port is 5700, outside the protected list" "$([ "$rc" = 0 ] && printf %s "$out" | grep -q 'port 5700 (adb 5701)' && echo ok)"
+check "the default port is 5700, outside the protected list" "$([ "$rc" = 0 ] && grep -q 'port 5700 (adb 5701)' <<<"$out" && echo ok)"
 plan --port 5650
-check "an unprotected even port is accepted" "$([ "$rc" = 0 ] && printf %s "$out" | grep -q 'port 5650 (adb 5651)' && echo ok)"
+check "an unprotected even port is accepted" "$([ "$rc" = 0 ] && grep -q 'port 5650 (adb 5651)' <<<"$out" && echo ok)"
 plan --cold-only --port 5554
 check "--cold-only uses no device, so its port isn't checked" "$([ "$rc" = 0 ] && echo ok)"
 
@@ -183,7 +183,7 @@ for arm in kk-metal kk-swangle; do
 done
 check "mvk-metal keeps ANGLE on Metal" "$(env_has mvk-metal ANGLE_DEFAULT_PLATFORM=metal)"
 check "mvk-swangle keeps SwANGLE" "$(env_has mvk-swangle ANGLE_DEFAULT_PLATFORM=swiftshader)"
-check "no arm names two ICDs" "$(for arm in mvk-metal mvk-swangle kk-metal kk-swangle; do arm_env "$arm" | tr ',' '\n' | grep -c '^ANDROID_EMU_VK_ICD='; done | sort -u | tr -d '\n' | grep -qx 1 && echo ok)"
+check "no arm names two ICDs" "$(grep -qx 1 < <(for arm in mvk-metal mvk-swangle kk-metal kk-swangle; do arm_env "$arm" | tr ',' '\n' | grep -c '^ANDROID_EMU_VK_ICD='; done | sort -u | tr -d '\n') && echo ok)"
 check "the MoltenVK arms keep emu's renderer-only init on the same ICD" "$(case $(init_env mvk-metal) in ANDROID_EMU_VK_ICD=moltenvk,*) echo ok ;; *) ;; esac)"
 lib64=""
 

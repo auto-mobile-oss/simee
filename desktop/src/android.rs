@@ -148,8 +148,10 @@ impl Screen {
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
                     spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
-                    h.store(header.frame, Ordering::Relaxed);
+                    // Stamped before `handed` moves: `mark_shown` takes the frame from `handed`,
+                    // so its `Shown` stamp can never come before this frame's `Handed`.
                     frame_trace::mark_lane(trace_lane, header.frame, Stage::Handed);
+                    h.store(header.frame, Ordering::Release);
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -214,7 +216,7 @@ impl Screen {
     /// when tracing is off.
     pub fn mark_shown(&self) {
         if frame_trace::enabled() {
-            let frame = self.handed.load(Ordering::Relaxed);
+            let frame = self.handed.load(Ordering::Acquire);
             if self.shown_frame.swap(frame, Ordering::Relaxed) != frame {
                 frame_trace::mark_lane(self.trace_lane, frame, Stage::Shown);
             }
@@ -825,7 +827,7 @@ mod tests {
         let b = Screen::connect("pixel-b", db.clone(), 1080, console(Outbox::default())).expect("connect b");
         assert!(a.trace_lane != 0 && b.trace_lane != 0 && a.trace_lane != b.trace_lane, "{} {}", a.trace_lane, b.trace_lane);
         for screen in [&a, &b] {
-            wait_until("frame 5", || screen.handed.load(Ordering::Relaxed) == 5);
+            wait_until("frame 5", || screen.handed.load(Ordering::Acquire) == 5);
             screen.mark_shown();
         }
         let s = trace.snapshot();
