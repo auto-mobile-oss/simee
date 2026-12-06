@@ -1,7 +1,7 @@
 //! The audio tee's ring file (#1058): what an Android guest plays, as emu's sound card paces it,
 //! with the host time of each buffer's first sample, for a recorder in another process.
 //!
-//! emu writes it in `<avd>/simee/audio-<pid>.ring` while a console `audio tee` hold is on; a
+//! emu writes it in `<avd>/simee/audio-<pid>-tee.ring` while a console `audio tee` hold is on; a
 //! recorder reads it (`sim-android`) into a take's `audio/` (`recording::audio::Writer`). The
 //! file is the user's own (0600 in the private state directory), so any of the user's processes
 //! reads it whichever started emu, and the guest's own audio path is untouched: emu's writer is a

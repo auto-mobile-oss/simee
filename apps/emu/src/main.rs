@@ -123,6 +123,8 @@ trait Exiting {
     fn remove_advertisement(&mut self);
     /// `<avd>/simee/display.sock` and this process's frame rings.
     fn remove_display_socket(&mut self);
+    /// Removes this process's audio tee ring, if a recorder left it held.
+    fn remove_audio_tee(&mut self);
     /// Ends the process with `code`.
     fn exit(&mut self, code: i32) -> !;
 }
@@ -136,14 +138,16 @@ fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
     steps.flush_logs();
     steps.remove_advertisement();
     steps.remove_display_socket();
+    steps.remove_audio_tee();
     steps.exit(code)
 }
 
 /// A forced exit (a second signal, or a stop that overran [`SHUTDOWN_LIMIT`]) while the teardown
 /// may be stuck in native code: the logs written out and the advertisement removed, as
 /// [`exit_after_stop`] does first, then `_exit`. It leaves the display socket to whoever owns it
-/// (a front end finds it stale), and, like the orderly exit, runs no static destructor (the
-/// renderer's, while threads are stuck in it).
+/// (a front end finds it stale) and the audio tee's ring to the next emu's stale-ring sweep, and,
+/// like the orderly exit, runs no static destructor (the renderer's, while threads are stuck in
+/// it).
 #[cfg_attr(not(boots), allow(dead_code))]
 fn exit_forced(code: i32, steps: &mut impl Exiting) -> ! {
     steps.flush_logs();
@@ -195,6 +199,8 @@ impl Drop for AdvertGuard<'_> {
 struct Shutdown<'a> {
     inst: &'a instance::Instance,
     held: &'a Held,
+    /// The AVD directory, where the audio tee's ring is.
+    avd_dir: &'a std::path::Path,
     display: Option<display_server::DisplayServer>,
     /// `-verbose`: each step that takes over `emu_vmm::SLOW_TEARDOWN_STEP` is printed.
     verbose: bool,
@@ -228,6 +234,10 @@ impl Exiting for Shutdown<'_> {
         self.step("removing the display socket");
         drop(self.display.take());
     }
+    fn remove_audio_tee(&mut self) {
+        self.step("removing the audio tee's ring");
+        console::remove_audio_tee_ring(self.avd_dir);
+    }
     fn exit(&mut self, code: i32) -> ! {
         // Ends the last step, so a slow one is printed (stderr is unbuffered).
         #[cfg(hv)]
@@ -255,6 +265,9 @@ impl Exiting for Forced<'_> {
     }
     fn remove_display_socket(&mut self) {
         // Never called (`exit_forced`): the main thread owns the display server.
+    }
+    fn remove_audio_tee(&mut self) {
+        // Never called (`exit_forced`): the next emu's stale-ring sweep removes it.
     }
     fn exit(&mut self, code: i32) -> ! {
         emu_hvf::host::exit_now(code)
@@ -733,7 +746,7 @@ fn boot(
             _ => break on_signal::stopped_code(),
         }
     };
-    exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, display, verbose: opts.verbose })
+    exit_after_stop(code, &mut Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
 }
 
 #[cfg(test)]
@@ -805,6 +818,9 @@ mod tests {
             fn remove_display_socket(&mut self) {
                 self.0.push("remove display socket".into());
             }
+            fn remove_audio_tee(&mut self) {
+                self.0.push("remove audio tee".into());
+            }
             fn exit(&mut self, code: i32) -> ! {
                 self.0.push(format!("exit {code}"));
                 // Unwinds without the panic hook's message.
@@ -816,7 +832,10 @@ mod tests {
             let exited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exit_after_stop(code, &mut steps)));
             let got = exited.expect_err("it exits").downcast::<i32>().expect("the exit code");
             assert_eq!(*got, code);
-            assert_eq!(steps.0, ["flush logs", "remove advertisement", "remove display socket", &format!("exit {code}")]);
+            assert_eq!(
+                steps.0,
+                ["flush logs", "remove advertisement", "remove display socket", "remove audio tee", &format!("exit {code}")]
+            );
         }
     }
 
@@ -836,6 +855,9 @@ mod tests {
             }
             fn remove_display_socket(&mut self) {
                 self.0.push("remove display socket".into());
+            }
+            fn remove_audio_tee(&mut self) {
+                self.0.push("remove audio tee".into());
             }
             fn exit(&mut self, code: i32) -> ! {
                 self.0.push(format!("exit {code}"));

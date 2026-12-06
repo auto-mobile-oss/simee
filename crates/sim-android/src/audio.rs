@@ -505,6 +505,19 @@ pub fn parse_tee_status(lines: &[String]) -> TeeStatus {
     s
 }
 
+/// The ring a reply to `audio tee start` names, when the tee is running: a reply that says
+/// "stopped" (its writer ended on an error) or names no ring would open a file that never advances.
+fn tee_ring(lines: &[String]) -> Result<std::path::PathBuf, String> {
+    let s = parse_tee_status(lines);
+    if !s.running {
+        return Err(match s.error {
+            Some(e) => format!("emu's audio tee is stopped: {e}"),
+            None => "emu's audio tee is stopped".into(),
+        });
+    }
+    s.path.ok_or_else(|| format!("emu's `audio tee start` named no ring: {lines:?}"))
+}
+
 /// A hold on a running device's audio tee (#1058): what the guest plays from the hold on, each
 /// buffer stamped with the host time (`sim_hostclock::mono_ns`) its first frame plays. Dropping
 /// it lets go (emu stops the ring when its last holder does).
@@ -572,8 +585,8 @@ impl crate::Device {
         let port = self.running_simee("audio recording")?.console_port;
         let lines = crate::console::send(port, &[format!("audio tee start {holder}")])?;
         let hold = TeeHold::new(port, holder);
-        let path = parse_tee_status(&lines).path.ok_or_else(|| format!("emu's `audio tee start` named no ring: {lines:?}"))?;
-        AudioTee::open(&path, hold)
+        // `hold` lets go on the way out of a refusal.
+        AudioTee::open(&tee_ring(&lines)?, hold)
     }
 }
 
@@ -603,6 +616,18 @@ mod tests {
         let stopped = parse_tee_status(&lines("tee: stopped\r\npath: /a/x.ring\r\nholders: none\r\nerror: No space left on device"));
         assert!(!stopped.running && stopped.holders.is_empty());
         assert_eq!(stopped.error.as_deref(), Some("No space left on device"));
+    }
+
+    /// #1058: a start reply that says stopped (or names no ring) is refused, not opened.
+    #[test]
+    fn a_stopped_or_ringless_start_reply_is_refused() {
+        let lines = |t: &str| t.split("\r\n").map(str::to_owned).collect::<Vec<_>>();
+        let running = tee_ring(&lines("tee: running\r\npath: /a/simee/audio-7-tee.ring\r\nholders: rec-1"));
+        assert_eq!(running, Ok("/a/simee/audio-7-tee.ring".into()));
+        let stopped = tee_ring(&lines("tee: stopped\r\npath: /a/x.ring\r\nholders: rec-1\r\nerror: No space left on device"));
+        assert_eq!(stopped, Err("emu's audio tee is stopped: No space left on device".into()));
+        assert_eq!(tee_ring(&lines("tee: stopped\r\npath: /a/x.ring")), Err("emu's audio tee is stopped".into()));
+        assert!(tee_ring(&lines("tee: running\r\nholders: rec-1")).expect_err("no path").contains("named no ring"));
     }
 
     /// #1058: a hold reads the ring emu writes, stamps and all; a hold already let go isn't let go twice.
