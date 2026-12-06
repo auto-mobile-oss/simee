@@ -151,8 +151,8 @@ impl MouseLook {
 
 /// The steps waiting to go out: at most one move and one turn, so a device slower than the
 /// keyboard's repeat or the pointer gets one bigger step of each, never a backlog. A move made
-/// after a turn that still waits is carried back through that turn into the frame the head has
-/// now, so the move goes out first and the turn after it and the head still ends where the steps
+/// after a turn that still waits is carried back through that turn's yaw into the frame the head
+/// has now (the pitch doesn't turn a level-frame move), so the move goes out first and the turn after it and the head still ends where the steps
 /// in order would have put it: W, a drag, then W walks ahead, turns, and walks the new way.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pending {
@@ -164,9 +164,9 @@ pub struct Pending {
 impl Pending {
     pub fn add(&mut self, step: Step) {
         let [x, y, z] = step.by;
-        // Back through the turn waiting: the pitch (about x) first, then the yaw (about y).
-        let (sp, cp) = self.pitch.to_radians().sin_cos();
-        let (y, z) = (y * cp - z * sp, y * sp + z * cp);
+        // Back through the yaw waiting (about y) only: moves are in the level frame, which the
+        // pitch doesn't turn (`vision::Head::moved`). Android XR's `xr move` frame is unverified
+        // against a booted guest; the level frame is the one both share until it is.
         let (sy, cy) = self.yaw.to_radians().sin_cos();
         let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
         for (w, d) in self.walk.iter_mut().zip([x, y, z]) {
@@ -471,6 +471,13 @@ mod tests {
         assert!((steps[1].yaw - 45.0).abs() < 1e-4, "{steps:?}");
         let [x, _, z] = steps[0].by;
         assert!((x + MOVE_STEP * yaw.sin()).abs() < 1e-5 && (z + MOVE_STEP * (1.0 + yaw.cos())).abs() < 1e-5, "{steps:?}");
+        // Looking up while the line is busy, then W: still a level walk, no climb.
+        let mut p = Pending::default();
+        p.add(Step { pitch: 45.0, ..Step::default() });
+        p.add(NavKey::Forward.step());
+        let steps = p.take();
+        assert!(steps[0].by[1].abs() < 1e-6 && (steps[0].by[2] + MOVE_STEP).abs() < 1e-6, "{steps:?}");
+        assert!((steps[1].pitch - 45.0).abs() < 1e-6, "{steps:?}");
         // A step that both turns and moves goes out as its move, then its turn.
         p.add(Step { yaw: 10.0, pitch: 0.0, by: [0.0, 0.0, -1.0] });
         assert_eq!(p.take(), [Step { by: [0.0, 0.0, -1.0], ..Step::default() }, Step { yaw: 10.0, ..Step::default() }]);

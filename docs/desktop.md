@@ -538,7 +538,7 @@ turn 60°/s at the normal speed, speeding up over 0.15 s from rest and stopping 
 released (`sim_core::headnav::Held`); the toolbar's speed cycles slow (0.4x), normal and fast
 (2.5x). The window ticks them at its frame rate and sends `xr move` and `xr rotate` on the
 console, one call in flight at a time: steps made while it is busy fold into the next, never queue: at most one `xr move` and one
-`xr rotate` wait, and a move made after a waiting turn is carried back through it. Losing focus
+`xr rotate` wait, and a move made after a waiting turn is carried back through its yaw (moves are level). Losing focus
 (⌘Tab, in a pop-out too) lets every held key go, since its key-up goes elsewhere.
 **?** shows the bindings over the screen, and Esc, ⌘G or the eye again is Interact. Recenter
 levels the head. The key help overlay is the main window's: a pop-out shows the keys on its

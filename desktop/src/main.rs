@@ -3577,6 +3577,8 @@ mod tests {
         assert!(vision_nav::input(s, &Input::Move(236.6, 100.0)));
         assert!(vision_nav::input(s, &Input::Up(236.6, 100.0)));
         assert!(!vision_nav::input(s, &Input::Hover(5.0, 5.0)), "no gaze in Look around");
+        // Looking up 45° while the line is busy must not lift the walk that follows.
+        vision_nav::step(s, sim_core::headnav::Step { pitch: 45.0, ..Default::default() });
         for _ in 0..2 {
             assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
         }
@@ -3589,8 +3591,10 @@ mod tests {
         let (dx, dz) = (calls[0]["dx"].as_f64().unwrap_or(0.0), calls[0]["dz"].as_f64().unwrap_or(0.0));
         let ahead = 2.0 * f64::from(MOVE_STEP);
         assert!((dx.hypot(dz) - ahead).abs() < 1e-5 && (dz + ahead * 9f64.to_radians().cos()).abs() < 1e-5, "{calls:?}");
+        assert!(calls[0]["dy"].as_f64().unwrap_or(0.0).abs() < 1e-6, "level walk, no climb: {calls:?}");
         assert_eq!(calls[1]["action"], "look");
         assert!((calls[1]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
+        assert!((calls[1]["pitch"].as_f64().unwrap_or(0.0) - 45.0).abs() < 1e-3, "{calls:?}");
 
         let s = &mut rt.state;
         assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
@@ -3817,8 +3821,21 @@ mod tests {
         assert!(!vision_nav::key(phone, &KeyEvent::from(Key::Command('g'))) && !vision_nav::wheel(phone, 10.0));
     }
 
+    /// ⌘G leaves Navigate even when the screen has detached (a reboot); with no screen and
+    /// Navigate off it stays free.
+    #[test]
+    fn command_g_leaves_navigate_with_no_screen() {
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        let g = rune::KeyEvent::from(rune::Key::Command('g'));
+        assert!(!vision_nav::key(s, &g) && !s.nav.look_around);
+        vision_nav::toggle(s);
+        assert!(s.nav.look_around);
+        assert!(vision_nav::key(s, &g) && !s.nav.look_around);
+    }
+
     /// A key held when the window loses focus is let go: its key-up goes to another window, so
-    /// the head would walk until the user came back. ⌘G with no screen shown is left alone.
+    /// the head would walk until the user came back.
     #[test]
     fn losing_focus_lets_held_keys_go() {
         let mut rt = polled_runtime(android_xr_scene);
@@ -3834,7 +3851,6 @@ mod tests {
         vision_nav::tick(s, 1.0 / 60.0);
         assert!(s.nav.head.is_empty(), "nothing walks after the focus went");
         assert!(s.nav.look_around, "the mode stays");
-        assert!(!vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Command('g'))) && s.nav.look_around);
     }
 
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).

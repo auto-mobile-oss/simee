@@ -2211,7 +2211,6 @@ fn setup(w: &mut Window, waker: Waker) {
     }
 }
 
-/// Closing the window hands the device back to the main window; the app quitting doesn't.
 /// The pop-out lost focus: a key held for its device's head is let go, its key-up won't arrive.
 fn on_focus(w: &mut Window, focused: bool, _: &mut Tx) {
     if !focused {
@@ -2219,6 +2218,7 @@ fn on_focus(w: &mut Window, focused: bool, _: &mut Tx) {
     }
 }
 
+/// Closing the window hands the device back to the main window; the app quitting doesn't.
 fn on_close(w: &mut Window, _: &mut Tx) {
     if !rune::quitting() {
         w.give_back();
@@ -5400,6 +5400,21 @@ mod tests {
         win.update(|w, _| w.toggle_pane_3d(w.split.tree.focus));
         win.frame(1.0 / 60.0);
         assert!(win.state.split_mode() && win.find("pane-title-1").is_some(), "a 3D pane draws as a pane, with its title");
+    }
+
+    /// A pop-out that loses focus lets the keys held for its device's head go: their key-up goes to
+    /// another window.
+    #[test]
+    fn a_pop_out_losing_focus_lets_held_keys_go() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.state.nav.held.press(sim_core::headnav::NavKey::Forward);
+        assert!(!win.state.nav.held.is_idle());
+        win.update(|w, tx| on_focus(w, true, tx));
+        assert!(!win.state.nav.held.is_idle(), "gaining focus keeps them");
+        win.update(|w, tx| on_focus(w, false, tx));
+        assert!(win.state.nav.held.is_idle());
     }
 
     // ----- a Vision Pro's head in a pop-out (#1536) ------------------------------------------------

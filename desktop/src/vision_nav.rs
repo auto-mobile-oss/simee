@@ -344,8 +344,9 @@ fn nav_key(k: &KeyEvent, head: Head) -> Option<NavKey> {
 pub fn key(s: &mut impl Host, k: &KeyEvent) -> bool {
     let Some(kind) = head(s) else { return false };
     if kind == Head::Xr && k.key == Key::Command('g') && !k.mods.alt {
-        // With no screen shown there is nothing to navigate: the key stays free.
-        if s.head_screen().is_none() {
+        // With no screen shown there is nothing to start navigating: the key stays free, but it
+        // still leaves Navigate (a screen that detached mid-reboot).
+        if s.head_screen().is_none() && !s.nav().look_around {
             return false;
         }
         toggle(s);
