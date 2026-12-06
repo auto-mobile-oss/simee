@@ -61,6 +61,8 @@ struct Running {
 struct Inner {
     holders: BTreeSet<String>,
     running: Option<Running>,
+    /// Why the writer a hold replaced had stopped: readers of its (removed) ring never see it.
+    last_error: Option<String>,
 }
 
 /// The tee of one card's tap into one ring file.
@@ -79,9 +81,12 @@ pub fn valid_holder(holder: &str) -> bool {
     !holder.is_empty() && holder.len() <= MAX_HOLDER_LEN && holder.bytes().all(|b| b.is_ascii_graphic() && b != b',' && b != b':')
 }
 
-/// The process a holder named `rec-<pid>-<n>` stands for; `None` for any other name.
+/// The process a holder named `rec-<pid>-<n>` stands for; `None` for any other name (`rec-5` is a
+/// name chosen by hand, never judged).
 pub fn holder_pid(holder: &str) -> Option<u32> {
-    holder.strip_prefix("rec-")?.split('-').next()?.parse().ok()
+    let (pid, n) = holder.strip_prefix("rec-")?.split_once('-')?;
+    n.parse::<u64>().ok()?;
+    pid.parse().ok()
 }
 
 /// Whether no process `pid` exists (another user's live process answers EPERM, so isn't gone).
@@ -123,7 +128,9 @@ impl Tee {
         self.drop_dead_holders(&mut inner);
         // A writer that ended (a full disk) is replaced: the hold is for a ring that advances.
         if inner.running.as_ref().is_some_and(|r| r.thread.is_finished()) {
+            let why = self.report(&inner).error;
             self.stop(&mut inner);
+            inner.last_error = why;
         }
         if !inner.holders.contains(holder) && inner.holders.len() >= MAX_HOLDERS {
             return Err(format!("the tee has {MAX_HOLDERS} holders already; one must stop first"));
@@ -173,6 +180,7 @@ impl Tee {
             s.dropped_frames = r.stats.dropped.load(Ordering::Relaxed);
             s.error = r.stats.error.lock().unwrap_or_else(|p| p.into_inner()).clone();
         }
+        s.error = s.error.or_else(|| inner.last_error.clone());
         s
     }
 
@@ -205,6 +213,7 @@ impl Tee {
     }
 
     fn stop(&self, inner: &mut Inner) {
+        inner.last_error = None;
         if let Some(r) = inner.running.take() {
             r.stop.store(true, Ordering::Release);
             let _ = r.thread.join();
@@ -345,8 +354,8 @@ mod tests {
             assert!(!valid_holder(bad), "{bad:?}");
         }
         assert_eq!(
-            (holder_pid("rec-4242-3"), holder_pid("rec-x-1"), holder_pid("other-1-2"), holder_pid("rec-7")),
-            (Some(4242), None, None, Some(7))
+            (holder_pid("rec-4242-3"), holder_pid("rec-x-1"), holder_pid("other-1-2"), holder_pid("rec-7"), holder_pid("rec-7-x")),
+            (Some(4242), None, None, None, None)
         );
     }
 
@@ -367,6 +376,7 @@ mod tests {
         assert!(!tee.status().running, "the finished writer reports stopped");
         tee.hold("rec-2").expect("hold again");
         let status = tee.status();
+        assert_eq!(status.error, None, "this writer ended by request, not on an error");
         assert!(status.running && status.holders == ["rec-1", "rec-2"], "{status:?}");
         let mut reader = Reader::open(std::fs::File::open(&path).expect("ring")).expect("reader");
         tap.offer_at(MONO16, &[1, 0], 5_000);
@@ -387,10 +397,12 @@ mod tests {
         tee.gone = |pid| pid == 999_999_999;
         tee.hold("rec-999999999-1").expect("hold");
         tee.hold("named-by-hand").expect("not a rec-<pid> name: never judged");
+        tee.hold("rec-999999999").expect("no -<n>: named by hand, never judged");
         tee.hold("rec-1-1").expect("hold");
-        assert_eq!(tee.status().holders, ["named-by-hand", "rec-1-1"], "the dead one went with the status");
+        assert_eq!(tee.status().holders, ["named-by-hand", "rec-1-1", "rec-999999999"], "the dead one went with the status");
         assert!(tee.status().running);
         tee.release("named-by-hand").expect("release");
+        tee.release("rec-999999999").expect("release");
         tee.release("rec-1-1").expect("release");
         tee.hold("rec-999999999-2").expect("hold");
         assert!(path.exists());

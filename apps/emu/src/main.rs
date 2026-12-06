@@ -145,8 +145,9 @@ fn exit_after_stop(code: i32, steps: &mut impl Exiting) -> ! {
 /// A forced exit (a second signal, or a stop that overran [`SHUTDOWN_LIMIT`]) while the teardown
 /// may be stuck in native code: the logs written out and the advertisement removed, as
 /// [`exit_after_stop`] does first, then `_exit`. It leaves the display socket to whoever owns it
-/// (a front end finds it stale) and the audio tee's ring to the next emu's stale-ring sweep, and, like the orderly exit, runs no static destructor (the
-/// renderer's, while threads are stuck in it).
+/// (a front end finds it stale) and the audio tee's ring to the next emu's stale-ring sweep, and,
+/// like the orderly exit, runs no static destructor (the renderer's, while threads are stuck in
+/// it).
 #[cfg_attr(not(boots), allow(dead_code))]
 fn exit_forced(code: i32, steps: &mut impl Exiting) -> ! {
     steps.flush_logs();
