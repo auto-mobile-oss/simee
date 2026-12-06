@@ -47,6 +47,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     the AVD's own display and refuses -profile software-lite
   -no-golden        with -create-avd: don't boot the image once to keep a settled golden user data
                     (the new AVD first-boots fresh, as stock's does)
+  -require-golden   with -create-avd: exit non-zero when the golden user data can't be built or started
+                    from (an image this host can't boot, a failed boot), instead of warning; the
+                    command `tooling_apply` prints for a golden rebuild passes it
   -tag TAG          default, google_apis (default), google_apis_playstore, android-wear, ...
   -abi ABI          default arm64-v8a
   -dry-run          resolve and print URL, size and sha1 without downloading; with -avd, print
@@ -244,6 +247,8 @@ pub struct Opts {
     pub no_renderer: bool,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,
+    /// `-require-golden`: `-create-avd` fails when it was asked to build a golden and couldn't.
+    pub require_golden: bool,
     pub list_images: bool,
     pub tag: Option<String>,
     pub abi: Option<String>,
@@ -372,6 +377,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "accept-licenses" => o.accept_licenses = true,
             "no-renderer" => o.no_renderer = true,
             "no-golden" => o.no_golden = true,
+            "require-golden" => o.require_golden = true,
             "list-images" => o.list_images = true,
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
@@ -395,6 +401,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             f => o.ignored.push(format!("-{f}")),
         }
+    }
+    if o.require_golden && o.no_golden {
+        bail!("-require-golden and -no-golden contradict each other");
     }
     if o.profile.as_deref() == Some(crate::profile::FULL) && o.create_avd.is_some() {
         bail!("-profile full chooses a boot's display; -create-avd makes a full-screen AVD without -profile");
@@ -490,14 +499,23 @@ mod tests {
             0,
         )
         .expect("plan");
-        let command = plan.command().expect("rebuild");
-        let [create, delete] = command.split(" && ").collect::<Vec<_>>()[..] else { panic!("two steps: {command}") };
-        let args = |step: &str| step.strip_prefix("emu ").expect("an emu command").split_whitespace().map(String::from).collect::<Vec<_>>();
+        let name = format!("{}-ab12", sim_core::tooling_apply::REBUILD_AVD);
+        let command = plan.command("/avd", "/sdk", &name).expect("rebuild");
+        // The delete runs whether or not the create succeeded, and the create's status is kept.
+        let [create, status, delete, exit] = command.split("; ").collect::<Vec<_>>()[..] else { panic!("four parts: {command}") };
+        assert_eq!((status, exit), ("s=$?", "exit $s"), "{command}");
+        // The AVD home and SDK are environment prefixes, which emu reads itself.
+        let args = |step: &str| {
+            let (env, rest) = step.split_once(" emu ").expect("an emu command");
+            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk");
+            rest.split_whitespace().map(String::from).collect::<Vec<_>>()
+        };
         let c = parse(args(create)).expect("create parses");
-        assert_eq!(c.create_avd.as_deref(), Some(sim_core::tooling_apply::REBUILD_AVD));
+        assert_eq!(c.create_avd.as_deref(), Some(name.as_str()));
         assert_eq!(c.sysdir.as_deref(), Some("system-images/android-36/google_apis/arm64-v8a"));
         assert!(!c.no_golden && !c.dry_run, "the golden step must run");
-        assert_eq!(parse(args(delete)).expect("delete parses").delete_avd.as_deref(), Some(sim_core::tooling_apply::REBUILD_AVD));
+        assert!(c.require_golden, "a rebuild that builds no golden must fail");
+        assert_eq!(parse(args(delete)).expect("delete parses").delete_avd.as_deref(), Some(name.as_str()));
     }
 
     fn p(s: &str) -> Opts {
@@ -589,6 +607,11 @@ mod tests {
         assert_eq!((o.clone_avd.as_deref(), o.from.as_deref()), (Some("farm-1"), Some("golden")));
         assert_eq!(p("-delete-avd farm-1").delete_avd.as_deref(), Some("farm-1"));
         assert!(!o.no_golden && p("-create-avd small -sysdir x -no-golden").no_golden);
+        assert!(parse("-create-avd s -sysdir x -require-golden -no-golden".split_whitespace().map(String::from)).is_err());
+        assert!(
+            !o.require_golden && p("-create-avd small -sysdir x -require-golden").require_golden,
+            "plain -create-avd doesn't require one"
+        );
         assert!(p("-provision 36 -create-avd small -no-golden").no_golden);
     }
 

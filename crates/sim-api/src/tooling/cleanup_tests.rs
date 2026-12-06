@@ -79,6 +79,7 @@ impl World {
         CleanView {
             host: HostView {
                 sdk: &self.sdk,
+                avd_home: &self.state,
                 state: &self.state,
                 inventory: Box::new(move || edit().unwrap_or_else(|| scan(false))),
                 free: &|_| Some(100_000_000_000),

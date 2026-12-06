@@ -35,25 +35,51 @@ const POWEROFF_LIMIT: Duration = Duration::from_secs(120);
 const STOP_LIMIT: Duration = Duration::from_secs(60);
 
 /// `-create-avd`'s second half: starts AVD `name` (just made) from its image's golden user data,
-/// building the golden first when the image has none. Prints what it did; never fails the create:
-/// the AVD exists either way, and without a golden it first-boots fresh. `-no-golden` and
-/// `-dry-run` skip it.
-pub fn start_from_golden(env: &Env, name: &str, opts: &Opts) {
+/// building the golden first when the image has none. Prints what it did. The AVD exists either
+/// way, so without a golden it only warns and first-boots fresh, unless `-require-golden` asked
+/// for one (the golden rebuild command, whose whole point is the golden): then it fails, saying
+/// why. `-no-golden` and `-dry-run` skip it.
+pub fn start_from_golden(env: &Env, name: &str, opts: &Opts) -> anyhow::Result<()> {
+    start_with(env, name, opts, &can_boot, &mut |a| build(env, opts, a, &mut |m| println!("golden: {m}")))
+}
+
+/// [`start_from_golden`] with the host's ability to boot and the boot itself given, so a test
+/// needs no hypervisor.
+fn start_with(
+    env: &Env,
+    name: &str,
+    opts: &Opts,
+    boot_check: &dyn Fn(&Avd) -> Result<(), String>,
+    build: &mut dyn FnMut(&Avd) -> emu_avd::Result<()>,
+) -> anyhow::Result<()> {
     if opts.no_golden || opts.dry_run {
-        return;
+        return Ok(());
     }
-    let avd = match env.load(name) {
-        Ok(a) => a,
-        // `create_avd` has already warned that the image isn't installed.
-        Err(_) => return,
+    let fail = |why: String| {
+        if opts.require_golden { Err(anyhow::anyhow!("no golden for {name}: {why} (-require-golden)")) } else { Ok(()) }
     };
-    if let Err(why) = can_boot(&avd) {
-        println!("golden: skipped, {why}");
-        return;
+    // `create_avd` has already warned when the image isn't installed.
+    if let Err(e) = env.load(name) {
+        return fail(e.to_string());
     }
-    match env.ensure_golden(name, |a| build(env, opts, a, &mut |m| println!("golden: {m}")), &mut |m| println!("golden: {m}")) {
-        Ok(o) => println!("golden: {}", report(&o)),
-        Err(e) => eprintln!("emu: warning: no golden for {name}: {e}; it first-boots fresh (-no-golden skips this step)"),
+    // The host's ability to boot is asked only when a golden has to be built: an existing golden
+    // is cloned on a host that can't boot, and `-require-golden` is met by it.
+    let mut build_if_bootable = |a: &Avd| {
+        if let Err(why) = boot_check(a) {
+            println!("golden: skipped, {why}");
+            return Err(Error::Config(why));
+        }
+        build(a)
+    };
+    match env.ensure_golden(name, &mut build_if_bootable, &mut |m| println!("golden: {m}")) {
+        Ok(o) => {
+            println!("golden: {}", report(&o));
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("emu: warning: no golden for {name}: {e}; it first-boots fresh (-no-golden skips this step)");
+            fail(e.to_string())
+        }
     }
 }
 
@@ -433,6 +459,89 @@ mod tests {
 
     const STAT_BUSY: &str = "cpu  1000 0 500 8000 100 0 0 0 0 0\ncpu  1900 0 900 8100 100 0 0 0 0 0\n";
     const STAT_IDLE: &str = "cpu  1000 0 500 8000 100 0 0 0 0 0\ncpu  1010 0 505 8985 100 0 0 0 0 0\n";
+
+    /// An env whose AVD `a` loads: a fake installed image, no hypervisor.
+    fn fake_env(tag: &str) -> (std::path::PathBuf, Env) {
+        let tmp = std::env::temp_dir().join(format!("emu-golden-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        let sysdir = "system-images/android-36/default/x86_64";
+        let sys = tmp.join("sdk").join(sysdir);
+        std::fs::create_dir_all(&sys).expect("image dir");
+        for f in emu_avd::bundle::IMAGE_FILES {
+            std::fs::write(sys.join(f), f).expect("image file");
+        }
+        std::fs::write(
+            sys.join("source.properties"),
+            "Pkg.Revision=1\nAndroidVersion.ApiLevel=36\nSystemImage.Abi=x86_64\nSystemImage.TagId=default\n",
+        )
+        .expect("props");
+        env.create_avd(&emu_avd::NewAvd::for_image("a", sysdir)).expect("create");
+        (tmp, env)
+    }
+
+    #[test]
+    fn a_golden_that_could_not_be_built_fails_the_create_only_when_one_was_required() {
+        let (tmp, env) = fake_env("require");
+        let plain = Opts::default();
+        let required = Opts { require_golden: true, ..Opts::default() };
+        let no_boot = |_: &Avd| Err("this host boots arm64 images only".to_string());
+        let ok = |_: &Avd| Ok(());
+        let never = &mut |_: &Avd| -> emu_avd::Result<()> { panic!("no boot") };
+        // Plain -create-avd, as before: skipped or failed, it still succeeds.
+        assert!(start_with(&env, "a", &plain, &no_boot, never).is_ok());
+        assert!(start_with(&env, "a", &plain, &ok, &mut |_| Err(Error::Config("boot failed".into()))).is_ok());
+        // Required: the host can't boot, then the boot fails; each says why.
+        let e = start_with(&env, "a", &required, &no_boot, never).expect_err("skipped").to_string();
+        assert!(e.contains("no golden for a") && e.contains("arm64 images only"), "{e}");
+        let e = start_with(&env, "a", &required, &ok, &mut |_| Err(Error::Config("boot failed".into()))).expect_err("failed").to_string();
+        assert!(e.contains("boot failed"), "{e}");
+        // An image that isn't installed (the AVD can't load) is no golden either.
+        let e = start_with(&env, "missing", &required, &ok, never).expect_err("no avd").to_string();
+        assert!(e.contains("no golden for missing"), "{e}");
+        // -no-golden and -dry-run never ask for one.
+        assert!(start_with(&env, "a", &Opts { require_golden: true, dry_run: true, ..Opts::default() }, &no_boot, never).is_ok());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn an_existing_golden_satisfies_the_requirement_on_a_host_that_cannot_boot() {
+        let (tmp, env) = fake_env("existing");
+        let required = Opts { require_golden: true, ..Opts::default() };
+        let settle = &mut |avd: &Avd| -> emu_avd::Result<()> {
+            let d = emu_avd::state_dir(&avd.dir);
+            std::fs::create_dir_all(&d).expect("simee");
+            for f in ["userdata.img", "cache.img", "encryptionkey.img"] {
+                std::fs::write(d.join(f), f).expect("disk");
+            }
+            Ok(())
+        };
+        start_with(&env, "a", &required, &|_| Ok(()), settle).expect("built");
+        assert_eq!(env.goldens().len(), 1);
+        // A second AVD of the same image, on a host that can't boot: cloned, no boot check needed.
+        env.create_avd(&emu_avd::NewAvd::for_image("b", "system-images/android-36/default/x86_64")).expect("create b");
+        let no_boot = |_: &Avd| Err("this host boots arm64 images only".to_string());
+        let never = &mut |_: &Avd| -> emu_avd::Result<()> { panic!("no boot") };
+        start_with(&env, "b", &required, &no_boot, never).expect("the golden exists");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_built_golden_satisfies_the_requirement() {
+        let (tmp, env) = fake_env("built");
+        let required = Opts { require_golden: true, ..Opts::default() };
+        let settle = &mut |avd: &Avd| -> emu_avd::Result<()> {
+            let d = emu_avd::state_dir(&avd.dir);
+            std::fs::create_dir_all(&d).expect("simee");
+            std::fs::write(d.join("userdata.img"), b"u").expect("userdata");
+            std::fs::write(d.join("cache.img"), b"c").expect("cache");
+            std::fs::write(d.join("encryptionkey.img"), b"k").expect("key");
+            Ok(())
+        };
+        start_with(&env, "a", &required, &|_| Ok(()), settle).expect("built");
+        assert_eq!(env.goldens().len(), 1);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 
     #[test]
     fn emus_stdout_lines_are_classified() {

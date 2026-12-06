@@ -291,7 +291,8 @@ fn render_qos(var: Option<&str>) -> bool {
 
 /// `-create-avd`: writes the AVD shaped like its image's form factor (a round watch, a TV, an XR
 /// headset, ...), with the requested hardware on top, warning if its image is missing. Then its
-/// image's golden user data (`golden.rs`) unless `-no-golden`.
+/// image's golden user data (`golden.rs`) unless `-no-golden`; with `-require-golden` the exit
+/// status says whether there is one.
 fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
     let mut spec = emu_avd::NewAvd::for_image(name, sysdir);
     // The profile first, so an explicit -lcd, -cores or -memory still wins over it.
@@ -315,8 +316,7 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     println!("created {name} at {}", dir.display());
     // Started from its image's settled user data (booting the image once if it has none): after
     // the AVD is reported created, which it is whatever happens next.
-    golden::start_from_golden(env, name, opts);
-    Ok(())
+    golden::start_from_golden(env, name, opts)
 }
 
 fn real_main() -> Result<ExitCode> {
