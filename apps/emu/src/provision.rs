@@ -281,6 +281,14 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
         println!("have {} r{} ({})", dhu::PACKAGE, d.revision, exe.display());
         return Ok(());
     }
+    if accepted_licenses(opts).is_empty() {
+        bail!(
+            "{} is under the Android SDK license '{}', which doesn't allow redistribution, so simee fetches it from \
+             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses",
+            dhu::PACKAGE,
+            plan.license.as_ref().map_or(dhu::SDK_LICENSE, |l| l.id.as_str())
+        );
+    }
     println!("installing {} r{} ({})", dhu::PACKAGE, d.revision, emu_sdk::format_size(d.size));
     match sdk.install_dhu(plan, &accepted_licenses(opts)) {
         Ok(dest) => {
