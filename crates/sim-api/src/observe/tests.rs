@@ -30,6 +30,7 @@ enum Step {
 #[derive(Clone, Default)]
 struct Fake {
     watches: Arc<AtomicUsize>,
+    stops: Arc<AtomicUsize>,
     senders: Arc<Mutex<Vec<Sender<Step>>>>,
     /// What `observe` and `watch` refuse with, when set.
     refuse: Arc<Mutex<Option<String>>>,
@@ -68,6 +69,10 @@ impl Reader for Fake {
         let (tx, rx) = channel();
         self.senders.lock().expect("lock").push(tx);
         Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
+    }
+
+    fn stop(&mut self, _: &str) -> Result<bool, String> {
+        Ok(self.stops.fetch_add(1, Ordering::SeqCst) == 0)
     }
 }
 
@@ -181,6 +186,99 @@ fn a_start_failure_is_not_built_only_when_the_dex_cant_be_built() {
     assert!(start_error(busy.into(), false, || panic!("not built for busy")).starts_with("busy: "));
     let old = "the UI server needs API 29 or later; this device is API 28";
     assert!(start_error(old.into(), false, || panic!("not built for an old device")).starts_with("unsupported: "));
+}
+
+#[test]
+fn only_the_start_can_be_not_built() {
+    // A connect or first frame that fails after the start keeps its cause, and builds nothing.
+    let timeout = "the UI server didn't answer `watch` within 15s";
+    let e = after_start(|| Ok(()), |_| panic!("the start succeeded"), || Err::<(), _>(timeout.to_owned())).expect_err("then failed");
+    assert_eq!(e, format!("extract: {timeout}"));
+    let busy = "the UI server refused `observe` (busy): held";
+    assert!(after_start(|| Ok(()), |_| panic!("started"), || Err::<(), _>(busy.to_owned())).expect_err("busy").starts_with("busy: "));
+    // The start's own failure goes to its classifier, and `then` doesn't run.
+    let e = after_start(|| Err("no javac".to_owned()), |why| format!("not_built: {why}"), || -> Result<(), String> { panic!("ran") })
+        .expect_err("start failed");
+    assert_eq!(e, "not_built: no javac");
+}
+
+/// A connection a test counts: each `op` succeeds unless `fail` says otherwise.
+struct Conn {
+    id: usize,
+    fail: Arc<Mutex<bool>>,
+}
+
+#[test]
+fn a_kept_connection_is_reused_and_replaced_once_when_it_fails() {
+    let conns: Conns<Conn> = Conns::new();
+    let fail = Arc::new(Mutex::new(false));
+    let made = AtomicUsize::new(0);
+    let connect = || {
+        let id = made.fetch_add(1, Ordering::SeqCst);
+        Ok(Conn { id, fail: fail.clone() })
+    };
+    let read = |c: &mut Conn| if *c.fail.lock().expect("lock") { Err("extract: closed".to_owned()) } else { Ok(c.id) };
+    // The first read connects; the next ones reuse it.
+    for _ in 0..5 {
+        assert_eq!(conns.with("a", connect, read), Ok(0));
+    }
+    assert_eq!(made.load(Ordering::SeqCst), 1, "one connection for five reads");
+    // Another device has its own.
+    assert_eq!(conns.with("b", connect, read), Ok(1));
+    // The kept one fails (the reader restarted): one new connection, kept from then on.
+    let old_fail = std::mem::replace(&mut *fail.lock().expect("lock"), true);
+    assert!(!old_fail);
+    let fresh = Arc::new(Mutex::new(false));
+    let reconnect = || {
+        let id = made.fetch_add(1, Ordering::SeqCst);
+        Ok(Conn { id, fail: fresh.clone() })
+    };
+    assert_eq!(conns.with("a", reconnect, read), Ok(2));
+    assert_eq!(conns.with("a", || panic!("kept"), read), Ok(2));
+    // A connect that fails is the call's error, and nothing is kept.
+    *fresh.lock().expect("lock") = true;
+    assert_eq!(conns.with("a", || Err("not_booted: gone".to_owned()), read), Err("not_booted: gone".to_owned()));
+    let made_before = made.load(Ordering::SeqCst);
+    *fresh.lock().expect("lock") = false;
+    assert_eq!(conns.with("a", reconnect, read), Ok(made_before), "nothing was kept: it connects");
+    // A new connection whose read fails isn't kept either, and isn't retried.
+    let tries = AtomicUsize::new(0);
+    let failing = || {
+        tries.fetch_add(1, Ordering::SeqCst);
+        Ok(Conn { id: 99, fail: Arc::new(Mutex::new(true)) })
+    };
+    assert!(!conns.close("c"));
+    assert_eq!(conns.with("c", failing, read), Err("extract: closed".to_owned()));
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+    assert!(!conns.close("c"), "a connection whose read failed isn't kept");
+    // close drops it: the next read connects.
+    assert!(conns.close("a"));
+    assert!(!conns.close("a"));
+}
+
+#[test]
+fn observe_stop_ends_the_devices_feed_and_stops_the_reader() {
+    let mut fake = Fake::default();
+    let dev = device("observe-stop");
+    let c0 = cursor(&watch(&mut fake, &dev, json!({})));
+    let stopped = call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("observe_stop");
+    assert_eq!(stopped, json!({"stopped": true, "watch_ended": true}));
+    // The feed's cursor reads that it ended, with no error, and starts nothing.
+    let a = watch(&mut fake, &dev, json!({"cursor": c0, "wait_ms": 1000}));
+    assert_eq!((a["ended"].clone(), a["frames"].clone()), (json!(true), json!([])), "{a}");
+    assert!(a.get("error").is_none(), "{a}");
+    assert_eq!(fake.watches(), 1);
+    // Again: nothing ran.
+    let again = call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("observe_stop");
+    assert_eq!(again, json!({"stopped": false, "watch_ended": false}));
+    // Another device's feed isn't touched.
+    let other = device("observe-stop-other");
+    let c1 = cursor(&watch(&mut fake, &other, json!({})));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("observe_stop");
+    assert!(watch(&mut fake, &other, json!({"cursor": c1})).get("ended").is_none());
+    // A watch without a cursor starts anew.
+    watch(&mut fake, &dev, json!({}));
+    assert_eq!(fake.watches(), 3);
 }
 
 #[test]
@@ -403,7 +501,7 @@ fn avd_session(tag: &str) -> (methods::Session, std::path::PathBuf) {
 }
 
 #[test]
-fn the_api_routes_both_methods_to_the_devices_reader() {
+fn the_api_routes_each_method_to_the_devices_reader() {
     let (mut s, root) = avd_session("api");
     // The real Android reader: a device that isn't running says so, with its code.
     for method in METHODS {
@@ -420,11 +518,12 @@ fn the_api_routes_both_methods_to_the_devices_reader() {
     let stopped = methods::call(&mut s, "watch", &json!({"device": "pixel", "cursor": cursor(&first), "stop": true})).expect("stop");
     assert_eq!((stopped["ended"].clone(), stopped["stopped"].clone()), (json!(true), json!(true)));
     assert_eq!(fake.watches(), 1);
+    assert_eq!(methods::call(&mut s, "observe_stop", &json!({"device": "pixel"})).expect("observe_stop")["stopped"], true);
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn both_methods_are_listed_for_both_platforms() {
+fn every_method_is_listed_for_both_platforms() {
     for method in METHODS {
         assert_eq!(crate::platforms(method), &Platform::ALL, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");

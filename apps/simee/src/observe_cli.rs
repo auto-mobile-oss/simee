@@ -2,7 +2,7 @@
 //! v1 (docs/observe.md), as JSON lines. `observe` prints one observe frame; `watch` prints the frame
 //! the feed starts from and then each diff (or, after a reset, the whole frame again) as it comes,
 //! from the `watch` method's cursor long poll, until the feed ends, `--count` frames are out, or
-//! Ctrl+C.
+//! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back.
 
 use std::io::Write;
 
@@ -29,6 +29,17 @@ pub struct WatchArgs {
     /// How long one poll waits for a change, in ms (the method's most is 60000).
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
+}
+
+/// `simee observe-stop`'s arguments.
+#[derive(clap::Args)]
+pub struct StopArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Print the method's answer as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
@@ -73,6 +84,18 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
     }
 }
 
+pub fn stop_reader(a: StopArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let answer = call("observe_stop", json!({"device": a.device}))?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+        return Ok(());
+    }
+    let reader = if answer["stopped"] == true { "stopped the UI reader" } else { "no UI reader was running" };
+    let feed = if answer["watch_ended"] == true { "; its watch feed ended" } else { "" };
+    writeln!(out, "{}: {reader}{feed}", a.device)?;
+    Ok(())
+}
+
 /// Ends the feed now, rather than leaving it to its idle end (a server's feed outlives the command).
 fn stop(call: Call<'_>, params: &Value, answer: &Value) -> Result<()> {
     if let Some(cursor) = answer["cursor"].as_str() {
@@ -99,6 +122,7 @@ mod tests {
     enum Sub {
         Observe(ObserveArgs),
         Watch(WatchArgs),
+        ObserveStop(StopArgs),
     }
 
     struct Script {
@@ -125,6 +149,7 @@ mod tests {
             match cli.cmd {
                 Sub::Observe(a) => observe(a, &mut call, &mut out)?,
                 Sub::Watch(a) => watch(a, &mut call, &mut out, &mut err)?,
+                Sub::ObserveStop(a) => stop_reader(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -193,5 +218,17 @@ mod tests {
         let mut s = Script::new(vec![Err("busy: another UiAutomation client holds it".into())]);
         let e = s.run(&["observe", "pixel"]).expect_err("busy").to_string();
         assert!(e.starts_with("busy: "), "{e}");
+    }
+
+    #[test]
+    fn observe_stop_calls_the_method_and_says_what_it_stopped() {
+        let mut s =
+            Script::new(vec![Ok(json!({"stopped": true, "watch_ended": true})), Ok(json!({"stopped": false, "watch_ended": false}))]);
+        let (out, _) = s.run(&["observe-stop", "pixel"]).expect("observe-stop");
+        assert_eq!(out, "pixel: stopped the UI reader; its watch feed ended\n");
+        assert_eq!(s.calls, [("observe_stop".to_owned(), json!({"device": "pixel"}))]);
+        let (out, _) = s.run(&["observe-stop", "--json"]).expect("observe-stop");
+        assert_eq!(out, "{\"stopped\":false,\"watch_ended\":false}\n");
+        assert_eq!(s.calls[1].1, json!({"device": "booted"}));
     }
 }
