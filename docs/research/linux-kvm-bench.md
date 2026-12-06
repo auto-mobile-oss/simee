@@ -21,8 +21,9 @@ minutes. On `ubuntu-latest` it:
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
    the runner), then runs `scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate`;
 4. boots the stock emulator against emu on the same runner (the stock arm, below);
-5. appends the table and the runner's profile to the job summary and uploads `bench/results/` and
-   `bench/results-stock/` as the `bench-linux-kvm` artifact;
+5. appends the table, `summarize.py check`'s verdict on both results and the runner's profile to
+   the job summary, and uploads `bench/results/` and `bench/results-stock/` as the
+   `bench-linux-kvm` artifact;
 6. on `main` only, the `history` job records the run (see "History and regressions").
 
 ## What the script measures
@@ -93,10 +94,17 @@ On `main`, after the benchmark succeeds, the `history` job:
 1. checks out the `bench-data` branch (an orphan branch it creates on the first run) and appends one
    line to `history/linux-kvm.jsonl` (`scripts/bench/linux-history.py record`: date, run link, commit,
    runner CPU model, rounds, the median of every measure per arm, and the measures over their noise
-   budget), and copies the full result to `history/linux-kvm-<date>.json`;
-   A run enters only with at least 3 rounds and a runner whose 1-minute load before measuring (after
-   the settle step) was below one per CPU: the hosted runner can't pass the real gate, so its load
-   is held to a limit of its own. quiet.sh's 0.5 per CPU would reject many nights, since the
+   budget, and `summarize.py check`'s verdict as `publishable` and `not_publishable`), and copies
+   the full results to `history/linux-kvm-<date>-<run id>.json` and `history/linux-kvm-stock-<date>-<run id>.json`.
+   The stock arm's medians go in the same line as arms named `stock arm: emu` and
+   `stock arm: SDK emulator` (or, when its step failed or it wouldn't be admitted on its own,
+   `stock_left_out` says why).
+   **Admission is `summarize.py check`'s verdict with two exemptions.** A hosted runner always gets
+   two reasons: the quiet gate didn't run, and some measures are noisy. Noisy measures are left out
+   of the comparison one by one. Any other reason keeps the run out: fewer than 3 rounds, `--quick`,
+   thermal pressure, battery power. In the gate's place, the 1-minute load before measuring (after
+   the settle step) must be below one per CPU: the hosted runner can't pass the real gate, so its
+   load is held to a limit of its own. quiet.sh's 0.5 per CPU would reject many nights, since the
    reference run read 1.9 to 2.2 on 4 CPUs after settling; one per CPU is a saturated runner. Otherwise the job says why in its summary
    and leaves the history, the baseline and the issue alone (the result stays in the artifact);
 2. compares the run with the median of the last 5 earlier runs **on the same CPU model that did not
@@ -107,7 +115,9 @@ On `main`, after the benchmark succeeds, the `history` job:
    is nothing to compare and the report says so). A measure regresses when it is worse than that
    median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
    0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
-   is skipped; `frames rendered` is a count, not a cost;
+   is skipped; `frames rendered` is a count, not a cost. The pinned SDK emulator is a control: it
+   never regresses, and the report gives its boot time against its own baseline. When both arms
+   slowed on the same night, suspect the runner before simee;
 3. opens an issue titled "bench: Linux KVM benchmark regression", labeled `bench-regression`, with
    the table. While the regression lasts it comments only when the regressed measures change or a
    value moves by 10% or more since the previous run (`compare` exits 5 for "same as last night",
@@ -115,7 +125,8 @@ On `main`, after the benchmark succeeds, the `history` job:
    with no open issue writes nothing, and a run with no baseline leaves an open issue as it is.
    Each run's result is kept as `history/linux-kvm-<date>-<run id>.json`.
 
-A manual run from another branch never writes to the history. The tolerance is a default: raise it
+A manual run from another branch never writes to the history. The history job runs
+`scripts/bench/test-linux-history.sh` before it touches the branch. The tolerance is a default: raise it
 with `--tolerance` in the workflow if the first weeks of nightly data show more spread.
 `scripts/bench/test-linux-history.sh` tests the record and the comparison on fixtures.
 
@@ -160,7 +171,71 @@ An earlier run of the same workflow
 model) gave 33.9 s cold and 17.9 s warm to `sys.boot_completed`, 2207 MB PSS, 20 ms and 810 ms
 screenshots: within 2% of this one. Frame pacing is the guest's own, software-rendered on a runner
 with no GPU (above), so the high janky share is not a display-path number.
-The workflow's own stock arm and the nightly history (`bench-data` branch) have no run yet.
+
+### The stock arm (research notes, not publishable)
+
+emu against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
+on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
+and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
+[47478189910](https://github.com/kaeawc/simee/actions/runs/47478189910). API 36 `default` x86_64,
+720x1280@320, a new AVD each round, medians of 3 rounds (samples in parentheses), 1-minute load 1.73
+to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the adb echo and guest
+shell loop measures were noisy, so they're left out here). Boot and memory only.
+
+```bash
+scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
+  --port 5720 --rounds 3 --no-quiet-gate   # with ANDROID_HOME at the stock emulator's SDK
+```
+
+| Measure | emu | stock emulator |
+| --- | --- | --- |
+| cold boot: launch until sys.boot_completed, s | 25.1 (25.2, 25.1, 23.8) | 27.7 (29.6, 27.7, 27.7) |
+| cold boot: launch until adb lists the device, s | 15.8 (15.8, 15.8, 15.2) | 18.7 (19.3, 18.7, 18.6) |
+| cold boot: peak RSS of the process tree, MB | 2266 (2266, 2286, 2263) | 2999 (2948, 2999, 3000) |
+| warm boot: launch until sys.boot_completed, s | 13.8 (13.8, 13.9, 13.4) | 18.9 (19.9, 18.9, 18.4) |
+| warm boot: launch until adb lists the device, s | 6.3 (6.3, 6.3, 6.6) | 11.3 (11.9, 11.3, 11.3) |
+| warm boot: peak RSS of the process tree, MB | 1832 (1823, 1832, 1867) | 2029 (2035, 1943, 2029) |
+| guest 4x md5 of 64 MiB, s | 0.39 (0.42, 0.35, 0.39) | 0.50 (0.51, 0.43, 0.50) |
+
+### The history so far
+
+As of 2026-12-05, `history/linux-kvm.jsonl` on `bench-data` has 4 runs, all with 5 rounds and
+admitted: 2026-12-01 (EPYC 9V74, [46669841212](https://github.com/kaeawc/simee/actions/runs/46669841212)),
+2026-12-01 (EPYC 7763, [46761609963](https://github.com/kaeawc/simee/actions/runs/46761609963)), and
+2026-12-03 and 2026-12-05 (EPYC 9V45, [47030410979](https://github.com/kaeawc/simee/actions/runs/47030410979),
+[47478189910](https://github.com/kaeawc/simee/actions/runs/47478189910)). No CPU model has the 3
+earlier runs a baseline needs yet, so no run has been compared. GitHub's pool assigns a model per
+job, so the first comparison waits for the third night on one model. The 2026-12-04 run was
+cancelled at the job's 120-minute limit during the benchmark step, and recorded nothing. The stock
+arm enters the history from the first run after this change.
+
+## A section for docs/benchmarks.md
+
+The issue's "done when" asks for a "Linux with KVM (GitHub runner)" section in
+`docs/benchmarks.md`. That file takes only what `summarize.py check` calls publishable. A hosted
+runner never passes that, because its quiet gate is off. So the section is a pointer to research
+notes, not a table of published rows. Make it a `##` section right after "Android: software mode (Linux without KVM)", once the history has a baseline on one CPU model (3 admitted runs). Fill in every `<...>`
+from a run's artifact and its history line, never from memory:
+
+```markdown
+## Android: Linux with KVM (GitHub runner)
+
+Not quiet-host numbers: a GitHub-hosted runner is a shared VM with nested KVM, so
+`summarize.py check` calls every run not publishable, and nothing here is compared with the Mac's
+rows or a quiet-host row. The nightly `Bench Linux KVM` workflow
+(`.github/workflows/bench-linux.yml`) measures boot to `sys.boot_completed`, RSS and PSS per device,
+idle host CPU, screenshot latency and frame pacing, plus emu against the stock emulator on the same
+runner. Its history is `history/linux-kvm.jsonl` on the `bench-data` branch. A regression opens a
+`bench-regression` issue.
+
+Latest run: [<run id>](https://github.com/kaeawc/simee/actions/runs/<run id>), <date>, runner CPU
+<cpu model>, <rounds> rounds. Method, the latest numbers and how to read them:
+[docs/research/linux-kvm-bench.md](research/linux-kvm-bench.md).
+```
+
+If the owner decides that runner numbers may be quoted in that file with their label, add a table
+to the section. Use the same rows as "Runs so far", and take only measures that weren't noisy in
+that run. That change is to the protocol (`docs/research/bench-protocol.md`), not to this workflow.
 
 ## Choices and sources
 
@@ -193,5 +268,7 @@ steps run on their own, the percentile helper against `seq`, and `scripts/bench/
 The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
 [46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669) (2026-11-28, manual) and
 [46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445) (2026-11-30, scheduled)
-completed with five rounds each. The stock arm and the history job were added after them and
-have not run yet; the first nightly run on `main` after this merges is their first.
+completed with five rounds each. The stock arm and the history job have run nightly on `main`
+since 2026-12-01 (above). The stock arm entering the history, the `summarize.py check`
+admission and the Publishability summary step haven't run in the workflow yet. Their first run is
+a `workflow_dispatch` of `Bench Linux KVM` on `main` after they merge.

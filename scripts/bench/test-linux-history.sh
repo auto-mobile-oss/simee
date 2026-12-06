@@ -109,6 +109,62 @@ sys.exit(1 if m.compare(h, new)[0] else 0)
 PY
 check "a count (frames rendered) is never a regression" "$(ok python3 -I "$work/count.py" "$py")"
 
+# summarize.py check's verdict decides admission, except the gate and noise every runner has.
+cat >"$work/gate.json" <<'JSON'
+{"runner": {"cpu_model": "Xeon A"},
+ "record": {"rounds": 5, "cores": 4, "load1_start": 1.0, "noisy": [], "publishable": false,
+   "not_publishable": ["the quiet gate did not run (disabled (--no-quiet-gate))", "noisy: x (emu) IQR/p50 0.30 over its budget 0.10"]},
+ "medians": {"emu": {"cold boot: launch until sys.boot_completed, s": 30}}}
+JSON
+python3 -I "$py" record "$work/gate.json" --run r/40 --sha 0123456789ab >"$work/gate.out" 2>/dev/null
+rc=$?
+check "a run whose only check reasons are the gate and noise is entered, its verdict recorded" \
+  "$([ "$rc" = 0 ] && grep -q '"publishable": false' "$work/gate.out" && grep -q 'quiet gate did not run' "$work/gate.out" && echo ok || echo no)"
+sed 's/"noisy: x[^"]*"/"thermal pressure at the end of the run (serious)"/' "$work/gate.json" >"$work/thermal.json"
+python3 -I "$py" record "$work/thermal.json" --run r/41 --sha 0123456789ab >"$work/thermal.out" 2>"$work/thermal.err"
+rc=$?
+check "any other check reason keeps the run out (exit 4)" \
+  "$([ "$rc" = 4 ] && [ ! -s "$work/thermal.out" ] && grep -q 'thermal pressure' "$work/thermal.err" && echo ok || echo no)"
+
+# The stock arm: android-boot.sh's result, emu against the pinned SDK emulator in the same job.
+stock() { # file, rounds, sdk cold boot, emu cold boot, noisy measure entry (or empty)
+  cat >"$1" <<JSON
+{"record": {"rounds": $2, "noisy": [${5:+\"$5\"}], "publishable": false,
+   "not_publishable": ["the quiet gate did not run (disabled (--no-quiet-gate))"$([ "$2" -lt 3 ] && echo ', "1 round (publishing needs 3 or more, and --quick is a smoke test)"')]},
+ "medians": {"emu": {"cold: launch until sys.boot_completed, s": $4},
+             "SDK emulator": {"cold: launch until sys.boot_completed, s": $3}}}
+JSON
+}
+srec() { # name, run, sdk boot, emu boot, rounds, noisy
+  result "$work/$1.json" "Xeon S" 30 0
+  stock "$work/$1-stock.json" "${5:-3}" "$3" "$4" "${6:-}"
+  python3 -I "$py" record "$work/$1.json" --stock "$work/$1-stock.json" --run "r/$2" --sha 0123456789ab
+}
+: >"$work/hs.jsonl"
+for i in 1 2 3; do srec "s$i" "5$i" 28 25 >>"$work/hs.jsonl"; done
+check "the stock arm's medians are recorded as 'stock arm: <arm>'" \
+  "$(grep -q '"stock arm: SDK emulator"' "$work/hs.jsonl" && grep -q '"stock arm: emu"' "$work/hs.jsonl" && echo ok || echo no)"
+srec sdkslow 60 56 25 >"$work/sdkslow.json"
+python3 -I "$py" compare "$work/hs.jsonl" "$work/sdkslow.json" >"$work/out_sdk.txt"
+rc=$?
+check "the SDK emulator is a control: twice as slow is a note, not a regression" \
+  "$([ "$rc" = 0 ] && grep -q "control: the pinned SDK emulator's cold: launch until sys.boot_completed, s was 56 against a baseline of 28 (+100%)" "$work/out_sdk.txt" && echo ok || echo no)"
+srec emuslow 61 28 40 >"$work/emuslow.json"
+python3 -I "$py" compare "$work/hs.jsonl" "$work/emuslow.json" >"$work/out_semu.txt"
+rc=$?
+check "emu slower in the stock arm regresses" \
+  "$([ "$rc" = 3 ] && grep -q '| stock arm: emu | cold: launch until sys.boot_completed, s | 25.00 | 40.00 |' "$work/out_semu.txt" && echo ok || echo no)"
+srec emunoisy 62 28 40 3 "cold: launch until sys.boot_completed, s (emu) IQR/p50 0.30 over its budget 0.10" >"$work/emunoisy.json"
+check "a noisy stock-arm measure is not compared" "$(ok python3 -I "$py" compare "$work/hs.jsonl" "$work/emunoisy.json")"
+srec few 63 28 40 1 >"$work/stockfew.json"
+python3 -I "$py" compare "$work/hs.jsonl" "$work/stockfew.json" >"$work/out_sfew.txt"
+rc=$?
+check "a 1-round stock arm is left out of the record and the report says why" \
+  "$([ "$rc" = 0 ] && grep -q '"stock_left_out"' "$work/stockfew.json" && ! grep -q '"stock arm: emu"' "$work/stockfew.json" && grep -q 'stock arm not recorded' "$work/out_sfew.txt" && echo ok || echo no)"
+python3 -I "$py" record "$work/s1.json" --stock "$work/none.json" --run r/64 --sha 0123456789ab >"$work/nostock.json" 2>/dev/null
+check "a missing stock result is left out, not fatal" \
+  "$(grep -q '"stock_left_out": "unreadable' "$work/nostock.json" && echo ok || echo no)"
+
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1
