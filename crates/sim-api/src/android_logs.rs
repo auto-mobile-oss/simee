@@ -122,6 +122,9 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     if p.get("predicate").is_some_and(|v| !v.is_null()) {
         return Err("`predicate` is an iOS log predicate; an Android device's log has no predicate to filter by".into());
     }
+    if p.get("stop_stream").and_then(Value::as_bool) == Some(true) {
+        return Err("`stop_stream` stops an iOS device's kept log stream; an Android device's log has no kept stream to stop".into());
+    }
     let lines = match opt_u64(p, "lines") {
         Some(0) => return Err("lines must be at least 1".into()),
         n => n.unwrap_or(DEFAULT_LINES),

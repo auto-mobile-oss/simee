@@ -284,6 +284,14 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
 }
 
+/// `logs` reads, but `stop_stream: true` stops the device's kept stream, so a read-only policy refuses it (#2150).
+#[test]
+fn logs_stop_stream_is_not_read_only() {
+    assert!(tools::read_only_call("logs", &json!({"device": "d"})));
+    assert!(tools::read_only_call("logs", &json!({"device": "d", "stop_stream": false})));
+    assert!(!tools::read_only_call("logs", &json!({"device": "d", "stop_stream": true})));
+}
+
 /// The farm's ceiling (#207) holds every boot of this user's simee processes, so a client limited
 /// to some devices that sets it is asked first; reading it isn't, and an unrestricted client isn't.
 #[test]

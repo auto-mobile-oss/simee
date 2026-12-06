@@ -187,7 +187,7 @@ crate:
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections`, `devices_usage` (its `devices`) and `recordings` (its `recordings`) page: with `limit` (1 to
-  1000) the result is a page, `{items, next_cursor, total}` (`devices_usage` and `recordings` keep their shape, with
+  1000) the result is a page, `{items, next_cursor, total}` (a `logs` call with `stop_stream: true` pages `{stream_stopped, lines, next_cursor, total}` instead; `devices_usage` and `recordings` keep their shape, with
   their list cut to the page and `next_cursor` and `total` beside it); pass `next_cursor` back as
   `cursor` for the next page, until it is `null`. The pages after the first come from a snapshot
   of the first call's list, kept 10 minutes (4 at most, and 32 MiB of JSON in all: the oldest go first, and a first page that holds the whole list keeps none), so a process list or a log window doesn't

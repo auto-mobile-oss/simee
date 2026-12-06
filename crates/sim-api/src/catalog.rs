@@ -282,6 +282,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
         return Some(Effect::Set);
     }
+    // `logs` reads; `stop_stream: true` stops the device's kept stream, which other clients and
+    // watches use, and drops its kept history.
+    if method == "logs" && params.get("stop_stream").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Some(Effect::Set);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -513,6 +518,16 @@ mod tests {
         assert_eq!(call_effect("tooling_policy", &json!({"snapshot_lock": true})), Some(Effect::Set));
         assert_eq!(call_effect("tooling_pin", &json!({})), Some(Effect::Read));
         assert_eq!(call_effect("tooling_pin", &json!({"item": "platform-tools", "unpin": true})), Some(Effect::Set));
+    }
+
+    /// `logs` reads, until `stop_stream: true` stops the device's kept stream.
+    #[test]
+    fn logs_with_stop_stream_sets() {
+        use serde_json::json;
+        assert_eq!(call_effect("logs", &json!({"device": "d"})), Some(Effect::Read));
+        assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": false})), Some(Effect::Read));
+        assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": null})), Some(Effect::Read));
+        assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": true})), Some(Effect::Set));
     }
 
     /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then
