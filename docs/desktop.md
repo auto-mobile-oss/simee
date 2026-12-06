@@ -32,9 +32,10 @@ window looks and behaves the same on both, but wgpu costs a little more:
 ## Install the desktop
 
 With a release installed (`brew install kaeawc/tap/simee`, or `scoop install simee` on Windows),
-`simee desktop` opens the desktop of the same version. A desktop installed beside `simee` runs
-as it is; otherwise the release's build is downloaded once, after you agree, into simee's state
-directory ([cli.md](cli.md#desktop)).
+`simee ui` opens the desktop of the same version: the package manager installs it alongside the
+CLI. On macOS an app in `/Applications` or `~/Applications` also runs (with a note when its
+version differs). With cargo or a tarball and no desktop, the release's build is downloaded once,
+after you agree, into simee's state directory ([cli.md](cli.md#desktop)).
 
 ## 3D device view
 

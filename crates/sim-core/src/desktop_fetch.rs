@@ -1,8 +1,11 @@
-//! `simee desktop` (#2082): which desktop build a CLI runs, and where it fetches one from when
+//! `simee ui` (#2082): which desktop build a CLI runs, and where it fetches one from when
 //! none is installed. Pure: the CLI looks at the disk, runs curl and tar, and asks the person.
 //!
 //! The order is a desktop beside the running `simee` (`simee.app` or `simee-desktop` on macOS,
-//! `simee-desktop` elsewhere, `simee-desktop.exe` on Windows), then one fetched earlier into
+//! `simee-desktop` elsewhere, `simee-desktop.exe` on Windows), then one in the package's prefix
+//! (Homebrew's `Cellar/simee/<v>/simee.app` or `libexec/simee.app` beside the `bin/` the CLI
+//! resolves into), then on macOS `/Applications/simee.app` and `~/Applications/simee.app` (a cask,
+//! or a drag from the dmg), then one fetched earlier into
 //! `<state dir>/desktop/<version>/`, then a download of the release asset for the CLI's own
 //! version: `simee-desktop-v<version>-<target>.tar.gz` (`.zip` on Windows) with its `.sha256` in
 //! `shasum -a 256` format, from the `v<version>` GitHub release. The first download goes through
@@ -92,8 +95,13 @@ pub fn fetched_dir(state_dir: &Path, version: &str) -> PathBuf {
 /// Where a desktop came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Installed beside the running `simee` (Homebrew, Scoop, an unpacked release).
+    /// Installed beside the running `simee` (Scoop, an unpacked release).
     BesideCli,
+    /// In the prefix of the package the CLI came from (Homebrew's formula).
+    Prefix,
+    /// An app in `/Applications` or `~/Applications` (a cask, or dragged from the dmg): not
+    /// assumed to be the CLI's version.
+    Applications,
     /// Fetched earlier into the state directory.
     Fetched,
 }
@@ -102,8 +110,15 @@ impl Source {
     pub fn describe(self) -> &'static str {
         match self {
             Source::BesideCli => "installed beside simee",
+            Source::Prefix => "installed with simee's package",
+            Source::Applications => "installed in Applications",
             Source::Fetched => "fetched from the release",
         }
+    }
+
+    /// Whether a desktop from here is taken to be the CLI's own version (installed together).
+    pub fn matches_cli(self) -> bool {
+        !matches!(self, Source::Applications)
     }
 }
 
@@ -113,13 +128,28 @@ pub struct Candidate {
     pub source: Source,
 }
 
-/// Every place a desktop may be, in order: each of `exe_dirs` (the CLI's own directory, then the
-/// one its symlink points into, duplicates dropped) with each of [`beside_entries`], then the
-/// fetched copy of `version` under `state_dir`.
-pub fn candidates(exe_dirs: &[PathBuf], state_dir: Option<&Path>, version: &str, target: &str) -> Vec<Candidate> {
+/// Where a desktop may be installed on a host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    /// The running CLI's own directory, then the one its symlinks resolve into. Scoop runs the real
+    /// `apps/simee/current/simee.exe` from its shim, so its `simee-desktop.exe` is beside this.
+    pub exe_dirs: Vec<PathBuf>,
+    /// The directory the CLI resolves into, after every symlink: Homebrew's
+    /// `Cellar/simee/<v>/bin`, whose parent is the formula's prefix.
+    pub resolved_dir: Option<PathBuf>,
+    /// `/Applications` and `~/Applications` (macOS; empty elsewhere).
+    pub apps_dirs: Vec<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+}
+
+/// Every place a desktop may be, in order: each of `exe_dirs` (duplicates dropped) with each of
+/// [`beside_entries`]; the prefix above `resolved_dir` (`<prefix>/<entry>`, then
+/// `<prefix>/libexec/<entry>`; not on Windows); each of `apps_dirs` (macOS); then the fetched
+/// copy of `version` under `state_dir`.
+pub fn candidates(places: &Places, version: &str, target: &str) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     let mut seen: Vec<&PathBuf> = Vec::new();
-    for dir in exe_dirs {
+    for dir in &places.exe_dirs {
         if seen.contains(&dir) {
             continue;
         }
@@ -128,13 +158,47 @@ pub fn candidates(exe_dirs: &[PathBuf], state_dir: Option<&Path>, version: &str,
             out.push(Candidate { path: dir.join(name), source: Source::BesideCli });
         }
     }
-    if let Some(state) = state_dir {
+    let entry = archive_entry(target);
+    if !is_windows(target)
+        && let Some(prefix) = places.resolved_dir.as_deref().and_then(Path::parent)
+    {
+        for path in [prefix.join(entry), prefix.join("libexec").join(entry)] {
+            if !out.iter().any(|c| c.path == path) {
+                out.push(Candidate { path, source: Source::Prefix });
+            }
+        }
+    }
+    if is_macos(target) {
+        for dir in &places.apps_dirs {
+            out.push(Candidate { path: dir.join(entry), source: Source::Applications });
+        }
+    }
+    if let Some(state) = places.state_dir.as_deref() {
         out.push(Candidate { path: fetched_dir(state, version).join(archive_entry(target)), source: Source::Fetched });
     }
     out
 }
 
-/// What `simee desktop` does next.
+/// `CFBundleShortVersionString` of an app's `Contents/Info.plist` (XML).
+pub fn bundle_version(plist: &str) -> Option<String> {
+    crate::plist::parse_dict(plist)?.into_iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("CFBundleShortVersionString", crate::plist::Scalar::String(s)) => Some(s.trim().to_owned()),
+        _ => None,
+    })
+}
+
+/// The note `simee ui` prints before opening a desktop whose version isn't the CLI's: `found` is
+/// its `CFBundleShortVersionString`, `None` when that couldn't be read. It still opens; nothing is
+/// downloaded over it.
+pub fn version_note(path: &Path, found: Option<&str>, cli: &str) -> Option<String> {
+    match found {
+        Some(v) if v == cli => None,
+        Some(v) => Some(format!("{} is version {v}, not this simee's {cli}: opening it anyway", path.display())),
+        None => Some(format!("{}'s version can't be read (this simee is {cli}): opening it anyway", path.display())),
+    }
+}
+
+/// What `simee ui` does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Run(Candidate),
@@ -153,12 +217,18 @@ pub fn plan(candidates: &[Candidate], update: bool, exists: impl Fn(&Path) -> bo
         .map_or(Step::Fetch, |c| Step::Run(c.clone()))
 }
 
-/// The program and arguments that open `entry` detached, passing `args` on: `open <app> --args
-/// ...` for a macOS app bundle (Launch Services starts it; `open` returns at once), else the
-/// executable itself (the caller spawns it in its own process group and doesn't wait).
+/// The program and arguments that open `entry` detached, passing `args` on. For a macOS app
+/// bundle, Launch Services starts it and `open` returns at once: plain `open <app>` brings a
+/// running one to the front, and only when there are arguments to pass does `open -n <app> --args
+/// ...` start a new instance (a running app would ignore them). Else the executable itself (the
+/// caller spawns it in its own process group and doesn't wait).
 pub fn launch_command(entry: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
     if entry.extension().is_some_and(|e| e == "app") {
-        let mut a = vec![entry.display().to_string()];
+        let mut a = Vec::new();
+        if !args.is_empty() {
+            a.push("-n".to_owned());
+        }
+        a.push(entry.display().to_string());
         if !args.is_empty() {
             a.push("--args".into());
             a.extend(args.iter().cloned());
@@ -221,7 +291,7 @@ pub fn approval(decision: Decision, yes: bool, interactive: bool) -> Approval {
         Decision::Ask(why) if interactive => Approval::Ask(why),
         Decision::Ask(why) => {
             let note = why.map(|w| format!(" ({w})")).unwrap_or_default();
-            Approval::Refuse(format!("downloading the desktop needs a yes and nobody can be asked here{note}: run `simee desktop --yes`"))
+            Approval::Refuse(format!("downloading the desktop needs a yes and nobody can be asked here{note}: run `simee ui --yes`"))
         }
     }
 }
@@ -258,29 +328,79 @@ mod tests {
         assert_eq!(archive_entry("x86_64-pc-windows-msvc"), "simee-desktop.exe");
     }
 
+    fn places(exe_dirs: &[&str], resolved: Option<&str>, apps: &[&str], state: Option<&str>) -> Places {
+        Places {
+            exe_dirs: exe_dirs.iter().map(PathBuf::from).collect(),
+            resolved_dir: resolved.map(PathBuf::from),
+            apps_dirs: apps.iter().map(PathBuf::from).collect(),
+            state_dir: state.map(PathBuf::from),
+        }
+    }
+
+    fn listed(c: &[Candidate]) -> Vec<(String, Source)> {
+        c.iter().map(|c| (c.path.display().to_string(), c.source)).collect()
+    }
+
     #[test]
-    fn beside_the_cli_comes_before_the_fetched_copy() {
-        let bin = PathBuf::from("/opt/homebrew/bin");
-        let cellar = PathBuf::from("/opt/homebrew/Cellar/simee/0.4.0/bin");
-        let c = candidates(&[bin.clone(), cellar.clone(), bin.clone()], Some(Path::new("/s")), "0.4.0", "aarch64-apple-darwin");
-        let paths: Vec<_> = c.iter().map(|c| (c.path.clone(), c.source)).collect();
+    fn homebrew_finds_the_app_in_the_formula_prefix_before_applications_and_the_fetched_copy() {
+        let cellar = "/opt/homebrew/Cellar/simee/0.4.0/bin";
+        let p = places(
+            &["/opt/homebrew/bin", cellar, "/opt/homebrew/bin"],
+            Some(cellar),
+            &["/Applications", "/Users/u/Applications"],
+            Some("/s"),
+        );
+        let s = |p: &str, src| (p.to_owned(), src);
         assert_eq!(
-            paths,
+            listed(&candidates(&p, "0.4.0", "aarch64-apple-darwin")),
             vec![
-                (bin.join("simee.app"), Source::BesideCli),
-                (bin.join("simee-desktop"), Source::BesideCli),
-                (cellar.join("simee.app"), Source::BesideCli),
-                (cellar.join("simee-desktop"), Source::BesideCli),
-                (PathBuf::from("/s/desktop/0.4.0/simee.app"), Source::Fetched),
+                s("/opt/homebrew/bin/simee.app", Source::BesideCli),
+                s("/opt/homebrew/bin/simee-desktop", Source::BesideCli),
+                s("/opt/homebrew/Cellar/simee/0.4.0/bin/simee.app", Source::BesideCli),
+                s("/opt/homebrew/Cellar/simee/0.4.0/bin/simee-desktop", Source::BesideCli),
+                s("/opt/homebrew/Cellar/simee/0.4.0/simee.app", Source::Prefix),
+                s("/opt/homebrew/Cellar/simee/0.4.0/libexec/simee.app", Source::Prefix),
+                s("/Applications/simee.app", Source::Applications),
+                s("/Users/u/Applications/simee.app", Source::Applications),
+                s("/s/desktop/0.4.0/simee.app", Source::Fetched),
             ]
         );
-        let w = candidates(&[PathBuf::from("C:/scoop/apps/simee/current")], None, "0.4.0", "x86_64-pc-windows-msvc");
-        assert_eq!(w, vec![Candidate { path: PathBuf::from("C:/scoop/apps/simee/current/simee-desktop.exe"), source: Source::BesideCli }]);
+    }
+
+    #[test]
+    fn scoop_and_linux_tarballs_find_the_desktop_beside_the_cli() {
+        // Scoop's shim runs the real `apps/simee/current/simee.exe`, so `current_exe` is there.
+        let current = "C:/scoop/apps/simee/current";
+        let w = candidates(&places(&[current], Some(current), &["C:/Applications"], None), "0.4.0", "x86_64-pc-windows-msvc");
+        assert_eq!(w, vec![Candidate { path: PathBuf::from(current).join("simee-desktop.exe"), source: Source::BesideCli }]);
+        let l = candidates(&places(&["/opt/simee"], Some("/opt/simee"), &["/Applications"], None), "0.4.0", "x86_64-unknown-linux-gnu");
+        assert_eq!(
+            listed(&l),
+            vec![
+                ("/opt/simee/simee-desktop".to_owned(), Source::BesideCli),
+                ("/opt/simee-desktop".to_owned(), Source::Prefix),
+                ("/opt/libexec/simee-desktop".to_owned(), Source::Prefix),
+            ]
+        );
+        assert!(!Source::Applications.matches_cli() && Source::Prefix.matches_cli() && Source::BesideCli.matches_cli());
+    }
+
+    #[test]
+    fn an_app_of_another_version_is_noted_and_still_opened() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleName</key><string>simee</string><key>CFBundleShortVersionString</key><string>0.3.9</string></dict></plist>"#;
+        assert_eq!(bundle_version(plist).as_deref(), Some("0.3.9"));
+        assert_eq!(bundle_version("<plist><dict></dict></plist>"), None);
+        let app = Path::new("/Applications/simee.app");
+        assert_eq!(version_note(app, Some("0.4.0"), "0.4.0"), None);
+        let n = version_note(app, Some("0.3.9"), "0.4.0").expect("a note");
+        assert!(n.contains("0.3.9") && n.contains("0.4.0") && n.contains("opening it anyway") && !n.contains('\n'), "{n}");
+        assert!(version_note(app, None, "0.4.0").expect("a note").contains("can't be read"));
     }
 
     #[test]
     fn the_plan_runs_the_first_present_and_update_refetches_only_its_own() {
-        let c = candidates(&[PathBuf::from("/b")], Some(Path::new("/s")), "1.0.0", "x86_64-unknown-linux-gnu");
+        let c = candidates(&places(&["/b"], None, &[], Some("/s")), "1.0.0", "x86_64-unknown-linux-gnu");
         let fetched = PathBuf::from("/s/desktop/1.0.0/simee-desktop");
         assert_eq!(plan(&c, false, |_| false), Step::Fetch);
         assert_eq!(plan(&c, false, |p| p == fetched), Step::Run(c[1].clone()));
@@ -294,7 +414,7 @@ mod tests {
         let (p, a) = launch_command(Path::new("/x/simee.app"), &[]);
         assert_eq!((p, a), (PathBuf::from("/usr/bin/open"), vec!["/x/simee.app".to_owned()]));
         let (p, a) = launch_command(Path::new("/x/simee.app"), &["--scene".into(), "demo".into()]);
-        assert_eq!(a, vec!["/x/simee.app", "--args", "--scene", "demo"]);
+        assert_eq!(a, vec!["-n", "/x/simee.app", "--args", "--scene", "demo"]);
         assert_eq!(p, PathBuf::from("/usr/bin/open"));
         let (p, a) = launch_command(Path::new("/x/simee-desktop"), &["-v".into()]);
         assert_eq!((p, a), (PathBuf::from("/x/simee-desktop"), vec!["-v".to_owned()]));
@@ -325,7 +445,7 @@ mod tests {
         assert_eq!(approval(Decision::Ask(None), true, false), Approval::Go);
         assert_eq!(approval(Decision::Ask(None), false, true), Approval::Ask(None));
         match approval(Decision::Ask(Some("download is `auto` but x".into())), false, false) {
-            Approval::Refuse(w) => assert!(w.contains("simee desktop --yes") && w.contains("`auto` but x"), "{w}"),
+            Approval::Refuse(w) => assert!(w.contains("simee ui --yes") && w.contains("`auto` but x"), "{w}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(

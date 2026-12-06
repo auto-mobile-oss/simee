@@ -1,5 +1,7 @@
-//! `simee desktop` (#2082): opens the desktop window of this CLI's version. It runs the first of
-//! a desktop beside `simee`, one fetched earlier into `<state dir>/desktop/<version>/`, or the
+//! `simee ui` (#2082; `simee desktop` is a hidden alias): opens the desktop window of this CLI's
+//! version. It runs the first of a desktop beside `simee` or in its package's prefix, on macOS one
+//! in `/Applications` or `~/Applications` (noted when its version differs), one fetched earlier
+//! into `<state dir>/desktop/<version>/`, or the
 //! release's build, downloaded with the host's `curl`, checked against its `.sha256`, unpacked
 //! with the host's `tar` into a temporary folder and renamed into place, so a half-done fetch is
 //! never run. The first download goes through the tooling policy's download class. Not an API
@@ -13,14 +15,15 @@ use anyhow::{Context as _, Result, bail};
 use sim_core::desktop_fetch::{self as df, Approval, Step};
 use sim_core::tooling_policy::Decision;
 
-/// `simee desktop`'s arguments.
+/// `simee ui`'s arguments.
 #[derive(clap::Args, Clone, Debug)]
 pub struct DesktopArgs {
     /// Print the desktop that would run and where it came from; run and download nothing.
     #[arg(long, conflicts_with = "update")]
     pub path: bool,
     /// Download this version's desktop again, replacing the copy fetched earlier (a desktop
-    /// installed beside simee is the package manager's, and still runs).
+    /// installed beside simee, in its prefix or in Applications is not simee's to replace, and
+    /// still runs).
     #[arg(long)]
     pub update: bool,
     /// Agree to the download without a prompt. The tooling policy's `never` and a pin of
@@ -36,28 +39,37 @@ pub struct DesktopArgs {
 pub struct Ctx {
     pub version: String,
     pub target: &'static str,
-    /// The running simee's directory, then the one its symlink resolves into.
-    pub exe_dirs: Vec<PathBuf>,
-    pub state_dir: Option<PathBuf>,
+    /// Where a desktop may be installed (`sim_core::desktop_fetch::Places`).
+    pub places: df::Places,
 }
 
 impl Ctx {
     pub fn current() -> Result<Ctx> {
         let target = df::host_target().map_err(anyhow::Error::msg)?;
-        let mut exe_dirs = Vec::new();
+        let mut places = df::Places { state_dir: sim_api::state_dir(), ..df::Places::default() };
+        // Scoop: its shim starts the real `apps/simee/current/simee.exe`, so `current_exe` is
+        // already the folder Scoop put `simee-desktop.exe` in. Homebrew: `bin/simee` is a symlink
+        // into `Cellar/simee/<v>/bin/`, resolved here.
         if let Ok(exe) = std::env::current_exe() {
-            exe_dirs.extend(exe.parent().map(Path::to_path_buf));
+            places.exe_dirs.extend(exe.parent().map(Path::to_path_buf));
             if let Some(dir) = exe.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-                exe_dirs.push(dir);
+                places.exe_dirs.push(dir.clone());
+                places.resolved_dir = Some(dir);
             }
         }
-        Ok(Ctx { version: env!("CARGO_PKG_VERSION").to_owned(), target, exe_dirs, state_dir: sim_api::state_dir() })
+        if cfg!(target_os = "macos") {
+            places.apps_dirs.push(PathBuf::from("/Applications"));
+            places.apps_dirs.extend(std::env::var_os("HOME").map(|h| Path::new(&h).join("Applications")));
+        }
+        Ok(Ctx { version: env!("CARGO_PKG_VERSION").to_owned(), target, places })
     }
 }
 
-/// What `simee desktop` does to the host, so tests give it fakes.
+/// What `simee ui` does to the host, so tests give it fakes.
 pub trait Host {
     fn exists(&self, path: &Path) -> bool;
+    /// A text file's contents, `None` when it doesn't read.
+    fn read(&self, path: &Path) -> Option<String>;
     /// The tooling policy's answer to downloading `simee-desktop` at `version`.
     fn decision(&self, version: &str) -> Decision;
     /// Whether a person can be asked (stdin is a terminal).
@@ -73,10 +85,18 @@ pub trait Host {
 }
 
 pub fn run(a: DesktopArgs, ctx: &Ctx, host: &mut dyn Host, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
-    let candidates = df::candidates(&ctx.exe_dirs, ctx.state_dir.as_deref(), &ctx.version, ctx.target);
+    let candidates = df::candidates(&ctx.places, &ctx.version, ctx.target);
     let step = df::plan(&candidates, a.update, |p| host.exists(p));
     let asset = df::asset_name(&ctx.version, ctx.target);
     let url = df::asset_url(&ctx.version, &asset);
+    if let Step::Run(c) = &step
+        && !c.source.matches_cli()
+    {
+        let found = host.read(&c.path.join("Contents/Info.plist")).and_then(|p| df::bundle_version(&p));
+        if let Some(note) = df::version_note(&c.path, found.as_deref(), &ctx.version) {
+            writeln!(err, "simee: {note}")?;
+        }
+    }
     if a.path {
         return match step {
             Step::Run(c) => {
@@ -85,9 +105,9 @@ pub fn run(a: DesktopArgs, ctx: &Ctx, host: &mut dyn Host, out: &mut dyn Write, 
                 Ok(())
             }
             Step::Fetch => {
-                let dest = ctx.state_dir.as_deref().map(|s| df::fetched_dir(s, &ctx.version).display().to_string());
+                let dest = ctx.places.state_dir.as_deref().map(|s| df::fetched_dir(s, &ctx.version).display().to_string());
                 bail!(
-                    "no simee {} desktop installed: `simee desktop` downloads {url}{}",
+                    "no simee {} desktop installed: `simee ui` downloads {url}{}",
                     ctx.version,
                     dest.map(|d| format!(" into {d}")).unwrap_or_default()
                 )
@@ -135,10 +155,18 @@ fn prune_stale(root: &Path) {
 /// `<state dir>/desktop/<version>/`. Returns what to run.
 fn fetch(a: &DesktopArgs, ctx: &Ctx, host: &mut dyn Host, err: &mut dyn Write, asset: &str, url: &str) -> Result<PathBuf> {
     let state = ctx
+        .places
         .state_dir
         .as_deref()
         .context("no state directory to download the desktop into: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR")?;
-    match df::approval(host.decision(&ctx.version), a.yes, host.interactive()) {
+    let decision = host.decision(&ctx.version);
+    if a.yes
+        && let Decision::Ask(Some(note)) = &decision
+    {
+        // `--yes` answers the prompt, but the policy's reason (a file that doesn't read) is said.
+        writeln!(err, "simee: {note}")?;
+    }
+    match df::approval(decision, a.yes, host.interactive()) {
         Approval::Go => {}
         Approval::Refuse(why) => bail!("{why}"),
         Approval::Ask(note) => {
@@ -148,7 +176,7 @@ fn fetch(a: &DesktopArgs, ctx: &Ctx, host: &mut dyn Host, err: &mut dyn Write, a
             let dest = df::fetched_dir(state, &ctx.version);
             let q = format!("Download the simee {} desktop from {url} into {}?", ctx.version, dest.display());
             if host.ask(&q)? != Some(true) {
-                bail!("not downloaded: `simee desktop --yes` agrees without a prompt");
+                bail!("not downloaded: `simee ui --yes` agrees without a prompt");
             }
         }
     }
@@ -179,13 +207,18 @@ fn fetch(a: &DesktopArgs, ctx: &Ctx, host: &mut dyn Host, err: &mut dyn Write, a
         bail!("{asset} has no {name} at its top level: not installed");
     }
     let dest = df::fetched_dir(state, &ctx.version);
+    if !a.update && host.exists(&dest.join(name)) {
+        // Another `simee ui` finished the same fetch while this one ran: run its copy (perhaps
+        // already open) rather than moving it aside. This one goes with the temporary folder.
+        return Ok(dest.join(name));
+    }
     if dest.exists() {
         // `--update`, or a folder without the desktop in it: the old copy goes once the new one
         // is in place (with the temporary folder).
         std::fs::rename(&dest, tmp.0.join("previous")).with_context(|| format!("moving the old {} aside", dest.display()))?;
     }
     if let Err(e) = std::fs::rename(&unpacked, &dest) {
-        // Another `simee desktop` finished the same fetch first: run its copy.
+        // Another `simee ui` finished the same fetch first: run its copy.
         if !host.exists(&dest.join(name)) {
             return Err(e).with_context(|| format!("moving the desktop into {}", dest.display()));
         }
@@ -219,6 +252,10 @@ pub struct System<'a> {
 impl Host for System<'_> {
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn read(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
     }
 
     fn decision(&self, version: &str) -> Decision {
@@ -309,6 +346,8 @@ mod tests {
         answer: Option<bool>,
         sha: Option<String>,
         empty_archive: bool,
+        /// Written while unpacking: another fetch finishing the same version first.
+        race: Option<PathBuf>,
         asked: Vec<String>,
         downloads: Vec<String>,
         launched: Vec<(PathBuf, Vec<String>)>,
@@ -324,6 +363,7 @@ mod tests {
                 answer: None,
                 sha: None,
                 empty_archive: false,
+                race: None,
                 asked: vec![],
                 downloads: vec![],
                 launched: vec![],
@@ -334,6 +374,9 @@ mod tests {
     impl Host for Fake {
         fn exists(&self, path: &Path) -> bool {
             path.exists()
+        }
+        fn read(&self, path: &Path) -> Option<String> {
+            std::fs::read_to_string(path).ok()
         }
         fn decision(&self, _: &str) -> Decision {
             self.decision.clone()
@@ -360,6 +403,10 @@ mod tests {
             if !self.empty_archive {
                 std::fs::write(into.join("simee-desktop"), b"new")?;
             }
+            if let Some(other) = &self.race {
+                std::fs::create_dir_all(other.parent().expect("a folder"))?;
+                std::fs::write(other, b"other")?;
+            }
             Ok(())
         }
         fn launch(&mut self, program: &Path, args: &[String]) -> Result<()> {
@@ -369,7 +416,8 @@ mod tests {
     }
 
     fn ctx(root: &Path) -> Ctx {
-        Ctx { version: VERSION.into(), target: TARGET, exe_dirs: vec![root.join("bin")], state_dir: Some(root.join("state")) }
+        let places = df::Places { exe_dirs: vec![root.join("bin")], state_dir: Some(root.join("state")), ..df::Places::default() };
+        Ctx { version: VERSION.into(), target: TARGET, places }
     }
 
     fn args(update: bool, yes: bool) -> DesktopArgs {
@@ -447,7 +495,7 @@ mod tests {
         let mut host = Fake::new(Decision::Ask(None));
         let (r, _, _) = go(args(false, false), &root, &mut host);
         let e = r.expect_err("fails").to_string();
-        assert!(e.contains("simee desktop --yes"), "{e}");
+        assert!(e.contains("simee ui --yes"), "{e}");
         assert!(host.downloads.is_empty() && host.launched.is_empty());
 
         let mut no = Fake::new(Decision::Ask(None));
@@ -463,6 +511,59 @@ mod tests {
         let mut yes = Fake::new(Decision::Ask(None));
         go(args(false, true), &root, &mut yes).0.expect("ok");
         assert_eq!(yes.launched[0].0, fetched(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fetch_that_finishes_second_runs_the_first_ones_copy() {
+        let root = tmp("race");
+        let mut host = Fake::new(Decision::Allow);
+        host.race = Some(fetched(&root));
+        go(args(false, false), &root, &mut host).0.expect("ok");
+        assert_eq!(host.launched[0].0, fetched(&root));
+        assert_eq!(std::fs::read(fetched(&root)).expect("ok"), b"other", "the first fetch's copy isn't moved aside");
+        assert!(no_leftovers(&root));
+
+        // `--update` replaces it even so.
+        let mut update = Fake::new(Decision::Allow);
+        update.race = Some(fetched(&root));
+        go(args(true, false), &root, &mut update).0.expect("ok");
+        assert_eq!(std::fs::read(fetched(&root)).expect("ok"), b"new");
+        assert!(no_leftovers(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_broken_policy_note_is_said_even_with_yes() {
+        let root = tmp("note");
+        let mut host = Fake::new(Decision::Ask(Some("tooling.json doesn't parse".into())));
+        let (r, _, err) = go(args(false, true), &root, &mut host);
+        r.expect("ok");
+        assert!(err.contains("tooling.json doesn't parse"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_app_in_applications_of_another_version_is_noted_and_opened() {
+        let root = tmp("apps");
+        let app = root.join("Applications/simee.app");
+        std::fs::create_dir_all(app.join("Contents")).expect("ok");
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleShortVersionString</key><string>1.0.0</string></dict></plist>",
+        )
+        .expect("ok");
+        let mut c = ctx(&root);
+        c.target = "aarch64-apple-darwin";
+        c.places.apps_dirs = vec![root.join("Applications")];
+        let mut host = Fake::new(Decision::Refuse("never".into()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(args(false, false), &c, &mut host, &mut out, &mut err).expect("ok");
+        let err = String::from_utf8(err).expect("ok");
+        assert!(err.contains("is version 1.0.0, not this simee's 9.8.7"), "{err}");
+        assert!(host.downloads.is_empty());
+        assert_eq!(host.launched[0].0, PathBuf::from("/usr/bin/open"));
+        assert_eq!(host.launched[0].1, vec!["-n".to_owned(), app.display().to_string(), "--args".into(), "--scene".into(), "demo".into()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

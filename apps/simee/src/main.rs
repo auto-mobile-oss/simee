@@ -208,11 +208,13 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Open the desktop window of this simee's version: one installed beside simee, else one
-    /// fetched earlier into the state directory, else the release's build, downloaded with the
-    /// host's curl after the tooling policy's download class agrees (a prompt; `--yes` answers it),
-    /// checked against its SHA-256 and unpacked there. Returns once the window is starting.
-    Desktop(desktop_cli::DesktopArgs),
+    /// Open the desktop window of this simee's version: one installed beside simee or in its
+    /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
+    /// earlier into the state directory, else the release's build, downloaded with the host's curl
+    /// after the tooling policy's download class agrees (a prompt; `--yes` answers it), checked
+    /// against its SHA-256 and unpacked there. Returns once the window is starting.
+    #[command(alias = "desktop")]
+    Ui(desktop_cli::DesktopArgs),
     /// Every form factor on every platform: sub-platform and inputs, or why it's unsupported.
     FormFactors {
         #[arg(long)]
@@ -1282,7 +1284,7 @@ fn main() -> Result<()> {
             with_std_streams(|out, _| audit.run(out))?;
             return Ok(());
         }
-        Cmd::Desktop(a) => {
+        Cmd::Ui(a) => {
             let ctx = desktop_cli::Ctx::current()?;
             let mut host = desktop_cli::System { ask: &mut ask_a_person };
             return with_std_streams(|out, err| desktop_cli::run(a.clone(), &ctx, &mut host, out, err));
@@ -2383,8 +2385,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
-        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Desktop(_) => {
-            anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")
+        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
+            anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
         Cmd::Exec { device, env, program, args } => {
             let env: serde_json::Map<String, Value> =
@@ -4249,7 +4251,17 @@ mod tests {
             safety: Default::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
-        assert!(e.to_string().contains("`mcp` and `mcp-audit` don't run through a transport"));
+        assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn ui_opens_the_desktop_and_desktop_is_a_hidden_alias() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["ui", "--yes"]), Ok(Cmd::Ui(a)) if a.yes));
+        assert!(matches!(parse(&["desktop", "--path"]), Ok(Cmd::Ui(a)) if a.path));
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        let listed = |name: &str| help.lines().any(|l| l.trim_start().starts_with(&format!("{name} ")));
+        assert!(listed("ui") && !listed("desktop"), "{help}");
     }
 
     #[test]
