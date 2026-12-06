@@ -38,6 +38,7 @@ use rune::tok::{radius, type_};
 use rune::{Color, El, Icon, Tx, icon, row, text};
 use serde_json::{Value, json};
 use sim_core::frames::Jank;
+use sim_core::platform::Platform;
 
 use crate::debug::{Call, Queue, bytes};
 use crate::icons;
@@ -61,6 +62,8 @@ pub const BUTTON_KEY: &str = "record-button";
 pub const TIME_KEY: &str = "record-time";
 /// The ring dot.
 pub const RING_KEY: &str = "record-ring";
+/// What a shift-click on an Android device says: its audio isn't recorded yet (#1058).
+pub const AUDIO_UNAVAILABLE: &str = "Can't record audio on Android yet: click without Shift to record the video";
 /// The Tools pane's section for the three tools.
 const SECTION: &str = "capture";
 
@@ -69,6 +72,8 @@ const SECTION: &str = "capture";
 pub enum Op {
     /// Starts a take, or stops the one running.
     Toggle,
+    /// Shift-click: starts a take with the device's audio (iOS), or stops the one running.
+    ToggleAudio,
     /// Saves what the ring holds as a recording.
     Save,
     /// Turns "Keep the last 60 s" on or off for the device.
@@ -396,6 +401,21 @@ impl Rec {
     /// A press on the button, for `device`: starts a take, or stops the one running. A call
     /// already out is not asked twice.
     pub fn toggle(&mut self, device: &str) {
+        self.toggle_with(device, json!({"lease_s": 0}));
+    }
+
+    /// A shift-press on the button, for a `platform` device: a take with its audio where the
+    /// device has any to record (iOS, #1057). Android's audio isn't recorded yet (#1058): the press
+    /// says so and starts nothing, rather than a take that silently lacks it. Stopping is the same.
+    pub fn toggle_audio(&mut self, device: &str, platform: Platform) {
+        if self.recording() || platform == Platform::Ios {
+            self.toggle_with(device, json!({"lease_s": 0, "audio": true}));
+        } else if !self.starting() && !self.stopping {
+            self.note = Some(AUDIO_UNAVAILABLE.into());
+        }
+    }
+
+    fn toggle_with(&mut self, device: &str, start: Value) {
         if self.starting() || self.stopping {
             return;
         }
@@ -405,7 +425,7 @@ impl Rec {
             }
             None if self.fixed.is_none() => {
                 // The desktop's own take lasts until it is stopped: no lease to renew.
-                self.starting = self.submit("start", "record_start", device, json!({"lease_s": 0}));
+                self.starting = self.submit("start", "record_start", device, start);
                 if !self.starting {
                     self.note = Some("Can't record: the recorder isn't running".into());
                 }
@@ -824,25 +844,31 @@ fn overlay_at<S: Queue>(v: &View, room: Option<f32>, bottom: f32) -> El {
         );
     }
     let label = button_label(v);
+    let help = if v.recording.is_some() { label.clone() } else { format!("{label} (Shift-click: with audio)") };
     let glyph: &'static Icon = if v.recording.is_some() { &icons::STOP } else { &icons::RECORD_DOT };
     bar = bar.child(
         row()
             .key(BUTTON_KEY)
             .role("button")
-            .label(label.clone())
-            .help(label)
+            .label(label)
+            .help(help)
             .size(BUTTON, BUTTON)
             .center()
             .radius(BUTTON / 2.0)
             .hover(white.alpha(0.16))
             .disabled(v.busy)
-            .on_press(|s: &mut S| s.queue(Action::Record(Op::Toggle)))
+            .on_press_tx(|s: &mut S, tx: &mut Tx| s.queue(Action::Record(press_op(tx.mods()))))
             .child(icon(glyph, 20.0).color(if v.busy { red.alpha(0.5) } else { red })),
     );
     if let Some(take) = &v.recording {
         bar = bar.child(text(elapsed(take.t_ns)).key(TIME_KEY).font(type_::MONO_CAPTION).color(white).w(TIME_W));
     }
     bar
+}
+
+/// What a press on the button asks: Shift-click records with audio.
+fn press_op(mods: rune::Mods) -> Op {
+    if mods.shift { Op::ToggleAudio } else { Op::Toggle }
 }
 
 /// Whether the overlay is on the stage: a screen is shown, and it isn't the media view.
@@ -906,6 +932,11 @@ pub fn apply_main(s: &mut State, op: Op) {
     let Some(udid) = stage_device(s) else { return };
     match op {
         Op::Toggle => s.record.rec.toggle(&udid),
+        Op::ToggleAudio => {
+            if let Some(platform) = s.selected_info().map(|d| d.platform) {
+                s.record.rec.toggle_audio(&udid, platform);
+            }
+        }
         Op::Save => s.record.rec.save(&udid),
         Op::KeepRing => {
             let on = !keeping(s, &udid);
@@ -1420,6 +1451,52 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.actions.contains(&Action::Record(Op::Toggle)), "{:?}", rt.state.actions);
+    }
+
+    #[test]
+    fn a_shift_press_on_an_ios_device_starts_a_take_with_its_audio() {
+        let _g = serial();
+        let mut rec = started();
+        rec.toggle_audio("A1", Platform::Ios);
+        until(&mut rec, "the start finished", |r| !r.starting);
+        assert_eq!(calls(), [("record_start".to_owned(), json!({"device": "A1", "lease_s": 0, "audio": true}))]);
+        // The next press stops it, whichever way it was pressed.
+        rec.toggle_audio("A1", Platform::Ios);
+        until(&mut rec, "the stop finished", |r| !r.stopping);
+        assert_eq!(methods(), ["record_start", "record_stop"]);
+        // A plain press still asks for no audio.
+        let mut plain = started();
+        plain.toggle("A1");
+        until(&mut plain, "the start finished", |r| !r.starting);
+        assert_eq!(calls().last().map(|c| c.1.clone()), Some(json!({"device": "A1", "lease_s": 0})));
+    }
+
+    #[test]
+    fn a_shift_press_on_an_android_device_says_audio_isnt_there_yet_and_sends_nothing() {
+        let _g = serial();
+        let mut rec = started();
+        rec.toggle_audio("A1", Platform::Android);
+        assert!(!rec.starting(), "no take is asked for");
+        assert!(calls().is_empty(), "{:?}", calls());
+        let note = rec.take_note().expect("it says why");
+        assert!(note.contains("audio") && note.contains("Android"), "{note}");
+    }
+
+    #[test]
+    fn the_button_says_shift_clicks_record_audio_until_a_take_runs() {
+        let mut rt = window(scene("record-idle-ios"), (1240.0, 870.0));
+        run(&mut rt, 0.2);
+        assert!(info(&rt, BUTTON_KEY).and_then(|e| e.help).is_some_and(|h| h.contains("Shift-click")));
+    }
+
+    #[test]
+    fn a_shift_click_on_the_button_asks_for_audio_and_a_plain_click_does_not() {
+        // The headless runtime has no way to hold a modifier through a click, so the choice is a
+        // function of the mods the handler reads (`Tx::mods`), tested here, and the button's wiring
+        // of it by the plain press in `a_press_on_the_button_asks_for_a_take_…`.
+        assert_eq!(press_op(Mods::default()), Op::Toggle);
+        assert_eq!(press_op(Mods { shift: true, ..Mods::default() }), Op::ToggleAudio);
+        assert_eq!(press_op(Mods { cmd: true, ..Mods::default() }), Op::Toggle, "only Shift asks for audio");
     }
 
     #[test]
