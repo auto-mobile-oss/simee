@@ -567,7 +567,8 @@ enum Cmd {
         edge: Option<String>,
     },
     /// Scroll what is at a point by --dx/--dy pixels (dy > 0 scrolls down, dx > 0 right), with
-    /// touch drags that rest before each lift (no fling). Prints how many strokes it took.
+    /// touch drags that rest before each lift (no fling), or on an iPad as a trackpad does. Prints
+    /// how many strokes it took, or that it scrolled as a trackpad.
     #[command(allow_negative_numbers = true)]
     Scroll {
         device: String,
@@ -1010,6 +1011,10 @@ enum Cmd {
     /// The device's UI as it changes: the observe frame, then each diff as a JSON line, until the
     /// feed ends, `--count` frames, or Ctrl+C (docs/observe.md "Watching")
     Watch(observe_cli::WatchArgs),
+    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back the device's
+    /// UiAutomation connection, so uiautomator and instrumentation tests can connect; ends its
+    /// watch feed. Android only for now
+    ObserveStop(observe_cli::StopArgs),
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -2177,7 +2182,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Scroll { device, x, y, dy, dx, display } => {
             let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
-            writeln!(out, "{} strokes", r["strokes"])?;
+            match r["via"].as_str() {
+                Some("wheel") => writeln!(out, "scrolled as a trackpad")?,
+                _ => writeln!(out, "{} strokes", r["strokes"])?,
+            }
             input = true;
         }
         Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display } => {
@@ -2443,6 +2451,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Prefs(a) => prefs_cli::run(a, &mut call, out, err)?,
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
         Cmd::Watch(a) => observe_cli::watch(a, &mut call, out, err)?,
+        Cmd::ObserveStop(a) => observe_cli::stop_reader(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();

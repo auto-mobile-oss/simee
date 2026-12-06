@@ -17,9 +17,10 @@ use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
 use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
-use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
+use sim_core::pointer::{self, Held, HeldPointer, Mover, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::{Epoch, Rotation};
+use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
@@ -2686,16 +2687,23 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
     played.map(|()| Value::Null)
 }
 
-/// `scroll` (#1243) as planned touch drags on the screen in use ([`sim_core::scroll`]): the plan
-/// needs that screen's size (upright, or the panel's with `panel`), so it is made on the input
-/// worker. The pointer service's
-/// own scroll is untried here (the issue's research step); a drag scrolls every iOS version.
+/// `scroll` (#1243). On an iPad's main screen, as a trackpad scrolls ([`wheel_on`]); elsewhere,
+/// or where the pointer service can't scroll, as planned touch drags on the screen in use
+/// ([`sim_core::scroll`]): the plan needs that screen's size (upright, or the panel's with
+/// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
+/// scrolls nothing (iOS 26.5 and 27.2), so it always drags.
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     if which == duo::Display::CarPlay {
         return Err("`scroll` is for the device's own screen, not CarPlay's".into());
     }
     let (at, dx, dy) = scroll_params(p)?;
+    if which == duo::Display::Active
+        && !panel
+        && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
+    {
+        return Ok(answer);
+    }
     let mut strokes = 0;
     input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
@@ -2703,7 +2711,43 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         strokes = plan.len();
         play(hid, screen, &sim_core::scroll::samples(&plan), None)
     })?;
-    Ok(json!({"strokes": strokes}))
+    Ok(json!({"strokes": strokes, "via": "drag"}))
+}
+
+/// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
+/// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
+/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
+/// (drag instead) on anything but an iPad, while `pointer` holds a button, or where the runtime
+/// can't scroll the pointer ([`Hid::can_pointer_scroll`], checked before the pointer moves, so a
+/// device that drags never homes it). The device's pointer mark ([`PointerMark`]) is held from the
+/// move to the scroll's end, so another simee process's pointer can't move in between. A failure
+/// after the scroll began still ends it ([`sim_core::scroll::send_wheel`]).
+fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
+    let boot = input.boot(udid)?;
+    if !matches!(input.pointer.get(boot), Held::Nothing) {
+        return Ok(None);
+    }
+    let scale = match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll().map(|()| hid.scale())))? {
+        Ok(scale) if scale > 0.0 => scale,
+        Ok(_) => 1.0,
+        Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
+        Err(other) => return Err(err(other)),
+    };
+    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    if plan.is_empty() {
+        return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
+    }
+    let mut mark = PointerMark::hold(input, udid)?;
+    pointer_marked(input, udid, &json!({"x": at.x, "y": at.y}), &mut mark)?;
+    let sent = input.run(udid, false, |hid, _| {
+        let started = Instant::now();
+        match sim_core::scroll::send_wheel(&plan, || started.elapsed(), sleep, |e| hid.pointer_scroll(e.dx, e.dy, e.phase)) {
+            Ok(()) => Ok(true),
+            Err(WheelStopped { error: sim_coresim::Error::Unavailable(_), sent: 0 }) => Ok(false),
+            Err(stopped) => Err(err(stopped.error)),
+        }
+    })?;
+    Ok(sent.then(|| json!({"strokes": 1, "via": "wheel"})))
 }
 
 /// `pinch`, `multi_touch`, `drag_path` and `drag_and_drop` (#1176), planned on the screen in use as `scroll` is
@@ -2851,27 +2895,102 @@ fn vision_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     Ok(json!({"yaw": next.head.yaw, "pitch": next.head.pitch, "position": next.head.position, "pinching": next.pinch.is_some()}))
 }
 
+/// This process's token in the device's pointer mark ([`Mover::owner`]): its PID with the time it
+/// first moved a pointer, so a reused PID is another owner.
+fn mark_owner() -> u64 {
+    static OWNER: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        (u64::from(std::process::id()) << 32) | (nanos as u64 & 0xffff_ffff)
+    })
+}
+
+/// How long a pointer call waits for another simee process moving the same device's pointer.
+const MARK_WAIT: Duration = Duration::from_secs(30);
+
+/// A device's pointer mark, held: `<data>/simee/pointer-mark` holds the [`Mover`] that last moved
+/// the pointer, and its `flock`, held from before a call's first move to its end, keeps two simee
+/// processes (a server, the desktop, a CLI call) from moving one pointer at once. Released on drop.
+struct PointerMark {
+    file: std::fs::File,
+    /// The mark as read when taken (`None`: none yet, or unreadable, so the call homes).
+    last: Option<Mover>,
+}
+
+impl PointerMark {
+    /// Takes `udid`'s mark, waiting up to [`MARK_WAIT`] for another process that holds it.
+    fn hold(input: &mut Input, udid: &str) -> Result<Self, String> {
+        input.boot(udid)?;
+        let data = input.device.as_ref().map(Device::data_path).ok_or("no device")?;
+        let path = Path::new(&data).join("simee").join("pointer-mark");
+        let fail = |e: std::io::Error| format!("taking the device's pointer mark ({}): {e}", path.display());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(fail)?;
+        let deadline = Instant::now() + MARK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "another simee process has been moving this device's pointer for {}s; try again when it's done",
+                        MARK_WAIT.as_secs()
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
+            }
+        }
+        let mut text = String::new();
+        let last = std::io::Read::read_to_string(&mut file, &mut text).ok().and_then(|_| Mover::parse(&text));
+        Ok(Self { file, last })
+    }
+
+    /// Writes this process's next mark, before the call moves the pointer: the mark written, or
+    /// `None` when it couldn't be (the next call homes).
+    fn claim(&mut self) -> Option<Mover> {
+        use std::io::{Seek, Write};
+        let mine = Mover::next(self.last, mark_owner());
+        let written = self.file.set_len(0).and_then(|()| self.file.rewind()).and_then(|()| self.file.write_all(mine.render().as_bytes()));
+        self.last = Some(mine);
+        written.is_ok().then_some(mine)
+    }
+}
+
 /// `pointer`: brings the iPad's pointer to a point (pixels) and hovers, clicks, presses or releases
 /// a button there, or drags from it to another. The pointer only moves relatively, so it moves on
-/// from where the last call on this server in this boot left it, or from where a held button
+/// from where the last call on this server in this boot left it (while no other simee process
+/// has moved it since: the device's [`PointerMark`]), or from where a held button
 /// (`down`) keeps it, and is homed against the screen's edges first (`sim_core::pointer`) when
-/// neither is known: the first call, after a failure or a rotation, and every
+/// neither is known: the first call, after another process's move, a failure or a rotation, and every
 /// [`pointer::REHOME_EVERY`] calls (touches, the only other input, don't move the pointer). A
 /// `down` that no later call could see (a CLI call run in its own process), an `up` with nothing held, and a
 /// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]).
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
+    pointer_request(p)?;
+    let mut mark = PointerMark::hold(input, udid)?;
+    pointer_marked(input, udid, p, &mut mark)
+}
+
+/// [`pointer_on`] holding the device's pointer mark: it moves on from where this process left the
+/// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
+/// writes its own before it sends anything.
+fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMark) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
     let boot = input.boot(udid)?;
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
+    let last = mark.last;
+    let mine = mark.claim();
     let result = input.run(udid, true, |hid, screen| {
         let screen = screen.ok_or("no screen size")?;
         // Where the pointer is known to be, under the interface orientation the screen shows now:
         // a rotation made by another process (the desktop, Simulator.app) homes it too.
         let epoch = Epoch::new(turns, screen.ui);
-        let from = kept.start(boot, epoch);
+        let from = kept.start(boot, epoch, last);
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
@@ -2936,7 +3055,7 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
         Ok((left(to, buttons), known(to, late), from.is_none(), epoch))
     });
     match result {
-        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch),
+        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch, mine),
         Err(e) => {
             input.pointer.failed(boot, held, drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down));
             return Err(e);
@@ -3415,18 +3534,56 @@ fn apply_profile(device: &Device, profile: &Profile, undo: bool) -> Result<Appli
     // has no shell, so each call is its own spawn (~0.1-0.4 s), and `exec` reports no exit
     // status: a failed call is one that printed an error, and the effect is read back from
     // launchd's own lists.
-    apply_recorded(&sim_core::launchd::ledger_path(&device.info().udid), profile, undo, |args| {
-        device.exec("launchctl", &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &[]).map_err(err)
-    })
+    apply_recorded(&sim_core::launchd::ledger_path(&device.info().udid), profile, undo, &mut DeviceLaunchctl(device))
+}
+
+/// How many `disable`/`enable`/`bootout` spawns [`apply_jobs`] has in flight at once. The device's
+/// launchd doesn't serialize them: 8 concurrent `launchctl print-disabled` took about 2.8 times
+/// one call's wall time, not 8 (measured through simctl, iOS 27.2, #112).
+const LAUNCHCTL_POOL: usize = 8;
+
+/// A device's launchctl, one call (its arguments) at a time or a batch at once.
+trait Launchctl {
+    fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String>;
+
+    /// Runs every call of `calls` (at most [`LAUNCHCTL_POOL`]), in no particular order but all
+    /// started before any is waited for; one result per call, in order.
+    fn run_all(&mut self, calls: &[Vec<&str>]) -> Vec<Result<sim_coresim::ExecOutput, String>> {
+        calls.iter().map(|args| self.run(args)).collect()
+    }
+}
+
+/// Any one-call-at-a-time runner: its batches run in turn.
+impl<F: FnMut(&[&str]) -> Result<sim_coresim::ExecOutput, String>> Launchctl for F {
+    fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
+        self(args)
+    }
+}
+
+/// The runtime's launchctl in `device` (a bare `launchctl` would be the host's, see AGENTS.md).
+struct DeviceLaunchctl<'a>(&'a Device);
+
+impl DeviceLaunchctl<'_> {
+    fn start(&self, args: &[&str]) -> Result<sim_coresim::Running, String> {
+        self.0.exec_start("launchctl", &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &[]).map_err(err)
+    }
+}
+
+impl Launchctl for DeviceLaunchctl<'_> {
+    fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
+        self.start(args)?.wait(None).map_err(err)
+    }
+
+    fn run_all(&mut self, calls: &[Vec<&str>]) -> Vec<Result<sim_coresim::ExecOutput, String>> {
+        // Every spawn first (each returns once the program has started), then each read to EOF in
+        // turn: a launchctl change prints a line at most, so none blocks on a full pipe meanwhile.
+        let started: Vec<_> = calls.iter().map(|args| self.start(args)).collect();
+        started.into_iter().map(|r| r.and_then(|r| r.wait(None).map_err(err))).collect()
+    }
 }
 
 /// [`apply_profile`] over `run`, with the ledger at `ledger`: read before, written after.
-fn apply_recorded(
-    ledger: &Path,
-    profile: &Profile,
-    undo: bool,
-    mut run: impl FnMut(&[&str]) -> Result<sim_coresim::ExecOutput, String>,
-) -> Result<Applied, String> {
+fn apply_recorded(ledger: &Path, profile: &Profile, undo: bool, run: &mut impl Launchctl) -> Result<Applied, String> {
     // The lock covers each read-modify-write of the ledger, not the launchctl spawns between (a
     // farm's apply is tens of seconds, longer than a lock is held before it counts as stale).
     if undo {
@@ -3435,7 +3592,7 @@ fn apply_recorded(
             read_ledger(ledger)?.undo(profile.name, profile.disabled, &profile_table())
         };
         let enable: Vec<&str> = plan.enable().collect();
-        let (mut applied, _) = apply_jobs(&enable, true, &mut run)?;
+        let (mut applied, _) = apply_jobs(&enable, true, run)?;
         applied.kept = plan.kept;
         // The ledger is read again: another process may have applied a profile meanwhile.
         let _lock = lock_ledger(ledger)?;
@@ -3444,7 +3601,7 @@ fn apply_recorded(
         write_ledger(ledger, &record)?;
         Ok(applied)
     } else {
-        let (applied, before) = apply_jobs(profile.disabled, false, &mut run)?;
+        let (applied, before) = apply_jobs(profile.disabled, false, run)?;
         let _lock = lock_ledger(ledger)?;
         let mut record = read_ledger(ledger)?;
         let changed = match before {
@@ -3469,33 +3626,34 @@ fn lock_ledger(ledger: &Path) -> Result<sim_android::StateLock, String> {
     sim_android::StateLock::take(dir, file)
 }
 
-/// [`apply_profile`] for `labels` over `run`, one launchctl call (its arguments) at a time; also
-/// returns `print-disabled` from before (`None` for an undo, or when it couldn't run).
-fn apply_jobs(
-    labels: &[&str],
-    undo: bool,
-    mut run: impl FnMut(&[&str]) -> Result<sim_coresim::ExecOutput, String>,
-) -> Result<(Applied, Option<String>), String> {
-    let loaded = if undo { String::new() } else { run(&["list"]).map(|o| o.stdout).unwrap_or_default() };
-    let before = if undo { None } else { run(&["print-disabled", "system"]).map(|o| o.stdout).ok() };
+/// [`apply_profile`] for `labels` over `run`: the reads one at a time, the changes in batches of
+/// [`LAUNCHCTL_POOL`] (each batch's `disable`s, then its `bootout`s); also returns
+/// `print-disabled` from before (`None` for an undo, or when it couldn't run).
+fn apply_jobs(labels: &[&str], undo: bool, run: &mut impl Launchctl) -> Result<(Applied, Option<String>), String> {
+    let loaded = if undo { String::new() } else { run.run(&["list"]).map(|o| o.stdout).unwrap_or_default() };
+    let before = if undo { None } else { run.run(&["print-disabled", "system"]).map(|o| o.stdout).ok() };
     let listed = before.clone().unwrap_or_default();
     let todo = if undo { labels.to_vec() } else { still_on(labels, &loaded, &listed) };
     let already: Vec<&str> = labels.iter().copied().filter(|l| !todo.contains(l)).collect();
     let mut refused = Vec::new();
-    for label in &todo {
-        let target = format!("system/{label}");
-        let changed = run(&[if undo { "enable" } else { "disable" }, &target]);
-        if changed.as_ref().map_or(true, |o| launchctl_refused(&o.stderr)) {
-            refused.push(*label);
+    for chunk in todo.chunks(LAUNCHCTL_POOL) {
+        let targets: Vec<String> = chunk.iter().map(|label| format!("system/{label}")).collect();
+        let verb = if undo { "enable" } else { "disable" };
+        let changes: Vec<Vec<&str>> = targets.iter().map(|t| vec![verb, t.as_str()]).collect();
+        for (label, changed) in chunk.iter().zip(run.run_all(&changes)) {
+            if changed.as_ref().map_or(true, |o| launchctl_refused(&o.stderr)) {
+                refused.push(*label);
+            }
         }
         if !undo {
             // Reports failure in a simulator even when it stops the job: not read.
-            let _ = run(&["bootout", &target]);
+            let stops: Vec<Vec<&str>> = targets.iter().map(|t| vec!["bootout", t.as_str()]).collect();
+            run.run_all(&stops);
         }
     }
     // Nothing changed (a device whose disables were preset before its boot): the listing read
     // before is the one after.
-    let disabled = if todo.is_empty() { listed } else { run(&["print-disabled", "system"])?.stdout };
+    let disabled = if todo.is_empty() { listed } else { run.run(&["print-disabled", "system"])?.stdout };
     Ok((profile_outcome(labels, &loaded, &already, &refused, &disabled, undo), before))
 }
 
@@ -3739,7 +3897,8 @@ struct Settled {
 }
 
 /// Waits until the booted device `udid` is settled by `rule`, reading its process tree (its
-/// `launchd_sim` and descendants, nothing else on the host) once a second. `since_boot`: the
+/// `launchd_sim` and descendants, nothing else on the host) every
+/// [`crate::settle::IOS_SAMPLE_EVERY`]. `since_boot`: the
 /// device was just booted, so the CPU its tree used before the first sample counts too.
 fn wait_settled(udid: &str, rule: crate::settle::Rule, timeout: Duration, since_boot: bool) -> Settled {
     let start = std::time::Instant::now();
@@ -3759,7 +3918,7 @@ fn wait_settled(udid: &str, rule: crate::settle::Rule, timeout: Duration, since_
         if start.elapsed() >= timeout {
             return Settled { at: None, settler };
         }
-        sleep(Duration::from_secs(1));
+        sleep(crate::settle::IOS_SAMPLE_EVERY);
     }
 }
 
@@ -6380,12 +6539,25 @@ mod tests {
         disabled: std::collections::BTreeMap<String, bool>,
         refuse: Vec<String>,
         calls: Vec<String>,
+        /// The size of each batch run at once ([`Launchctl::run_all`]).
+        batches: Vec<usize>,
+    }
+
+    impl Launchctl for FakeLaunchctl {
+        fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
+            FakeLaunchctl::run(self, args)
+        }
+
+        fn run_all(&mut self, calls: &[Vec<&str>]) -> Vec<Result<sim_coresim::ExecOutput, String>> {
+            self.batches.push(calls.len());
+            calls.iter().map(|args| FakeLaunchctl::run(self, args)).collect()
+        }
     }
 
     impl FakeLaunchctl {
         fn new(loaded: &[&str]) -> Self {
             let loaded = loaded.iter().enumerate().map(|(i, l)| ((*l).to_owned(), Some(100 + i as i32))).collect();
-            Self { loaded, disabled: Default::default(), refuse: Vec::new(), calls: Vec::new() }
+            Self { loaded, disabled: Default::default(), refuse: Vec::new(), calls: Vec::new(), batches: Vec::new() }
         }
 
         fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
@@ -6431,7 +6603,7 @@ mod tests {
         let mut loaded = slim.disabled.to_vec();
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
+        let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
         assert_eq!(r, Applied { changed: 80, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
         assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (80, 80, 0));
         assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 80);
@@ -6439,13 +6611,13 @@ mod tests {
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again").0;
+        let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
         assert_eq!((r.changed, r.already, r.failed.len()), (80, 80, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
-        let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone").0;
+        let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
         assert_eq!(r.to_json(true), json!({"enabled": 80, "failed": [], "kept": []}));
         assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (80, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
@@ -6453,8 +6625,34 @@ mod tests {
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
+        let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
         assert_eq!((r.changed, r.failed), (79, vec!["com.apple.linkd".to_owned()]));
+    }
+
+    #[test]
+    fn a_profiles_changes_run_eight_at_a_time_each_batch_disabled_before_it_is_stopped() {
+        let slim = profile("slim").expect("slim");
+        let n = slim.disabled.len();
+        let mut lc = FakeLaunchctl::new(slim.disabled);
+        apply_jobs(slim.disabled, false, &mut lc).expect("applied");
+        // 80 labels: 10 batches of disables and 10 of bootouts, never more than 8 at once.
+        assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
+        assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
+        assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));
+        // The reads stay single, and each batch's disables come before its bootouts.
+        assert_eq!(&lc.calls[..2], ["list", "print-disabled system"]);
+        let verbs: Vec<&str> = lc.calls[2..lc.calls.len() - 1].iter().map(|c| c.split(' ').next().unwrap_or_default()).collect();
+        for (i, chunk) in verbs.chunks(2 * LAUNCHCTL_POOL).enumerate() {
+            let k = chunk.len() / 2;
+            assert!(chunk[..k].iter().all(|v| *v == "disable") && chunk[k..].iter().all(|v| *v == "bootout"), "batch {i}: {chunk:?}");
+        }
+        assert_eq!(lc.calls.last().map(String::as_str), Some("print-disabled system"));
+
+        // Undo enables in batches too, and stops nothing.
+        lc.batches.clear();
+        apply_jobs(slim.disabled, true, &mut lc).expect("undone");
+        assert_eq!(lc.batches.len(), n.div_ceil(LAUNCHCTL_POOL));
+        assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)));
     }
 
     /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).
@@ -6549,7 +6747,7 @@ mod tests {
         let mut lc = FakeLaunchctl::new(&[]);
         lc.disabled.insert("com.apple.chronod".to_owned(), true);
         let mut failed_once = false;
-        apply_recorded(&ledger, automobile, false, |a| {
+        apply_recorded(&ledger, automobile, false, &mut |a: &[&str]| {
             if a[0] == "print-disabled" && !std::mem::replace(&mut failed_once, true) {
                 return Err("spawn failed".to_owned());
             }
@@ -6560,9 +6758,9 @@ mod tests {
         assert_eq!(record.applied, ["automobile"]);
         assert!(record.prior.iter().all(|(_, p)| *p == sim_core::launchd::Prior::Unknown), "{:?}", record.prior);
         // A later apply with a good read doesn't turn them into guesses.
-        apply_recorded(&ledger, automobile, false, |a| lc.run(a)).expect("again");
+        apply_recorded(&ledger, automobile, false, &mut lc).expect("again");
         assert!(read_ledger(&ledger).expect("ledger").prior.iter().all(|(_, p)| *p == sim_core::launchd::Prior::Unknown));
-        let r = apply_recorded(&ledger, automobile, true, |a| lc.run(a)).expect("undone");
+        let r = apply_recorded(&ledger, automobile, true, &mut lc).expect("undone");
         assert_eq!(r.to_json(true)["enabled"], 0, "nothing was read, so nothing is enabled");
         assert_eq!(r.kept.len(), 3, "all three are left as they are");
         assert_eq!(lc.disabled.get("com.apple.chronod"), Some(&true));
@@ -6601,10 +6799,10 @@ mod tests {
         let ledger = dir.join("booted").join(sim_core::launchd::LEDGER_FILE);
         std::fs::create_dir_all(ledger.parent().expect("dir")).expect("dir");
         let mut lc = FakeLaunchctl::new(&[]);
-        apply_recorded(&ledger, automobile, false, |a| lc.run(a)).expect("automobile");
-        apply_recorded(&ledger, slim, false, |a| lc.run(a)).expect("slim");
+        apply_recorded(&ledger, automobile, false, &mut lc).expect("automobile");
+        apply_recorded(&ledger, slim, false, &mut lc).expect("slim");
         lc.calls.clear();
-        let r = apply_recorded(&ledger, automobile, true, |a| lc.run(a)).expect("undone");
+        let r = apply_recorded(&ledger, automobile, true, &mut lc).expect("undone");
         assert_eq!(r.to_json(true), json!({"enabled": 1, "failed": [], "kept": ["com.apple.PosterBoard", "com.apple.chronod"]}));
         assert_eq!(lc.calls, ["enable system/com.apple.liveactivitiesd", "print-disabled system"]);
         assert_eq!(lc.disabled.get("com.apple.PosterBoard"), Some(&true), "slim still holds PosterBoard");

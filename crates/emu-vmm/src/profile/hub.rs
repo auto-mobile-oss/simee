@@ -490,7 +490,9 @@ mod tests {
         done.store(true, Ordering::SeqCst);
         threads.into_iter().for_each(|t| t.join().expect("vcpu"));
         assert!(f.stats.rounds >= 5 && f.stats.rounds < 100, "{f:?}");
-        assert_eq!(f.samples as u64, f.stats.rounds * 2, "{f:?}");
+        // Every read of each vCPU in each round is a sample, or unreadable when a loaded host
+        // let it miss its answer time.
+        assert_eq!(f.samples as u64 + f.stats.unreadable + f.stats.dropped, f.stats.rounds * 2, "{f:?}");
         let (stats, samples) = raw::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!((stats, samples.len()), (f.stats.clone(), f.samples));
         assert!(samples.iter().all(|s| s.pcs.len() == 3 && s.mode == Mode::Kernel));

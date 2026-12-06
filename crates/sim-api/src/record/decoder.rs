@@ -583,9 +583,10 @@ impl Media {
     fn read_index(&mut self) -> Result<(), Failure> {
         let Media::Segments { video_dir, init_of, .. } = self else { return Ok(()) };
         let text = std::fs::read_to_string(video_dir.join("index.jsonl")).map_err(|e| Failure::reading("video/index.jsonl", &e))?;
+        let mut current = String::new();
         for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
             let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
-            init_of.insert(seq, line["init"].as_str().unwrap_or("init.mp4").to_owned());
+            init_of.insert(seq, sim_core::playback::carry_init(&mut current, line["init"].as_str()).to_owned());
         }
         Ok(())
     }

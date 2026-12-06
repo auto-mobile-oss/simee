@@ -1049,7 +1049,8 @@ pub fn screen(s: &State) -> El {
         .on_key(device_key)
         .on_key_up(|s: &mut State, k: &KeyEvent, _: &mut Tx| crate::vision_nav::key_up(s, k))
         .on_wheel(|s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
-            let on = crate::vision_nav::wheel(s, e.dy);
+            // A headset in Navigate moves along its view; a phone or a tablet scrolls (#1243).
+            let on = crate::vision_nav::wheel(s, e.dy) || crate::wheel_scroll::on_wheel(s, &e, std::time::Instant::now());
             if on {
                 tx.request_poll();
             }
