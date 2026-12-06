@@ -73,6 +73,9 @@ pub struct StartArgs {
     /// Don't pin the recording against pruning (it is pinned by default).
     #[arg(long)]
     no_keep: bool,
+    /// Also record the device's audio (video only by default).
+    #[arg(long)]
+    audio: bool,
     #[arg(long)]
     json: bool,
 }
@@ -248,7 +251,7 @@ const FOREGROUND_POLL: Duration = Duration::from_millis(250);
 pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, detach, lease, no_keep, json }) => {
+        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, detach, lease, no_keep, audio, json }) => {
             let mut params = json!({"device": device});
             let video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
                 .into_iter()
@@ -259,6 +262,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             if no_keep {
                 params["keep"] = json!(false);
+            }
+            if audio {
+                params["audio"] = json!(true);
             }
             if detach {
                 api.server().map_err(|e| {
@@ -685,7 +691,41 @@ mod tests {
     }
 
     fn start(device: &str, fps: Option<u32>, max_size: Option<u32>, no_keep: bool, detach: bool, lease: Option<u64>) -> RecordCmd {
-        RecordCmd::Start(StartArgs { device: device.into(), fps, max_size, bitrate: None, detach, lease, no_keep, json: false })
+        RecordCmd::Start(StartArgs {
+            device: device.into(),
+            fps,
+            max_size,
+            bitrate: None,
+            detach,
+            lease,
+            no_keep,
+            audio: false,
+            json: false,
+        })
+    }
+
+    #[derive(clap::Parser)]
+    struct Wrap {
+        #[command(flatten)]
+        args: StartArgs,
+    }
+
+    fn parsed_start(argv: &[&str]) -> RecordCmd {
+        use clap::Parser;
+        RecordCmd::Start(Wrap::try_parse_from(std::iter::once("start").chain(argv.iter().copied())).expect("parses").args)
+    }
+
+    #[test]
+    fn the_audio_flag_reaches_the_params_and_leaving_it_out_omits_the_field() {
+        let mut with = Fake::default();
+        run_cmd(parsed_start(&["pixel", "--audio"]), &mut with, 0);
+        assert_eq!(with.calls[0], (true, "record_start".into(), json!({"device": "pixel", "lease_s": 30, "audio": true})));
+        let mut detached = Fake::default();
+        run_cmd(parsed_start(&["pixel", "--audio", "--detach"]), &mut detached, 0);
+        assert_eq!(detached.calls[0].2["audio"], json!(true));
+        let mut without = Fake::default();
+        run_cmd(parsed_start(&["pixel"]), &mut without, 0);
+        assert!(without.calls[0].2.get("audio").is_none(), "{:?}", without.calls[0]);
     }
 
     fn run_cmd(command: RecordCmd, api: &mut Fake, stops_after: usize) -> String {

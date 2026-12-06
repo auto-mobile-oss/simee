@@ -275,7 +275,7 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 ## Recordings
 
 ```bash
-simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--audio] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
@@ -298,6 +298,7 @@ The foreground `start` is the device's recorder owner when no other process reco
 ends with the command, so Ctrl-C (or the process dying) is what stops it. Its lease is 30 s, renewed every 10 s while the command lives, so a killed command leaves a take (one in another process that owns the device) recording for 30 s at most. Without an owner on the device it is the owner itself.
 On Ctrl-C it stops the take and, when recordings wait for the transcode and no worker holds
 `recordings/transcode.lock`, starts a detached low-priority worker and returns without waiting.
+`--audio` also records the device's audio (the API's `audio: true`); without it the take is video only.
 `--detach` hands the take to a `simee serve` of this build and refuses when none answers; the
 server holds it until `record stop`, its lease (`--lease`, 120 s by default, renewed only by
 `record status <id> --lease-token`) or its exit. `record stop`, `mark` and `status` find the
