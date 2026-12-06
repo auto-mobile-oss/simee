@@ -480,21 +480,23 @@ The user types one more letter into the title field above.
 
 ## Mapping to AutoMobile's node fields
 
+CtrlProxy parity, the checked field mapping and the AutoMobile-side changes are in [AutoMobile on simee's observe and watch](automobile-observe.md).
+
 AutoMobile's `ViewHierarchyNode` (its `src/models/ViewHierarchyResult.ts`) is flat on Android and
 nests attributes under `$` from iOS CtrlProxy; its booleans arrive as the strings `"true"` and
 `"false"`. A converter from this format fills it so:
 
 | AutoMobile | From this format |
 | --- | --- |
-| `text` | Android: `native.text`. iOS: `label`, or `value` for a `text_field` |
+| `text` | Android: `native.text`. iOS: `label`, for every element (text fields included) |
 | `content-desc` | Android: `native.desc` |
 | `value` | `value` |
 | `resource-id` | `identifier` |
-| `class` | `native.class` (Android), `role` (iOS) |
+| `class` | Android: `native.class`. iOS: a UIKit class name derived from `role` (`UIButton`, `UILabel`, `UITextField`) |
 | `hint-text` | `hint` |
-| `bounds` | `{left, top, right, bottom}` from `bounds`; on iOS divided by the window's display's `scale` to give points, keeping the fraction; on Android left in pixels |
+| `bounds` | `{left, top, right, bottom}` from `bounds`; on iOS divided by the window's display's `scale` to give points, then truncated toward zero to whole points as AutoMobile's runner does; on Android left in pixels |
 | `clickable` | `"true"` when `actions` holds `click` or `native.flags` holds `clickable` |
-| `enabled`, `focusable`, `selected`, `checked` | the booleans, as `"true"`/`"false"`; null leaves the field out |
+| `enabled`, `focusable`, `selected`, `checked` | `"true"` when true; false and null leave the field out, except Android's `enabled` (only `"false"` is written) and `checked` (`"true"` or `"false"` when checkable); iOS leaves out `enabled` and `focusable` |
 | `checkable` | `"true"` when `checked` isn't null |
 | `scrollable` | `"true"` when `native.flags` holds `scrollable` or an action starts with `scroll` |
 | `heading` | `"true"` when `heading` is true |
