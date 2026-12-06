@@ -262,6 +262,8 @@ before.** Each is ready to paste.
    Replace the SDK's broadcasts to CtrlProxy (`EVENT_BATCH`, `ANR`) with a socket that works without
    CtrlProxy installed; needs a matching simee design issue.
 
-The fixtures named in item 2 (one Android envelope, one iOS envelope and a diff, with a sim-core test
-that projects each into AutoMobile's shape) are part of #2123 and land with the v1 codec in
-`crates/sim-core/src/a11y/wire.rs`.
+The fixtures named in item 2 live in `crates/sim-core/testdata/observe/`. `android-settings-api36.json` is
+`simee observe` on an API 36 AVD showing Settings, cut to the search bar and two rows, and the sim-core test
+`a11y/automobile_fixture_tests.rs` parses it with the v1 types and checks the Android mapping above (text,
+resource id, class, pixel bounds, string booleans). The iOS envelope and a diff are not captured yet: `observe` on
+an iOS device still answers `unsupported` until the envelope step (#2180) lands, and the fixtures follow it.
