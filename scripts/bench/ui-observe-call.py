@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One round of `observe` and `watch` timings against a running `simee serve`; prints key=value lines.
 
-    ui-observe-call.py SOCKET DEVICE ADB SERIAL OBSERVES TAPS
+    ui-observe-call.py SOCKET DEVICE ADB SERIAL OBSERVES TAPS [IDLE]
 
 The device shows the Contacts app's new-contact form with a text field focused; the round measures,
 on the host's monotonic clock:
@@ -14,6 +14,8 @@ on the host's monotonic clock:
          from sending `type` to the first diff frame that arrives after it (p50 and p95), and the
          diff's bytes (p50).
   cpu    the reader's CPU, % of a core, over the watch phase (guest /proc/<pid>/stat).
+  idle   IDLE seconds (default 0: skipped) with no input after the watch phase, the long poll still
+         running: diff frames per minute (the target is 0).
 Used by ui-observe.sh. Exits 1 with the reason when the setup or a call fails.
 """
 import json
@@ -55,10 +57,11 @@ def walk(n):
 
 
 def main(argv):
-    if len(argv) != 6:
+    if len(argv) not in (6, 7):
         sys.exit(__doc__)
-    sock, device, adb, serial, observes, taps = argv
+    sock, device, adb, serial, observes, taps = argv[:6]
     observes, taps = int(observes), int(taps)
+    idle = int(argv[6]) if len(argv) == 7 else 0
 
     def sh(*a):
         return subprocess.run([adb, "-s", serial, "shell", *a], capture_output=True, text=True).stdout
@@ -158,6 +161,12 @@ def main(argv):
             lat.append((new[0][0] - t) * 1000)
             dsizes.append(new[0][1])
     c1, t1 = cpu_s(pid), time.monotonic()
+    idle_per_min = None
+    if idle > 0:
+        time.sleep(2)
+        before, ti = len(arrivals), time.monotonic()
+        time.sleep(idle)
+        idle_per_min = (len(arrivals) - before) * 60 / (time.monotonic() - ti)
     stop.set()
     th.join(timeout=5)
     if not lat:
@@ -165,6 +174,8 @@ def main(argv):
     print(f"watch_p50_ms={pct(lat, .5):.1f} watch_p95_ms={pct(lat, .95):.1f} diff_bytes={pct(dsizes, .5)} missed={taps - len(lat)}")
     if c0 is not None and c1 is not None:
         print(f"reader_cpu_pct={100 * (c1 - c0) / (t1 - t0):.2f}")
+    if idle_per_min is not None:
+        print(f"idle_per_min={idle_per_min:.1f}")
 
 
 main(sys.argv[1:])
