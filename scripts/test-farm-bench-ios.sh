@@ -7,7 +7,10 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fails=0
 check() { # description, expected, actual
-  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want '$2', got '$3'"; fails=$((fails + 1)); fi
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else
+    echo "FAIL $1: want '$2', got '$3'"
+    fails=$((fails + 1))
+  fi
 }
 eval "$(sed -n '/^device_dir() {/,/^}/p' "$here/farm-bench-ios.sh")"
 HOME=/home/u
@@ -21,8 +24,9 @@ SIMEE_IOS_DEVICE_SET=/farm/set
 check "a set" "/farm/set/$U" "$(device_dir "$U")"
 SIMEE_IOS_DEVICE_SET=/farm//set/./
 check "plain slashes and dots" "/farm/set/$U" "$(device_dir "$U")"
+# shellcheck disable=SC2034 # read by device_dir, which the eval above defines
 SIMEE_IOS_DEVICE_SET=relative/set
-device_dir "$U" > /dev/null 2>&1
+device_dir "$U" >/dev/null 2>&1
 check "a relative set is refused" 1 $?
 
 [ "$fails" -eq 0 ]
