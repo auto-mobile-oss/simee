@@ -385,6 +385,25 @@ impl Hid {
         self.send_bytes(&indigo::pointer_button(button, pressed, buttons, target, now))
     }
 
+    /// Whether [`Hid::pointer_scroll`] can scroll here: an iPad whose runtime has the scroll
+    /// builder, IOKit's scroll events and the pointer service. [`Error::Unavailable`] (or
+    /// [`Error::Invalid`] on anything but an iPad) when it can't, before anything is sent but the
+    /// pointer service's creation, so a caller can scroll another way without moving the pointer.
+    pub fn can_pointer_scroll(&self) -> Result<()> {
+        self.scroller().map(|_| ())
+    }
+
+    /// What [`Hid::pointer_scroll`] needs, each looked up (the pointer service made) once.
+    fn scroller(&self) -> Result<(Scroll, ScrollFromEventFn, u32)> {
+        self.require(FormFactor::Tablet, "pointer scrolling")?;
+        let scroll = Scroll::get()?;
+        // SAFETY: SimulatorKit's builder: (IOHIDEventRef, target) -> malloc'd message.
+        let build = unsafe {
+            std::mem::transmute::<*mut c_void, ScrollFromEventFn>(self.builder(c"IndigoHIDMessageForScrollEventFromHIDEventRef")?)
+        };
+        Ok((scroll, build, self.pointer_target()?))
+    }
+
     /// Scrolls what is under the pointer by `(dx, dy)` points (dy > 0 scrolls down), one event of a
     /// trackpad scroll ([`sim_core::scroll::wheel`] plans them): an `IOHIDEvent` scroll made by
     /// IOKit, turned into the message Simulator.app sends by
@@ -392,13 +411,7 @@ impl Hid {
     /// child) and sent to the pointer service. iPad only: an iPhone takes the message and scrolls
     /// nothing (iOS 26.5 and 27.2, #1243).
     pub fn pointer_scroll(&self, dx: f64, dy: f64, phase: WheelPhase) -> Result<()> {
-        self.require(FormFactor::Tablet, "pointer scrolling")?;
-        let scroll = Scroll::get()?;
-        // SAFETY: SimulatorKit's builder: (IOHIDEventRef, target) -> malloc'd message.
-        let build = unsafe {
-            std::mem::transmute::<*mut c_void, ScrollFromEventFn>(self.builder(c"IndigoHIDMessageForScrollEventFromHIDEventRef")?)
-        };
-        let target = self.pointer_target()?;
+        let (scroll, build, target) = self.scroller()?;
         // SAFETY: plain argument; the clock always exists.
         let now = unsafe { mach_absolute_time() };
         // SAFETY: IOKit's `IOHIDEventCreateScrollEvent(allocator, timestamp, x, y, z, options)`;
@@ -555,13 +568,68 @@ impl Hid {
     }
 }
 
-/// Turns the builder's "moved" contact into the phase wanted, after checking the message has the
-/// layout the fields are patched for (else [`Error::Unavailable`], never a blind write).
 /// The bytes a SimulatorKit builder wrote in `message`: its header and the events the header
 /// counts, never the block's slack past them (which malloc leaves uninitialized). `None` for a
 /// block too short for its header, or one whose header has a layout [`indigo::message_len`]
 /// doesn't know. The slice is valid until the message is sent or freed.
-/// IOKit's scroll-event functions and CoreFoundation's release, looked up once.
+fn message_bytes<'a>(message: Message) -> Option<&'a mut [u8]> {
+    let base = message.cast::<u8>();
+    // SAFETY: `message` is a live block from malloc (a builder's `calloc`); `malloc_size` reports
+    // its usable size.
+    let size = unsafe { malloc_size(message) };
+    if size < indigo::HEADER_SIZE {
+        return None;
+    }
+    let mut header = [0u8; indigo::HEADER_SIZE];
+    // SAFETY: the block has at least HEADER_SIZE bytes (checked above), and they're initialized:
+    // the builders `calloc` the header and their events together (0xc0 bytes for one event, 0x160
+    // for two, 0x200 for three, in Xcode 26.6's SimulatorKit). `header` is a separate local array.
+    unsafe { ptr::copy_nonoverlapping(base, header.as_mut_ptr(), indigo::HEADER_SIZE) };
+    let len = indigo::message_len(&header).filter(|&len| len <= size)?;
+    // SAFETY: `len` bytes lie inside the block (`len <= size`) and are the header and the events it
+    // counts, all of them zeroed by `calloc` and then written by the builder; the block is ours until
+    // sent, and nothing else reads or writes it while the slice lives.
+    Some(unsafe { std::slice::from_raw_parts_mut(base, len) })
+}
+
+/// Turns the builder's "moved" contact into the phase wanted, after checking the message has the
+/// layout the fields are patched for (else [`Error::Unavailable`], never a blind write).
+fn patch_trackpad(message: Message, phase: Phase) -> Result<()> {
+    use trackpad::*;
+    let base = message.cast::<u8>();
+    // SAFETY: `message` is a live malloc'd block; `malloc_size` reports its usable size.
+    let size = unsafe { malloc_size(message) };
+    let read32 = |offset: usize| {
+        // SAFETY: callers only read offsets below SIZE, which `size >= SIZE` (checked first) covers.
+        unsafe { base.add(offset).cast::<u32>().read_unaligned() }
+    };
+    let known = size >= SIZE
+        && read32(EVENT_SIZE_OFFSET) == EVENT_SIZE
+        // SAFETY: in bounds, as above.
+        && unsafe { base.add(EVENT_COUNT_OFFSET).read() } == EVENT_COUNT
+        && MASKS.iter().all(|&o| read32(o) == POSITION_MASK)
+        && TOUCH_FLAGS.iter().all(|&o| read32(o) == 1);
+    if !known {
+        return Err(Error::Unavailable("IndigoHIDMessageForTrackpadMoveEvent builds a message this version doesn't know".into()));
+    }
+    let write32 = |offset: usize, value: u32| {
+        // SAFETY: offsets are below SIZE, inside the block (checked above); the block is ours until sent.
+        unsafe { base.add(offset).cast::<u32>().write_unaligned(value) }
+    };
+    match phase {
+        Phase::Move => {}
+        Phase::Down => MASKS.iter().zip(BEGAN_MASKS).for_each(|(&o, v)| write32(o, v)),
+        Phase::Up => {
+            MASKS.iter().zip(ENDED_MASKS).for_each(|(&o, v)| write32(o, v));
+            TOUCH_FLAGS.iter().for_each(|&o| write32(o, 0));
+        }
+    }
+    Ok(())
+}
+
+/// The functions [`Hid::pointer_scroll`] makes its scroll events with: IOKit's
+/// `IOHIDEventCreateScrollEvent` and `IOHIDEventSetPhase` (SPI) and CoreFoundation's `CFRelease`,
+/// looked up once per process ([`Scroll::get`]); a missing one is [`Error::Unavailable`].
 #[derive(Clone, Copy)]
 struct Scroll {
     create: CreateScrollFn,
@@ -597,59 +665,6 @@ impl Scroll {
         });
         found.clone().map_err(Error::Unavailable)
     }
-}
-
-fn message_bytes<'a>(message: Message) -> Option<&'a mut [u8]> {
-    let base = message.cast::<u8>();
-    // SAFETY: `message` is a live block from malloc (a builder's `calloc`); `malloc_size` reports
-    // its usable size.
-    let size = unsafe { malloc_size(message) };
-    if size < indigo::HEADER_SIZE {
-        return None;
-    }
-    let mut header = [0u8; indigo::HEADER_SIZE];
-    // SAFETY: the block has at least HEADER_SIZE bytes (checked above), and they're initialized:
-    // the builders `calloc` the header and their events together (0xc0 bytes for one event, 0x160
-    // for two, 0x200 for three, in Xcode 26.6's SimulatorKit). `header` is a separate local array.
-    unsafe { ptr::copy_nonoverlapping(base, header.as_mut_ptr(), indigo::HEADER_SIZE) };
-    let len = indigo::message_len(&header).filter(|&len| len <= size)?;
-    // SAFETY: `len` bytes lie inside the block (`len <= size`) and are the header and the events it
-    // counts, all of them zeroed by `calloc` and then written by the builder; the block is ours until
-    // sent, and nothing else reads or writes it while the slice lives.
-    Some(unsafe { std::slice::from_raw_parts_mut(base, len) })
-}
-
-fn patch_trackpad(message: Message, phase: Phase) -> Result<()> {
-    use trackpad::*;
-    let base = message.cast::<u8>();
-    // SAFETY: `message` is a live malloc'd block; `malloc_size` reports its usable size.
-    let size = unsafe { malloc_size(message) };
-    let read32 = |offset: usize| {
-        // SAFETY: callers only read offsets below SIZE, which `size >= SIZE` (checked first) covers.
-        unsafe { base.add(offset).cast::<u32>().read_unaligned() }
-    };
-    let known = size >= SIZE
-        && read32(EVENT_SIZE_OFFSET) == EVENT_SIZE
-        // SAFETY: in bounds, as above.
-        && unsafe { base.add(EVENT_COUNT_OFFSET).read() } == EVENT_COUNT
-        && MASKS.iter().all(|&o| read32(o) == POSITION_MASK)
-        && TOUCH_FLAGS.iter().all(|&o| read32(o) == 1);
-    if !known {
-        return Err(Error::Unavailable("IndigoHIDMessageForTrackpadMoveEvent builds a message this version doesn't know".into()));
-    }
-    let write32 = |offset: usize, value: u32| {
-        // SAFETY: offsets are below SIZE, inside the block (checked above); the block is ours until sent.
-        unsafe { base.add(offset).cast::<u32>().write_unaligned(value) }
-    };
-    match phase {
-        Phase::Move => {}
-        Phase::Down => MASKS.iter().zip(BEGAN_MASKS).for_each(|(&o, v)| write32(o, v)),
-        Phase::Up => {
-            MASKS.iter().zip(ENDED_MASKS).for_each(|(&o, v)| write32(o, v));
-            TOUCH_FLAGS.iter().for_each(|&o| write32(o, 0));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

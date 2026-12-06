@@ -251,6 +251,41 @@ pub fn wheel(dx: f64, dy: f64) -> Vec<WheelEvent> {
     out
 }
 
+/// A [`send_wheel`] that stopped: the error, and how many of the plan's events went out before it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WheelStopped<E> {
+    pub error: E,
+    pub sent: usize,
+}
+
+/// Sends a [`wheel`] plan through `send`, against deadlines from its first event
+/// ([`crate::gesture::pace`]). A failure after an event went out still ends the scroll: one
+/// still [`WheelPhase::Ended`] event goes out (its own failure ignored) before the error comes
+/// back, so the guest's scroll view isn't left tracking a scroll that never ends. A failure on
+/// the first event (`sent` 0) sent nothing, so the caller can scroll another way. `elapsed` and
+/// `sleep` are injected, so a fake clock tests this anywhere.
+pub fn send_wheel<E>(
+    plan: &[WheelEvent],
+    elapsed: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+    mut send: impl FnMut(&WheelEvent) -> Result<(), E>,
+) -> Result<(), WheelStopped<E>> {
+    let delays: Vec<Duration> = plan.iter().map(|e| e.delay).collect();
+    let mut sent = 0;
+    let result = crate::gesture::pace(&delays, elapsed, sleep, |i| {
+        send(&plan[i])?;
+        sent = i + 1;
+        Ok(())
+    });
+    result.map_err(|error| {
+        let failed = plan.get(sent).map(|e| e.phase);
+        if sent > 0 && failed != Some(WheelPhase::Ended) {
+            let _ = send(&WheelEvent { delay: Duration::ZERO, dx: 0.0, dy: 0.0, phase: WheelPhase::Ended });
+        }
+        WheelStopped { error, sent }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +511,60 @@ mod tests {
         assert!(wheel(0.2, -0.3).is_empty());
         assert!(wheel(f64::NAN, 5.0).is_empty());
         assert!(wheel(0.0, f64::INFINITY).is_empty());
+    }
+
+    /// Sends `plan` through a fake that fails on event `fail_at`; what went out, in order.
+    fn send_failing(plan: &[WheelEvent], fail_at: usize) -> (Result<(), WheelStopped<&'static str>>, Vec<WheelPhase>) {
+        use std::cell::Cell;
+        let now = Cell::new(Duration::ZERO);
+        let (mut tried, mut out) = (0, Vec::new());
+        let result = send_wheel(
+            plan,
+            || now.get(),
+            |d| now.set(now.get() + d),
+            |e| {
+                tried += 1;
+                if tried - 1 == fail_at {
+                    return Err("builder returned nothing");
+                }
+                out.push(e.phase);
+                Ok(())
+            },
+        );
+        (result, out)
+    }
+
+    #[test]
+    fn a_wheel_sends_every_event_in_order() {
+        let plan = wheel(0.0, 100.0);
+        let (result, out) = send_failing(&plan, usize::MAX);
+        assert_eq!(result, Ok(()));
+        assert_eq!(out, plan.iter().map(|e| e.phase).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_wheel_that_fails_partway_still_ends_the_scroll() {
+        let plan = wheel(0.0, 100.0);
+        let (result, out) = send_failing(&plan, 3);
+        assert_eq!(result, Err(WheelStopped { error: "builder returned nothing", sent: 3 }));
+        assert_eq!(out[..3], [WheelPhase::MayBegin, WheelPhase::Began, WheelPhase::Changed]);
+        assert_eq!(out[3..], [WheelPhase::Ended], "an end goes out after the failure");
+    }
+
+    #[test]
+    fn a_wheel_that_fails_first_sends_nothing_more() {
+        let (result, out) = send_failing(&wheel(0.0, 100.0), 0);
+        assert_eq!(result, Err(WheelStopped { error: "builder returned nothing", sent: 0 }));
+        assert!(out.is_empty(), "nothing went out, so there is nothing to end: {out:?}");
+    }
+
+    #[test]
+    fn a_wheel_whose_end_fails_doesnt_send_it_twice() {
+        let plan = wheel(0.0, 100.0);
+        let last = plan.len() - 1;
+        let (result, out) = send_failing(&plan, last);
+        assert_eq!(result.map_err(|s| s.sent), Err(last));
+        assert_eq!(out.len(), last);
+        assert!(!out.contains(&WheelPhase::Ended));
     }
 }
