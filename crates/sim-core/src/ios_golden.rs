@@ -15,13 +15,17 @@
 //! `ios-goldens/<udid>.lock` shared ([`hold_for_clone`]), which the inventory reads as `in_use`
 //! ([`cloning`]); a build holds `ios-goldens/build.lock` ([`hold_build`]).
 
+#[cfg(not(target_family = "wasm"))]
 use std::fs::File;
+#[cfg(not(target_family = "wasm"))]
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::perf::{private_dir, private_file, replace_file};
 
 /// The registry's file in the state directory.
@@ -243,6 +247,7 @@ pub fn path(state: &Path) -> PathBuf {
     state.join(FILE)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Reads the registry; a missing file is an empty registry.
 pub fn read(state: &Path) -> Result<Registry, String> {
     match std::fs::read(path(state)) {
@@ -252,6 +257,7 @@ pub fn read(state: &Path) -> Result<Registry, String> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Changes the registry: holds [`LOCK`], reads the file as it is now, applies `change` and writes
 /// it atomically (only when `change` changed it). A file that doesn't parse is left alone and is
 /// the error.
@@ -271,6 +277,7 @@ pub fn update<R>(state: &Path, change: impl FnOnce(&mut Registry) -> R) -> Resul
     Ok(out)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Whether `udid` can name a lock file: a UDID's characters only.
 fn lockable(udid: &str) -> Result<&str, String> {
     if !udid.is_empty() && udid.len() <= 64 && udid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -280,6 +287,7 @@ fn lockable(udid: &str) -> Result<&str, String> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn open_lock(state: &Path, name: &str) -> Result<File, String> {
     let dir = state.join(LOCKS_DIR);
     let at = |e: io::Error| format!("{}: {e}", dir.display());
@@ -287,6 +295,7 @@ fn open_lock(state: &Path, name: &str) -> Result<File, String> {
     private_file().read(true).write(true).create(true).truncate(false).open(dir.join(name)).map_err(at)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` while it is cloned (shared, so clones of one golden in several
 /// processes overlap); released when dropped.
 pub fn hold_for_clone(state: &Path, udid: &str) -> Result<File, String> {
@@ -295,6 +304,7 @@ pub fn hold_for_clone(state: &Path, udid: &str) -> Result<File, String> {
     Ok(f)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Whether a clone of `udid` is in flight now (someone holds its clone lock).
 pub fn cloning(state: &Path, udid: &str) -> bool {
     let Ok(udid) = lockable(udid) else { return false };
@@ -307,9 +317,11 @@ pub fn cloning(state: &Path, udid: &str) -> bool {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// How often a lock wait looks again.
 const LOCK_POLL: Duration = Duration::from_millis(100);
 
+#[cfg(not(target_family = "wasm"))]
 /// Takes `f` exclusively, trying until `deadline` (an `Instant`, not a count of tries) and
 /// stopping early when `canceled` says so. `what` names the lock in the errors.
 fn lock_until(f: &File, what: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -329,6 +341,7 @@ fn lock_until(f: &File, what: &str, deadline: Instant, canceled: &dyn Fn() -> bo
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Holds the build lock: one golden is built at a time on the host, so two `golden_ensure`s of
 /// one key never build two. Waits until `deadline`; released when dropped.
 pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
@@ -337,6 +350,7 @@ pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) 
     Ok(f)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` exclusively (no clone of it runs) while it is replaced or deleted.
 /// Waits until `deadline`.
 pub fn hold_exclusive(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
@@ -345,6 +359,7 @@ pub fn hold_exclusive(state: &Path, udid: &str, deadline: Instant, canceled: &dy
     Ok(f)
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Holds the right to pick clone names for the golden `udid` and make those clones: shared clone
 /// locks overlap, so without this two calls would both pick `clone 1`. Waits until `deadline`.
 pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {

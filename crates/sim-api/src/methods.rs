@@ -3196,15 +3196,19 @@ trait Booter: Send + Sync + 'static {
 #[derive(Clone)]
 struct Fleet {
     android: sim_android::Android,
+    /// The caller's iOS device set: a thread's own session works in it, not the default set.
+    ios_set: Result<Option<String>, String>,
 }
 
 impl Fleet {
     fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
-        std::sync::Arc::new(Fleet { android: s.android.backend().clone() })
+        std::sync::Arc::new(Fleet { android: s.android.backend().clone(), ios_set: s.ios.set() })
     }
 
     fn session(&self) -> Session {
-        Session::with_android(self.android.clone())
+        let mut s = Session::with_android(self.android.clone());
+        s.ios.use_set(self.ios_set.clone());
+        s
     }
 }
 
@@ -5565,6 +5569,19 @@ pub(crate) mod tests {
 
     /// A boot time in [`FakeFleet::ms`] that lasts until the fleet is `released`.
     const HOLD: u64 = u64::MAX;
+
+    /// `boot_many`'s threads boot in the caller's iOS device set, not the default one: a device
+    /// made in `--set DIR` was "no device matches" when the boot looked it up again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_fleets_sessions_keep_the_callers_ios_device_set() {
+        let mut s = Session::default();
+        s.ios.use_set(Ok(Some("/farm/sims".into())));
+        let fleet = Fleet::of(&mut s);
+        assert_eq!(fleet.session().ios.set(), Ok(Some("/farm/sims".into())));
+        s.ios.use_set(Err("relative".into()));
+        assert_eq!(Fleet::of(&mut s).session().ios.set(), Err("relative".into()), "an unusable set stays unusable");
+    }
 
     /// A fleet whose device `d<i>` takes `ms[i]` milliseconds to boot (none past the end; [`HOLD`]
     /// until `released`), booting `boot_many`'s devices in a sliding window as the backends do. It
