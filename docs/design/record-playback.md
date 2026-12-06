@@ -530,11 +530,11 @@ and simee doesn't check its license (owner decision, 2026-11-30: no LGPL enforce
 
 | Preset | Command shape | Use |
 | --- | --- | --- |
-| `size` (default) | `-c:v libvpx-vp9 -b:v 0 -crf 36 -pass 1/2 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr` (`-vsync vfr` before ffmpeg 5.1); audio `-c:a libopus -b:a 48k -vbr on -application audio` | what the owner asked: the smallest file that scrubs. Two-pass constant-quality, screen-content tuning (a device screen is mostly flat), a 2 s keyframe so the WebM's Cues give a seek within 2 s of decode |
+| `size` (default) | `-c:v libvpx-vp9 -b:v 0 -crf 36 -pass 1/2 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000` (`-vsync vfr` before ffmpeg 5.1); audio `-c:a libopus -b:a 48k -vbr on -application audio` | what the owner asked: the smallest file that scrubs. Two-pass constant-quality, screen-content tuning (a device screen is mostly flat), a 2 s keyframe so the WebM's Cues give a seek within 2 s of decode |
 | `fast` | single pass, `-cpu-used 5 -crf 38` | a farm that cannot spare the CPU; larger file |
 
 `-crf` and the keyframe interval are the first things the size benchmark tunes; the values above
-are starting points *(unmeasured)*. The video keeps its variable frame rate. The WebM's timestamps are the recording clock **minus
+are starting points *(unmeasured)*. The video keeps its variable frame rate, on a millisecond encoder time base: ffmpeg's default is one over the input's average frame rate, a few frames a second for a mostly still iOS take, and that grid moved frames, the held last frame too, by up to hundreds of milliseconds (#1875). The WebM's timestamps are the recording clock **minus
 `video.offset_ns`** (section 2, "Video time"): a `t` from the track files is the WebM presentation
 time plus that one offset, applied in `sim_core::webm::time_of` and nowhere else.
 
