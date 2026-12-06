@@ -219,6 +219,7 @@ pub const SHARED_LABELS: [&str; 26] = [
     "crate maps test",
     "qemu-build test",
     "ios-safe-areas test",
+    "farm-bench-ios test",
     "golden-cache test",
     "apt-install test",
     "cache-usage test",
@@ -283,6 +284,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("crate maps test", "bash not installed"));
         steps.push(skip("qemu-build test", "bash not installed"));
         steps.push(skip("ios-safe-areas test", "bash not installed"));
+        steps.push(skip("farm-bench-ios test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
         steps.push(skip("apt-install test", "bash not installed"));
         steps.push(skip("cache-usage test", "bash not installed"));
@@ -307,6 +309,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
+        steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
@@ -686,6 +689,7 @@ mod tests {
                 "crate maps test",
                 "qemu-build test",
                 "ios-safe-areas test",
+                "farm-bench-ios test",
                 "golden-cache test",
                 "apt-install test",
                 "cache-usage test",
