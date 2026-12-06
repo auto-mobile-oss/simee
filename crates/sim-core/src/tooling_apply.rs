@@ -27,33 +27,52 @@ pub fn runtime_space_needed(estimate: Option<u64>) -> u64 {
     estimate.unwrap_or(RUNTIME_ESTIMATE).saturating_add(MARGIN)
 }
 
-/// What switching a system image (#869) leaves to rebuild: the goldens built from the old
-/// revision and the AVDs that will rebuild them. A golden's id hashes the image's revision and
-/// files, so a switched image never matches the old golden: the next `create` on it boots once
-/// to build a new one. A farm does that in its maintenance window, not on a job's first `create`.
+/// What switching a system image (#869) leaves to rebuild. A golden's id hashes the image's
+/// revision and files, so a switched image never matches the golden built from the old one: the
+/// next `create` on it boots once to build a new one. A farm does that in its maintenance window,
+/// not on a job's first `create`.
+///
+/// Only a fresh, never-booted AVD builds a golden (`emu_avd::Env::ensure_golden`, called from
+/// `emu -create-avd`); booting an existing AVD on its own userdata builds nothing. So the rebuild
+/// creates a throwaway AVD on the image and deletes it: the golden stays, and no device a person
+/// or a job uses is touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoldenPlan {
-    /// Goldens of the replaced revision (removed by `tooling_cleanup` or the next build).
+    /// Goldens of an older revision than the one now installed. The next golden build for the
+    /// image removes them when it publishes; `tooling_cleanup` offers a golden only once its
+    /// image is gone, so an in-place switch leaves them to the build.
     pub stale: Vec<String>,
-    /// The AVDs on the image: each `simee boot <avd> && simee shutdown <avd>` rebuilds the golden
-    /// once for all of them (the first build wins; the rest clone it).
-    pub avds: Vec<String>,
+    /// The system image package the throwaway AVD is created on.
+    pub image: String,
+    /// Whether a golden of the installed revision already exists (a rollback and re-apply):
+    /// nothing to rebuild.
+    pub current: bool,
 }
 
+/// The throwaway AVD's name.
+pub const REBUILD_AVD: &str = "golden-rebuild";
+
 impl GoldenPlan {
-    /// `None` when nothing was built from the image and no AVD uses it: nothing to rebuild.
-    pub fn new(mut stale: Vec<String>, mut avds: Vec<String>) -> Option<Self> {
+    /// `goldens`: `(id, revision)` of each golden built from `image`, the revision empty or `None`
+    /// when not recorded (an older build); `installed` is the revision now installed. A golden
+    /// recorded at `installed` isn't stale, and neither is one of unknown revision that is the
+    /// only trace left: it is listed, since nothing says it matches. `None` when nothing was
+    /// built from the image and no AVD uses it.
+    pub fn new(image: &str, installed: &str, goldens: &[(String, Option<String>)], avds: usize) -> Option<Self> {
+        let mut stale: Vec<String> =
+            goldens.iter().filter(|(_, r)| r.as_deref().filter(|r| !r.is_empty()) != Some(installed)).map(|(id, _)| id.clone()).collect();
         stale.sort();
         stale.dedup();
-        avds.sort();
-        avds.dedup();
-        (!stale.is_empty() || !avds.is_empty()).then_some(Self { stale, avds })
+        let current = goldens.iter().any(|(_, r)| r.as_deref() == Some(installed));
+        (!goldens.is_empty() || avds > 0).then(|| Self { stale, image: image.to_owned(), current })
     }
 
-    /// The one command that rebuilds the golden, naming the first AVD (`None` without an AVD:
-    /// the next `create` on the image builds it).
+    /// The command that builds the golden: `None` when one of the installed revision exists.
+    /// A throwaway AVD creates the golden (`simee create` runs `emu -create-avd`'s step) and is
+    /// deleted at once.
     pub fn command(&self) -> Option<String> {
-        self.avds.first().map(|a| format!("simee boot {a} && simee shutdown {a}"))
+        (!self.current)
+            .then(|| format!("simee create {REBUILD_AVD} --platform android --system-image '{}' && simee delete {REBUILD_AVD}", self.image))
     }
 }
 
@@ -191,15 +210,32 @@ mod tests {
     }
 
     #[test]
-    fn a_golden_plan_names_stale_goldens_and_one_rebuild() {
-        assert_eq!(GoldenPlan::new(vec![], vec![]), None);
-        let p = GoldenPlan::new(vec!["g2".into(), "g1".into(), "g1".into()], vec!["b".into(), "a".into()]).expect("plan");
+    fn a_golden_plan_rebuilds_on_a_throwaway_avd_never_on_a_users() {
+        const IMG: &str = "system-images;android-36;google_apis;arm64-v8a";
+        let g = |id: &str, r: Option<&str>| (id.to_owned(), r.map(str::to_owned));
+        assert_eq!(GoldenPlan::new(IMG, "3", &[], 0), None);
+        let p = GoldenPlan::new(IMG, "3", &[g("g2", Some("2")), g("g1", None), g("g2", Some("2"))], 1).expect("plan");
+        assert_eq!(p.stale, ["g1", "g2"]);
+        let c = p.command().expect("rebuild");
+        // A new AVD is the only thing that builds a golden; the command names none of the farm's.
         assert_eq!(
-            (p.stale.as_slice(), p.avds.as_slice()),
-            (["g1".to_owned(), "g2".to_owned()].as_slice(), ["a".to_owned(), "b".to_owned()].as_slice())
+            c,
+            "simee create golden-rebuild --platform android --system-image 'system-images;android-36;google_apis;arm64-v8a' && simee delete golden-rebuild"
         );
-        assert_eq!(p.command().as_deref(), Some("simee boot a && simee shutdown a"));
-        assert_eq!(GoldenPlan::new(vec!["g".into()], vec![]).and_then(|p| p.command()), None);
+        assert!(!c.contains("boot") && !c.contains("shutdown"), "booting an existing AVD builds nothing: {c}");
+        // No AVD on the image still rebuilds: the golden is the point, not the AVDs.
+        assert!(GoldenPlan::new(IMG, "3", &[g("g2", Some("2"))], 0).and_then(|p| p.command()).is_some());
+    }
+
+    #[test]
+    fn a_golden_already_at_the_installed_revision_is_not_stale_and_needs_no_rebuild() {
+        // A rollback and a re-apply: the golden built before the first switch matches again.
+        let g = |id: &str, r: &str| (id.to_owned(), Some(r.to_owned()));
+        let p = GoldenPlan::new("img", "3", &[g("old", "2"), g("new", "3")], 2).expect("plan");
+        assert_eq!(p.stale, ["old"]);
+        assert_eq!(p.command(), None);
+        let q = GoldenPlan::new("img", "3", &[g("new", "3")], 0).expect("plan");
+        assert!(q.stale.is_empty() && q.command().is_none());
     }
 
     #[test]

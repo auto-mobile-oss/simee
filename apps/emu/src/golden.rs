@@ -489,6 +489,7 @@ mod tests {
             package: String::new(),
             image: String::new(),
             shape: String::new(),
+            revision: String::new(),
         };
         let mut o = Outcome {
             key,

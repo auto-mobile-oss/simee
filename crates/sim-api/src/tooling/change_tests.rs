@@ -455,12 +455,23 @@ fn a_switched_image_reports_its_stale_golden_and_the_rebuild() {
     const IMG: &str = "system-images;android-36;google_apis;arm64-v8a";
     let inv = json!({"items": [
         {"kind": "system_image", "id": IMG, "referenced_by": [
-            {"kind": "avd", "id": "pixel"}, {"kind": "golden", "id": "36_google_apis_arm64-v8a_abc"}, {"kind": "avd", "id": "farm-1"}]},
+            {"kind": "avd", "id": "pixel"}, {"kind": "golden", "id": "g-old", "revision": "2"}, {"kind": "avd", "id": "farm-1"}]},
         {"kind": "system_image", "id": "system-images;android-35;default;arm64-v8a", "referenced_by": []}]});
-    let g = golden_step(&inv, IMG);
+    let g = golden_step(&inv, IMG, "3");
     assert_eq!(g["status"], "stale", "{g}");
-    assert_eq!(g["stale"], json!(["36_google_apis_arm64-v8a_abc"]));
-    assert_eq!(g["rebuild"], "simee boot farm-1 && simee shutdown farm-1");
-    assert_eq!(golden_step(&inv, "system-images;android-35;default;arm64-v8a")["status"], "none");
-    assert!(golden_step(&inv, ID).is_null(), "only system images have goldens");
+    assert_eq!(g["stale"], json!(["g-old"]));
+    let cmd = g["rebuild"].as_str().expect("command");
+    assert!(cmd.starts_with("simee create golden-rebuild ") && cmd.ends_with("&& simee delete golden-rebuild"), "{cmd}");
+    assert!(!cmd.contains("farm-1") && !cmd.contains("pixel"), "never an AVD a person or job uses: {cmd}");
+    assert_eq!(golden_step(&inv, "system-images;android-35;default;arm64-v8a", "3")["status"], "none");
+    assert!(golden_step(&inv, ID, "3").is_null(), "only system images have goldens");
+}
+
+#[test]
+fn after_a_rollback_and_reapply_a_golden_of_the_new_revision_is_current() {
+    const IMG: &str = "system-images;android-36;google_apis;arm64-v8a";
+    let inv = json!({"items": [{"kind": "system_image", "id": IMG, "referenced_by": [
+        {"kind": "golden", "id": "g2", "revision": "2"}, {"kind": "golden", "id": "g3", "revision": "3"}]}]});
+    let g = golden_step(&inv, IMG, "3");
+    assert_eq!((g["status"].as_str(), &g["stale"], &g["rebuild"]), (Some("current"), &json!(["g2"]), &Value::Null), "{g}");
 }

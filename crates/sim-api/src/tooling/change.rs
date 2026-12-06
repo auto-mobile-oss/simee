@@ -286,13 +286,22 @@ fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
 }
 
 /// The golden step of a system image's switch: which goldens are stale and how to rebuild.
-fn golden_step(inventory: &Value, id: &str) -> Value {
+/// `installed` is the revision now in place.
+fn golden_step(inventory: &Value, id: &str, installed: &str) -> Value {
     if !id.starts_with("system-images;") {
         return Value::Null;
     }
-    match tooling_apply::GoldenPlan::new(referrers_of(inventory, id, "golden"), avds_of(inventory, id)) {
-        Some(p) => json!({"status": "stale", "stale": p.stale, "rebuild": p.command(),
-            "note": "the old golden stays until `tooling_cleanup` removes it; the rebuild (one boot to the launcher) is not run by apply"}),
+    let item = inventory["items"].as_array().into_iter().flatten().find(|i| i["id"] == id);
+    let goldens: Vec<(String, Option<String>)> = item
+        .and_then(|i| i["referenced_by"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "golden")
+        .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["revision"].as_str().map(str::to_owned))))
+        .collect();
+    match tooling_apply::GoldenPlan::new(id, installed, &goldens, avds_of(inventory, id).len()) {
+        Some(p) => json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(),
+            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden) and deletes it; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"}),
         None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
     }
 }
@@ -574,7 +583,7 @@ fn apply_one(h: &HostView, rules: &Rules, o: &ApplyOptions, inventory: &Value, i
             id,
             "applied",
             json!({"from": a.from, "to": a.to, "dir": a.dest, "rollback_copy": a.previous, "by": who, "notes": consequences(id, &avds),
-                   "golden": golden_step(inventory, id), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
+                   "golden": golden_step(inventory, id, to), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
         ),
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": to})),
     }

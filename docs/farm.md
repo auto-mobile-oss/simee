@@ -477,24 +477,31 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    undoes it.
 3. **Rebuild the golden (Android images).** An applied system image has a new identity, so the
    goldens built from the old revision never match again. The apply result's `golden` field
-   lists them as `stale` and gives the command that rebuilds one for every AVD on the image:
+   lists them as `stale` and gives the command that builds the new one. Only a fresh, never-booted
+   AVD builds a golden (`emu -create-avd`); booting an existing AVD on its own userdata builds
+   nothing, so the rebuild uses a throwaway AVD and leaves every farm device alone:
 
    ```bash
-   simee boot farm-1 && simee shutdown farm-1   # one boot to the launcher builds the new golden
-   simee clone farm-1 farm-2                    # later AVDs of that image clone it: no first boot
+   simee create golden-rebuild --platform android --system-image 'system-images;android-36;google_apis;arm64-v8a' \
+     && simee delete golden-rebuild   # one boot to the launcher builds the golden; the golden stays
    ```
 
-   `apply` doesn't run the rebuild: it boots a device. Run it in the same window, then
-   `tooling_cleanup` removes the stale golden. Without it the next `create` pays the first boot
-   (190 to 200 s in software mode, docs/research/software-mode-profile.md).
+   Later `create`s on that image start from the golden, with no first boot.
+
+   `apply` doesn't run the rebuild: it boots a device. Run it in the same window. The golden's
+   build removes the stale goldens of the replaced revision when it publishes;
+   `tooling_cleanup` offers a golden only once its image is no longer installed, so an in-place
+   switch leaves them to the build. After a rollback and re-apply a golden that already matches
+   the installed revision is not listed as stale, and `rebuild` is `null`. Without the rebuild the
+   next `create` pays the first boot (190 to 200 s in software mode,
+   docs/research/software-mode-profile.md).
 4. **Pre-warm the dyld shared cache (iOS runtimes).** `tooling_apply {platform: "ios"}` builds
    the new runtime's cache after adding it (`prewarm: false` skips it); by hand:
    `xcrun simctl runtime dyld_shared_cache update <runtime id>`. Pass the runtime identifier
    (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`) or its name (`"iOS 26.5"`), not the disk
    image UUID or the build. No sudo is needed. Caches are keyed by the host macOS build, so a
-   macOS update invalidates every runtime's: pre-warm them all in the window after one. On one
-   Mac a forced rebuild took 38 s and 3.0 GB on disk, while an up-to-date cache returned in
-   0.18 s (smoke runs, not in `docs/benchmarks.md`).
+   macOS update invalidates every runtime's: pre-warm them all in the window after one. How long
+   a rebuild takes and what it costs on disk is not yet measured.
 
 Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the first boot and the
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts

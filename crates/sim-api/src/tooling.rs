@@ -665,6 +665,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
                 id: g.key.name.clone(),
                 path: g.dir.clone(),
                 last_used_unix: Some(g.built_unix),
+                revision: Some(g.key.revision.clone()).filter(|r| !r.is_empty()),
                 managed: true,
                 in_use: Some(false),
                 ..Item::default()
@@ -905,7 +906,7 @@ fn system_images(
                 item.in_use_by.push(r.serial.clone());
             }
             for (g, _) in goldens.iter().filter(|(_, image)| canonical(image) == real) {
-                item.referenced_by.push(json!({"kind": "golden", "id": g.id, "home": g.extra.get("home")}));
+                item.referenced_by.push(json!({"kind": "golden", "id": g.id, "home": g.extra.get("home"), "revision": g.revision}));
             }
             if item.referenced_by.is_empty() {
                 item.note = Some("no AVD or golden in the scanned homes uses it".into());
