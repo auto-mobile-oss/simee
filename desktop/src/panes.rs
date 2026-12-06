@@ -40,6 +40,7 @@ use rune::{Anim, Color, Cursor, Curve, Drag, Easing, Edge, El, KeyEvent, Phase, 
 use crate::State;
 use crate::settings::{Pane, Settings, Store, WindowFrame};
 use crate::sidebar::PaneId;
+use sim_core::window_place;
 
 /// A pane's width range, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1138,14 +1139,12 @@ pub fn set_test_placement_in(points: Option<(f32, f32)>, display: (u32, u32), wo
     TEST_PLACEMENT.with(|cell| *cell.borrow_mut() = p);
 }
 
-/// The frame to save from where the window is: none while minimized or full screen, which
-/// aren't frames to reopen at.
+/// The frame to save from where the window is (`sim_core::window_place::capture`): the display it
+/// is on and whether it is maximized or, on Windows, snapped, a maximized window as the frame it restores to.
+/// None while minimized or full screen with no frame to return to.
 pub fn frame_of(p: &rune::WindowPlacement) -> Option<WindowFrame> {
-    if p.minimized || p.full_screen || p.scale <= 0.0 {
-        return None;
-    }
-    let points = |px: u32| (f64::from(px) / p.scale) as f32;
-    Some(WindowFrame { x: p.position.0, y: p.position.1, width: points(p.content_size.0), height: points(p.content_size.1) })
+    window_place::capture(&crate::windows::observed(p), crate::shortcut_label::host() == crate::host_terms::Host::Windows)
+        .map(WindowFrame::from_saved)
 }
 
 /// `App::on_close` and `App::on_quit`: notes the window's frame and writes the settings now.
@@ -1744,16 +1743,36 @@ mod tests {
         spec.min_size = Some(MIN_WINDOW);
         let mut store = Store::default();
         assert!(open_at(&mut spec, &store).is_none());
-        store.current.window = Some(WindowFrame { x: 10, y: 20, width: 700.0, height: 900.0 });
+        store.current.window = Some(WindowFrame::at(10, 20, 700.0, 900.0));
         let options = open_at(&mut spec, &store).unwrap();
         assert_eq!(options.position, Some((10, 20)));
         assert_eq!(spec.size, (700.0, 900.0), "above the minimum, kept");
-        store.current.window = Some(WindowFrame { x: 10, y: 20, width: 100.0, height: 900.0 });
+        store.current.window = Some(WindowFrame::at(10, 20, 100.0, 900.0));
         open_at(&mut spec, &store).unwrap();
         assert_eq!(spec.size, (MIN_WINDOW.0, 900.0), "never under the minimum");
         let p = rune::WindowPlacement { position: (5, 6), content_size: (2400, 1600), scale: 2.0, ..Default::default() };
-        assert_eq!(frame_of(&p), Some(WindowFrame { x: 5, y: 6, width: 1200.0, height: 800.0 }));
+        assert_eq!(frame_of(&p), Some(WindowFrame { scale: Some(2.0), ..WindowFrame::at(5, 6, 1200.0, 800.0) }));
         assert_eq!(frame_of(&rune::WindowPlacement { full_screen: true, ..p }), None);
+        // Maximized: the frame it restores to, kept as maximized, with its display.
+        let screen = ((0, 0), (3000, 2000));
+        let m = rune::WindowPlacement { maximized: true, restore: Some(((50, 60), (1000, 700))), display: Some(screen), ..p };
+        let f = frame_of(&m).unwrap();
+        assert_eq!((f.x, f.y, f.width, f.height), (50, 60, 500.0, 350.0));
+        assert_eq!(f.state, sim_core::window_place::State::Maximized);
+        assert_eq!(f.display.map(|d| d.width), Some(3000));
+        // Filling the left half of its work area: snapped on Windows, which holds it there, plain
+        // elsewhere, where nothing would.
+        let half = rune::WindowPlacement {
+            position: (0, 0),
+            content_position: (0, 0),
+            content_size: (1500, 2000),
+            display: Some(screen),
+            work_area: Some(screen),
+            ..p
+        };
+        assert_eq!(frame_of(&half).unwrap().state, sim_core::window_place::State::Normal, "{:?}", crate::shortcut_label::host());
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        assert!(matches!(frame_of(&half).unwrap().state, sim_core::window_place::State::Snapped { .. }));
     }
 
     // ----- #607 and #601: the seamless window and where the toggles live ---------------------------

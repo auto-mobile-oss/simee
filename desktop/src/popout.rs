@@ -587,6 +587,11 @@ pub struct Window {
     /// The screen's turn the view was last built with ([`crate::State`]'s `drawn_turn`).
     drawn_turn: Rotation,
     keep_size: bool,
+    /// Opens maximized: it was saved maximized, and its frame is the one restoring returns to.
+    maximized: bool,
+    /// Reopened maximized or snapped: its first fit leaves it there, and the size it was given
+    /// doesn't count as ours (it is the zone's) until the system lets it go.
+    reopened_held: bool,
     /// Whether the last fit made room for the sidebar.
     fitted_panel: bool,
     /// The content shape the window holds to as the user resizes it ([`aspect_for`]), as last
@@ -761,7 +766,7 @@ impl Window {
     fn held(&self, placement: Option<&rune::WindowPlacement>) -> bool {
         placement.is_some_and(|p| {
             let now = p.logical_content_size();
-            let ours = self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
+            let ours = !self.reopened_held && self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
             windows::held(p, crate::shortcut_label::host()) && (p.maximized || p.full_screen || !ours)
         })
     }
@@ -1276,6 +1281,8 @@ fn open_window(
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
+        maximized: false,
+        reopened_held: false,
         drawn_turn: Rotation::Deg0,
         synced: Some(panel),
         panel,
@@ -1348,6 +1355,8 @@ fn open_window(
     // taskbar).
     let displays = displays(s);
     let reopened = frame.map(|f| placed(f, &displays));
+    w.maximized = frame.is_some_and(|f| f.state == sim_core::window_place::State::Maximized);
+    w.reopened_held = frame.is_some_and(|f| f.state != sim_core::window_place::State::Normal);
     w.placed = reopened.map(|(position, _)| position).or(at.map(|at| windows::open_under(at, fitted, &displays)));
     let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
     w.asked_size = Some(size);
@@ -1513,6 +1522,7 @@ fn placed(frame: WindowFrame, displays: &[rune::Display]) -> ((i32, i32), (f32, 
 /// The pop-out window's spec: its own state, view, hooks and 3D compositor, at
 /// `position` when it has a saved frame.
 fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) -> rune::WindowSpec<Window> {
+    let maximized = w.maximized;
     let spec = AppSpec::<Window> {
         setup: Some(setup),
         poll: Some(poll_window),
@@ -1523,7 +1533,11 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
     // The main window's seamless frame (#607): content to the top edge, the traffic lights in
     // the toolbar's top area, which moves the window from its empty parts; on Windows that area
     // is the title band, Rune's caption buttons at its right (#2017).
-    let app = crate::window_frame::apply(rune::App::new(spec)).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
+    let app = crate::window_frame::apply(rune::App::new(spec))
+        .on_close(on_close)
+        .on_quit(on_quit)
+        .on_visibility(on_visibility)
+        .maximized(maximized);
     // Its 3D panes, each its own scene (#1459).
     #[cfg(not(feature = "hot"))]
     let app = app.compositor(crate::scene::Scene::default());
@@ -3125,7 +3139,14 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         let room = placement.as_ref().and_then(crate::room_on_display);
         // Maximized, full screen or snapped (Windows' Snap, #2025): a refit would take the
         // window out of it, so it keeps the size the system gave it until it is let go.
-        w.refit_held = w.sized_for.is_some() && w.held(placement.as_ref());
+        let first = w.sized_for.is_none();
+        let kept = first && w.reopened_held;
+        let held_now = w.held(placement.as_ref());
+        if !held_now && !kept {
+            w.reopened_held = false;
+        }
+        // The first fit of a window reopened maximized or snapped keeps it there too.
+        w.refit_held = (!first && held_now) || kept;
         let to = if w.refit_held {
             None
         } else if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
@@ -3980,7 +4001,7 @@ mod tests {
         let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
         let mut main = main_window(two_running);
         let saved = fit(popped("A1").screen_size());
-        let frame = WindowFrame { x: 0, y: 0, width: saved.0, height: saved.1 };
+        let frame = WindowFrame::at(0, 0, saved.0, saved.1);
         main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
         main.frame(1.0 / 60.0);
         act(&mut main, Action::PopOut("A1".into()));
@@ -4418,7 +4439,7 @@ mod tests {
     #[test]
     fn a_pop_out_reopens_where_it_was() {
         let mut main = main_window(two_running);
-        let frame = WindowFrame { x: 1500, y: 60, width: 500.0, height: 980.0 };
+        let frame = WindowFrame::at(1500, 60, 500.0, 980.0);
         main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
         main.frame(1.0 / 60.0);
         assert_eq!(main.state.prefs.current.popouts.get("A1"), Some(&frame), "kept in the settings");
@@ -4442,7 +4463,7 @@ mod tests {
     fn a_saved_frame_off_every_display_opens_on_one() {
         let laptop = display((0, 0), (3024, 1964), true);
         let monitor = display((3024, 0), (3840, 2160), false);
-        let frame = |x, y| WindowFrame { x, y, width: 500.0, height: 980.0 };
+        let frame = |x, y| WindowFrame::at(x, y, 500.0, 980.0);
         // On the laptop, and on the monitor while it's plugged in.
         assert_eq!(placed(frame(100, 60), std::slice::from_ref(&laptop)).0, (100, 60));
         assert_eq!(placed(frame(4000, 60), &[laptop.clone(), monitor.clone()]).0, (4000, 60));
@@ -4458,8 +4479,69 @@ mod tests {
         // No displays to check against (a headless run): where it was.
         assert_eq!(placed(frame(-800, 60), &[]).0, (-800, 60));
         // Taller than the only display at its scale: no taller than it, whole on it.
-        let tall = WindowFrame { x: 4000, y: 60, width: 500.0, height: 1200.0 };
+        let tall = WindowFrame::at(4000, 60, 500.0, 1200.0);
         assert_eq!(placed(tall, std::slice::from_ref(&laptop)), ((3024 - 1000, 0), (500.0, 982.0)));
+    }
+
+    /// A frame saved on a display records it: its monitor is found again when the monitors were
+    /// rearranged, a maximized window reopens maximized, and a snapped one fills the same zone.
+    #[test]
+    fn a_saved_display_and_state_come_back() {
+        use sim_core::window_place::{Rect, State, Zone};
+        let laptop = display((0, 0), (3024, 1964), true);
+        let monitor = display((3024, 0), (3840, 2160), false);
+        let mut frame = WindowFrame::at(4000, 60, 500.0, 980.0);
+        frame.scale = Some(2.0);
+        frame.display = Some(Rect { x: 3024, y: 0, width: 3840, height: 2160 });
+        // Both displays there, the monitor's frame stays on it.
+        assert_eq!(windows::reopen(frame, &[laptop.clone(), monitor.clone()]).position, (4000, 60));
+        // The monitor moved to the laptop's left: the frame goes with it.
+        let moved = display((-3840, 0), (3840, 2160), false);
+        let r = windows::reopen(frame, &[laptop.clone(), moved]);
+        assert_eq!(r.position, (-3840 + 976, 60), "the same offset from its monitor's corner");
+        // The monitor unplugged: on the laptop, whole.
+        let r = windows::reopen(frame, std::slice::from_ref(&laptop));
+        assert!(r.position.0 >= 0 && r.position.0 + 1000 <= 3024, "{:?}", r.position);
+        // Snapped to the right half of the monitor's work area, it fills the laptop's right half.
+        frame.state = State::Snapped { zone: Zone { x: 0.5, y: 0.0, width: 0.5, height: 1.0 } };
+        let r = windows::reopen(frame, std::slice::from_ref(&laptop));
+        assert_eq!(r.state, frame.state);
+        assert_eq!(r.position.0, 1512);
+    }
+
+    /// #288: a pop-out reopened maximized or snapped keeps that through its first fit, which would
+    /// resize it to the device's shape and so take it out.
+    #[test]
+    fn a_pop_out_reopened_maximized_or_snapped_keeps_it_through_its_first_fit() {
+        use sim_core::window_place::{State, Zone};
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        for state in [State::Maximized, State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } }] {
+            let mut main = main_window(two_running);
+            crate::panes::set_test_placement(None, (2880, 1800));
+            let mut frame = WindowFrame::at(0, 0, 500.0, 980.0);
+            frame.state = state;
+            main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
+            main.frame(1.0 / 60.0);
+            act(&mut main, Action::PopOut("A1".into()));
+            // `take_window` runs its first fit.
+            let win = take_window(&mut main, "A1");
+            assert_eq!(win.state.resized_to, None, "{state:?}: its first fit leaves it where it is");
+            assert!(win.state.refit_held, "{state:?}: refit once the system lets it go");
+        }
+    }
+
+    /// A pop-out saved maximized opens maximized.
+    #[test]
+    fn a_maximized_pop_out_reopens_maximized() {
+        let mut main = main_window(two_running);
+        let mut frame = WindowFrame::at(1500, 60, 500.0, 980.0);
+        frame.state = sim_core::window_place::State::Maximized;
+        main.state.popouts.hub.borrow_mut().give_back(Returned { device: popped("A1"), frame: Some(frame) });
+        main.frame(1.0 / 60.0);
+        act(&mut main, Action::PopOut("A1".into()));
+        assert!(main.state.popouts.unopened[0].maximized);
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        assert!(!main.state.popouts.unopened[1].maximized);
     }
 
     /// An iOS pop-out whose device stopped elsewhere (the CLI, a script) says so and lets go of

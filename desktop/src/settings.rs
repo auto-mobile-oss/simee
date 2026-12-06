@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sim_core::window_place::{Rect, Saved, State};
 
 /// The settings format this build writes. A file with no `version` is version 0: hand-written,
 /// or older than the field.
@@ -48,13 +49,49 @@ impl Default for Pane {
 }
 
 /// Where the window was: its frame's top-left in desktop pixels (`WindowOptions::position`'s
-/// space) and its content size in points.
+/// space) and its content size in points. Since #288's follow-up it also says which display it
+/// was on (that display's bounds and scale) and whether it was maximized or snapped, which a file
+/// from before leaves out: those read as a plain frame on no known display.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowFrame {
     pub x: i32,
     pub y: i32,
     pub width: f32,
     pub height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Rect>,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    pub state: State,
+}
+
+fn is_normal(state: &State) -> bool {
+    *state == State::Normal
+}
+
+impl WindowFrame {
+    /// A frame that knows nothing of its display or state.
+    pub fn at(x: i32, y: i32, width: f32, height: f32) -> Self {
+        WindowFrame { x, y, width, height, scale: None, display: None, state: State::Normal }
+    }
+
+    /// The frame as `sim_core::window_place` restores it.
+    pub fn saved(&self) -> Saved {
+        Saved { position: (self.x, self.y), size: (self.width, self.height), scale: self.scale, monitor: self.display, state: self.state }
+    }
+
+    pub fn from_saved(s: Saved) -> Self {
+        WindowFrame {
+            x: s.position.0,
+            y: s.position.1,
+            width: s.size.0,
+            height: s.size.1,
+            scale: s.scale,
+            display: s.monitor,
+            state: s.state,
+        }
+    }
 }
 
 /// Everything the window keeps between runs. Fields missing from a file take their defaults;
@@ -504,8 +541,8 @@ mod tests {
             favorites: vec!["A".into()],
             last_device: Some("A".into()),
             last_tab: Some("network".into()),
-            window: Some(WindowFrame { x: -1200, y: 40, width: 1300.0, height: 900.0 }),
-            popouts: BTreeMap::from([("A".into(), WindowFrame { x: 1600, y: 80, width: 430.0, height: 900.0 })]),
+            window: Some(WindowFrame::at(-1200, 40, 1300.0, 900.0)),
+            popouts: BTreeMap::from([("A".into(), WindowFrame::at(1600, 80, 430.0, 900.0))]),
             screenshot_dir: Some(PathBuf::from("/tmp/shots")),
             emu_ports: Some("5700-5798".into()),
             pane: Some(crate::sidebar::PaneId::Network),
@@ -639,6 +676,21 @@ mod tests {
         assert_eq!(parse("{}").unwrap(), Settings::default());
     }
 
+    /// A frame keeps the display it was on and its maximized or snapped state through a save, and
+    /// a plain one writes neither.
+    #[test]
+    fn a_frame_keeps_its_display_and_state() {
+        use sim_core::window_place::Zone;
+        let mut f = WindowFrame::at(10, 20, 430.0, 900.0);
+        assert!(!serde_json::to_string(&f).unwrap().contains("display"), "a plain frame stays as #288 wrote it");
+        f.scale = Some(2.0);
+        f.display = Some(Rect { x: 3024, y: 0, width: 3840, height: 2160 });
+        f.state = State::Snapped { zone: Zone { x: 0.5, y: 0.0, width: 0.5, height: 1.0 } };
+        let back: WindowFrame = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+        assert_eq!(WindowFrame::from_saved(f.saved()), f);
+    }
+
     /// Pop-out frames are kept by device: a file written before them (#280's) has none, and one
     /// that names them keeps every device's through a save.
     #[test]
@@ -649,7 +701,7 @@ mod tests {
                     \"pixel_9\": {\"x\": -800, \"y\": 0, \"width\": 400, \"height\": 860}}}";
         let s = parse(text).unwrap();
         assert_eq!(s.popouts.len(), 2);
-        assert_eq!(s.popouts["pixel_9"], WindowFrame { x: -800, y: 0, width: 400.0, height: 860.0 });
+        assert_eq!(s.popouts["pixel_9"], WindowFrame::at(-800, 0, 400.0, 860.0));
         let dir = TempDir::new();
         write(&dir.file(), &s).unwrap();
         assert_eq!(Store::open(dir.file()).current.popouts, s.popouts);

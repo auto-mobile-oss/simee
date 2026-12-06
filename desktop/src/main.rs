@@ -3254,7 +3254,9 @@ fn main() {
         // traffic lights centered in the columns' top areas; only those areas' empty parts move
         // the window, so the toggles and toolbar in them take presses (#588, #607). On Windows
         // the top areas are the title band, Rune's caption buttons at its right (#2017).
+        let maximized = store.current.window.is_some_and(|f| f.state == sim_core::window_place::State::Maximized);
         let app = window_frame::apply(rune::App::new(spec))
+            .maximized(maximized)
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
             .on_focus(on_focus)
