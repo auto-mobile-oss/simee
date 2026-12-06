@@ -1207,7 +1207,10 @@ samples=<n> rounds=<n> missed=<n> unreadable=<n> dropped=<n> rate_hz=<x> slowed=
 overhead=<x> per_sample_ns=<n>` or `failed <why>`, and `profile stop` ends a run early. The raw
 stacks (`sim_core::profile::raw`) go to `<avd>/simee/profile-<pid>-<n>.samples`; `profile_vm`
 (docs/api.md) runs it, reads the guest kernel's kallsyms over adb as root and writes the folded
-stacks and a Perfetto trace beside them. Hypervisor.framework only: KVM and software mode answer
+stacks and a Perfetto trace beside them. Each `profile start` keeps the newest 5 sessions there
+(`sim_core::profile::files::KEEP_SESSIONS`, its own included) and removes the older sessions'
+`.samples`, `.folded`, `.perfetto-trace` and `.tmp` files; nothing else in the directory is
+touched. Hypervisor.framework only: KVM and software mode answer
 `KO: no vCPU sampler here`. Design and what is left: [research/vm-profiler.md](research/vm-profiler.md);
 the evidence for kicking rather than sampling at exits is in "Performance notes" below.
 
@@ -1277,11 +1280,13 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   the rate asked for. `profile_vm` instead forces every vCPU out together each round
   (`hv_vcpus_exit`, one call) and each samples itself at that exit; a kick that finds a vCPU just
   past a `wfi` is counted idle (all 40,854 kernel samples in `cpu_do_idle` of a first run were at
-  the instruction after its `wfi`). At 1 kHz the time each sample held its vCPU out of the guest
+  the instruction after its `wfi`), and so is a round answered at a trapped WFI exit, where the PC
+  is still on the `wfi` (#2141). At 1 kHz the time each sample held its vCPU out of the guest
   was 350 to 550 ns (0.04% of the vCPUs' time, emu's own count, which leaves out the exit and
   re-entry); `dd if=/dev/zero of=/dev/null` throughput, four runs each interleaved, was 2.19 s
-  median without and 2.24 s with, inside its run-to-run spread (2.08 to 2.38 s). A spike on a busy
-  host, not a quiet-host benchmark: nothing in docs/benchmarks.md yet.
+  median without and 2.24 s with, inside its run-to-run spread (2.08 to 2.38 s). Smoke numbers
+  from a spike on a busy host, not a quiet-host benchmark: not for the README or
+  docs/comparison.md until the run in [Not yet measured](benchmarks-pending.md) (#2141) is a row.
 - **Thread classes on the frame path (a hypothesis, not yet measured).** Every thread a frame
   crosses, the QoS class and timer tier each gets, and the plan for measuring frame gaps with and
   without a compile running: [research/frame-path-qos.md](research/frame-path-qos.md).

@@ -10,8 +10,10 @@
 //! - [`folded`]: samples as folded stacks, a flame graph's input, and the kernel's share.
 //! - [`trace`]: samples as a Perfetto trace of `PerfSample` packets.
 //! - [`raw`]: the file emu writes: a run's numbers and its samples' raw addresses.
+//! - [`files`]: a session's files in the AVD's state directory, and pruning old sessions.
 
 pub mod elf;
+pub mod files;
 pub mod folded;
 pub mod kallsyms;
 pub mod raw;
