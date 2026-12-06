@@ -454,7 +454,25 @@ this way, reading the panes from `--tree-at`.
 Devices are listed under iOS and Android, each with its sub-platform. Pick one (boot it if
 needed): click and drag on the screen for touches; type to use the device keyboard. ⌘⇧H is Home,
 ⌘L Lock/Power, ⌘S saves a screenshot to the Desktop, ⌘3 switches the [3D view](#3d-device-view)
-on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘] move it. The toolbar follows the form factor:
+on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘] move it.
+
+An iOS device's keys type the Mac's keyboard layout while a window drives it (#1244): connecting
+it reads its keyboards and calls `keyboard_layout {layout: "host", save: false}` ([api.md](api.md)),
+so on a German Mac `z` types `z`, and when the last window lets it go (switching devices, popping
+in, shutting it down, restarting, quitting) `restore` with what that read answered (`restore_to`)
+puts back exactly the keyboards it had when the window took it, including a layout set with
+`simee keyboard_layout` or in Settings before then; the saved state a plain `restore` reads is
+left alone. A set that fails after writing anything is restored too, and a restore that fails is
+tried again on the next let-go or at quit. Each call takes about 3.5 seconds on a thread of the
+device's own; keys typed before it settles still type the device's old layout. A shutdown or
+restart waits up to 15 seconds for the device's restore first, and quitting restores every device
+at once, waiting up to 10 seconds in all (the window's stderr names any device left on the Mac's
+layout). A host input source simee has no iOS layout for leaves the device as it was (the window's
+stderr says why), and a change of the Mac's input source is followed the next time the device is
+connected. `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout. The window's code is
+`desktop/src/keyboard_follow.rs`; which call is owed when is `sim_core::keyboard_layout::HostFollow`.
+
+The toolbar follows the form factor:
 
 | Device | Controls |
 | --- | --- |

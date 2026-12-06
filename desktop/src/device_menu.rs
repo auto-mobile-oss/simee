@@ -383,7 +383,15 @@ fn target(d: &DeviceInfo) -> Value {
 /// when it works.
 fn job(s: &mut State, d: &DeviceInfo, label: &'static str, method: &'static str, params: Value, done: String, deletes: bool) {
     let call = s.api;
-    if s.run_job(&d.udid.clone(), label, move || call(&mut Session::default(), method, &params).map(drop)) {
+    let udid = d.udid.clone();
+    let started = s.run_job(&d.udid.clone(), label, move || {
+        if method == "shutdown" {
+            // A pop-out or split pane lets go only after this works: restore the layout first (#1244).
+            crate::keyboard_follow::restore_before_stop(&udid);
+        }
+        call(&mut Session::default(), method, &params).map(drop)
+    });
+    if started {
         s.device_menu.notes.insert(d.udid.clone(), (done, deletes));
         if crate::jobs::stops(label) {
             s.stop_started(&d.udid);
@@ -432,8 +440,11 @@ fn restart(s: &mut State, d: &DeviceInfo) {
     let call = s.api;
     let p = target(d);
     let screen = if shown(s, &d.udid) { s.release_screen() } else { None };
+    let udid = d.udid.clone();
     let started = s.run_job(&d.udid.clone(), crate::jobs::RESTARTING, move || {
         drop(screen);
+        // Windows still on the device keep it past this call: restore its keyboard first (#1244).
+        crate::keyboard_follow::restore_before_stop(&udid);
         call(&mut Session::default(), "shutdown", &p).map(drop)
     });
     if started {

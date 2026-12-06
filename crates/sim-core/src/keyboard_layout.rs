@@ -348,6 +348,9 @@ pub struct Outcome {
     pub switch_to: Option<String>,
     /// The keyboard a set wrote first, which must still be first after the switch.
     pub wrote: Option<String>,
+    /// On a read, the keys a set changes as the device has them now (what a `restore` given them
+    /// as `restore_to` puts back exactly, [`restore_to`]); empty on a set or a restore.
+    pub state: Saved,
 }
 
 impl Outcome {
@@ -367,8 +370,14 @@ pub fn apply(run: &mut Run<'_>, wanted: Wanted, saved: &mut Saved) -> Result<Out
     let mut input_source = None;
     let mut first = None;
     let mut switch_to = None;
+    let mut state = Saved::new();
     match wanted {
-        Wanted::Read => {}
+        Wanted::Read => {
+            for (domain, name, _) in KEYS {
+                let now = if name == APPLE_KEYBOARDS { (!previous.is_empty()).then(|| previous.clone()) } else { read(run, domain, name)? };
+                state.insert(saved_key(domain, name), now);
+            }
+        }
         Wanted::Set { layout, host } => {
             input_source = host;
             for (domain, name, _) in KEYS {
@@ -412,7 +421,23 @@ pub fn apply(run: &mut Run<'_>, wanted: Wanted, saved: &mut Saved) -> Result<Out
     }
     let hw = keyboards.first().and_then(|k| hardware_of(k)).map(str::to_owned);
     let layout = hw.as_deref().map(name_of);
-    Ok(Outcome { layout, hw, input_source, keyboards, previous, changed: !commands.is_empty(), commands, switch_to, wrote: first })
+    Ok(Outcome { layout, hw, input_source, keyboards, previous, changed: !commands.is_empty(), commands, switch_to, wrote: first, state })
+}
+
+/// A `restore_to` parameter: the `restore_to` a read answered, every key a set changes with its
+/// value then (null when the device didn't have it). A restore given it writes exactly that back
+/// instead of what the device's saved state holds, which it leaves alone.
+pub fn restore_to(value: &serde_json::Value) -> Result<Saved, String> {
+    let keys: std::collections::BTreeSet<String> = KEYS.iter().map(|(d, k, _)| saved_key(d, k)).collect();
+    let bad = || {
+        let names = keys.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+        format!("`restore_to` is the `restore_to` a read answered: an object with {names}, each null or an array of strings")
+    };
+    let state: Saved = serde_json::from_value(value.clone()).map_err(|_| bad())?;
+    if !state.keys().eq(keys.iter()) {
+        return Err(bad());
+    }
+    Ok(state)
 }
 
 /// Reads the device's keyboards again after the switch into `out` (the bridge saves the input
@@ -424,11 +449,198 @@ pub fn reread(run: &mut Run<'_>, out: &mut Outcome) -> Result<(), String> {
     Ok(())
 }
 
+/// The `layout` a window asks for when it starts driving a device: the host's input source.
+pub const FOLLOW_HOST: &str = "host";
+/// The `layout` it asks for when the last window lets the device go.
+pub const RESTORE: &str = "restore";
+
+/// The desktop following the host's layout on the iOS devices its windows drive (#1244): the
+/// first window to drive a device reads its keyboards (`restore_to`, the state `S`) and asks
+/// `keyboard_layout {layout: "host"}`, and the last one to let it go asks `restore` with that
+/// state, so the device gets back exactly what it had when the desktop took it, never an older
+/// original. A restore is owed whenever the set may have written something: it worked, or it failed
+/// and the device no longer reads as it did. A restore that fails stays owed (the next let-go or
+/// the quit tries it again), and a device driven again while owed keeps the state it first had.
+/// Two windows on one device (the main window handing it to a pop-out) follow once and restore
+/// once. The caller runs the calls in the order these return them.
+#[derive(Debug)]
+pub struct HostFollow<S> {
+    /// How many windows drive each device.
+    held: std::collections::BTreeMap<String, usize>,
+    /// The devices a restore is owed, with the state it puts back.
+    owed: std::collections::BTreeMap<String, S>,
+}
+
+impl<S> Default for HostFollow<S> {
+    fn default() -> Self {
+        Self { held: std::collections::BTreeMap::new(), owed: std::collections::BTreeMap::new() }
+    }
+}
+
+impl<S> HostFollow<S> {
+    /// A window started driving `udid`: the `layout` to ask for, on the first one only.
+    pub fn attach(&mut self, udid: &str) -> Option<&'static str> {
+        let n = self.held.entry(udid.to_owned()).or_default();
+        *n += 1;
+        (*n == 1).then_some(FOLLOW_HOST)
+    }
+
+    /// The state a restore of `udid` already owes, which a new follow keeps rather than reading
+    /// the device (still on the host's layout) again.
+    pub fn owed(&self, udid: &str) -> Option<&S> {
+        self.owed.get(udid)
+    }
+
+    /// What the [`FOLLOW_HOST`] call on `udid` left: `Some(state)` when it may have changed the
+    /// device, which is then owed a restore to `state` (kept if one was owed already).
+    pub fn followed(&mut self, udid: &str, restore_to: Option<S>) {
+        if let Some(state) = restore_to
+            && self.held.contains_key(udid)
+        {
+            self.owed.entry(udid.to_owned()).or_insert(state);
+        }
+    }
+
+    /// A window let `udid` go: the state to restore when it was the last one and one is owed.
+    pub fn detach(&mut self, udid: &str) -> Option<S> {
+        let n = self.held.get_mut(udid)?;
+        *n -= 1;
+        if *n > 0 {
+            return None;
+        }
+        self.held.remove(udid);
+        self.owed.remove(udid)
+    }
+
+    /// The device is about to stop while windows still drive it: the state to restore now, when
+    /// one is owed. Nothing is owed after it, so the windows' later let-go and the quit ask
+    /// nothing more; they stay counted, so a window still holding the device doesn't follow again.
+    pub fn release(&mut self, udid: &str) -> Option<S> {
+        self.owed.remove(udid)
+    }
+
+    /// The restore [`detach`](Self::detach) answered failed: still owed, tried again on the
+    /// next let-go or the quit.
+    pub fn unrestored(&mut self, udid: &str, state: S) {
+        self.owed.entry(udid.to_owned()).or_insert(state);
+    }
+
+    /// The app is quitting: every device still owed a restore, which it asks before it exits.
+    pub fn quit(&mut self) -> Vec<(String, S)> {
+        self.held.clear();
+        std::mem::take(&mut self.owed).into_iter().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn the_first_window_follows_the_host_and_the_last_restores() {
+        let mut f = HostFollow::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", Some("as attached"));
+        // A pop-out takes the device before the main window lets it go.
+        assert_eq!(f.attach("A"), None);
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.detach("A"), Some("as attached"));
+        // Let go of twice (a stray drop) asks nothing more.
+        assert_eq!(f.detach("A"), None);
+        // Driven again later, it follows again.
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        assert_eq!(f.owed("A"), None, "a fresh follow reads the device again");
+    }
+
+    #[test]
+    fn a_released_device_is_restored_once_while_windows_still_hold_it() {
+        let mut f = HostFollow::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", Some("own"));
+        assert_eq!(f.attach("A"), None);
+        assert_eq!(f.release("A"), Some("own"));
+        assert_eq!(f.release("A"), None, "once");
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.attach("A"), None, "a window still holds it: no second follow");
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.detach("A"), None, "nothing owed at the last let-go");
+        assert!(f.quit().is_empty());
+    }
+
+    #[test]
+    fn a_set_that_changed_nothing_is_never_restored() {
+        let mut f = HostFollow::<&str>::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", None);
+        assert_eq!(f.detach("A"), None);
+        assert!(f.quit().is_empty());
+    }
+
+    #[test]
+    fn an_answer_after_the_window_let_go_owes_nothing() {
+        let mut f = HostFollow::default();
+        f.attach("A");
+        f.detach("A");
+        f.followed("A", Some("x"));
+        assert!(f.quit().is_empty());
+    }
+
+    #[test]
+    fn a_failed_restore_stays_owed_and_a_new_follow_keeps_the_first_state() {
+        let mut f = HostFollow::default();
+        f.attach("A");
+        f.followed("A", Some("French"));
+        let state = f.detach("A").expect("owed");
+        f.unrestored("A", state);
+        // Driven again: the device still types the host's layout, so its first state is kept.
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        assert_eq!(f.owed("A"), Some(&"French"));
+        f.followed("A", Some("host's"));
+        assert_eq!(f.detach("A"), Some("French"));
+        // Failed again and never driven again: the quit still owes it.
+        f.unrestored("A", "French");
+        assert_eq!(f.quit(), [("A".to_owned(), "French")]);
+    }
+
+    #[test]
+    fn quitting_restores_every_device_still_followed() {
+        let mut f = HostFollow::default();
+        for d in ["B", "A", "C"] {
+            f.attach(d);
+        }
+        f.followed("A", Some(1));
+        f.followed("B", Some(2));
+        f.followed("C", None);
+        assert_eq!(f.quit(), [("A".to_owned(), 1), ("B".to_owned(), 2)]);
+        assert!(f.quit().is_empty());
+        assert_eq!(f.detach("A"), None);
+    }
+
+    #[test]
+    fn a_read_answers_the_state_a_restore_to_puts_back_exactly() {
+        let mut dev = Device::default();
+        let french = vec!["fr_FR@sw=AZERTY-French;hw=French".to_owned()];
+        dev.defaults.insert((GLOBAL.into(), APPLE_KEYBOARDS.into()), french.clone());
+        dev.defaults.insert((PREFERENCES.into(), LAST_USED.into()), french.clone());
+        let read = go(&mut dev, &mut Saved::new(), Wanted::Read).expect("read");
+        let json = serde_json::to_value(&read.state).expect("json");
+        let mut state = restore_to(&json).expect("a read's state is a restore_to");
+        // The follow's set keeps what it saves apart from the device's saved state (`save: false`).
+        let mut own = Saved::new();
+        go(&mut dev, &mut own, Wanted::Set { layout: find("German").expect("row"), host: None }).expect("set");
+        let o = go(&mut dev, &mut state, Wanted::Restore).expect("restore_to");
+        assert_eq!(o.keyboards, french, "what it had at attach, not the older original");
+        assert_eq!(dev.get(PREFERENCES, LAST_USED), Some(&french));
+        assert_eq!(dev.get(PREFERENCES, CURRENT_AND_NEXT), None);
+        assert_eq!(o.switch_to.as_deref(), Some("fr_FR"));
+        assert!(own.len() == 3 && state.is_empty(), "the set kept its own copy; the restore used up the state it was given");
+
+        for bad in [serde_json::json!({}), serde_json::json!([1]), serde_json::json!({"NSGlobalDomain AppleKeyboards": "x"})] {
+            assert!(restore_to(&bad).expect_err("bad").starts_with("`restore_to` is"), "{bad}");
+        }
+    }
 
     #[test]
     fn layouts_are_found_by_device_name_or_mac_input_source_ignoring_case() {

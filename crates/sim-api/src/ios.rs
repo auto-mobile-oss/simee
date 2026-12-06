@@ -2424,7 +2424,9 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
 /// (`sim_core::keyboard_layout::apply`), what it had kept for `restore` in the device's data
 /// directory, then the Darwin notification the keyboard rereads its preferences on and the switch
 /// to the layout's language through the device's bridge (`setKeyboardLanguage:`, #1830), which is
-/// what makes keys type it. `host` follows the Mac's current keyboard input source.
+/// what makes keys type it. `host` follows the Mac's current keyboard input source. A set with
+/// `save: false` keeps nothing for a plain `restore`, and a `restore` given `restore_to` (a read's)
+/// writes exactly that back, leaving the saved state alone: the desktop's follow (#1244).
 fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::keyboard_layout as kl;
     let wanted = kl::wanted(str_param(p, "layout"), || {
@@ -2434,6 +2436,14 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
             .map_err(|e| format!("reading the host's keyboard input source (defaults): {e}"))?;
         kl::host_source(&String::from_utf8_lossy(&out.stdout))
     })?;
+    let restore_to = p.get("restore_to").filter(|v| !v.is_null()).map(kl::restore_to).transpose()?;
+    if restore_to.is_some() && wanted != kl::Wanted::Restore {
+        return Err("`restore_to` goes with `layout: \"restore\"`".into());
+    }
+    let save = p.get("save").and_then(Value::as_bool).unwrap_or(true);
+    if !save && !matches!(wanted, kl::Wanted::Set { .. }) {
+        return Err("`save: false` goes with a set (a layout name, an input source or `host`)".into());
+    }
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `keyboard_layout` runs the device's own defaults".into());
     }
@@ -2444,7 +2454,10 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     let note = kl::note(wanted);
     // The whole write, notification and switch runs under the device's saved-state lock, so two
     // sets on one device (threads or simee processes) can't interleave their writes and switches.
-    let (out, kept) = sim_core::locale::update_saved(&path, |saved| -> Result<kl::Outcome, String> {
+    let (out, kept) = sim_core::locale::update_saved(&path, |file| -> Result<kl::Outcome, String> {
+        // `restore_to` and `save: false` work on their own copy, so the file stays as it was.
+        let mut own = restore_to.unwrap_or_default();
+        let saved = if own.is_empty() && save { file } else { &mut own };
         let mut out = kl::apply(&mut run, wanted, saved)?;
         // The defaults alone don't move the keyboard in use (#1830): the bridge rereads them on the
         // notification, then the switch Simulator makes moves it, and apps follow within SETTLE. A
@@ -2488,6 +2501,9 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
         "switched_to": out.switch_to,
         "known": known,
     });
+    if wanted == kl::Wanted::Read {
+        answer["restore_to"] = json!(out.state);
+    }
     if let Some(note) = note {
         answer["note"] = json!(note);
     }

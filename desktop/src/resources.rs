@@ -406,6 +406,10 @@ enum Outcome {
 pub type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
 
 fn run(call: Call, session: &mut Session, job: &Job) -> Outcome {
+    if let Job::Shutdown { device, .. } = job {
+        // A pop-out lets go only after this works: restore its keyboard layout first (#1244).
+        crate::keyboard_follow::restore_before_stop(device);
+    }
     let mut answers = job.calls().into_iter().map(|(method, params)| call(session, method, &params));
     match job {
         Job::Sample => {

@@ -74,6 +74,7 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod ios;
 mod jobs;
+mod keyboard_follow;
 mod keys;
 mod layouts;
 mod link_control;
@@ -2093,6 +2094,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     drop(live);
                     let device = udid.clone();
                     if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                        // The device's keyboard restore (#1244) runs before it stops, not under
+                        // the shutdown, even with a second pane still holding the device.
+                        keyboard_follow::restore_before_stop(&device);
                         let params = serde_json::json!({"device": device, "platform": "ios"});
                         sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
                     }) {
@@ -3244,8 +3248,8 @@ fn main() {
             .on_window(panes::remember_window)
             .on_close_request(record::on_close_request)
             .on_quit_request(record::on_quit_request)
-            .on_close(popout::on_main_close)
-            .on_quit(popout::on_main_close)
+            .on_close(on_main_close)
+            .on_quit(on_main_close)
             .init(move || {
                 // `SIMEE_LAYOUT` wins over the layout chosen in the Settings window (#1370).
                 let mut s = init_with(store, layouts::Layout::from_env());
@@ -3277,6 +3281,14 @@ fn main() {
         };
         app.run();
     }
+}
+
+/// The main window closing or the app quitting: what the pop-outs' hook saves and stops, then
+/// each iOS device that followed the host's keyboard layout gets its own back (#1244).
+#[cfg_attr(feature = "hot", allow(dead_code))]
+fn on_main_close(s: &mut State, tx: &mut Tx) {
+    popout::on_main_close(s, tx);
+    keyboard_follow::quit();
 }
 
 /// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal` (Rune's native Metal backend,
