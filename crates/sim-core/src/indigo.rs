@@ -163,6 +163,49 @@ pub fn make_pencil(m: &mut [u8]) -> bool {
     known
 }
 
+/// The most fingers one touch message carries ([`add_fingers`]): the hand and five fingers.
+pub const MAX_FINGERS: usize = crate::multitouch::MULTI_TOUCH_MAX_FINGERS as usize;
+/// Within a finger's union: its index and identity (1, 2… and 2, 3… in the builder's messages),
+/// and its normalized position.
+const FINGER_INDEX: usize = UNION;
+const FINGER_IDENTITY: usize = UNION + 0x4;
+const FINGER_X: usize = UNION + 0xc;
+const FINGER_Y: usize = UNION + 0x14;
+
+/// Turns a two-finger touch message (`IndigoHIDMessageForMouseNSEvent`'s with a second point: a
+/// hand event and two finger events) into one of `2 + extra.len()` fingers, up to
+/// [`MAX_FINGERS`]: each extra finger is a copy of the second, with the next index and identity
+/// and its own normalized `(x, y)`, so it shares the phase and flags the builder gave the second.
+/// `None` for a message it doesn't recognize or too many fingers.
+pub fn add_fingers(m: &[u8], extra: &[(f64, f64)]) -> Option<Vec<u8>> {
+    let event = |i: usize| HEADER_SIZE + i * EVENT_SIZE;
+    let known = m.len() >= event(3)
+        && get_u32(m, STRIDE_OFFSET) == Some(EVENT_SIZE as u32)
+        && m[COUNT_OFFSET] == 3
+        && (0..3).all(|i| get_u32(m, event(i)) == Some(TOUCH))
+        && (1..3).all(|i| {
+            get_u32(m, event(i) + FINGER_INDEX) == Some(i as u32)
+                && get_u32(m, event(i) + FINGER_IDENTITY) == Some(i as u32 + 1)
+                && get_u32(m, event(i) + TRANSDUCER) == Some(FINGER)
+        });
+    if !known || 2 + extra.len() > MAX_FINGERS {
+        return None;
+    }
+    let mut out = m[..event(3)].to_vec();
+    let second = m[event(2)..event(3)].to_vec();
+    for (k, &(x, y)) in extra.iter().enumerate() {
+        let at = out.len();
+        out.extend_from_slice(&second);
+        let index = 3 + k as u32;
+        put_u32(&mut out, at + FINGER_INDEX, index);
+        put_u32(&mut out, at + FINGER_IDENTITY, index + 1);
+        put_f64(&mut out, at + FINGER_X, x.clamp(0.0, 1.0));
+        put_f64(&mut out, at + FINGER_Y, y.clamp(0.0, 1.0));
+    }
+    out[COUNT_OFFSET] = (3 + extra.len()) as u8;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +287,53 @@ mod tests {
         assert!(!make_pencil(&mut two_fingers));
         assert_eq!(get_u32(&two_fingers, 0x114), Some(2), "left unchanged");
         assert!(!make_pencil(&mut touch()[..0x100].to_vec()));
+    }
+
+    /// A two-finger touch as `IndigoHIDMessageForMouseNSEvent` builds it (the fields checked).
+    fn pair() -> Vec<u8> {
+        let mut m = vec![0; 0x200];
+        put_u32(&mut m, 0x18, 0xa0);
+        m[0x1c] = 3;
+        for (i, e) in [0x20, 0xc0, 0x160].into_iter().enumerate() {
+            put_u32(&mut m, e, 0xb);
+            put_u32(&mut m, e + 0x54, 2);
+            if i > 0 {
+                put_u32(&mut m, e + 0x10, i as u32);
+                put_u32(&mut m, e + 0x14, i as u32 + 1);
+                put_f64(&mut m, e + 0x1c, 0.3 * i as f64);
+                put_f64(&mut m, e + 0x24, 0.5);
+                m[e + 0x91] = 1;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn extra_fingers_follow_the_second_with_their_own_place() {
+        let m = add_fingers(&pair(), &[(0.8, 0.25), (1.5, -1.0)]).expect("known layout");
+        assert_eq!((m.len(), m[0x1c]), (0x20 + 5 * 0xa0, 5));
+        assert_eq!(&m[0x20..0x200], &pair()[0x20..], "the builder's events unchanged");
+        for (i, (x, y)) in [(3, (0.8, 0.25)), (4, (1.0, 0.0))] {
+            let e = 0x20 + (i - 1) * 0xa0 + 0xa0;
+            assert_eq!(get_u32(&m, e), Some(0xb));
+            assert_eq!((get_u32(&m, e + 0x10), get_u32(&m, e + 0x14)), (Some(i as u32), Some(i as u32 + 1)), "index, identity");
+            assert_eq!((f64_at(&m, e + 0x1c), f64_at(&m, e + 0x24)), (x, y), "clamped to the screen");
+            assert_eq!((get_u32(&m, e + 0x54), m[e + 0x91]), (Some(2), 1), "a finger, stamped as the second");
+        }
+        assert_eq!(add_fingers(&pair(), &[]), Some(pair()));
+    }
+
+    #[test]
+    fn fingers_are_added_only_to_a_known_pair() {
+        assert_eq!(add_fingers(&pair(), &[(0.1, 0.1); 4]), None, "six fingers");
+        assert_eq!(add_fingers(&touch(), &[(0.1, 0.1)]), None, "one finger");
+        assert_eq!(add_fingers(&pair()[..0x1ff], &[(0.1, 0.1)]), None, "too short");
+        let mut stylus = pair();
+        put_u32(&mut stylus, 0x160 + 0x54, 0);
+        assert_eq!(add_fingers(&stylus, &[(0.1, 0.1)]), None);
+        let mut index = pair();
+        put_u32(&mut index, 0x160 + 0x10, 7);
+        assert_eq!(add_fingers(&index, &[(0.1, 0.1)]), None);
     }
 
     #[test]

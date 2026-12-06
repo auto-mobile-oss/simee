@@ -869,7 +869,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "multi_touch",
         "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "2-5 fingers (default 2; iOS 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+        "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
     ),
     (
         "drag_path",
