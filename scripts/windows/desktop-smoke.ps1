@@ -302,9 +302,7 @@ try {
     $what = @{ bar = 'focuses the menu bar'; left = 'leaves the menu bar'; menu = 'opens View'; closed = 'closes the menu' }[$k.Expect]
     # Escape leaving the bar is reported, never asserted: whether a bare Escape also leaves the
     # bar's focus is the design's call (#2018), not this job's.
-    # The menu closes on screen, but with Rune a047e57 UI Automation keeps it in the tree until a
-    # later window event (#2201, anomalyco/rune#4114): reported, not asserted, until that lands.
-    $soft = $reportOnly -or $k.Expect -eq 'left' -or $k.Expect -eq 'closed'
+    $soft = $reportOnly -or $k.Expect -eq 'left'
     if (-not (Assert-That -Step '4 keys' -Check "$label $what" -Ok $ok -Detail $detail -ReportOnly:$soft)) { Write-Diagnostics "$label $what" }
     [void](Save-Tree ('04-{0}-{1}' -f $n, $k.Name))
     Save-Shot ('04-{0}-{1}' -f $n, $k.Name)
