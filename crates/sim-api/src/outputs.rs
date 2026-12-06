@@ -694,6 +694,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             threads: [{id: number, name: string, calls: number}], limits: [string]}",
     ),
     (
+        "profile_vm",
+        "{platform: string, requested_hz: number, rate_hz: number, duration_ms: number, vcpus: number, rounds: number,
+            missed_rounds: number, slowed: number, unreadable: number, dropped: number, samples: number,
+            overhead: {fraction: number, per_sample_ns: number},
+            shares: {kernel: number, user: number, idle: number, kernel_of_busy: number}, kernel_symbols: boolean,
+            top: [{function: string, kind: \"kernel\"|\"native\"|\"jit\"|\"unknown\", samples: number, share_of_busy: number}],
+            raw: string, folded: string, trace: string, limits: [string]}",
+    ),
+    (
         "mem_history",
         "{...@mem, events: [{event: string, start: string, end: string, size: number|null, stack: [@frame]}], address: string}",
     ),

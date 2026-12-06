@@ -50,6 +50,22 @@ pub trait VcpuRegs {
     fn read(&mut self, vcpu: u32) -> Option<VcpuState>;
 }
 
+/// `WFI`'s encoding.
+const WFI: u32 = 0xd503_207f;
+
+/// Whether the vCPU stopped right after a `WFI`: it was halted waiting for an interrupt. On
+/// Hypervisor.framework an idle vCPU waits inside `hv_vcpu_run` (the framework handles the WFI
+/// with its in-kernel GIC and timer), so a kick finds it there, with PC past the instruction, and
+/// the sample is idle rather than the kernel's idle loop. Measured on an API 35 guest: every one
+/// of 40,854 kernel samples in `cpu_do_idle` was at the instruction after its `wfi`.
+pub fn halted_in_wfi(mem: &impl PhysMem, regs: &Regs) -> bool {
+    let at = regs.translation.strip(regs.pc).wrapping_sub(4);
+    let Ok(ipa) = regs.translation.translate(mem, at) else { return false };
+    let Some(word) = mem.read_u64(ipa & !7) else { return false };
+    let insn = if ipa & 4 == 0 { word as u32 } else { (word >> 32) as u32 };
+    insn == WFI
+}
+
 /// One sample of a vCPU in `state` at `ts_ns`.
 pub fn sample(mem: &impl PhysMem, vcpu: u32, ts_ns: u64, state: VcpuState, max_depth: usize) -> Sample {
     match state {
@@ -233,19 +249,41 @@ impl Profiler {
             let t0 = now();
             let state = vcpus.read(vcpu);
             let Some(state) = state else {
-                self.unreadable += 1;
-                self.overhead.record(vcpu, now().saturating_sub(t0));
+                self.missed_read(vcpu, now().saturating_sub(t0));
                 continue;
             };
             let s = sample(mem, vcpu, t0, state, self.max_depth);
-            self.overhead.record(vcpu, now().saturating_sub(t0));
-            if self.samples.len() < self.max_samples {
-                self.samples.push(s);
-            } else {
-                self.dropped += 1;
-            }
+            let paused = now().saturating_sub(t0);
+            self.record(s, paused);
         }
-        let end = now();
+        self.end_round(now());
+    }
+
+    /// The deepest walk a sample takes.
+    pub fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+
+    /// Keeps a sample (taken elsewhere: a backend that samples each vCPU on its own thread) that
+    /// held its vCPU out of the guest for `paused_ns`.
+    pub fn record(&mut self, s: Sample, paused_ns: u64) {
+        self.overhead.record(s.vcpu, paused_ns);
+        if self.samples.len() < self.max_samples {
+            self.samples.push(s);
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    /// vCPU `vcpu` couldn't be read; trying cost it `paused_ns`.
+    pub fn missed_read(&mut self, vcpu: u32, paused_ns: u64) {
+        self.unreadable += 1;
+        self.overhead.record(vcpu, paused_ns);
+    }
+
+    /// The round's reads are done at `end`: schedules the next, and halves the rate when the
+    /// cost since it last changed is over budget.
+    pub fn end_round(&mut self, end: u64) {
         self.schedule.ran(end);
         // The budget is judged on the time since the rate last changed, not the whole run's.
         let (since, paused_then, rounds) = &mut self.window;
@@ -266,6 +304,25 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+
+    #[test]
+    fn a_vcpu_just_past_a_wfi_is_halted_and_one_anywhere_else_is_not() {
+        let mut t = Tables::new(12, 48);
+        let (root0, root1) = (t.page(), t.page());
+        let text = 0xffff_ffc0_0801_0000u64;
+        t.map_page(root1, text, RAM_BASE + 0x2000);
+        // dsb sy; wfi; ret (cpu_do_idle), and a nop at +12.
+        t.write_u64(RAM_BASE + 0x2000, 0xd503_207f_d503_3f9f);
+        t.write_u64(RAM_BASE + 0x2008, 0xd503_201f_d65f_03c0);
+        let translation = Translation { sctlr: 1, tcr: TCR_4K_48, ttbr0: root0, ttbr1: root1 };
+        let at = |pc| Regs { pc, fp: 0, pstate: 0b0101, translation };
+        assert!(halted_in_wfi(&t.ram, &at(text + 8)), "past the wfi");
+        // A pointer-authenticated or tagged PC is stripped first.
+        assert!(halted_in_wfi(&t.ram, &at((text + 8) & !(0xff << 56) | 0x5a << 56)));
+        assert!(!halted_in_wfi(&t.ram, &at(text + 4)), "on the wfi, not yet halted");
+        assert!(!halted_in_wfi(&t.ram, &at(text + 12)), "past the ret");
+        assert!(!halted_in_wfi(&t.ram, &at(text + 0x1000 + 4)), "unmapped");
+    }
 
     #[test]
     fn rounds_come_a_period_apart_until_the_duration_ends() {

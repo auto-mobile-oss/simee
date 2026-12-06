@@ -7,11 +7,15 @@
 //!   pointers.
 //! - [`sampler`]: the schedule (rate, rounds, missed rounds), the overhead each round costs the
 //!   guest, and the [`sampler::VcpuRegs`] trait a hypervisor backend implements to read a vCPU.
+//! - [`hub`]: where the profiler's thread and the vCPU threads meet (a kick per round, each vCPU
+//!   sampling itself at the exit), and the session the console starts, written as
+//!   `sim_core::profile::raw`.
 //!
 //! Symbolizing and the output formats need no guest memory and live in `sim_core::profile`. No
 //! hypervisor here: everything builds and tests on any host. Design:
 //! docs/research/vm-profiler.md.
 
+pub mod hub;
 pub mod mmu;
 pub mod sampler;
 pub mod unwind;

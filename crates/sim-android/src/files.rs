@@ -220,7 +220,7 @@ pub enum Access {
 
 impl Access {
     /// `script` as one command line for the guest's shell, run with this access.
-    fn wrap(&self, script: &str) -> String {
+    pub(crate) fn wrap(&self, script: &str) -> String {
         let script = shell_quote(script);
         match self {
             Access::RunAs(package) => format!("run-as {package} sh -c {script}"),
@@ -356,7 +356,7 @@ impl Adb {
     /// Root on this device: adbd already root, then `su 0`, then (with [`Allow::adb_root`]) `adb
     /// root`. Err says why not, as the end of a sentence, offering `root: true` only to a caller
     /// that takes it ([`Allow::offer_adb_root`]).
-    fn root(&self, allow: Allow) -> Result<Access, String> {
+    pub(crate) fn root(&self, allow: Allow) -> Result<Access, String> {
         let q = self.deadlines.query;
         let uid = |command: &str| self.run(&["shell", command], q).map(|(ok, text)| ok && text.trim() == "0");
         if uid("id -u")? {

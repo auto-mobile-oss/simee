@@ -1319,6 +1319,9 @@ shell)
       if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
+    # sim_android::vm_profile: kallsyms read as root with kptr_restrict lowered for the read.
+    "su 0 sh -c "*"/proc/kallsyms"*|"sh -c "*"/proc/kallsyms"*)
+      printf '%s\n' 'ffffffc008000000 T _text' 'ffffffc008010000 T do_idle' 'ffffffc008011000 T _etext';;
     "dumpsys package com.google.android.gms | grep -c WearableService")
       if [ -e "$d/wear.nomodule.$serial" ]; then echo 0; exit 1; fi; echo 3;;
     "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;

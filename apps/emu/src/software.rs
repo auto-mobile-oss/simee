@@ -178,6 +178,10 @@ pub fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
             // QEMU keeps the guest's clock in software mode: nothing here drives it.
             clock: Default::default(),
+            // QEMU runs the vCPUs in software mode: no hypervisor to sample them from, so
+            // `profile start` says so.
+            profiler: Default::default(),
+            profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
     // The stop watcher holds `held` for the life of the process: an early return removes the

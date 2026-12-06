@@ -35,6 +35,10 @@ pub struct SysReg(pub u16);
 impl SysReg {
     pub const MPIDR_EL1: SysReg = SysReg(0xc005);
     pub const SCTLR_EL1: SysReg = SysReg(0xc080);
+    // The EL1&0 translation registers the profiler's page-table walk reads.
+    pub const TTBR0_EL1: SysReg = SysReg(0xc100);
+    pub const TTBR1_EL1: SysReg = SysReg(0xc101);
+    pub const TCR_EL1: SysReg = SysReg(0xc102);
     pub const CNTV_CTL_EL0: SysReg = SysReg(0xdf19);
     pub const CNTV_CVAL_EL0: SysReg = SysReg(0xdf1a);
 }
