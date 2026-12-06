@@ -15,8 +15,6 @@
 //!
 //! A reader skips keys it doesn't know, so a newer emu's extra numbers don't break an older client.
 
-use std::fmt::Write as _;
-
 use super::{Mode, Sample, Stop};
 
 const MAGIC: &str = "simee-vm-profile 1";
@@ -66,28 +64,35 @@ fn stop_word(s: Stop) -> &'static str {
 
 /// The file's text.
 pub fn write(stats: &Stats, samples: &[Sample]) -> String {
-    let mut out = String::with_capacity(64 + samples.len() * 64);
-    let _ = writeln!(out, "{MAGIC}");
-    let _ = writeln!(out, "requested_hz {}", stats.requested_hz);
-    let _ = writeln!(out, "rate_hz {}", stats.rate_hz);
-    let _ = writeln!(out, "vcpus {}", stats.vcpus);
-    let _ = writeln!(out, "duration_ns {}", stats.duration_ns);
-    let _ = writeln!(out, "rounds {}", stats.rounds);
-    let _ = writeln!(out, "missed {}", stats.missed);
-    let _ = writeln!(out, "slowed {}", stats.slowed);
-    let _ = writeln!(out, "unreadable {}", stats.unreadable);
-    let _ = writeln!(out, "dropped {}", stats.dropped);
-    let _ = writeln!(out, "overhead {}", stats.overhead);
-    let _ = writeln!(out, "per_sample_ns {}", stats.per_sample_ns);
-    let _ = writeln!(out, "{SAMPLES}");
+    let mut out = Vec::with_capacity(64 + samples.len() * 64);
+    write_to(&mut out, stats, samples).expect("writing to a Vec can't fail");
+    String::from_utf8(out).expect("the file is ASCII")
+}
+
+/// The file's text, written to `out` a line at a time (give it a `BufWriter`): a long session's
+/// text is as large as its samples, so it isn't built in memory.
+pub fn write_to(out: &mut impl std::io::Write, stats: &Stats, samples: &[Sample]) -> std::io::Result<()> {
+    writeln!(out, "{MAGIC}")?;
+    writeln!(out, "requested_hz {}", stats.requested_hz)?;
+    writeln!(out, "rate_hz {}", stats.rate_hz)?;
+    writeln!(out, "vcpus {}", stats.vcpus)?;
+    writeln!(out, "duration_ns {}", stats.duration_ns)?;
+    writeln!(out, "rounds {}", stats.rounds)?;
+    writeln!(out, "missed {}", stats.missed)?;
+    writeln!(out, "slowed {}", stats.slowed)?;
+    writeln!(out, "unreadable {}", stats.unreadable)?;
+    writeln!(out, "dropped {}", stats.dropped)?;
+    writeln!(out, "overhead {}", stats.overhead)?;
+    writeln!(out, "per_sample_ns {}", stats.per_sample_ns)?;
+    writeln!(out, "{SAMPLES}")?;
     for s in samples {
-        let _ = write!(out, "{} {} {} {}", s.ts_ns, s.vcpu, mode_word(s.mode), stop_word(s.stop));
+        write!(out, "{} {} {} {}", s.ts_ns, s.vcpu, mode_word(s.mode), stop_word(s.stop))?;
         for pc in &s.pcs {
-            let _ = write!(out, " {pc:x}");
+            write!(out, " {pc:x}")?;
         }
-        out.push('\n');
+        writeln!(out)?;
     }
-    out
+    Ok(())
 }
 
 fn num<T: std::str::FromStr>(key: &str, v: &str) -> Result<T, String> {

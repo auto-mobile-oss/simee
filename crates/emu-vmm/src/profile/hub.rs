@@ -32,8 +32,11 @@ use super::sampler::{Profiler, Schedule};
 
 /// The longest session the console starts.
 pub const MAX_SECONDS: u64 = 600;
-/// The most samples a session keeps; past it they are counted as dropped.
-pub const MAX_SAMPLES: usize = 2_000_000;
+/// The most samples a session keeps; past it they are counted as dropped. A `Sample` is 48 bytes
+/// plus its `pcs` (8 bytes a frame, about 25 frames for a kernel stack, and the allocator's
+/// header), roughly 270 bytes: 200 000 samples are about 54 MiB, under the 64 MiB budget for emu's
+/// sample memory. (The 128-frame depth limit would make a worst case of about 220 MiB.)
+pub const MAX_SAMPLES: usize = 200_000;
 /// The longest a round waits for its answers, whatever the period.
 const MAX_WAIT: Duration = Duration::from_millis(20);
 
@@ -55,6 +58,8 @@ pub struct Bound {
     slots: Box<[Slot]>,
     kick: Kick,
     answered: Mutex<u32>,
+    /// The round being waited on: only its answers are tallied.
+    current: AtomicU64,
     cv: Condvar,
     epoch: Instant,
 }
@@ -87,8 +92,12 @@ impl Bound {
     pub fn answer(&self, idx: usize, round: u64, sample: Option<Sample>, paused_ns: u64) {
         let Some(slot) = self.slots.get(idx) else { return };
         *slot.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((round, sample, paused_ns));
-        *self.answered.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.cv.notify_all();
+        // A late answer to an older round is kept in its slot (and judged by its round there),
+        // but doesn't count toward this round's tally.
+        if round == self.current.load(Ordering::SeqCst) {
+            *self.answered.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            self.cv.notify_all();
+        }
     }
 
     /// vCPU `idx` starts (`true`) or stops waiting in the host. Going away while wanted answers
@@ -105,7 +114,12 @@ impl Bound {
     /// `profiler`. Away vCPUs are recorded idle without being stopped.
     fn round(&self, round: u64, profiler: &mut Profiler, wait: Duration) {
         let ts = self.now_ns();
-        *self.answered.lock().unwrap_or_else(PoisonError::into_inner) = 0;
+        {
+            let mut answered = self.answered.lock().unwrap_or_else(PoisonError::into_inner);
+            // Under the tally's lock: an answer counts for the round it names and no other.
+            self.current.store(round, Ordering::SeqCst);
+            *answered = 0;
+        }
         let mut asked = 0u64;
         for (i, slot) in self.slots.iter().enumerate() {
             if slot.away.load(Ordering::SeqCst) {
@@ -154,6 +168,16 @@ fn idle(ts_ns: u64, vcpu: u32) -> Sample {
     Sample { ts_ns, vcpu, mode: Mode::Idle, pcs: Vec::new(), stop: Stop::NotWalked }
 }
 
+/// Unbinds the hub when dropped: held from the bind until the boot is over, so a boot that fails
+/// after the bind leaves no sampler bound to vCPUs that never ran.
+pub struct UnbindOnDrop<'a>(pub &'a Hub);
+
+impl Drop for UnbindOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.unbind();
+    }
+}
+
 /// What a session ended with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
@@ -189,7 +213,8 @@ impl Hub {
     pub fn bind(&self, vcpus: u32, kick: Kick) -> Arc<Bound> {
         let slots =
             (0..vcpus.min(64)).map(|_| Slot { want: AtomicU64::new(0), away: AtomicBool::new(true), answer: Mutex::new(None) }).collect();
-        let bound = Arc::new(Bound { slots, kick, answered: Mutex::new(0), cv: Condvar::new(), epoch: self.epoch });
+        let bound =
+            Arc::new(Bound { slots, kick, answered: Mutex::new(0), current: AtomicU64::new(0), cv: Condvar::new(), epoch: self.epoch });
         *self.bound.lock().unwrap_or_else(PoisonError::into_inner) = Some(bound.clone());
         bound
     }
@@ -312,9 +337,14 @@ impl Hub {
             overhead: profiler.overhead.fraction(elapsed),
             per_sample_ns: profiler.overhead.per_sample_ns(),
         };
-        let text = raw::write(&stats, &profiler.samples);
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, text)
+        // Streamed: the text of a full session is as large as the samples themselves.
+        std::fs::File::create(&tmp)
+            .and_then(|file| {
+                let mut out = std::io::BufWriter::new(file);
+                raw::write_to(&mut out, &stats, &profiler.samples)?;
+                out.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()
+            })
             .and_then(|()| std::fs::rename(&tmp, path))
             .map_err(|e| format!("writing the profile to {}: {e}", path.display()))?;
         Ok(Finished { path: path.to_path_buf(), stats, samples: profiler.samples.len() })
@@ -471,5 +501,59 @@ mod tests {
         hub.unbind();
         assert!(!hub.is_bound());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_answer_to_an_older_round_isnt_counted_for_the_current_one() {
+        let hub = Hub::default();
+        let bound = hub.bind(2, Box::new(|_| {}));
+        bound.away(0, false);
+        bound.away(1, false);
+        // Round 1 gave up on both vCPUs; vCPU 0's answer to it arrives while round 2 waits.
+        let mut p = profiler(2, 10);
+        bound.round(1, &mut p, Duration::from_millis(1));
+        let b = bound.clone();
+        let late = std::thread::spawn(move || {
+            while b.current.load(Ordering::SeqCst) != 2 {
+                std::thread::yield_now();
+            }
+            b.answer(0, 1, Some(idle(0, 0)), 0);
+        });
+        let mut q = profiler(2, 10);
+        let t = Instant::now();
+        bound.round(2, &mut q, Duration::from_millis(200));
+        late.join().expect("late");
+        // Nobody answered round 2: the round waited its whole time rather than ending on the
+        // stale answer, and both vCPUs are unreadable.
+        assert!(t.elapsed() >= Duration::from_millis(200), "{:?}", t.elapsed());
+        assert_eq!((q.samples.len(), q.unreadable), (0, 2));
+        assert_eq!(*bound.answered.lock().expect("tally"), 0);
+    }
+
+    #[test]
+    fn a_session_keeps_at_most_max_samples_and_counts_the_rest_as_dropped() {
+        let hub = Hub::default();
+        let (bound, done, threads) = fake_vcpus(&hub, 1, &[], 1);
+        let mut p = Profiler::new(Schedule::new(1000, 10_000_000, 0).expect("schedule"), 1, 3);
+        for round in 1..=5 {
+            bound.round(round, &mut p, Duration::from_secs(5));
+        }
+        done.store(true, Ordering::SeqCst);
+        threads.into_iter().for_each(|t| t.join().expect("vcpu"));
+        assert_eq!((p.samples.len(), p.dropped), (3, 2));
+        // The session's cap keeps the samples within the memory budget: about 270 bytes each.
+        const { assert!(MAX_SAMPLES * 270 < 64 << 20) };
+    }
+
+    #[test]
+    fn dropping_the_guard_unbinds_the_hub() {
+        let hub = Hub::default();
+        hub.bind(2, Box::new(|_| {}));
+        {
+            let _guard = UnbindOnDrop(&hub);
+            assert!(hub.is_bound());
+        }
+        assert!(!hub.is_bound());
+        assert!(Arc::new(hub).start(100, 1, PathBuf::from("/x")).expect_err("unbound").contains("no vCPU sampler"));
     }
 }
