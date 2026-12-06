@@ -736,7 +736,8 @@ jobs:
 
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
-  # Main's runs print the usage and the largest entries, warn past 8 GB and fail past 9.5 GB. Not
+  # Main's runs print the usage (summed from the live entry list: the usage endpoint lags the
+  # deletes) and the largest entries, warn past 8 GB and fail past 9.5 GB. Not
   # in `ci-ok`: a full cache must not block a merge, only be seen. Each rust-cache key is saved
   # by one job on main; a lockfile or toolchain change adds an entry beside the last one, and
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
@@ -756,7 +757,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Delete superseded rust-cache entries
+      - name: Delete superseded cache entries
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-prune.sh
