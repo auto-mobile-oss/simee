@@ -52,6 +52,8 @@ impl Live {
         let kicked = Arc::new(AtomicBool::new(false));
         let hidden = Arc::new(AtomicBool::new(false));
         let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone(), hidden.clone())?;
+        // Its keys type the host's layout while a window drives it (#1244); the drop restores it.
+        crate::keyboard_follow::attach(udid);
         Ok(Self {
             udid: udid.to_owned(),
             device,
@@ -258,6 +260,7 @@ impl Drop for Live {
             t.thread().unpark();
             t.join().ok();
         }
+        crate::keyboard_follow::detach(&self.udid);
     }
 }
 

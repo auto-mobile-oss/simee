@@ -454,7 +454,19 @@ this way, reading the panes from `--tree-at`.
 Devices are listed under iOS and Android, each with its sub-platform. Pick one (boot it if
 needed): click and drag on the screen for touches; type to use the device keyboard. ⌘⇧H is Home,
 ⌘L Lock/Power, ⌘S saves a screenshot to the Desktop, ⌘3 switches the [3D view](#3d-device-view)
-on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘] move it. The toolbar follows the form factor:
+on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘] move it.
+
+An iOS device's keys type the Mac's keyboard layout while a window drives it (#1244): connecting
+it calls `keyboard_layout {layout: "host"}` ([api.md](api.md)), so on a German Mac `z` types `z`,
+and when the last window lets it go (switching devices, popping in, quitting) `restore` puts the
+device's own keyboards back. Each call takes about 3.5 seconds on a thread of its own; keys typed
+before it settles still type the device's old layout. Quitting waits up to 10 seconds for the
+restores. A host input source simee has no iOS layout for leaves the device as it was (the window's
+stderr says why), and a change of the Mac's input source is followed the next time the device is
+connected. `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout. The window's code is
+`desktop/src/keyboard_follow.rs`; which call is owed when is `sim_core::keyboard_layout::HostFollow`.
+
+The toolbar follows the form factor:
 
 | Device | Controls |
 | --- | --- |

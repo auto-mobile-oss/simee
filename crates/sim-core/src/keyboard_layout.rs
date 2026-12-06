@@ -424,11 +424,110 @@ pub fn reread(run: &mut Run<'_>, out: &mut Outcome) -> Result<(), String> {
     Ok(())
 }
 
+/// The `layout` a window asks for when it starts driving a device: the host's input source.
+pub const FOLLOW_HOST: &str = "host";
+/// The `layout` it asks for when the last window lets the device go.
+pub const RESTORE: &str = "restore";
+
+/// The desktop following the host's layout on the iOS devices its windows drive (#1244): the
+/// first window to drive a device asks `keyboard_layout {layout: "host"}`, and the last one to let
+/// it go asks `restore`, but only of a device whose set worked, so a refused set (a host source
+/// [`LAYOUTS`] doesn't name, a device that stopped) never restores what someone else changed. Two
+/// windows on one device (the main window handing it to a pop-out) follow once and restore once.
+/// The caller runs the calls in the order these return them.
+#[derive(Debug, Default)]
+pub struct HostFollow {
+    /// How many windows drive each device.
+    held: std::collections::BTreeMap<String, usize>,
+    /// The devices whose set worked, which a restore is owed.
+    owed: std::collections::BTreeSet<String>,
+}
+
+impl HostFollow {
+    /// A window started driving `udid`: the `layout` to ask for, on the first one only.
+    pub fn attach(&mut self, udid: &str) -> Option<&'static str> {
+        let n = self.held.entry(udid.to_owned()).or_default();
+        *n += 1;
+        (*n == 1).then_some(FOLLOW_HOST)
+    }
+
+    /// What the [`FOLLOW_HOST`] call on `udid` answered: a worked set is owed a restore.
+    pub fn followed(&mut self, udid: &str, worked: bool) {
+        if worked && self.held.contains_key(udid) {
+            self.owed.insert(udid.to_owned());
+        }
+    }
+
+    /// A window let `udid` go: the `layout` to ask for when it was the last one and the set worked.
+    pub fn detach(&mut self, udid: &str) -> Option<&'static str> {
+        let n = self.held.get_mut(udid)?;
+        *n -= 1;
+        if *n > 0 {
+            return None;
+        }
+        self.held.remove(udid);
+        self.owed.remove(udid).then_some(RESTORE)
+    }
+
+    /// The app is quitting: every device still owed a restore, which it asks before it exits.
+    pub fn quit(&mut self) -> Vec<String> {
+        self.held.clear();
+        std::mem::take(&mut self.owed).into_iter().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn the_first_window_follows_the_host_and_the_last_restores() {
+        let mut f = HostFollow::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", true);
+        // A pop-out takes the device before the main window lets it go.
+        assert_eq!(f.attach("A"), None);
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.detach("A"), Some(RESTORE));
+        // Let go of twice (a stray drop) asks nothing more.
+        assert_eq!(f.detach("A"), None);
+        // Driven again later, it follows again.
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+    }
+
+    #[test]
+    fn a_refused_set_is_never_restored() {
+        let mut f = HostFollow::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", false);
+        assert_eq!(f.detach("A"), None);
+        assert!(f.quit().is_empty());
+    }
+
+    #[test]
+    fn an_answer_after_the_window_let_go_owes_nothing() {
+        let mut f = HostFollow::default();
+        f.attach("A");
+        f.detach("A");
+        f.followed("A", true);
+        assert!(f.quit().is_empty());
+    }
+
+    #[test]
+    fn quitting_restores_every_device_still_followed() {
+        let mut f = HostFollow::default();
+        for d in ["B", "A", "C"] {
+            f.attach(d);
+        }
+        f.followed("A", true);
+        f.followed("B", true);
+        f.followed("C", false);
+        assert_eq!(f.quit(), ["A", "B"]);
+        assert!(f.quit().is_empty());
+        assert_eq!(f.detach("A"), None);
+    }
 
     #[test]
     fn layouts_are_found_by_device_name_or_mac_input_source_ignoring_case() {

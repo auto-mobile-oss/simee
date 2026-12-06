@@ -20,6 +20,7 @@ Rune app, one window for both platforms:
 - `host_terms.rs` (what each host calls things, #2016: the file manager, quit, the trash, settings, one table per host the labels read from; the reveal command per host and the camera privacy page; a test fails on Finder, Quit, Trash or Preferences in a Windows string)
 - `icons.rs` (SVG icons: the app's own 24-pt stroke set, and the Fluent UI System Icons the Windows look draws in their place through Rune's icon swap, #2020; one `fluent!` table maps each name to its file in `assets/icons/fluent/`, with the MIT license beside them; tests fail for an icon with no Fluent entry and for an SVG no entry uses)
 - `ios.rs` (live iOS device, capture thread; macOS)
+- `keyboard_follow.rs` (an iOS device a window drives types the Mac's keyboard layout, #1244: `keyboard_layout {layout: "host"}` on connect, `restore` when the last window lets it go and at quit, on a thread of its own; `SIMEE_FOLLOW_HOST_KEYBOARD=0` opts out; which call is owed is `sim-core`'s `keyboard_layout::HostFollow`)
 - `keys.rs` (host keys → HID)
 - `layouts.rs` (prototype window layouts for many devices behind `SIMEE_LAYOUT=rail|grid|tabs|placed`, #281; `docs/design/desktop-layouts.md`)
 - `logs.rs` (the Logs pane, #1468: monospaced virtualized rows, wrap, a sticky time and level gutter, level colors, a find box and saved highlight rules, kept per window; scenes `logs-*`; the parsing and matching are `sim-core`'s `logview.rs`)
