@@ -1779,8 +1779,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   load the guest's frame work waits on them: each frame makes several guest-to-renderer round
   trips. emu now installs a pthread introspection hook before any thread starts
   (`emu_hvf::host::class_new_threads`): every thread starting without a class makes itself
-  user-initiated (37) as its first act, which needs no privilege. emu's own threads set their
-  class afterwards and keep it; the vCPUs stay above at 47. `SIMEE_EMU_RENDER_QOS=0` turns it
+  user-initiated (37) as its first act, which needs no privilege. emu's threads that set a
+  class afterwards keep it (those that never set one, such as the console, gRPC, golden and adb
+  pipe threads, move from 31 to 37 too); the vCPUs stay above at 47. `SIMEE_EMU_RENDER_QOS=0` turns it
   off. Smoke A/B (not publishable: the host never passed the quiet gate; M3 Max, 2026-12-05; one
   API 36 google_apis phone, release emu, `-no-window`; 24 busy loops from the lane on top of
   other lanes' load; arms interleaved ABBA, each a fresh boot): under load, cold Settings launch

@@ -92,6 +92,7 @@ fn set_once(slot: &std::cell::Cell<Option<Qos>>, qos: Qos, apply: impl FnOnce(Qo
 /// The class a new thread is given at its start: `wanted`, only when it has none yet (`current`
 /// is `None`, the default class). A thread created with a class (a dispatch worker, a `pthread_attr`
 /// QoS) keeps it.
+#[cfg(any(target_os = "macos", test))]
 fn start_class(current: Option<Qos>, wanted: Option<Qos>) -> Option<Qos> {
     if current.is_some() { None } else { wanted }
 }
@@ -146,7 +147,8 @@ unsafe extern "C" fn class_on_start(event: libc::c_uint, thread: libc::pthread_t
     let previous = PREVIOUS_HOOK.load(std::sync::atomic::Ordering::Acquire);
     if previous != 0 {
         // SAFETY: `previous` is the non-null hook `pthread_introspection_hook_install` returned,
-        // stored once before ours could run; it takes the arguments the library gave us.
+        // stored once just after the install (a thread starting in between reads 0 and skips
+        // the chain); it takes the arguments the library gave us.
         unsafe {
             let previous: IntrospectionHook = std::mem::transmute::<usize, IntrospectionHook>(previous);
             previous(event, thread, addr, size);
