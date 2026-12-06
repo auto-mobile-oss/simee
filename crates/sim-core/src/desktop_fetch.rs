@@ -337,8 +337,9 @@ mod tests {
         }
     }
 
-    fn listed(c: &[Candidate]) -> Vec<(String, Source)> {
-        c.iter().map(|c| (c.path.display().to_string(), c.source)).collect()
+    /// Paths compare by component, so a Windows host's `\\` matches the `/` written here.
+    fn listed(c: &[Candidate]) -> Vec<(PathBuf, Source)> {
+        c.iter().map(|c| (c.path.clone(), c.source)).collect()
     }
 
     #[test]
@@ -350,7 +351,7 @@ mod tests {
             &["/Applications", "/Users/u/Applications"],
             Some("/s"),
         );
-        let s = |p: &str, src| (p.to_owned(), src);
+        let s = |p: &str, src| (PathBuf::from(p), src);
         assert_eq!(
             listed(&candidates(&p, "0.4.0", "aarch64-apple-darwin")),
             vec![
@@ -377,9 +378,9 @@ mod tests {
         assert_eq!(
             listed(&l),
             vec![
-                ("/opt/simee/simee-desktop".to_owned(), Source::BesideCli),
-                ("/opt/simee-desktop".to_owned(), Source::Prefix),
-                ("/opt/libexec/simee-desktop".to_owned(), Source::Prefix),
+                (PathBuf::from("/opt/simee/simee-desktop"), Source::BesideCli),
+                (PathBuf::from("/opt/simee-desktop"), Source::Prefix),
+                (PathBuf::from("/opt/libexec/simee-desktop"), Source::Prefix),
             ]
         );
         assert!(!Source::Applications.matches_cli() && Source::Prefix.matches_cli() && Source::BesideCli.matches_cli());
