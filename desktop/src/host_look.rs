@@ -55,8 +55,10 @@ impl Look {
 }
 
 /// Windows 11's default accent, `#0078D4`, as WinUI's `AccentFillColorDefault` maps it
-/// (`SystemAccentColorDark1` on light, `SystemAccentColorLight2` on dark), until Rune reads the
-/// real one (anomalyco/rune#3875, #2005).
+/// (`SystemAccentColorDark1` on light, `SystemAccentColorLight2` on dark): the Windows look's
+/// accent where Rune has no Windows accent to report, which is headless runs, the Windows look
+/// emulated on another host, and a Windows without `UISettings`. On Windows Rune reads the
+/// user's accent with the same mapping and follows changes live (anomalyco/rune#3875, #2005).
 const ACCENT_LIGHT: &str = "#005FB8";
 const ACCENT_DARK: &str = "#60CDFF";
 
@@ -117,7 +119,8 @@ pub struct HostLook {
     /// Mica is on the window and drawn: the window's, the panes' and the title band's fills are
     /// transparent over it.
     pub mica: bool,
-    /// Rune's accent when it is the user's own, `None` while it is the fallback blue (#2005).
+    /// Rune's accent (`Cx::accent`) when it is the user's own, `None` while it is Rune's fallback,
+    /// macOS's blue (#2005).
     pub system_accent: Option<Color>,
 }
 
@@ -455,14 +458,43 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_is_windows_default_until_rune_reads_the_real_one() {
+    fn the_accent_is_windows_default_where_rune_reports_none() {
         assert_eq!(srgb(HostLook::new(Look::Windows, false).accent()), "#005fb8ff");
         assert_eq!(srgb(HostLook::new(Look::Windows, true).accent()), "#60cdffff");
         assert_eq!(srgb(HostLook::new(Look::Windows, false).on_accent()), "#ffffffff");
         assert_eq!(srgb(HostLook::new(Look::Windows, true).on_accent()), "#000000ff");
         let mine = rune::color::hex("#ff00ff").unwrap();
         let h = HostLook { system_accent: Some(mine), ..HostLook::new(Look::Windows, true) };
-        assert_eq!(h.accent(), mine, "a real accent wins once Rune reads it");
+        assert_eq!(h.accent(), mine, "the user's accent, as Rune reads it, wins");
+    }
+
+    /// #2005: the accent Rune reports (`Cx::accent`, the user's on Windows since
+    /// anomalyco/rune#3875) is the one the Windows look draws with, in either scheme; Rune's
+    /// fallback (macOS's blue, as a headless run reports) keeps Windows' default.
+    #[test]
+    fn the_windows_look_draws_with_the_accent_rune_reports() {
+        use rune::{Env, Runtime};
+        // Rune answers for the system's appearance, which the scene's scheme matches here as the
+        // Windows host's window does (it follows the system's light or dark).
+        let frame = |scene: fn(&mut State), accent: Option<SystemAccent>| {
+            let mut st = crate::init();
+            scene(&mut st);
+            let dark = st.dark;
+            let mut rt = Runtime::new(st, crate::view::view, (1340.0, 870.0), Env::new(dark, 1.0));
+            if let Some(a) = accent {
+                rt.set_system_accent(a);
+            }
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            current().accent()
+        };
+        let light = rune::color::hex("#8a3ffc").unwrap();
+        let dark = rune::color::hex("#d4bbff").unwrap();
+        let user = SystemAccent::new(light, dark);
+        assert_eq!(frame(windows_main_scene, Some(user)), dark);
+        assert_eq!(frame(windows_main_light_scene, Some(user)), light);
+        assert_eq!(srgb(frame(windows_main_scene, None)), "#60cdffff", "Rune's fallback: Windows' default");
+        assert_eq!(srgb(frame(windows_main_light_scene, None)), "#005fb8ff");
     }
 
     #[test]
