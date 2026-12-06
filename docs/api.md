@@ -2694,3 +2694,4 @@ focus on Android (the dump has none; #671 follow-up decides a small accessibilit
 element and traits on iOS, another display than `main`, and the `app` parameter on iOS (it reads the
 frontmost app). The iOS reader is built from the translator's selectors at run time: a host without them
 answers `unavailable`. Measured cost and the decision: `docs/research/a11y-tree.md`.
+The resident readers behind `observe` and `watch`, and their wire format: [observe.md](observe.md).
