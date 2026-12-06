@@ -961,13 +961,15 @@ What this shows:
   **Fixed (#1542): emu composes with GL whenever the renderer has GL, as stock does.** GL
   composition used to hang the first `rcCompose`: on macOS gfxstream's GL post worker runs every
   post, compose and screenshot through the host window's `run_on_ui_thread` (stock: its Qt UI
-  thread), and the renderer's default (37.3.10) is an empty function, so the task was dropped
+  thread), and the renderer's default (37.2.13, 37.3.10) is an empty function, so the task was dropped
   and `compose` waited forever. emu now installs a `run_on_ui_thread` that runs the task on the
   post worker's own thread (newer gfxstream's default), and reads the composed frame through
   GL alone (`FrameBuffer::readColorBuffer`, without first flushing the stale Vulkan image into
-  it). Host frames match the guest's on API 30 and 33. Smoke timings on a loaded host (not
-  publishable): API 30 boots 15.7 to 18.8 s under GL composition against 21.4 and 25.0 s under
-  Vulkan composition, and idle CPU was 1.2 s of a core per minute under both.
+  it). Host frames match the guest's on API 30 and 33. The hook is installed only for renderer
+  revisions whose window-ops table is known to match (37.2.13 and 37.3.10, read from
+  `Pkg.Revision` beside the renderer's `lib64`); with any other renderer emu says why and
+  composes with Vulkan. The API 29 and 30 boot and idle rows await a quiet-host re-run under
+  GL composition ([benchmarks](benchmarks.md#not-yet-measured)).
 - **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
   `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first
   time the decoder's buffer reaches it, with the cache on; offering stock's
@@ -1525,8 +1527,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   display store at most every 16 ms, and for 50 ms after the last, which covers the post the
   renderer's post worker makes after the composer's fence; a quiet guest costs nothing. And host
   frames are read only by the direct Vulkan readback, so emu chooses Vulkan-only only when the
-  renderer build has it. `EMU_GUEST_EGL=emulation`, `EMU_GL_COMPOSITION` and `EMU_RENDERER_GL=1`
-  keep GL (and with it GL composition; `EMU_VULKAN_COMPOSITION=1` composes with Vulkan anyway). Host screenshots matched the guest's `screencap` on every form factor, the stream ran
+  renderer build has it. `EMU_GUEST_EGL=emulation`, `EMU_GL_COMPOSITION`, `EMU_RENDERER_GL=1`
+  and `EMU_READBACK=gl` keep GL, and with it they switch a guest on ANGLE to GL composition too
+  (#2093; `EMU_VULKAN_COMPOSITION=1` composes with Vulkan anyway). Host screenshots matched the guest's `screencap` on every form factor, the stream ran
   40 fps at full tablet size during swipes (GL: 24–33), and the AutoMobile harness gave the same
   results under both on phone, tablet, foldable, watch, TV, car, XR headset and glasses.
 - **A turned device: frames and touches follow the guest's display rotation, turned where it's

@@ -452,6 +452,9 @@ pub struct Renderer {
     metal: OnceLock<Option<MetalPath>>,
     /// The last post the display was told of, with its size ([`Renderer::note_post`]).
     post: metal::LastPost,
+    /// The renderer package's revision, from the properties file beside its `lib64`
+    /// ([`package_revision`]); `None` when neither file names one.
+    revision: Option<String>,
 }
 
 impl Drop for Renderer {
@@ -572,6 +575,7 @@ impl Renderer {
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
             post: metal::LastPost::default(),
+            revision: package_revision(lib64),
         })
     }
 
@@ -603,26 +607,34 @@ impl Renderer {
             // Nothing to check the direct readback against, and nothing else to read with.
             self.vk_trust.store(VkTrust::Trusted as u8, Ordering::Relaxed);
         }
-        if let Err(e) = self.run_ui_tasks_inline() {
-            eprintln!("emu: the renderer's UI-thread tasks keep its default ({e}); GL composition may stall");
-        }
         retry_without_vulkan_cap(features, |f| self.init_attempt(width, height, renderer_flags, f))
     }
 
-    /// Makes the renderer's "UI thread" tasks run on the thread that hands them over. On macOS
-    /// its GL post worker (GL composition, `VULKAN_NATIVE_SWAPCHAIN` off) runs every post,
-    /// compose and screenshot through `run_on_ui_thread`, which stock gives its Qt UI thread.
-    /// The renderer's default (37.3.10) drops the task, so the first `rcCompose` waits forever
-    /// (#1542). Newer gfxstream's default runs the task inline, as this does: the post worker is
-    /// one thread, so its GL context still has one owner. The table's other entries are kept.
-    fn run_ui_tasks_inline(&self) -> Result<()> {
+    /// Makes the renderer's "UI thread" tasks run on the thread that hands them over; GL
+    /// composition (`VULKAN_NATIVE_SWAPCHAIN` off) needs it, so call it before
+    /// [`Renderer::init`] and compose with Vulkan when it fails. On macOS the renderer's GL post
+    /// worker runs every post, compose and screenshot through `run_on_ui_thread`, which stock
+    /// gives its Qt UI thread. The renderer's default (37.2.13, 37.3.10) drops the task, so the
+    /// first `rcCompose` waits forever (#1542). Newer gfxstream's default runs the task inline,
+    /// as this does: the post worker is one thread, so its GL context still has one owner. The
+    /// table's other entries are kept.
+    ///
+    /// Fails, changing nothing, when the renderer's revision isn't one whose table is known to
+    /// be [`WindowOps`] ([`window_ops_known`]) or it lacks the two symbols.
+    pub fn run_ui_tasks_inline(&self) -> Result<()> {
+        window_ops_known(self.revision.as_deref()).map_err(Error::Unavailable)?;
         let h = self.handle;
         let get: GetWindowOps = sym!(h, @GET_WINDOW_OPS);
         let set: SetWindowOps = sym!(h, @SET_WINDOW_OPS);
         // SAFETY: get_gfxstream_window_operations returns a reference to the renderer's static
         // table (never null in practice; checked). Its layout is `WindowOps` (five function
-        // pointers, the order of gfxstream's `gfxstream_window_ops`, and the 40 bytes 37.3.10's
-        // setter copies). set_ copies the struct; our function stays valid for the process.
+        // pointers, the order of gfxstream's `gfxstream_window_ops`): nothing in the library
+        // states the struct's size, so this runs only for a package revision in
+        // `WINDOW_OPS_REVISIONS`, whose setter was disassembled and copies exactly 40 bytes. The
+        // revision comes from the package's properties file beside `lib64`, which identifies
+        // the build only as far as that file is the package's own (a hand-copied library under
+        // another package's file would pass). set_ copies the struct; our function stays valid
+        // for the process.
         unsafe {
             let cur = get();
             if cur.is_null() {
@@ -1824,6 +1836,40 @@ struct WindowOps {
     get_folded_area: Option<extern "C" fn(*mut c_int, *mut c_int, *mut c_int, *mut c_int) -> bool>,
 }
 
+/// Renderer package revisions whose `gfxstream_window_ops` is [`WindowOps`]: in each (macOS
+/// arm64), `set_gfxstream_window_operations` copies 40 bytes (`ldp q0, q1` + `ldr x8, #0x20`)
+/// and the default table's second entry is the dropping `run_on_ui_thread`. Add a revision only
+/// after checking its setter the same way.
+const WINDOW_OPS_REVISIONS: &[&str] = &["37.2.13", "37.3.10"];
+
+/// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
+/// a revision in [`WINDOW_OPS_REVISIONS`]. `Err` says why not.
+fn window_ops_known(revision: Option<&str>) -> std::result::Result<(), String> {
+    match revision {
+        Some(r) if WINDOW_OPS_REVISIONS.contains(&r) => Ok(()),
+        Some(r) => Err(format!("renderer {r}'s window-ops table isn't one known to match (known: {})", WINDOW_OPS_REVISIONS.join(", "))),
+        None => {
+            Err("the renderer's revision is unknown (no Pkg.Revision beside its lib64), so its window-ops table can't be trusted".into())
+        }
+    }
+}
+
+/// The renderer package's revision: `Pkg.Revision` in simee's `renderer.properties` (a
+/// renderer `emu -provision-renderer` installed) or the SDK's `source.properties` (the emulator
+/// package), in `lib64`'s parent.
+fn package_revision(lib64: &Path) -> Option<String> {
+    let dir = lib64.parent()?;
+    ["renderer.properties", "source.properties"].iter().find_map(|f| pkg_revision(&std::fs::read_to_string(dir.join(f)).ok()?))
+}
+
+/// `Pkg.Revision`'s value in a properties file's text.
+fn pkg_revision(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("Pkg.Revision")?.trim_start().strip_prefix('='))
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
 type GetWindowOps = unsafe extern "C" fn() -> *const WindowOps;
 type SetWindowOps = unsafe extern "C" fn(*const WindowOps);
 const GET_WINDOW_OPS: &str = "_ZN9gfxstream4host31get_gfxstream_window_operationsEv";
@@ -1875,6 +1921,32 @@ mod tests {
         // second of them run_on_ui_thread (its default table's relocations, in this order).
         assert_eq!(std::mem::size_of::<WindowOps>(), 5 * std::mem::size_of::<usize>());
         assert_eq!(std::mem::offset_of!(WindowOps, run_on_ui_thread), std::mem::size_of::<usize>());
+    }
+
+    #[test]
+    fn window_ops_only_for_revisions_known_to_match() {
+        assert!(window_ops_known(Some("37.3.10")).is_ok());
+        assert!(window_ops_known(Some("37.2.13")).is_ok());
+        let newer = window_ops_known(Some("38.0.0")).expect_err("newer");
+        assert!(newer.contains("38.0.0") && newer.contains("37.3.10"), "{newer}");
+        assert!(window_ops_known(None).expect_err("unknown").contains("unknown"));
+    }
+
+    #[test]
+    fn renderer_revision_from_its_package() {
+        assert_eq!(pkg_revision("Pkg.Path=emulator\nPkg.Revision=37.3.10\nArchive.Sha1=ab\n").as_deref(), Some("37.3.10"));
+        assert_eq!(pkg_revision("Pkg.Revision = 37.2.13 \n").as_deref(), Some("37.2.13"));
+        assert_eq!(pkg_revision("Pkg.RevisionX=1\nPkg.Revision=\n"), None);
+        let dir = std::env::temp_dir().join(format!("gfxstream-rev-{}", std::process::id()));
+        let lib64 = dir.join("lib64");
+        std::fs::create_dir_all(&lib64).expect("lib64");
+        assert_eq!(package_revision(&lib64), None);
+        std::fs::write(dir.join("source.properties"), "Pkg.Revision=37.2.13\n").expect("source.properties");
+        assert_eq!(package_revision(&lib64).as_deref(), Some("37.2.13"));
+        // simee's own marker wins: it names the renderer that was provisioned.
+        std::fs::write(dir.join("renderer.properties"), "Pkg.Revision=37.3.10\n").expect("renderer.properties");
+        assert_eq!(package_revision(&lib64).as_deref(), Some("37.3.10"));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
