@@ -5,14 +5,53 @@ use sim_core::a11y::wire::encode_frame;
 
 use super::*;
 
-const OBSERVE: &str = r#"{"t":"observe","seq":1,"up":1000,"ms":4,"api":36,"displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420}],
- "focus":{"input":null,"a11y":null},"ime":null,
- "windows":[{"id":5,"type":"application","layer":1,"b":[0,0,1080,2400],"active":true,"focused":true,"display":0,"pkg":"com.example","title":"Main",
-   "root":{"k":"r","cls":"android.widget.FrameLayout","f":4608,"b":[0,0,1080,2400],"c":[{"k":"t","cls":"android.widget.TextView","text":"Off","f":4609,"b":[0,0,500,100]}]}}]}"#;
+/// An observe frame as the server writes it (no `device`, no `captured_ns`): one app window whose
+/// root holds a text node reading `text`, its hash computed.
+fn observe_value(seq: u64, text: &str) -> Value {
+    let node = |key: &str, role: &str, label: Option<&str>, children: Vec<Value>| {
+        json!({
+            "key": key, "role": role, "label": label, "bounds": { "x": 0, "y": 0, "width": 500, "height": 100 },
+            "enabled": true, "focusable": false, "focused": false, "selected": false, "heading": false, "actions": [],
+            "native": { "flags": ["enabled", "visible_to_user"], "text": label, "class": "android.widget.TextView", "package": "com.example" },
+            "children": children
+        })
+    };
+    let mut w = json!({
+        "id": 5, "kind": "app", "app": "com.example", "bounds": { "x": 0, "y": 0, "width": 1080, "height": 2400 },
+        "display": 0, "layer": 1, "active": true, "focused": true, "title": "Main", "pip": false,
+        "root": node("r", "group", None, vec![node("t", "text", Some(text), vec![])])
+    });
+    w["hash"] = json!(wire::window_hash(&w));
+    json!({
+        "wire": 1, "frame": "observe", "platform": "android", "source": "uiautomation", "epoch": "e1", "seq": seq,
+        "device_uptime_ms": 1000 + seq, "read_ms": 4,
+        "displays": [{ "id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0 }],
+        "focus": null, "windows": [w]
+    })
+}
 
-const DIFF: &str = r#"{"t":"diff","seq":2,"up":1300,"ms":3,"api":36,"displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420}],
- "focus":{"input":null,"a11y":null},"ime":null,"base":1,"order":[5],"windows":[],"gone":[],
- "nodes":[{"w":5,"k":"t","cls":"android.widget.TextView","text":"On","f":4609,"b":[0,0,500,100],"ck":[]}],"drop":[]}"#;
+fn observe(seq: u64, text: &str) -> String {
+    observe_value(seq, text).to_string()
+}
+
+/// The diff frame from read `base` showing `from` to read `seq` showing `to`.
+fn diff(base: u64, seq: u64, from: &str, to: &str) -> String {
+    let a = Frame::new(&observe_value(base, from)).expect("a");
+    let b = Frame::new(&observe_value(seq, to)).expect("b");
+    serde_json::to_string(&a.diff(&b)).expect("json")
+}
+
+fn text_of(frame: &Frame) -> Option<String> {
+    let o = frame.observe().expect("typed");
+    o.windows[0].root.as_ref().expect("root").children[0].label.clone()
+}
+
+fn seq_of(update: &Update) -> (u64, u64) {
+    match update {
+        Update::Diff(d) => (d.base_seq, d.seq),
+        Update::Reset(o) => (0, o.seq),
+    }
+}
 
 /// A server on a local port that answers each request op with the frames `answer` gives.
 fn fake_server(answer: impl Fn(&str) -> Vec<String> + Send + 'static) -> TcpStream {
@@ -43,16 +82,20 @@ fn fake_server(answer: impl Fn(&str) -> Vec<String> + Send + 'static) -> TcpStre
 }
 
 #[test]
-fn observe_returns_the_observation_and_skips_stray_frames() {
+fn observe_returns_the_frame_stamped_and_skips_stray_frames() {
     let stream = fake_server(|op| match op {
-        "observe" => vec![r#"{"t":"pong","up":1}"#.into(), OBSERVE.into()],
+        "observe" => vec![r#"{"t":"pong","up":1}"#.into(), observe(1, "Off")],
         _ => vec![],
     });
     let mut client = UiClient::new(stream).expect("client");
-    let snap = client.observe().expect("observe");
-    assert_eq!(snap.head.seq, 1);
-    assert_eq!(snap.windows[0].meta.pkg.as_deref(), Some("com.example"));
-    assert_eq!(snap.windows[0].root.as_ref().expect("root").c[0].text.as_deref(), Some("Off"));
+    client.device = "emulator-5554".into();
+    let before = sim_hostclock::mono_ns();
+    let o = client.observe().expect("observe");
+    assert_eq!((o.wire, o.seq, o.epoch.as_str(), o.source.as_str()), (1, 1, "e1", "uiautomation"));
+    assert_eq!(o.device, "emulator-5554", "the host stamps the device");
+    assert!(o.captured_ns >= before && o.captured_ns <= sim_hostclock::mono_ns(), "and when it received the frame");
+    assert_eq!(o.windows[0].app.as_deref(), Some("com.example"));
+    assert_eq!(o.windows[0].root.as_ref().expect("root").children[0].label.as_deref(), Some("Off"));
 }
 
 #[test]
@@ -72,30 +115,23 @@ fn a_closed_connection_says_so() {
 }
 
 #[test]
-fn watch_starts_from_an_observation_and_applies_each_diff() {
+fn watch_starts_from_a_frame_and_applies_each_diff() {
     let stream = fake_server(|op| match op {
-        "watch" => vec![OBSERVE.into(), DIFF.into()],
+        "watch" => vec![observe(1, "Off"), diff(1, 2, "Off", "On")],
         "unwatch" => vec![r#"{"t":"unwatched"}"#.into()],
         "release" => vec![r#"{"t":"released"}"#.into(), "CLOSE".into()],
         _ => vec![],
     });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
-    assert_eq!(watch.screen().seq(), 1);
-    let diff = watch.next(Duration::from_secs(5)).expect("next").expect("a diff");
-    assert_eq!((diff.base, diff.head.seq), (1, 2));
-    let now = watch.screen().observation();
-    assert_eq!(now.windows[0].root.as_ref().expect("root").c[0].text.as_deref(), Some("On"));
+    assert_eq!(watch.frame().seq(), 1);
+    let update = watch.next(Duration::from_secs(5)).expect("next").expect("a diff");
+    assert!(matches!(&update, Update::Diff(d) if d.captured_ns > 0), "stamped on receipt: {update:?}");
+    assert_eq!(seq_of(&update), (1, 2));
+    assert_eq!(text_of(watch.frame()).as_deref(), Some("On"));
+    watch.frame().verify().expect("the hash after the diff is the server's");
     assert_eq!(watch.next(Duration::from_millis(50)).expect("quiet"), None, "nothing more changed");
     let mut client = watch.stop().expect("unwatch");
     client.release().expect("release");
-}
-
-/// `frame` as a frame with sequence number `seq`, from `base` when it is a diff.
-fn numbered(frame: &str, seq: u64, base: u64) -> String {
-    frame
-        .replace("\"seq\":1,", &format!("\"seq\":{seq},"))
-        .replace("\"seq\":2,", &format!("\"seq\":{seq},"))
-        .replace("\"base\":1", &format!("\"base\":{base}"))
 }
 
 /// The bug a second watcher caused (#2124's review): the server moved its base to a new frame
@@ -107,45 +143,255 @@ fn a_watch_survives_a_diff_from_a_frame_it_never_saw() {
     let stream = fake_server(move |op| match op {
         "watch" if watches.fetch_add(1, Ordering::SeqCst) == 0 => {
             // Watcher B joined on a still screen: the base moved to 2 silently, and a change makes 3.
-            vec![OBSERVE.into(), numbered(DIFF, 3, 2), numbered(DIFF, 4, 3)]
+            vec![observe(1, "Off"), diff(2, 3, "Off", "On"), diff(3, 4, "On", "Off")]
         }
         // The resync: a diff already in flight, then the whole screen, then the next change.
-        "watch" => vec![numbered(DIFF, 5, 4), numbered(&OBSERVE.replace("\"Off\"", "\"On\""), 5, 0), numbered(DIFF, 6, 5)],
+        "watch" => vec![diff(4, 5, "Off", "On"), observe(5, "On"), diff(5, 6, "On", "Off")],
         _ => vec![],
     });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
-    let resynced = watch.next(Duration::from_secs(5)).expect("resync").expect("the whole frame, as a diff");
-    assert_eq!((resynced.base, resynced.head.seq), (1, 5), "from the screen held to the server's");
-    assert_eq!(resynced.nodes.len(), 1, "only the text changed: {resynced:?}");
-    assert_eq!(watch.screen().seq(), 5);
+    let resynced = watch.next(Duration::from_secs(5)).expect("resync").expect("the whole frame");
+    assert!(matches!(&resynced, Update::Reset(o) if o.seq == 5), "a reset to the server's frame: {resynced:?}");
+    assert_eq!(watch.frame().seq(), 5);
+    assert_eq!(text_of(watch.frame()).as_deref(), Some("On"));
     let next = watch.next(Duration::from_secs(5)).expect("next").expect("a diff");
-    assert_eq!((next.base, next.head.seq), (5, 6));
+    assert_eq!(seq_of(&next), (5, 6));
 }
 
 #[test]
 fn a_diff_that_misses_right_after_a_resync_fails_the_watch() {
-    let stale = numbered(DIFF, 9, 8);
-    let stream = fake_server(move |op| if op == "watch" { vec![OBSERVE.into(), stale.clone()] } else { vec![] });
+    let stale = diff(8, 9, "Off", "On");
+    let stream = fake_server(move |op| if op == "watch" { vec![observe(1, "Off"), stale.clone()] } else { vec![] });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
     let resynced = watch.next(Duration::from_secs(5)).expect("the first miss resyncs").expect("the whole frame");
-    assert_eq!((resynced.base, resynced.head.seq), (1, 1), "the same screen again");
+    assert_eq!(seq_of(&resynced), (0, 1), "a reset to the same screen: not a change dressed as a diff (#2130 C)");
     let err = watch.next(Duration::from_secs(5)).expect_err("a second miss");
-    assert!(err.contains("frame 8") && err.contains("right after a resync"), "{err}");
+    assert!(err.contains("from read 8") && err.contains("right after a resync"), "{err}");
 }
 
 /// A client that fell behind gets the whole screen from the server on its own (its queued diffs
-/// were dropped): the watch takes it as a diff from the screen it held.
+/// were dropped): the watch takes it as a reset.
 #[test]
-fn a_whole_frame_mid_watch_resets_the_screen() {
-    let later = numbered(&OBSERVE.replace("\"Off\"", "\"On\""), 9, 0);
-    let stream = fake_server(move |op| if op == "watch" { vec![OBSERVE.into(), later.clone(), numbered(DIFF, 10, 9)] } else { vec![] });
+fn a_whole_frame_mid_watch_resets_the_frame() {
+    let stream =
+        fake_server(move |op| if op == "watch" { vec![observe(1, "Off"), observe(9, "On"), diff(9, 10, "On", "Off")] } else { vec![] });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
-    let reset = watch.next(Duration::from_secs(5)).expect("reset").expect("a diff");
-    assert_eq!((reset.base, reset.head.seq), (1, 9));
-    let now = watch.screen().observation();
-    assert_eq!(now.windows[0].root.as_ref().expect("root").c[0].text.as_deref(), Some("On"));
-    assert_eq!(watch.next(Duration::from_secs(5)).expect("next").expect("a diff").head.seq, 10);
+    let reset = watch.next(Duration::from_secs(5)).expect("reset").expect("a reset");
+    assert_eq!(seq_of(&reset), (0, 9));
+    assert_eq!(text_of(watch.frame()).as_deref(), Some("On"));
+    assert_eq!(seq_of(&watch.next(Duration::from_secs(5)).expect("next").expect("a diff")), (9, 10));
 }
+
+/// A diff whose hash isn't the tree it leads to is refused (step 6) and resyncs, like any other.
+#[test]
+fn a_diff_with_a_wrong_hash_resyncs() {
+    let tampered = diff(1, 2, "Off", "On")
+        .replace(&observe_value(2, "On")["windows"][0]["hash"].as_str().expect("hash").to_owned(), "0000000000000000");
+    let watches = std::sync::atomic::AtomicUsize::new(0);
+    let stream = fake_server(move |op| match op {
+        "watch" if watches.fetch_add(1, Ordering::SeqCst) == 0 => vec![observe(1, "Off"), tampered.clone()],
+        "watch" => vec![observe(2, "On")],
+        _ => vec![],
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let update = watch.next(Duration::from_secs(5)).expect("resync").expect("the whole frame");
+    assert_eq!(seq_of(&update), (0, 2), "refused, then the server's frame: {update:?}");
+    assert_eq!(text_of(watch.frame()).as_deref(), Some("On"));
+}
+
+#[test]
+fn a_frame_whose_hash_is_not_its_tree_cannot_be_watched() {
+    let bad =
+        observe(1, "Off").replace(&observe_value(1, "Off")["windows"][0]["hash"].as_str().expect("hash").to_owned(), "0000000000000000");
+    let stream = fake_server(move |op| if op == "watch" { vec![bad.clone()] } else { vec![] });
+    let err = UiClient::new(stream).expect("client").watch().expect_err("a bad hash");
+    assert!(err.contains("doesn't hash as sent") && err.contains("window 5"), "{err}");
+}
+
+/// The Java server's own values, JSON, hash and diff, run on this host's JVM (the classes under
+/// test touch no Android API, so the SDK's stub android.jar serves), read back by the Rust
+/// receiver: its observe frames hash as sent and its diff applies to give its next frame. Says
+/// SKIP when this host has no JDK or SDK.
+#[test]
+fn the_java_servers_frames_hash_and_apply_in_rust() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("simee-ui-jvm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("classes")).expect("dir");
+    std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
+    std::fs::write(dir.join("SimeeUiHarness.java"), HARNESS).expect("harness");
+    run(Command::new(&tools.javac)
+        .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
+        .arg(&tools.android_jar)
+        .arg("-d")
+        .arg(dir.join("classes"))
+        .arg(dir.join("SimeeUi.java"))
+        .arg(dir.join("SimeeUiHarness.java")))
+    .expect("javac");
+    let cp = std::env::join_paths([dir.join("classes"), tools.android_jar.clone()]).expect("classpath");
+    let out = Command::new(&java).arg("-cp").arg(&cp).arg("SimeeUiHarness").output().expect("java");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    let frame = |line: &str| match Message::parse(line.as_bytes()).expect("parse") {
+        Message::Observe(v) => whole(&v).expect("hashes as sent"),
+        other => panic!("not an observe frame: {other:?}"),
+    };
+    let mut one = frame(lines[0]);
+    let two = frame(lines[2]);
+    let Message::Diff(d) = Message::parse(lines[1].as_bytes()).expect("diff") else { panic!("not a diff: {}", lines[1]) };
+    assert_eq!((d.base_seq, d.seq, d.windows.removed.as_slice()), (1, 2, &[40][..]));
+    let added: Vec<i64> = d.windows.added.iter().filter_map(|w| w.get("id").and_then(Value::as_i64)).collect();
+    assert_eq!(added, [7, 50], "the new window, and the list window that changed too much, whole");
+    assert_eq!(d.windows.changed.iter().map(|c| c.id).collect::<Vec<_>>(), [12]);
+    assert_eq!(d.focus, Some(Some(wire::Focus { window: 12, node: "d".into() })));
+    one.apply(&d).expect("the Java diff applies");
+    assert_eq!(one.observe().expect("typed"), two.observe().expect("typed"), "and gives the Java server's next frame");
+    let o = two.observe().expect("typed");
+    let bar = o.windows[0].root.as_ref().expect("the system bar's root");
+    assert_eq!(bar.label.as_deref(), Some("é 😀 \u{FFFD}x"), "UTF-8, and a lone surrogate sent and hashed as U+FFFD");
+    let range = &bar.native["range"];
+    assert_eq!(range["current"], json!(0.3), "a float as the double its shortest text means");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// javac and java (`java` beside `javac`), and an android.jar, when this host has them.
+fn host_jdk() -> Option<(Toolchain, PathBuf)> {
+    let sdk = std::env::var_os("ANDROID_HOME")
+        .or_else(|| std::env::var_os("ANDROID_SDK_ROOT"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
+        .filter(|p| p.is_dir());
+    let tools = Toolchain::find(sdk.as_deref()).ok()?;
+    let beside = tools.javac.with_file_name(exe("java"));
+    let java = if beside.is_file() { beside } else { PathBuf::from(exe("java")) };
+    Command::new(&java).arg("-version").output().ok().filter(|o| o.status.success())?;
+    Some((tools, java))
+}
+
+/// Builds two reads with the server's own `Win`, `Node`, `Obs` and `H`, and prints the first as
+/// an observe frame, the diff from it to the second, and the second as an observe frame.
+const HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.TreeMap;
+
+public final class SimeeUiHarness {
+    static TreeMap<String, Object> box(long x, long y, long w, long h) {
+        TreeMap<String, Object> m = SimeeUi.obj();
+        m.put("x", x);
+        m.put("y", y);
+        m.put("width", w);
+        m.put("height", h);
+        return m;
+    }
+
+    static SimeeUi.Win win(int id, String kind, long layer) {
+        SimeeUi.Win w = new SimeeUi.Win();
+        w.id = id;
+        TreeMap<String, Object> f = SimeeUi.obj();
+        f.put("kind", kind);
+        f.put("app", "com.example");
+        f.put("bounds", box(0, 0, 1080, 2400));
+        f.put("display", 0L);
+        f.put("layer", layer);
+        f.put("active", kind.equals("app"));
+        f.put("focused", kind.equals("app"));
+        f.put("title", null);
+        f.put("pip", false);
+        w.fields = f;
+        w.json = SimeeUi.members(f);
+        return w;
+    }
+
+    static void node(SimeeUi.Win w, String parent, String key, String label, long y) {
+        SimeeUi.Node n = new SimeeUi.Node(key);
+        TreeMap<String, Object> f = SimeeUi.obj();
+        f.put("role", "text");
+        f.put("label", SimeeUi.nz(label));
+        f.put("value", null);
+        f.put("bounds", box(0, y, 100, 10));
+        f.put("enabled", true);
+        f.put("focusable", false);
+        f.put("focused", false);
+        f.put("selected", false);
+        f.put("heading", false);
+        f.put("actions", new ArrayList<Object>(Arrays.asList("click", "custom:É")));
+        TreeMap<String, Object> nat = SimeeUi.obj();
+        nat.put("flags", new ArrayList<Object>(Arrays.asList("clickable", "enabled")));
+        nat.put("text", SimeeUi.nz(label));
+        TreeMap<String, Object> range = SimeeUi.obj();
+        range.put("type", 1L);
+        range.put("min", SimeeUi.dbl(0f));
+        range.put("max", SimeeUi.dbl(1f));
+        range.put("current", SimeeUi.dbl(0.3f));
+        nat.put("range", range);
+        f.put("native", nat);
+        n.fields = f;
+        n.json = SimeeUi.members(f);
+        w.nodes.put(key, n);
+        if (parent == null) {
+            w.root = key;
+        } else {
+            w.nodes.get(parent).kids.add(key);
+        }
+    }
+
+    static SimeeUi.Obs obs(long seq, String focus, SimeeUi.Win... windows) {
+        SimeeUi.Obs o = new SimeeUi.Obs();
+        o.seq = seq;
+        o.up = 1000 + seq;
+        o.ms = 3;
+        o.displays = "[{\"height\":2400,\"id\":0,\"rotation\":0,\"scale\":2.625,\"width\":1080}]";
+        o.focus = focus;
+        for (SimeeUi.Win w : windows) {
+            SimeeUi.H h = new SimeeUi.H(false);
+            h.window(w);
+            w.hash = h.hex();
+            o.windows.add(w);
+        }
+        return o;
+    }
+
+    static SimeeUi.Win list(String suffix) {
+        SimeeUi.Win w = win(50, "app", 0);
+        node(w, null, "l", "list", 0);
+        for (int i = 0; i < 30; i++) {
+            node(w, "l", "i" + i, "row " + i + suffix, 10 * i);
+        }
+        return w;
+    }
+
+    public static void main(String[] args) {
+        SimeeUi.Win kb = win(40, "keyboard", 2);
+        node(kb, null, "k", "keys", 2000);
+        SimeeUi.Win app = win(12, "app", 1);
+        node(app, null, "r", "root", 0);
+        node(app, "r", "a", "A", 10);
+        node(app, "r", "b", "B", 20);
+        node(app, "b", "c", "C", 30);
+        SimeeUi.Obs one = obs(1, "null", kb, app, list(""));
+
+        SimeeUi.Win bar = win(7, "system", 3);
+        node(bar, null, "s", "é 😀 \uD800x", 0);
+        SimeeUi.Win app2 = win(12, "app", 1);
+        node(app2, null, "r", "root", 0);
+        node(app2, "r", "a", "A2", 10);
+        node(app2, "r", "d", "D", 40);
+        node(app2, "d", "c", "C", 30);
+        SimeeUi.Obs two = obs(2, "{\"window\":12,\"node\":\"d\"}", bar, app2, list(" changed"));
+
+        System.out.println(SimeeUi.full(one));
+        System.out.println(SimeeUi.diff(one, two));
+        System.out.println(SimeeUi.full(two));
+    }
+}
+"#;
 
 #[test]
 fn the_probe_reads_api_pid_liveness_and_the_pushed_dex() {

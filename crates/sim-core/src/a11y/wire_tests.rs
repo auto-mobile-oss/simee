@@ -1,39 +1,126 @@
 use super::*;
 
-/// An observation as the server writes it: a launcher window, the IME over it, and a status bar.
-const OBSERVE: &str = r#"{"t":"observe","seq":7,"up":123456,"ms":9,"api":36,
- "displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420,"name":"Built-in Screen"}],
- "focus":{"input":{"w":12,"k":"a1"},"a11y":null},"ime":40,
- "windows":[
-  {"id":40,"type":"input_method","layer":3,"b":[0,1500,1080,2400],"active":false,"focused":false,"display":0,"pkg":"com.google.android.inputmethod.latin","title":"Gboard",
-   "root":{"k":"i0","cls":"android.widget.FrameLayout","f":4608,"b":[0,1500,1080,2400],
-     "c":[{"k":"i1","cls":"android.widget.FrameLayout","desc":"q","f":2101761,"a":["click"],"b":[0,1600,108,1700]}]}},
-  {"id":12,"type":"application","layer":1,"b":[0,0,1080,2400],"active":true,"focused":true,"display":0,"pkg":"com.example","title":"Form",
-   "root":{"k":"r","cls":"android.widget.FrameLayout","f":4608,"b":[0,0,1080,2400],
-     "c":[{"k":"a1","cls":"android.widget.EditText","text":"jo","hint":"Name","id":"com.example:id/name","f":6669,"a":["click","set_text"],"it":1,"b":[40,200,1040,300]},
-          {"k":"a2","cls":"android.widget.CheckBox","text":"Agree","f":4805,"a":["click"],"b":[40,320,1040,420]},
-          {"k":"a3","cls":"android.widget.TextView","text":"Title","f":12800,"b":[40,100,1040,180]},
-          {"k":"a4","cls":"android.widget.SeekBar","f":4608,"range":[0,0,100,30],"a":["set_progress"],"b":[40,440,1040,500]}]}},
-  {"id":2,"type":"system","layer":2,"b":[0,0,1080,80],"active":false,"focused":false,"display":0,"pkg":"com.android.systemui","title":"StatusBar","root":null}
- ]}"#;
+/// `docs/observe.md` "Example: an observe frame".
+const SPEC_OBSERVE: &str = r#"{
+  "wire": 1, "frame": "observe", "platform": "android", "device": "emulator-5554", "epoch": "9c41e07a5b2d3f18", "seq": 42,
+  "captured_ns": 918273645501234, "device_uptime_ms": 183402, "source": "uiautomation", "read_ms": 18,
+  "displays": [{ "id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0 }],
+  "focus": { "window": 12, "node": "ffffffff0000002a" },
+  "windows": [{
+      "id": 12, "kind": "app", "pid": 4211, "app": "com.example.notes",
+      "bounds": { "x": 0, "y": 0, "width": 1080, "height": 2400 },
+      "display": 0, "layer": 1, "active": true, "focused": true, "title": "Notes", "pip": false,
+      "hash": "d580262fb682175d",
+      "root": {
+        "key": "ffffffff00000011", "id": "0", "role": "group",
+        "label": null, "value": null, "hint": null, "identifier": null,
+        "bounds": { "x": 0, "y": 0, "width": 1080, "height": 2400 },
+        "enabled": true, "focusable": false, "focused": false, "selected": false, "checked": null, "heading": false,
+        "actions": [], "order": 0,
+        "native": { "class": "android.widget.FrameLayout", "package": "com.example.notes", "flags": ["enabled", "visible_to_user"] },
+        "children": [{
+            "key": "ffffffff0000002a", "id": "0.0", "role": "text_field",
+            "label": null, "value": "Groceries", "hint": "Title", "identifier": "com.example.notes:id/title",
+            "bounds": { "x": 42, "y": 210, "width": 996, "height": 147 },
+            "enabled": true, "focusable": true, "focused": true, "selected": false, "checked": null, "heading": false,
+            "actions": ["focus", "click", "set_text"], "order": 1,
+            "native": {
+              "class": "android.widget.EditText", "resource-id": "com.example.notes:id/title", "package": "com.example.notes",
+              "text": "Groceries", "flags": ["clickable", "focusable", "focused", "enabled", "editable", "visible_to_user"], "input_type": 16385
+            },
+            "children": []
+        }]
+      }
+  }]
+}"#;
 
-fn observation() -> Observation {
-    match Message::parse(OBSERVE.as_bytes()).expect("observe") {
-        Message::Observe(s) => s,
-        other => panic!("not an observe: {other:?}"),
+/// `docs/observe.md` "Example: a watch answer with one diff": its one frame.
+const SPEC_DIFF: &str = r#"{
+  "wire": 1, "frame": "diff", "epoch": "9c41e07a5b2d3f18", "seq": 43, "base_seq": 42,
+  "captured_ns": 918273912007311, "device_uptime_ms": 183669, "read_ms": 11,
+  "windows": { "added": [], "removed": [], "changed": [{ "id": 12, "hash": "67a307dec644e67d", "ops": [{
+    "op": "update", "key": "ffffffff0000002a",
+    "node": {
+      "role": "text_field", "label": null, "value": "Groceriess", "hint": "Title", "identifier": "com.example.notes:id/title",
+      "bounds": { "x": 42, "y": 210, "width": 996, "height": 147 },
+      "enabled": true, "focusable": true, "focused": true, "selected": false, "checked": null, "heading": false,
+      "actions": ["focus", "click", "set_text"],
+      "native": {
+        "class": "android.widget.EditText", "resource-id": "com.example.notes:id/title", "package": "com.example.notes",
+        "text": "Groceriess", "flags": ["clickable", "focusable", "focused", "enabled", "editable", "visible_to_user"], "input_type": 16385
+      },
+      "child_keys": []
+    }
+  }] }] }
+}"#;
+
+fn value(text: &str) -> Value {
+    serde_json::from_str(text).expect("json")
+}
+
+fn diff_of(text: &str) -> DiffFrame {
+    match Message::parse(text.as_bytes()).expect("parse") {
+        Message::Diff(d) => *d,
+        other => panic!("not a diff: {other:?}"),
     }
 }
 
-fn node_mut<'a>(s: &'a mut Observation, w: i32, k: &str) -> &'a mut WireNode {
-    fn find<'a>(n: &'a mut WireNode, k: &str) -> Option<&'a mut WireNode> {
-        if n.k == k {
-            return Some(n);
-        }
-        n.c.iter_mut().find_map(|c| find(c, k))
-    }
-    let window = s.windows.iter_mut().find(|x| x.meta.id == w).expect("window");
-    find(window.root.as_mut().expect("root"), k).expect("node")
+/// A node as a reader writes it: a key, a role, a box, the booleans and its children.
+fn node(key: &str, label: &str, y: i32, children: Vec<Value>) -> Value {
+    json!({
+        "key": key, "role": "text", "label": label, "value": null,
+        "bounds": { "x": 0, "y": y, "width": 100, "height": 10 },
+        "enabled": true, "focusable": false, "focused": false, "selected": false, "heading": false,
+        "actions": [], "native": { "flags": ["enabled"], "text": label }, "children": children
+    })
 }
+
+/// A window with its hash computed.
+fn window(id: i64, kind: &str, layer: i64, root: Option<Value>) -> Value {
+    let mut w = json!({
+        "id": id, "kind": kind, "pid": null, "app": "com.example", "bounds": { "x": 0, "y": 0, "width": 1080, "height": 2400 },
+        "display": 0, "layer": layer, "active": kind == "app", "focused": kind == "app", "title": null, "pip": false, "root": root
+    });
+    let hash = window_hash(&w);
+    w["hash"] = json!(hash);
+    w
+}
+
+fn frame_value(seq: u64, windows: Vec<Value>, focus: Value) -> Value {
+    json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "emulator-5554", "epoch": "e1", "seq": seq,
+        "captured_ns": seq * 1000, "device_uptime_ms": seq * 10, "source": "uiautomation", "read_ms": 3,
+        "displays": [{ "id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0 }],
+        "focus": focus, "windows": windows
+    })
+}
+
+/// An app window `r -> [a, b -> [c]]` under a keyboard `k`.
+fn base() -> Frame {
+    let app = node("r", "root", 0, vec![node("a", "A", 10, vec![]), node("b", "B", 20, vec![node("c", "C", 30, vec![])])]);
+    let kb = node("k", "keys", 2000, vec![]);
+    Frame::new(&frame_value(
+        1,
+        vec![window(40, "keyboard", 2, Some(kb)), window(12, "app", 1, Some(app))],
+        json!({"window": 12, "node": "a"}),
+    ))
+    .expect("base")
+}
+
+/// `base` after: `a`'s label changed, `b`'s subtree removed, `d` added under the root, the
+/// keyboard closed, a system window opened and the focus gone.
+fn target() -> Frame {
+    let app = node("r", "root", 0, vec![node("a", "A2", 10, vec![]), node("d", "D", 40, vec![])]);
+    let bar = node("s", "bar", 0, vec![]);
+    Frame::new(&frame_value(2, vec![window(7, "system", 3, Some(bar)), window(12, "app", 1, Some(app))], Value::Null)).expect("target")
+}
+
+/// `frame` with the windows' trees rebuilt from what it holds, for comparison.
+fn same(a: &Frame, b: &Frame) {
+    assert_eq!(a.to_value(), b.to_value());
+}
+
+// ---- Transport --------------------------------------------------------------------------------
 
 #[test]
 fn frames_split_anywhere_and_come_back_whole() {
@@ -82,24 +169,6 @@ fn requests_are_one_op_each() {
 }
 
 #[test]
-fn an_observe_frame_reads_every_field() {
-    let s = observation();
-    assert_eq!((s.head.seq, s.head.up, s.head.ms, s.head.api), (7, 123456, 9, 36));
-    assert_eq!(s.head.displays, [Display { id: 0, w: 1080, h: 2400, rot: 0, dpi: 420, name: Some("Built-in Screen".into()) }]);
-    assert_eq!(s.head.focus.input, Some(NodeRef { w: 12, k: "a1".into() }));
-    assert_eq!(s.head.focus.a11y, None);
-    assert_eq!(s.head.ime, Some(40));
-    assert_eq!(s.windows.iter().map(|w| w.meta.kind.as_str()).collect::<Vec<_>>(), ["input_method", "application", "system"]);
-    assert!(s.windows[2].root.is_none());
-    let field = node_mut(&mut s.clone(), 12, "a1").clone();
-    assert_eq!(field.hint.as_deref(), Some("Name"));
-    assert!(field.has(flag::EDITABLE) && field.has(flag::FOCUSED) && field.has(flag::ENABLED));
-    assert_eq!(field.it, Some(1));
-    let seek = node_mut(&mut s.clone(), 12, "a4").clone();
-    assert_eq!(seek.range, Some([0.0, 0.0, 100.0, 30.0]));
-}
-
-#[test]
 fn errors_and_small_answers_parse() {
     let busy = br#"{"t":"error","code":"busy","msg":"another UiAutomation client holds it"}"#;
     assert_eq!(Message::parse(busy), Ok(Message::Error { code: "busy".into(), msg: "another UiAutomation client holds it".into() }));
@@ -111,156 +180,395 @@ fn errors_and_small_answers_parse() {
 }
 
 #[test]
-fn a_screen_gives_back_the_observation_it_was_made_from() {
-    let s = observation();
-    assert_eq!(Screen::new(&s).observation(), s);
+fn frames_are_told_apart_by_frame_and_carry_the_wire_version() {
+    assert!(matches!(Message::parse(SPEC_OBSERVE.as_bytes()), Ok(Message::Observe(_))));
+    assert!(matches!(Message::parse(SPEC_DIFF.as_bytes()), Ok(Message::Diff(_))));
+    let v2 = SPEC_OBSERVE.replacen("\"wire\": 1", "\"wire\": 2", 1);
+    let err = Message::parse(v2.as_bytes()).expect_err("another version");
+    assert!(err.contains("wire version Some(2)"), "{err}");
+    let err = Message::parse(br#"{"wire":1,"frame":"push"}"#).expect_err("unknown frame");
+    assert!(err.contains("unknown frame `push`"), "{err}");
 }
 
-/// The changes `watch` sees: text typed, a node moved, one added and one removed, a window gone
-/// and one opened, focus and the IME changing.
-fn changed(base: &Observation) -> Observation {
-    let mut s = base.clone();
-    s.head.seq = 9;
-    s.head.up += 300;
-    node_mut(&mut s, 12, "a1").text = Some("joe".into());
-    node_mut(&mut s, 12, "a2").b = [40, 330, 1040, 430];
-    let root = node_mut(&mut s, 12, "r");
-    root.c.retain(|c| c.k != "a3");
-    root.c.push(WireNode {
-        k: "a5".into(),
-        cls: Some("android.widget.Button".into()),
-        text: Some("Send".into()),
-        f: flag::CLICKABLE | flag::ENABLED,
-        b: [40, 520, 1040, 620],
-        ..WireNode::default()
+// ---- The envelope -----------------------------------------------------------------------------
+
+#[test]
+fn the_spec_example_reads_as_the_typed_envelope() {
+    let o = ObserveFrame::from_value(&value(SPEC_OBSERVE)).expect("typed");
+    assert_eq!(
+        (o.wire, o.frame.as_str(), o.platform.as_str(), o.device.as_str(), o.source.as_str()),
+        (1, "observe", "android", "emulator-5554", "uiautomation")
+    );
+    assert_eq!(
+        (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
+        ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
+    );
+    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: 0 }]);
+    assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
+    let w = &o.windows[0];
+    assert_eq!(
+        (w.id, w.kind.as_str(), w.pid, w.app.as_deref(), w.display, w.layer),
+        (12, "app", Some(4211), Some("com.example.notes"), 0, 1)
+    );
+    assert_eq!((w.active, w.focused, w.pip, w.title.as_deref()), (true, true, false, Some("Notes")));
+    let field = &w.root.as_ref().expect("root").children[0];
+    assert_eq!((field.key.as_str(), field.id.as_str(), field.order, field.role), ("ffffffff0000002a", "0.0", 1, Role::TextField));
+    assert_eq!(field.native["text"], json!("Groceries"));
+    assert_eq!(field.native["flags"][4], json!("editable"));
+}
+
+#[test]
+fn a_frame_gives_back_the_observe_frame_it_was_made_from() {
+    let v = value(SPEC_OBSERVE);
+    let f = Frame::new(&v).expect("frame");
+    assert_eq!(f.to_value(), v, "ids and orders are derived the same way");
+    assert_eq!(f.observe().expect("typed"), ObserveFrame::from_value(&v).expect("typed"));
+}
+
+#[test]
+fn a_window_or_key_twice_is_not_a_frame() {
+    let twice = frame_value(1, vec![window(3, "app", 1, None), window(3, "system", 2, None)], Value::Null);
+    assert!(Frame::new(&twice).expect_err("window twice").contains("window 3 is in the frame twice"));
+    let keys = frame_value(1, vec![window(3, "app", 1, Some(node("r", "R", 0, vec![node("r", "again", 5, vec![])])))], Value::Null);
+    assert!(Frame::new(&keys).expect_err("key twice").contains("key r is in window 3 twice"));
+}
+
+// ---- Hashing ----------------------------------------------------------------------------------
+
+#[test]
+fn fnv1a64_from_the_standard_basis() {
+    assert_eq!(format!("{:016x}", fnv1a64(b"")), "cbf29ce484222325");
+    assert_eq!(format!("{:016x}", fnv1a64(b"a")), "af63dc4c8601ec8c");
+}
+
+/// The spec's test vector, byte for byte.
+#[test]
+fn the_test_vector_is_its_217_bytes_and_its_hash() {
+    let w = value(
+        r#"{"id": 7, "kind": "app", "app": "é", "pid": null, "bounds": {"x": 0, "y": 0, "width": 2, "height": 1}, "active": true, "hash": "ignored",
+ "root": {"key": "k", "id": "0", "order": 0, "role": "button", "label": "OK", "value": null, "children": []}}"#,
+    );
+    let hex = "6f0000000573000000066163746976657473000000036170707300000002c3a97300000006626f756e64736f00000004\
+               7300000006686569676874643ff000000000000073000000057769647468644000000000000000730000000178640000\
+               00000000000073000000017964000000000000000073000000046b696e6473000000036170707300000004726f6f746f\
+               0000000473000000086368696c6472656e610000000073000000036b657973000000016b73000000056c6162656c7300\
+               0000024f4b7300000004726f6c657300000006627574746f6e";
+    let bytes = canonical_bytes(&window_hash_input(&w));
+    assert_eq!(bytes.len(), 217);
+    assert_eq!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(), hex);
+    assert_eq!(window_hash(&w), "3abc1fd4a24b6e4b");
+}
+
+#[test]
+fn the_spec_examples_hash_as_written() {
+    let o = value(SPEC_OBSERVE);
+    assert_eq!(window_hash(&o["windows"][0]), "d580262fb682175d");
+    Frame::new(&o).expect("frame").verify().expect("the example's hash is its tree's");
+}
+
+#[test]
+fn null_and_absent_hash_the_same_and_empty_is_kept() {
+    let h = |v: Value| hash_hex(&v);
+    assert_eq!(h(json!({"a": 1, "b": null})), h(json!({"a": 1})));
+    assert_ne!(h(json!({"a": ""})), h(json!({})));
+    assert_ne!(h(json!({"a": []})), h(json!({})));
+    assert_ne!(h(json!({"a": {}})), h(json!({})));
+    assert_eq!(canonical_bytes(&json!([null])), b"a\0\0\0\x01n");
+}
+
+#[test]
+fn numbers_are_binary64_and_negative_zero_is_zero() {
+    assert_eq!(canonical_bytes(&json!(1080)), canonical_bytes(&json!(1080.0)));
+    assert_eq!(canonical_bytes(&value("-0.0")), canonical_bytes(&json!(0)));
+    let mut expect = vec![b'd'];
+    expect.extend(2.625f64.to_bits().to_be_bytes());
+    assert_eq!(canonical_bytes(&json!(2.625)), expect);
+    // The nearest binary64 to the text, which needs serde_json's float_roundtrip.
+    assert_eq!(canonical_bytes(&value("0.30000001192092896"))[1..], 0.300_000_011_920_928_96f64.to_bits().to_be_bytes());
+}
+
+#[test]
+fn members_sort_by_their_names_bytes() {
+    let bytes = canonical_bytes(&json!({"b": true, "a": false, "B": true}));
+    assert_eq!(bytes, b"o\0\0\0\x03s\0\0\0\x01Bts\0\0\0\x01afs\0\0\0\x01bt");
+}
+
+#[test]
+fn only_the_listed_fields_are_hashed_and_native_is_hashed_whole() {
+    let w = window(1, "app", 1, Some(node("r", "R", 0, vec![])));
+    let mut extra = w.clone();
+    extra["future_field"] = json!("x");
+    extra["id"] = json!(99);
+    extra["root"]["id"] = json!("9.9");
+    extra["root"]["order"] = json!(9);
+    extra["root"]["future"] = json!(1);
+    assert_eq!(window_hash(&extra), window_hash(&w), "unknown fields, ids and orders aren't hashed");
+    let mut native = w.clone();
+    native["root"]["native"]["anything"] = json!(1);
+    assert_ne!(window_hash(&native), window_hash(&w), "native is hashed whole");
+    let mut moved = w.clone();
+    moved["root"]["bounds"]["x"] = json!(1);
+    assert_ne!(window_hash(&moved), window_hash(&w), "bounds are hashed");
+}
+
+// ---- Diffs ------------------------------------------------------------------------------------
+
+#[test]
+fn the_spec_diff_applies_to_the_spec_frame() {
+    let mut f = Frame::new(&value(SPEC_OBSERVE)).expect("frame");
+    f.apply(&diff_of(SPEC_DIFF)).expect("applies");
+    let o = f.observe().expect("typed");
+    assert_eq!((o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms), (43, 918273912007311, 183669, 11));
+    let field = &o.windows[0].root.as_ref().expect("root").children[0];
+    assert_eq!((field.value.as_deref(), &field.native["text"]), (Some("Groceriess"), &json!("Groceriess")));
+    assert_eq!(o.windows[0].hash, "67a307dec644e67d");
+    assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }), "absent focus is unchanged");
+}
+
+#[test]
+fn a_diff_applied_to_its_base_gives_the_target() {
+    let (a, b) = (base(), target());
+    let d = a.diff(&b);
+    assert_eq!(d.base_seq, 1);
+    assert_eq!(d.windows.removed, [40]);
+    assert_eq!(d.windows.added.len(), 1);
+    assert_eq!(d.order, Some(vec![7, 12]));
+    assert_eq!(d.focus, Some(None), "the focus went: null, not absent");
+    let kind = |op: &Op| match op {
+        Op::Add { .. } => "add",
+        Op::Update { .. } => "update",
+        Op::Remove { .. } => "remove",
+    };
+    let ops: Vec<(&str, &str)> = d.windows.changed[0].ops.iter().map(|op| (kind(op), op.key())).collect();
+    assert_eq!(ops, [("update", "r"), ("update", "a"), ("add", "d"), ("remove", "b")], "one remove for the top of b's subtree");
+    // Through JSON, as it travels.
+    let sent: DiffFrame = serde_json::from_str(&serde_json::to_string(&d).expect("json")).expect("parse");
+    assert_eq!(sent, d);
+    let mut got = a.clone();
+    got.apply(&sent).expect("applies");
+    same(&got, &b);
+    got.verify().expect("hashes");
+    assert!(b.diff(&b).is_empty(), "nothing changed: an empty diff");
+}
+
+#[test]
+fn moves_reparents_and_a_new_root_round_trip() {
+    let a = base();
+    // `c` moves from under `b` to under `a`; `b` goes; the app window's root is now `n`.
+    let app = node("n", "new root", 0, vec![node("a", "A", 10, vec![node("c", "C", 30, vec![])])]);
+    let kb = node("k", "keys", 2000, vec![]);
+    let b = Frame::new(&frame_value(
+        5,
+        vec![window(40, "keyboard", 2, Some(kb)), window(12, "app", 1, Some(app))],
+        json!({"window": 12, "node": "c"}),
+    ))
+    .expect("b");
+    let d = a.diff(&b);
+    assert!(d.windows.changed[0].window.as_ref().is_some_and(|w| w["root"] == json!("n")), "a root change carries `window`");
+    let mut got = a.clone();
+    got.apply(&d).expect("applies");
+    same(&got, &b);
+}
+
+#[test]
+fn a_whole_window_resent_replaces_it() {
+    let a = base();
+    let b = target();
+    let mut d = a.diff(&b);
+    // The sender's choice: the app window whole instead of ops.
+    let whole = b.to_value()["windows"][1].clone();
+    d.windows.changed.clear();
+    d.windows.added.push(whole.as_object().expect("object").clone());
+    let mut got = a.clone();
+    got.apply(&d).expect("applies");
+    same(&got, &b);
+}
+
+#[test]
+fn an_update_leaves_out_what_its_node_leaves_out() {
+    let mut a = base();
+    let mut d = a.diff(&a);
+    let mut n = Map::new();
+    n.insert("role".into(), json!("text"));
+    n.insert("child_keys".into(), json!([]));
+    n.insert("future".into(), json!("kept, not hashed"));
+    d.seq = 2;
+    let mut after = a.clone();
+    let held = after.windows.get_mut(&12).expect("app");
+    held.nodes.insert("a".into(), HeldNode { fields: without(&n, &["child_keys"]), child_keys: vec![] });
+    d.windows.changed.push(WindowChange {
+        id: 12,
+        hash: held.computed_hash(),
+        window: None,
+        ops: vec![Op::Update { key: "a".into(), node: n }],
     });
-    s.windows.retain(|w| w.meta.id != 40);
-    s.head.ime = None;
-    s.head.focus.input = None;
-    s.windows.push(Window {
-        meta: WindowMeta {
-            id: 50,
-            kind: "system".into(),
-            layer: 5,
-            b: [0, 0, 1080, 2400],
-            active: false,
-            focused: false,
-            display: 0,
-            pkg: Some("com.android.systemui".into()),
-            title: Some("Notification shade".into()),
-            a11y_focused: false,
-            pip: false,
-        },
-        root: Some(WireNode {
-            k: "s".into(),
-            cls: Some("android.widget.FrameLayout".into()),
-            b: [0, 0, 1080, 2400],
-            ..WireNode::default()
-        }),
-    });
-    s
+    a.apply(&d).expect("applies");
+    let node = &a.to_value()["windows"][1]["root"]["children"][0];
+    assert_eq!(node.get("label"), None, "the label it left out is gone");
+    assert_eq!(node["future"], json!("kept, not hashed"));
+}
+
+/// Every refusal of "Applying a diff": the frame is left as it was.
+fn refused(d: &DiffFrame, why: &str) {
+    let mut f = base();
+    let before = f.clone();
+    let err = f.apply(d).expect_err(why);
+    assert!(err.contains(why), "{err} (wanted {why})");
+    assert_eq!(f, before, "a refused diff changes nothing");
+}
+
+fn good() -> DiffFrame {
+    base().diff(&target())
 }
 
 #[test]
-fn a_diff_carries_only_what_changed_and_applies_to_its_base() {
-    let base = observation();
-    let next = changed(&base);
-    let (a, b) = (Screen::new(&base), Screen::new(&next));
-    let diff = a.diff(&b);
-    assert_eq!((diff.base, diff.head.seq), (7, 9));
-    assert_eq!(diff.gone, [40]);
-    assert_eq!(diff.order, [12, 2, 50]);
-    assert_eq!(diff.windows.iter().map(|w| w.meta.id).collect::<Vec<_>>(), [50], "only the new window's fields");
-    let upserts: Vec<&str> = diff.nodes.iter().map(|n| n.node.k.as_str()).collect();
-    assert_eq!(upserts, ["a1", "a2", "a5", "r", "s"], "edited, moved, added, the parent whose children changed, the new window's root");
-    assert_eq!(diff.drop, [NodeRef { w: 12, k: "a3".into() }]);
-    let mut screen = a.clone();
-    screen.apply(&diff).expect("apply");
-    assert_eq!(screen.observation(), next);
-    assert_eq!(screen.seq(), 9);
-    // Over the wire and back, as the server sends it.
-    let json = serde_json::to_value(Message::Diff(diff.clone())).expect("json");
-    assert_eq!(json["t"], "diff");
-    assert_eq!(Message::parse(json.to_string().as_bytes()), Ok(Message::Diff(diff)));
+fn step_1_another_epoch_or_base_is_refused() {
+    refused(&DiffFrame { epoch: "e2".into(), ..good() }, "epoch e2");
+    refused(&DiffFrame { base_seq: 9, ..good() }, "from read 9");
 }
 
 #[test]
-fn nothing_changed_is_an_empty_diff() {
-    let s = observation();
-    let mut later = s.clone();
-    later.head.seq = 8;
-    let diff = Screen::new(&s).diff(&Screen::new(&later));
-    assert!(diff.windows.is_empty() && diff.nodes.is_empty() && diff.drop.is_empty() && diff.gone.is_empty());
+fn step_2_conflicting_lists_are_refused() {
+    let mut d = good();
+    d.windows.removed.push(40);
+    refused(&d, "window 40 is named twice");
+    let mut d = good();
+    d.windows.removed.push(7);
+    refused(&d, "window 7 is named twice");
+    let mut d = good();
+    let c = d.windows.changed[0].clone();
+    d.windows.changed.push(c);
+    refused(&d, "window 12 is named twice");
+    let mut d = good();
+    d.windows.changed[0].ops.push(Op::Remove { key: "a".into() });
+    refused(&d, "node a of window 12 has two ops");
 }
 
 #[test]
-fn a_diff_for_another_frame_or_unknown_nodes_is_refused_and_changes_nothing() {
-    let base = observation();
-    let mut screen = Screen::new(&base);
-    let mut diff = screen.diff(&Screen::new(&changed(&base)));
-    diff.base = 6;
-    let err = screen.apply(&diff).expect_err("stale");
-    assert!(err.contains("frame 6") && err.contains("frame 7"), "{err}");
-    diff.base = 7;
-    diff.nodes.retain(|n| n.node.k != "a5");
-    let err = screen.apply(&diff).expect_err("dangling");
-    assert!(err.contains("a5") && err.contains("never described"), "{err}");
-    diff.nodes.push(NodeUpsert { w: 99, node: WireNode { k: "x".into(), ..WireNode::default() }, ck: Vec::new() });
-    assert!(screen.apply(&diff).expect_err("no window").contains("window 99"));
-    assert_eq!(screen.observation(), base, "a refused diff leaves the screen as it was");
-}
-
-/// The diff exactly as `SimeeUi.java` writes one (members in its order, `r` for the root key).
-#[test]
-fn the_servers_diff_text_applies() {
-    let base = observation();
-    let text = r#"{"t":"diff","seq":8,"up":123700,"ms":6,"api":36,"displays":[{"id":0,"w":1080,"h":2400,"rot":0,"dpi":420,"name":"Built-in Screen"}],
-      "focus":{"input":{"w":12,"k":"a1"},"a11y":null},"ime":40,"base":7,"order":[40,12,2],
-      "windows":[{"id":2,"type":"system","layer":2,"b":[0,0,1080,80],"active":false,"focused":false,"display":0,"pkg":"com.android.systemui","title":"StatusBar","r":"sb"}],
-      "gone":[],
-      "nodes":[{"w":12,"k":"a1","cls":"android.widget.EditText","text":"joe","hint":"Name","id":"com.example:id/name","f":6669,"a":["click","set_text"],"it":1,"b":[40,200,1040,300],"ck":[]},
-               {"w":2,"k":"sb","cls":"android.widget.FrameLayout","f":4608,"b":[0,0,1080,80],"ck":[]}],
-      "drop":[]}"#;
-    let Message::Diff(diff) = Message::parse(text.as_bytes()).expect("diff") else { panic!("not a diff") };
-    let mut screen = Screen::new(&base);
-    screen.apply(&diff).expect("apply");
-    let after = screen.observation();
-    assert_eq!(after.windows[2].root.as_ref().map(|r| r.k.as_str()), Some("sb"));
-    let field = &after.windows[1].root.as_ref().expect("root").c[0];
-    assert_eq!(field.text.as_deref(), Some("joe"));
+fn step_3_removing_a_window_not_held_is_refused() {
+    let mut d = good();
+    d.windows.removed = vec![40, 99];
+    refused(&d, "removes window 99");
 }
 
 #[test]
-fn an_observation_maps_onto_the_shared_tree() {
-    let tree = to_a11y(&observation());
-    assert_eq!(tree.role, Role::Application);
-    assert_eq!(tree.bounds, Some(Bounds { x: 0, y: 0, width: 1080, height: 2400 }));
-    assert_eq!(tree.native["package"], "com.example");
-    // Bottom window first: the app (layer 1), the status bar (2), the IME (3) on top.
-    let kinds: Vec<&str> = tree.children.iter().map(|w| w.native["window_type"].as_str().unwrap_or_default()).collect();
-    assert_eq!(kinds, ["application", "system", "input_method"]);
-    assert_eq!(tree.children[2].native["ime"], true);
-    assert_eq!(tree.children[2].label.as_deref(), Some("Gboard"));
-    let app = &tree.children[0].children[0];
-    // Reading order: the title (y 100) before the field (y 200).
-    let labels: Vec<Option<&str>> = app.children.iter().map(|c| c.label.as_deref()).collect();
-    assert_eq!(labels, [Some("Title"), None, Some("Agree"), None]);
-    let field = &app.children[1];
-    assert_eq!((field.role, field.value.as_deref(), field.hint.as_deref()), (Role::TextField, Some("jo"), Some("Name")));
-    assert_eq!(field.identifier.as_deref(), Some("com.example:id/name"));
-    assert_eq!(field.focused, Some(true));
-    assert_eq!(field.checked, None, "a field isn't checkable");
-    assert_eq!(field.native["package"], "com.example");
-    assert_eq!(field.native["key"], "a1");
-    let check = &app.children[2];
-    assert_eq!((check.role, check.checked), (Role::Checkbox, Some(true)));
-    assert_eq!(app.children[0].heading, Some(true));
-    assert_eq!(app.children[3].native["range"]["current"], 30.0);
-    assert_eq!(app.children[3].role, Role::Slider);
-    // Ids are paths and order counts the whole tree.
-    assert_eq!(tree.id, "0");
-    assert_eq!(field.id, "0.0.0.1");
-    // Hit-testing finds the IME's key over the app.
-    let path = super::super::hit(&tree, 50, 1650).expect("hit");
-    assert_eq!(path.last().and_then(|n| n.label.as_deref()), Some("q"));
+fn step_4_an_added_window_must_be_a_window() {
+    let mut d = good();
+    d.windows.added[0].remove("id");
+    refused(&d, "without an integer id");
+}
+
+#[test]
+fn step_5_changing_a_window_not_held_is_refused() {
+    let mut d = good();
+    d.windows.changed[0].id = 99;
+    refused(&d, "changes window 99");
+}
+
+#[test]
+fn step_5_ops_must_match_what_the_window_has() {
+    let node = |kids: Value| {
+        let mut m = Map::new();
+        m.insert("role".into(), json!("text"));
+        m.insert("child_keys".into(), kids);
+        m
+    };
+    let mut d = good();
+    d.windows.changed[0].ops.push(Op::Add { key: "c".into(), node: node(json!([])) });
+    refused(&d, "adds node c to window 12, which has it");
+    let mut d = good();
+    d.windows.changed[0].ops.push(Op::Update { key: "zz".into(), node: node(json!([])) });
+    refused(&d, "updates node zz of window 12, which doesn't have it");
+    let mut d = good();
+    d.windows.changed[0].ops.push(Op::Remove { key: "zz".into() });
+    refused(&d, "removes node zz of window 12, which doesn't have it");
+    let mut d = good();
+    d.windows.changed[0].ops.push(Op::Add { key: "e".into(), node: node(json!(5)) });
+    refused(&d, "node e has no child_keys");
+}
+
+#[test]
+fn step_5_the_walk_refuses_missing_nodes_two_parents_and_cycles() {
+    let with_kids = |d: &mut DiffFrame, key: &str, kids: Value| {
+        for op in &mut d.windows.changed[0].ops {
+            if let Op::Update { key: k, node } | Op::Add { key: k, node } = op
+                && k == key
+            {
+                node.insert("child_keys".into(), kids.clone());
+            }
+        }
+    };
+    let mut d = good();
+    with_kids(&mut d, "d", json!(["ghost"]));
+    refused(&d, "reaches node ghost, which it doesn't hold");
+    let mut d = good();
+    with_kids(&mut d, "d", json!(["a"]));
+    refused(&d, "node a of window 12 is reached twice");
+    let mut d = good();
+    with_kids(&mut d, "d", json!(["r"]));
+    refused(&d, "node r of window 12 is reached twice");
+}
+
+#[test]
+fn step_5_what_the_walk_does_not_reach_goes() {
+    // `b` is removed and its child `c` with it, though no op names `c`.
+    let mut f = base();
+    f.apply(&good()).expect("applies");
+    let held = &f.windows[&12];
+    assert!(!held.nodes.contains_key("b") && !held.nodes.contains_key("c"));
+}
+
+#[test]
+fn step_6_a_hash_that_does_not_match_is_refused() {
+    let mut d = good();
+    d.windows.changed[0].hash = "0000000000000000".into();
+    refused(&d, "window 12's hash after the diff");
+    let mut d = good();
+    d.windows.added[0].insert("hash".into(), json!("0000000000000000"));
+    refused(&d, "window 7's hash after the diff");
+}
+
+#[test]
+fn step_7_the_order_must_name_every_window_once() {
+    let mut d = good();
+    d.order = Some(vec![7]);
+    refused(&d, "leaves out a window");
+    let mut d = good();
+    d.order = Some(vec![7, 12, 7]);
+    refused(&d, "names window 7 twice");
+    let mut d = good();
+    d.order = Some(vec![7, 12, 40]);
+    refused(&d, "names window 40, which isn't held");
+    let mut d = good();
+    d.order = None;
+    refused(&d, "has no order");
+}
+
+#[test]
+fn step_8_focus_and_displays_must_name_what_is_held() {
+    let mut d = good();
+    d.focus = Some(Some(Focus { window: 40, node: "k".into() }));
+    refused(&d, "focus names window 40");
+    let mut d = good();
+    d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
+    refused(&d, "focus names node b of window 12");
+    let mut d = good();
+    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: 0 }]);
+    refused(&d, "isn't one of the displays");
+}
+
+#[test]
+fn step_9_the_frame_takes_the_reads_fields() {
+    let mut f = base();
+    let d = good();
+    f.apply(&d).expect("applies");
+    let o = f.observe().expect("typed");
+    assert_eq!((o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms), (2, 2000, 20, 3));
+    assert_eq!(
+        (o.platform.as_str(), o.device.as_str(), o.source.as_str()),
+        ("android", "emulator-5554", "uiautomation"),
+        "the envelope's other fields stay"
+    );
+    let again = f.apply(&d).expect_err("the same diff twice");
+    assert!(again.contains("from read 1 onto read 2"), "{again}");
 }

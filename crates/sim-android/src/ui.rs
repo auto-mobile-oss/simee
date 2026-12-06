@@ -11,8 +11,10 @@
 //! server can't start and [`Adb::ui_start`] says so.
 //!
 //! The host reaches it through `adb forward tcp:0 localabstract:simee-ui` ([`Adb::forward_abstract`]).
-//! The protocol, the screen model and the mapping onto the shared node model are
-//! `sim_core::a11y::wire`.
+//! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
+//! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
+//! (`sim_hostclock::mono_ns()` when the frame arrived), and applies diffs with
+//! `sim_core::a11y::wire::Frame`, which checks each window's hash.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -21,7 +23,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use sim_core::a11y::wire::{self, Diff, FrameReader, Message, Observation, Request, Screen};
+use serde_json::{Value, json};
+use sim_core::a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
@@ -433,6 +436,7 @@ impl Adb {
             Ok(stream) => {
                 let mut client = UiClient::new(stream)?;
                 client.forward = Some((self.clone(), port));
+                client.device = self.serial.clone();
                 Ok(client)
             }
             Err(e) => {
@@ -442,8 +446,8 @@ impl Adb {
         }
     }
 
-    /// One observation of every window, starting the server first when it isn't running.
-    pub fn observe(&self, sdk_root: Option<&Path>) -> Result<Observation, String> {
+    /// One observe frame of every window, starting the server first when it isn't running.
+    pub fn observe(&self, sdk_root: Option<&Path>) -> Result<ObserveFrame, String> {
         self.ui_start(sdk_root)?;
         self.ui_connect()?.observe()
     }
@@ -464,13 +468,34 @@ pub struct UiClient {
     reader: FrameReader,
     /// The forward this client goes through, removed on drop.
     forward: Option<(Adb, u16)>,
+    /// The device as simee names it (its serial): each observe frame's `device`.
+    pub device: String,
 }
 
 impl UiClient {
     /// A client on a stream that reaches the server (adb's forward, or a test's).
     pub fn new(stream: TcpStream) -> Result<UiClient, String> {
         let _ = stream.set_nodelay(true);
-        Ok(UiClient { stream, reader: FrameReader::new(), forward: None })
+        Ok(UiClient { stream, reader: FrameReader::new(), forward: None, device: String::new() })
+    }
+
+    /// The fields only the host knows: when the frame arrived, and (on an observe frame) the device.
+    fn stamp(&self, message: Message) -> Message {
+        let now = sim_hostclock::mono_ns();
+        match message {
+            Message::Observe(mut v) => {
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("captured_ns".into(), json!(now));
+                    o.insert("device".into(), json!(self.device));
+                }
+                Message::Observe(v)
+            }
+            Message::Diff(mut d) => {
+                d.captured_ns = now;
+                Message::Diff(d)
+            }
+            other => other,
+        }
     }
 
     fn send(&mut self, request: Request) -> Result<(), String> {
@@ -482,7 +507,7 @@ impl UiClient {
         let mut buf = [0u8; 64 * 1024];
         loop {
             if let Some(body) = self.reader.next_frame()? {
-                return Message::parse(&body).map(Some);
+                return Message::parse(&body).map(|m| Some(self.stamp(m)));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -508,18 +533,24 @@ impl UiClient {
         }
     }
 
-    /// Every window with its node tree, now.
-    pub fn observe(&mut self) -> Result<Observation, String> {
+    /// Every window with its node tree, now: the observe frame as it arrived (stamped), every
+    /// field the server sent kept.
+    pub fn observe_value(&mut self) -> Result<Value, String> {
         self.send(Request::Observe)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
             match self.expect("observe", deadline)? {
-                Message::Observe(s) => return Ok(s),
+                Message::Observe(v) => return Ok(v),
                 // A diff from an earlier watch on this connection: not the answer.
                 Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `observe` with {other:?}")),
             }
         }
+    }
+
+    /// Every window with its node tree, now, as the typed observe frame.
+    pub fn observe(&mut self) -> Result<ObserveFrame, String> {
+        ObserveFrame::from_value(&self.observe_value()?)
     }
 
     /// The guest's uptime in ms, from a round trip.
@@ -533,14 +564,16 @@ impl UiClient {
         }
     }
 
-    /// Starts watching: the screen now, then [`Watch::next`] for each change.
+    /// Starts watching: the screen now, then [`Watch::next`] for each change. The first frame's
+    /// hashes are checked: a server whose hashes this client can't reproduce can't be watched.
     pub fn watch(mut self) -> Result<Watch, String> {
         self.send(Request::Watch)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
             match self.expect("watch", deadline)? {
-                Message::Observe(s) => {
-                    return Ok(Watch { screen: Screen::new(&s), client: self, resyncing: false, after_resync: false });
+                Message::Observe(v) => {
+                    let frame = whole(&v)?;
+                    return Ok(Watch { frame, client: self, resyncing: false, after_resync: false });
                 }
                 Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `watch` with {other:?}")),
@@ -574,11 +607,28 @@ impl Drop for UiClient {
     }
 }
 
-/// A running watch: the screen as of the last diff.
+/// An observe frame as a receiver's [`Frame`], its hashes checked.
+fn whole(observe: &Value) -> Result<Frame, String> {
+    let frame = Frame::new(observe)?;
+    frame.verify().map_err(|e| format!("the UI server's observe frame doesn't hash as sent: {e}"))?;
+    Ok(frame)
+}
+
+/// What [`Watch::next`] gives.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    /// A diff frame, applied to [`Watch::frame`].
+    Diff(Box<DiffFrame>),
+    /// A whole frame that replaced what the watch held (a resync, or the server's own after this
+    /// client fell behind): `watch`'s `reset: true`. Nothing need have changed on screen.
+    Reset(Box<ObserveFrame>),
+}
+
+/// A running watch: the frame as of the last diff.
 #[derive(Debug)]
 pub struct Watch {
     client: UiClient,
-    screen: Screen,
+    frame: Frame,
     /// `watch` was sent again after a diff didn't apply: diffs are skipped until its whole frame.
     resyncing: bool,
     /// No diff has applied since the last whole frame: one that doesn't apply now fails the watch.
@@ -586,27 +636,27 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// The screen as of the last frame.
-    pub fn screen(&self) -> &Screen {
-        &self.screen
+    /// The frame as of the last diff or reset.
+    pub fn frame(&self) -> &Frame {
+        &self.frame
     }
 
-    /// The next diff within `timeout`, applied to [`Watch::screen`]; `None` when nothing changed.
+    /// The next change within `timeout`, applied to [`Watch::frame`]; `None` when nothing changed.
     ///
-    /// A diff that doesn't apply (it is for another frame) resyncs: `watch` again, diffs skipped
-    /// until the server's whole frame, which comes back as the diff from the screen held to it. A
-    /// whole frame the server sends on its own (this client fell behind and its queued diffs were
-    /// dropped) is taken the same way. A diff that doesn't apply right after a resync fails.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<Diff>, String> {
+    /// A diff that doesn't apply (`docs/observe.md` "Applying a diff" refused it) resyncs: `watch`
+    /// again, diffs skipped until the server's whole frame, which comes back as a reset. A whole
+    /// frame the server sends on its own (this client fell behind and its queued diffs were
+    /// dropped) is a reset too. A diff that doesn't apply right after a reset fails the watch.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Update>, String> {
         let deadline = Instant::now() + timeout;
         loop {
             match self.client.recv(deadline)? {
                 None => return Ok(None),
                 Some(Message::Diff(_)) if self.resyncing => {}
-                Some(Message::Diff(d)) => match self.screen.apply(&d) {
+                Some(Message::Diff(d)) => match self.frame.apply(&d) {
                     Ok(()) => {
                         self.after_resync = false;
-                        return Ok(Some(d));
+                        return Ok(Some(Update::Diff(d)));
                     }
                     Err(e) if self.after_resync => return Err(format!("{e}, right after a resync")),
                     Err(_) => {
@@ -614,13 +664,13 @@ impl Watch {
                         self.resyncing = true;
                     }
                 },
-                Some(Message::Observe(s)) => {
-                    let now = Screen::new(&s);
-                    let diff = self.screen.diff(&now);
-                    self.screen = now;
+                Some(Message::Observe(v)) => {
+                    let frame = whole(&v)?;
+                    let typed = ObserveFrame::from_value(&v)?;
+                    self.frame = frame;
                     self.resyncing = false;
                     self.after_resync = true;
-                    return Ok(Some(diff));
+                    return Ok(Some(Update::Reset(Box::new(typed))));
                 }
                 Some(Message::Error { code, msg }) => return Err(format!("the UI server's watch failed ({code}): {msg}")),
                 Some(_) => {}
