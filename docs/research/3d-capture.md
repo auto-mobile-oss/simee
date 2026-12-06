@@ -308,33 +308,35 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
 7. **Storyboard pane** in the desktop, built on the recordings timeline's lanes; completes #254's
    play control.
 
-## Proposed GitHub issues (not filed)
+## Issues
 
-1. **desktop 3D: play a scene timeline on the headless virtual clock (`--scene-script`)**
+Filed 2026-12-06 as simee #2153 to #2161 (below). Upstream Rune gaps: anomalyco/rune#4085 (UI texture at its own scale; simee #2162), anomalyco/rune#4086 (per-frame readiness gate for `--video`; simee #2163), anomalyco/rune#4087 (in-process frame sink; simee #2164), anomalyco/rune#4088 (pointer input through a transformed plane; simee #2165). In-window popup menus are already on Rune `dev`; simee #2166 adopts them with a rev bump.
+
+1. (#2153) **desktop 3D: play a scene timeline on the headless virtual clock (`--scene-script`)**
    Plays a `scene_play` script on Rune's capture clock with environment motion and quality pinned, so `--video` renders a timeline frame-exact.
    Part of #151; builds on #254; replaces the orbit-drag input scripts in `scripts/media/loops.sh`.
-2. **scene: per-step easing in `scene_set` and timelines**
+2. (#2154) **scene: per-step easing in `scene_set` and timelines**
    Adds `ease` to steps and `scene_set`, carried in the scene and applied through `Motion::go_with`; moves `Ease` into `sim_core::scene`.
    Closes the "per-step easing" item in docs/api.md's "Not yet"; part of #254 and #156.
-3. **scene_record: render a timeline to MP4 and PNGs from the API and MCP (software path)**
+3. (#2155) **scene_record: render a timeline to MP4 and PNGs from the API and MCP (software path)**
    A `LONG_RUNNING` method that evaluates the plan per frame, rasterizes with `sim_core::scene::raster`, and encodes with `sim-encode` into fMP4.
    Part of #156 and #254; GPU path is a follow-up.
-4. **scene: a camera lens, focus and aperture, with focus pulls and depth of field**
+4. (#2156) **scene: a camera lens, focus and aperture, with focus pulls and depth of field**
    `lens_mm`, `focus`, `f_number` on the camera, shared by describe, locate and the picker; aperture-accumulated DoF for capture.
    Part of #151; extends #1530's backdrop bokeh to the whole scene.
-5. **scene: studio light, environment and finish as timeline steps**
+5. (#2157) **scene: studio light, environment and finish as timeline steps**
    Moves the studio's key, fill and rim from WGSL constants into the frame uniform and lets steps set `environment` and `finish`.
    Part of #254; uses the existing `environment` and `device_finish` methods.
-6. **scene_record and scene_render on the GPU in the window's process**
+6. (#2158) **scene_record and scene_render on the GPU in the window's process**
    Renders the compositor's scene offscreen at virtual times when a window serves the API; answers `renderer: gpu`.
    Closes "a render that matches the desktop's GPU pixels" in docs/api.md; part of #156.
-7. **scene_record: perform a storyboard on a live device, then render the take frame-exact**
+7. (#2159) **scene_record: perform a storyboard on a live device, then render the take frame-exact**
    Device steps (`do`, `until` on `wait_idle`, `settle` or `watch`) run while a recording takes marks; scene steps align to them with `at_mark`.
    Part of #254; uses #1031's recordings and #2112's `watch`.
-8. **desktop 3D: the app's own UI as a textured plane in the scene**
+8. (#2160) **desktop 3D: the app's own UI as a textured plane in the scene**
    Draws the window's painter output into an app-owned texture (`Renderer::draw_target_range_with`) and shows it on a panel body beside devices.
    Part of #151 and #155; tracks the Rune issues for scale-independent UI textures and the per-frame readiness gate.
-9. **desktop: a Storyboard pane previewing timeline scripts**
+9. (#2161) **desktop: a Storyboard pane previewing timeline scripts**
    Steps as lanes on the recordings timeline widget, play and scrub, set a step's camera from the view, reload on file change.
    Completes #254's play control; scripts stay the source of truth.
 
