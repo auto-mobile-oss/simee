@@ -1795,8 +1795,11 @@ fn scene_selects(argv: &[String]) -> Option<String> {
 }
 
 /// Rune's flags for this run: the process's own, and `--settle` added to a `--snap` or `--tree`
-/// that lacks it. Rune only knows the window's width after its first layout, so without settling
-/// a narrow snap is the uncollapsed first frame and shows no pane collapse or narrow note (#600).
+/// that lacks it. The panes' width-dependent layout no longer needs it (the view reads
+/// `Cx::window_size`, #1364), but 22 of the 382 scenes still differ on their first frame, each
+/// from a layout read back through `on_layout`: the virtualized device lists and grids
+/// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' rooms
+/// (`split-*`, #851).
 fn rune_args(argv: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut argv: Vec<String> = argv.into_iter().collect();
     let capture = argv.iter().any(|a| a == "--snap" || a == "--tree");
