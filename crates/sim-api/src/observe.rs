@@ -22,9 +22,11 @@
 //!   to its cursor) and the connection `observe` keeps is closed first. The next `observe` or
 //!   `watch` starts the reader again.
 //!
-//! `observe` keeps one reader connection per device in this process ([`Conns`], #2175) and reads
-//! through it, so a warm read is one round trip, not a probe of the device and a new `adb forward`;
-//! when the kept connection fails, the read starts (or finds) the reader and connects anew, once.
+//! In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one reader
+//! connection per device ([`Conns`], #2175) and reads through it, so a warm read is one round trip,
+//! not a probe of the device and a new `adb forward`; when the kept connection fails, the read
+//! starts (or finds) the reader and connects anew, once. A one-shot CLI call keeps nothing: its
+//! connection and forward close when the call ends.
 //!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
@@ -161,18 +163,32 @@ impl Reader for Unavailable {
 }
 
 /// One kept reader connection per device (#2175): a read goes through the device's connection when
-/// there is one, and connects anew (once) when there is none or it fails. Calls on one device take
-/// turns; calls on different devices don't wait on each other.
+/// there is one, and connects anew (once) when there is none or it fails.
+///
+/// Connections are kept only while `keep` says so: in a process that outlives each call (`simee
+/// serve`, `simee mcp`). A one-shot caller (the CLI running a call in process) closes its
+/// connection, and with it the device's `adb forward`, when the call ends: a static is never
+/// dropped, so a connection kept there would leave its forward in the adb server after the exit.
+///
+/// Calls on one device take turns, holding the device's slot across their adb and socket I/O; calls
+/// on different devices don't wait on each other. The turns are intended: a device has one reader
+/// with one UiAutomation connection, so they make one start and one forward per device, and let
+/// `observe_stop` ([`Conns::close_with`]) stop the reader with no read connecting meanwhile. The
+/// cost is that a call queues behind the device's slow one: with a hung reader, a read waits out
+/// the kept connection's answer limit (15 s) and then a fresh connection's, about 30 s, and every
+/// call on that device waits behind it.
 pub struct Conns<C> {
     slots: Mutex<Option<HashMap<String, Slot<C>>>>,
+    keep: fn() -> bool,
 }
 
 /// One device's kept connection, if any.
 type Slot<C> = Arc<Mutex<Option<C>>>;
 
 impl<C> Conns<C> {
-    pub const fn new() -> Conns<C> {
-        Conns { slots: Mutex::new(None) }
+    /// Connections kept while `keep` answers `true`, checked at each call.
+    pub const fn new(keep: fn() -> bool) -> Conns<C> {
+        Conns { slots: Mutex::new(None), keep }
     }
 
     fn slot(&self, device: &str) -> Slot<C> {
@@ -182,7 +198,7 @@ impl<C> Conns<C> {
 
     /// `op` on `device`'s kept connection; when there is none, or `op` fails on it (the reader
     /// restarted, the device rebooted, the forward went), on a new one from `connect`, kept when
-    /// `op` succeeds on it. An error from the new connection is the call's.
+    /// `op` succeeds on it and connections are kept. An error from the new connection is the call's.
     pub fn with<T>(
         &self,
         device: &str,
@@ -200,26 +216,49 @@ impl<C> Conns<C> {
         }
         let mut conn = connect()?;
         let out = op(&mut conn)?;
-        *held = Some(conn);
+        if (self.keep)() {
+            *held = Some(conn);
+        }
         Ok(out)
     }
 
-    /// Closes `device`'s kept connection; `true` when there was one.
-    pub fn close(&self, device: &str) -> bool {
+    /// Closes `device`'s kept connection, then runs `then` still holding the device's slot, so a
+    /// read that comes meanwhile waits for it instead of connecting to a reader `then` is stopping.
+    /// Answers whether there was a connection, and `then`'s result.
+    pub fn close_with<T>(&self, device: &str, then: impl FnOnce() -> T) -> (bool, T) {
         let slot = self.slot(device);
         let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        held.take().is_some()
+        let had = held.take().is_some();
+        (had, then())
+    }
+
+    /// Closes `device`'s kept connection; `true` when there was one.
+    #[cfg(test)]
+    pub fn close(&self, device: &str) -> bool {
+        self.close_with(device, || ()).0
+    }
+
+    /// Closes every kept connection (a long-lived process's shutdown), so their forwards go.
+    pub fn close_all(&self) {
+        let slots: Vec<Slot<C>> = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.take().map(|m| m.into_values().collect()).unwrap_or_default()
+        };
+        for slot in slots {
+            slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
     }
 }
 
-impl<C> Default for Conns<C> {
-    fn default() -> Conns<C> {
-        Conns::new()
-    }
-}
+/// The connections Android's `observe` keeps, one per device, while this process outlives each
+/// call (a server, or an MCP server's in-process backend).
+static ANDROID_CONNS: Conns<sim_android::ui::UiClient> = Conns::new(crate::holds_across_calls);
 
-/// The connections Android's `observe` keeps, one per device, for the life of the process.
-static ANDROID_CONNS: Conns<sim_android::ui::UiClient> = Conns::new();
+/// Closes every connection `observe` keeps, and with them their `adb forward`s: a long-lived
+/// process's shutdown, since a static is never dropped.
+pub(crate) fn close_kept() {
+    ANDROID_CONNS.close_all();
+}
 
 /// Android's reader: simee's UiAutomation server (`sim_android::ui`), started on first use.
 #[derive(Default)]
@@ -304,8 +343,9 @@ impl Reader for AndroidReader {
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         let (adb, _) = self.ready(device)?;
-        ANDROID_CONNS.close(device);
-        adb.ui_stop().map_err(reader_error)
+        // The kept connection goes first, and the reader stops with the device's slot held: an
+        // `observe` that comes meanwhile waits, then starts the reader anew.
+        ANDROID_CONNS.close_with(device, || adb.ui_stop()).1.map_err(reader_error)
     }
 }
 

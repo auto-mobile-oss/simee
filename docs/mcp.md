@@ -793,6 +793,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `wait_idle`
 - `watch`
 - `observe`
+- `observe_stop`
 - `startup_time`
 - `erase`
 - `link`

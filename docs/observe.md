@@ -349,10 +349,14 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
-`observe` keeps one connection to each device's reader in the serving process and reads through it,
-so a warm `observe` is one round trip (#2175). When that connection fails (the reader restarted, the
-device rebooted) the call checks the device, starts the reader if it isn't running and connects
-anew, once; `observe_stop` closes it.
+In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one connection
+to each device's reader and reads through it, so a warm `observe` is one round trip (#2175). When
+that connection fails (the reader restarted, the device rebooted) the call checks the device, starts
+the reader if it isn't running and connects anew, once; `observe_stop` closes it, and the server's
+shutdown closes them all. A one-shot `simee observe` with no server running keeps nothing: its
+connection and its `adb forward` close when the command ends. Calls on one device take turns (one
+reader, one UiAutomation connection), so a read on a device whose reader hangs makes the next wait:
+up to about 30 s, one answer limit on the kept connection and one on a fresh one.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.

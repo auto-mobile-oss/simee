@@ -210,7 +210,7 @@ struct Conn {
 
 #[test]
 fn a_kept_connection_is_reused_and_replaced_once_when_it_fails() {
-    let conns: Conns<Conn> = Conns::new();
+    let conns: Conns<Conn> = Conns::new(|| true);
     let fail = Arc::new(Mutex::new(false));
     let made = AtomicUsize::new(0);
     let connect = || {
@@ -254,6 +254,64 @@ fn a_kept_connection_is_reused_and_replaced_once_when_it_fails() {
     // close drops it: the next read connects.
     assert!(conns.close("a"));
     assert!(!conns.close("a"));
+}
+
+/// A connection that counts its drops (a real one removes its `adb forward` when dropped).
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_one_shot_process_keeps_no_connection() {
+    // A CLI call in process: each call connects, and its connection (and forward) goes when it ends.
+    let conns: Conns<Counted> = Conns::new(|| false);
+    let (made, dropped) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+    let connect = || {
+        made.fetch_add(1, Ordering::SeqCst);
+        Ok(Counted(dropped.clone()))
+    };
+    for n in 1..=2 {
+        assert_eq!(conns.with("a", connect, |_| Ok(())), Ok(()));
+        assert_eq!((made.load(Ordering::SeqCst), dropped.load(Ordering::SeqCst)), (n, n), "call {n} closed its connection");
+    }
+    assert!(!conns.close("a"), "nothing was kept");
+    // A long-lived process keeps it until it closes them all.
+    let kept: Conns<Counted> = Conns::new(|| true);
+    kept.with("a", connect, |_| Ok(())).expect("read");
+    kept.with("b", connect, |_| Ok(())).expect("read");
+    assert_eq!(dropped.load(Ordering::SeqCst), 2, "both kept");
+    kept.close_all();
+    assert_eq!(dropped.load(Ordering::SeqCst), 4, "the shutdown closed both");
+    assert!(!kept.close("a"));
+}
+
+#[test]
+fn a_read_waits_for_a_stop_in_progress() {
+    // observe_stop stops the reader holding the device's slot: a read that comes meanwhile connects
+    // only after the stop has finished, never to a reader that is exiting.
+    let conns: Arc<Conns<Conn>> = Arc::new(Conns::new(|| true));
+    let fail = Arc::new(Mutex::new(false));
+    conns.with("a", || Ok(Conn { id: 0, fail: fail.clone() }), |c| Ok(c.id)).expect("kept");
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (inside, entered) = std::sync::mpsc::channel();
+    let reader = {
+        let (conns, stopped, fail) = (conns.clone(), stopped.clone(), fail.clone());
+        std::thread::spawn(move || {
+            entered.recv().expect("the stop began");
+            conns.with("a", || Ok(Conn { id: 1, fail }), |c| Ok((c.id, stopped.load(Ordering::SeqCst))))
+        })
+    };
+    let (had, ()) = conns.close_with("a", || {
+        inside.send(()).expect("send");
+        std::thread::sleep(Duration::from_millis(200));
+        stopped.store(true, Ordering::SeqCst);
+    });
+    assert!(had, "the kept connection was closed");
+    assert_eq!(reader.join().expect("join"), Ok((1, true)), "the read connected after the stop");
 }
 
 #[test]
