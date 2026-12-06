@@ -1654,6 +1654,11 @@ fn record_op(w: &mut Window, op: crate::record::Op) {
     let Some(udid) = w.udid().map(str::to_owned) else { return };
     match op {
         crate::record::Op::Toggle => w.rec.toggle(&udid),
+        crate::record::Op::ToggleAudio => {
+            if let Some(platform) = w.device.as_ref().map(|d| d.info.platform) {
+                w.rec.toggle_audio(&udid, platform);
+            }
+        }
         crate::record::Op::Save => w.rec.save(&udid),
         crate::record::Op::KeepRing => {
             w.keep_ring = !w.keep_ring;
