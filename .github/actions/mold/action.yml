@@ -1,0 +1,33 @@
+name: mold linker
+description: >-
+  Links every binary of a Linux x86_64 job with mold (#1656): Ubuntu's signed `mold` package through
+  scripts/ci/apt-install.sh, then RUSTFLAGS for the rest of the job. Rust links
+  x86_64-unknown-linux-gnu with its bundled rust-lld by default (1.90 and later), so this is mold
+  against lld, not against GNU ld: `-C linker-features=-lld` turns the bundled lld off (stable on
+  this target) and `-fuse-ld=mold` has `cc` call `ld.mold`. A probe binary is linked and its
+  `.comment` checked, so a flag that stops working fails here instead of silently linking with
+  lld. Put it after `rust-toolchain` and before `rust-cache`: rust-cache hashes RUSTFLAGS into its
+  key, and every job that shares an entry (`linux` and `mediamtx`) must set the same flags. CI
+  only: local builds and `.cargo/config.toml` are unchanged, so nobody needs mold installed.
+runs:
+  using: composite
+  steps:
+    # The script bounds each download attempt itself (composite steps have no timeout-minutes).
+    - shell: bash
+      run: scripts/ci/apt-install.sh mold
+    - shell: bash
+      run: |
+        flags='-C linker-features=-lld -C link-arg=-fuse-ld=mold'
+        probe="$RUNNER_TEMP/mold-probe"
+        echo 'fn main() {}' > "$probe.rs"
+        # shellcheck disable=SC2086 # the flags are words
+        rustc $flags -o "$probe" "$probe.rs"
+        # Captured, not piped into `grep -q`: under pipefail its early exit can fail readelf.
+        comment=$(readelf -p .comment "$probe")
+        if ! grep -q mold <<<"$comment"; then
+          echo "::error::the probe was not linked by mold"
+          echo "$comment"
+          exit 1
+        fi
+        ld.mold --version
+        echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }$flags" >> "$GITHUB_ENV"

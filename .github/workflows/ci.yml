@@ -191,6 +191,8 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           components: llvm-tools-preview
+      # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker").
+      - uses: ./.github/actions/mold
       # Every rust-cache entry is saved by main, and only by a job that finished: no
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
@@ -290,6 +292,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+      # The `linux` job's RUSTFLAGS, so the key below is its entry's.
+      - uses: ./.github/actions/mold
       # Restore-only, from the `linux` job's entry: the repository's Actions cache is over its
       # limit, and a second Linux entry saved from main would evict older ones (macOS included).
       # What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
@@ -661,6 +665,8 @@ jobs:
       - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
         timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
+      # mold links Rune's test binaries (docs/build.md "CI linker").
+      - uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop

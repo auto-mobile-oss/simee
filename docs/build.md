@@ -71,3 +71,62 @@ Longest units: `zlib-rs` 3.9 s (opt-level 3, on the critical path at the start),
 
 `desktop/` (clean 86 s, 305 units): `rune` 38 s (starts at 45 s, so it is the tail), `syn`
 14 s, `naga` 13 s, `read-fonts` 11 s, `rune-text` 10 s, `moxcms` 9 s, `serde_derive` 9 s.
+
+# CI build time (#1656)
+
+## Where a Linux run's time goes
+
+Main's CI on 2026-12-05 (four green pushes, 47538627056 to 47547821933; GitHub runners, not a
+quiet host): `linux` took 619-753 s and is the longest Linux job (the macOS ones, `lint-intel`
+and `lint-test`, are longer). `desktop-linux` took 257-336 s, `kvm-arm64-smoke` 150-231 s,
+`mediamtx` 139-166 s. In `linux` (run 47547821933, a warm rust-cache entry):
+
+| Step | Wall | Compile (cargo's `Finished`) |
+|---|---|---|
+| clippy, then rustdoc | 47 s, 22 s | 46 s, 22 s |
+| clippy with the off-by-default features | 28 s | 28 s |
+| nextest, feature crates (2456 tests) | 113 s | 64 s |
+| nextest, `tls`/`inspect` off (1774 tests) | 92 s | 58 s |
+| `llvm-cov nextest`, whole workspace (6480 tests, 69 binaries) | 202 s | 89 s |
+| `coverage-prune.sh`, then the coverage report | 97 s, 60 s | none |
+
+So about 210 s of the job builds and links test binaries, about 190 s runs tests and about 160 s
+merges coverage. In `desktop-linux`, `cargo test` was 217 s, 55 s of it building and linking.
+
+## CI linker
+
+The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust
+already links `x86_64-unknown-linux-gnu` with its bundled rust-lld (the default since 1.90), so
+`-fuse-ld=lld` would change nothing; mold is the one faster linker left, and test binaries and
+build scripts are most of what these jobs link. Ubuntu's signed package installs it through
+`scripts/ci/apt-install.sh` (no third-party action to pin), and the action fails unless a probe
+binary's `.comment` names mold. It is CI only: `.cargo/config.toml` doesn't name it, so a Linux
+contributor without mold builds as before. `kvm-arm64-smoke` (an aarch64 cross build) and the
+macOS and Windows jobs are unchanged; on macOS, `ld64.lld` lost to ld-prime above.
+
+RUSTFLAGS is part of rust-cache's key, so the first main run after the change saves new entries
+(`cache-prune.sh` deletes the old ones in the same run; the total doesn't grow), and a pull
+request that changes the flags builds cold: its own runs show that the flags work and what a cold
+build costs, not the warm saving.
+
+sccache was not added. With rust-cache warm, a run recompiles only the workspace's crates, which
+a pull request changes and sccache would miss on too; it would help only on a key change (a
+lockfile or toolchain bump), and its GitHub Actions backend stores each compiled unit as its own
+entry in the same 10 GB cache that rust-cache keeps near 8 GB (#1977), evicting rust-cache's
+entries. The coverage merge (about 160 s) is a larger target than either.
+
+## Comparing a CI change
+
+GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a
+change to CI's build:
+
+1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
+   the run that saved the new cache entries (warm against warm). A pull request's own runs are
+   cold when the change moves rust-cache's key; compare those only against cold main runs.
+2. Per job, per run: `gh run view <id> --repo kaeawc/simee --json jobs` gives `startedAt` and
+   `completedAt`; per step, `gh api repos/kaeawc/simee/actions/runs/<id>/jobs` gives the steps'
+   `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
+   step into compiling and running.
+3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
+   runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
+   change smaller than that needs more runs before it is called a win.
