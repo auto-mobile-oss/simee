@@ -147,6 +147,8 @@ const CLANG_IMPORTED: &str = "__C";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modules {
     app: HashMap<String, String>,
+    /// How many `app` lines name each type: two or more are two types of one name.
+    app_lines: HashMap<String, usize>,
     framework: HashMap<String, String>,
 }
 
@@ -173,6 +175,9 @@ impl Modules {
                 "framework" => &mut modules.framework,
                 _ => continue,
             };
+            if class == "app" {
+                *modules.app_lines.entry(name.to_owned()).or_default() += 1;
+            }
             into.entry(name.to_owned()).or_insert_with(|| module.to_owned());
         }
         Some(modules)
@@ -216,7 +221,9 @@ fn origins(bodies: &HashMap<u64, String>, values: &HashMap<u64, String>, modules
     // the rule below tells them apart unlisted too, the framework's with no module.
     let mut shared: HashMap<&str, Vec<u64>> = HashMap::new();
     for (id, name) in bodies {
-        if modules.app_module(name).is_some() {
+        // A name the app declares twice (two private types) is two app types, never a framework's:
+        // the rule can't tell them apart, so they stay one app row.
+        if modules.app_module(name).is_some() && modules.app_lines.get(head(name)).copied().unwrap_or(1) < 2 {
             shared.entry(if modules.shared(name) { head(name) } else { name.as_str() }).or_default().push(*id);
         }
     }
@@ -1415,6 +1422,35 @@ mod tests {
         let s = summarize_with(Cursor::new(t), None, 1, Some(&m)).expect("summary");
         let rows: Vec<_> = s.views.iter().map(|v| (v.name.as_str(), v.module.as_deref(), v.app, v.updates, v.instances)).collect();
         assert_eq!(rows, [("Card", Some("App"), Some(true), 2, 2), ("Shared", Some("App"), Some(true), 2, 2)]);
+    }
+
+    #[test]
+    fn two_app_types_of_one_name_are_not_split() {
+        let mut t = Vec::new();
+        for (node, kind) in [(1, 1), (2, 2), (3, 3)] {
+            ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
+            ev(&mut t, BEGIN_NODE_UPDATE, Some(1.0), &[(3, node)]);
+            ev(&mut t, END_NODE_UPDATE, Some(1.001), &[(3, node)]);
+        }
+        let typed = |out: &mut Vec<u8>, id: u64, name: &str, value: &str| {
+            let mut p = Vec::new();
+            for (field, text) in [(2u64, name), (3, value)] {
+                put_varint(&mut p, field << 3 | 2);
+                put_varint(&mut p, text.len() as u64);
+                p.extend_from_slice(text.as_bytes());
+            }
+            put_varint(&mut p, 1 << 3);
+            put_varint(&mut p, id);
+            record(out, 3, &p);
+        };
+        // `private struct Badge` in two files: one returns the app's `Icon`, one a `Text`.
+        typed(&mut t, 1, "StaticBody<ViewBodyAccessor<Badge>, MainThreadFlags>", "HStack<Icon>");
+        typed(&mut t, 2, "StaticBody<ViewBodyAccessor<Badge>, MainThreadFlags>", "Text");
+        typed(&mut t, 3, "StaticBody<ViewBodyAccessor<Icon>, MainThreadFlags>", "Image");
+        let m = Modules::parse("1\napp\tApp\tBadge\napp\tApp\tBadge\napp\tApp\tIcon\n").expect("list");
+        let s = summarize_with(Cursor::new(t), None, 1, Some(&m)).expect("summary");
+        let rows: Vec<_> = s.views.iter().map(|v| (v.name.as_str(), v.module.as_deref(), v.app, v.updates)).collect();
+        assert_eq!(rows, [("Badge", Some("App"), Some(true), 2), ("Icon", Some("App"), Some(true), 1)]);
     }
 
     /// (view, body evaluations) the app counted itself up to the fixture's cut, 2.05 s after launch
