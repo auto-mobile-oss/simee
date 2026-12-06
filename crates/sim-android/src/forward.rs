@@ -1,6 +1,7 @@
 //! `adb forward` and `adb reverse` on a device: the two tunnels a Wear OS pairing is built from
 //! ([`crate::wear`]), and any front end that reaches a port in the guest. Ports are numbers, so
-//! nothing a caller passes reaches adb's command line as text.
+//! nothing a caller passes reaches adb's command line as text; an abstract socket's name (the UI
+//! server's `simee-ui`, [`crate::ui`]) is checked to be a plain name first.
 //!
 //! A forward lives in the adb server (it listens on the host and dials the device), a reverse in
 //! the device's `adbd` (it listens on the device and dials the host through the server): the
@@ -33,7 +34,54 @@ pub fn parse_tunnels(out: &str) -> Vec<Tunnel> {
         .collect()
 }
 
+/// Whether `name` may be an abstract socket's name on adb's command line: letters, digits, `.`,
+/// `_` and `-`, at most 100 bytes.
+pub fn abstract_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 100 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `serial`'s forwards to abstract sockets in `adb forward --list`: (host port, socket name).
+pub fn parse_abstract_forwards(out: &str, serial: &str) -> Vec<(u16, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            let [owner, listen, target] = parts[..] else { return None };
+            if owner != serial {
+                return None;
+            }
+            let port = listen.strip_prefix("tcp:")?.parse::<u16>().ok()?;
+            Some((port, target.strip_prefix("localabstract:")?.to_owned()))
+        })
+        .collect()
+}
+
+/// The port adb prints for `adb forward tcp:0 ...`: the host port it picked.
+fn picked_port(out: &str) -> Option<u16> {
+    out.lines().map(str::trim).find_map(|l| l.parse::<u16>().ok()).filter(|p| *p != 0)
+}
+
 impl Adb {
+    /// `adb forward tcp:0 localabstract:<name>`: a host port adb picks, reaching the device's
+    /// abstract socket `name`; returns the port (`remove_forward` takes it down).
+    pub fn forward_abstract(&self, name: &str) -> Result<u16, String> {
+        if !abstract_name_ok(name) {
+            return Err(format!("`{name}` isn't an abstract socket name adb forward takes (letters, digits, `.`, `_`, `-`)"));
+        }
+        let target = format!("localabstract:{name}");
+        match self.run(&["forward", "tcp:0", &target], self.deadlines.query)? {
+            (true, text) => picked_port(&text).ok_or_else(|| format!("adb forward tcp:0 {target} printed no port: {}", text.trim())),
+            (false, text) => Err(failure("adb forward", &text)),
+        }
+    }
+
+    /// This device's forwards to abstract sockets: (host port, socket name).
+    pub fn abstract_forwards(&self) -> Result<Vec<(u16, String)>, String> {
+        match self.run(&["forward", "--list"], self.deadlines.query)? {
+            (true, text) => Ok(parse_abstract_forwards(&text, &self.serial)),
+            (false, text) => Err(failure("adb forward --list", &text)),
+        }
+    }
+
     /// `adb forward tcp:<host> tcp:<device>`: the host's `host` port reaches the device's `device`
     /// port. With `rebind` false a host port that is already forwarded is refused (adb's `cannot
     /// rebind existing socket`) instead of taken over.
@@ -105,6 +153,41 @@ short line
         assert!(parse_tunnels("").is_empty());
         assert!(parse_tunnels("tcp:1 tcp:2").is_empty(), "no owner is no listing");
         assert!(parse_tunnels("a tcp:70000 tcp:1").is_empty(), "past the last port");
+    }
+
+    #[test]
+    fn abstract_forwards_are_listed_per_device_and_names_checked() {
+        let text = "emulator-5554 tcp:41001 localabstract:simee-ui\nemulator-5556 tcp:41002 localabstract:simee-ui\nemulator-5554 tcp:5602 tcp:5601\nemulator-5554 tcp:x localabstract:y\n";
+        assert_eq!(parse_abstract_forwards(text, "emulator-5554"), [(41001, "simee-ui".to_owned())]);
+        assert_eq!(parse_abstract_forwards(text, "emulator-5556"), [(41002, "simee-ui".to_owned())]);
+        assert!(abstract_name_ok("simee-ui") && abstract_name_ok("scrcpy_1a.b"));
+        for bad in ["", "a b", "x;rm", "@x", "a/b", &"n".repeat(101)] {
+            assert!(!abstract_name_ok(bad), "{bad}");
+        }
+        assert_eq!(picked_port("41007\n"), Some(41007));
+        assert_eq!(picked_port("* daemon started successfully\n41008\n"), Some(41008));
+        assert_eq!(picked_port("0\n"), None);
+        assert_eq!(picked_port(""), None);
+    }
+
+    #[test]
+    fn forward_abstract_takes_a_port_adb_picks_and_removes_it() {
+        let rig = AdbRig::new("forward");
+        let adb = rig.adb("emulator-5554");
+        let fake = &rig.fake;
+        let port = adb.forward_abstract("simee-ui").expect("forward");
+        assert_eq!(port, 41001);
+        assert_eq!(fake.forwards(), ["emulator-5554 tcp:41001 localabstract:simee-ui"]);
+        assert_eq!(adb.abstract_forwards().expect("list"), [(41001, "simee-ui".to_owned())]);
+        assert!(adb.forward_tunnels().expect("tcp list").is_empty(), "a localabstract forward isn't a tcp tunnel");
+        adb.remove_forward(port).expect("remove");
+        assert!(fake.forwards().is_empty());
+        let err = adb.forward_abstract("simee ui; reboot").expect_err("bad name");
+        assert!(err.contains("isn't an abstract socket name"), "{err}");
+        assert_eq!(
+            fake.calls(),
+            ["forward tcp:0 localabstract:simee-ui", "forward --list", "forward --list", "forward --remove tcp:41001"]
+        );
     }
 
     #[test]
