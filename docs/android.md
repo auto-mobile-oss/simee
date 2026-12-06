@@ -280,8 +280,16 @@ arm64 AVDs, read back exactly (a test app's text listener, or `uiautomator dump`
 | Test app multi-line `EditText`, `olé\nnaïve` `auto` | 15/15 (0x2c001), 40/40 (0x20001) | 15/15 |
 | Messages "To" (Compose on 36; `MultiAutoCompleteTextView` on 31), `Zoë 東京 🎉` with `clear` | 10/10 | 4/4 |
 | Compose "To": `abc naïve 漢字 👍 x`; `select all` then `done 😀` | 5/5; pass | not run (no Compose field on the image) |
-| `android.webkit.WebView` `<textarea>` and `<input>`: `Zoë 東京 🎉`, mixed with `\n`, `clear`, `select all` | pass | WebView 91's renderer crashes at start (SIGSEGV in TrichromeLibrary), so not run |
+| `android.webkit.WebView` `<textarea>` and `<input>`: `Zoë 東京 🎉`, mixed with `\n`, `clear`, `select all` | pass | not run: WebView 91's renderer crashed at start until #2178 (below) |
 | View, WebView: `select word_left` (36) or `left` 5 (31), then `Ünïcode` | pass | pass |
+
+**WebView on API 31 (#2178, 2026-12-06).** WebView 91's renderer died at start: its seccomp SIGSYS handler
+faults at the syscall's number, and the minidump's fault address was `0xe2` (`mprotect`, `x8`) with
+`AUDIT_ARCH_AARCH64` in `x25`. Hypervisor.framework passes the M3's `ID_AA64PFR1_EL1.BT` through, so the guest
+had `bti` in `/proc/cpuinfo`, bionic maps BTI-marked libraries with `PROT_BTI`, and Chrome 91's renderer policy
+allows only read, write and exec in `mprotect`. Stock 37.2.13 on the same AVD shows no `bti` and its WebView runs.
+`emu` now clears `BT` (`vcpu::guest_id_aa64pfr1`); the license viewer's WebView then renders with no tombstone
+or minidump. The other `/proc/cpuinfo` differences from stock on an M3: `emu` shows `i8mm`, stock shows `ssbs`.
 
 Typed keys go through the input method like a hardware keyboard's: in a field that asks for capitals (Compose's
 "To", a WebView input, Contacts after `clear`), Gboard turned a typed `hello` into `Hello`. A paste isn't changed.
