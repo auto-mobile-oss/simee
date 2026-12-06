@@ -2405,8 +2405,10 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "serde_json",
  "simee-bundle",
  "simee-core",
+ "simee-netshape",
  "thiserror 2.0.21",
 ]
 
