@@ -54,7 +54,7 @@ while awk -v t="$(since "$t1")" -v m="$timeout_s" 'BEGIN {exit !(t < m)}'; do
   [ -n "$port" ] || port=$(sed -n 's/^emu: .* on emulator-\([0-9]*\) .*/\1/p' "$out/boot.log" | head -1)
   if [ -z "$boot_s" ] && grep -q '^emu: boot completed' "$out/boot.log"; then boot_s=$(since "$t1"); fi
   if [ -n "$boot_s" ] && [ -n "$port" ]; then
-    if "$adb" -s "emulator-$port" shell dumpsys activity activities 2>/dev/null | grep -i ResumedActivity | grep -qi launcher; then
+    if grep -qi launcher < <("$adb" -s "emulator-$port" shell dumpsys activity activities 2>/dev/null | grep -i ResumedActivity); then
       launcher_s=$(since "$t1")
       break
     fi
