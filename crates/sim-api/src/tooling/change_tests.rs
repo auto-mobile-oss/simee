@@ -464,14 +464,22 @@ fn a_switched_image_reports_its_stale_golden_and_the_rebuild() {
     let cmd = g["rebuild"].as_str().expect("command");
     assert!(
         cmd.starts_with("ANDROID_AVD_HOME='/avd home' ANDROID_SDK_ROOT=/sdk emu -create-avd golden-rebuild-")
-            && cmd.contains(" -sysdir system-images/android-36/google_apis/arm64-v8a -require-golden && ANDROID_AVD_HOME='/avd home' ")
-            && cmd.contains("emu -delete-avd golden-rebuild-"),
+            && cmd.contains(" -sysdir system-images/android-36/google_apis/arm64-v8a -require-golden; s=$?; ANDROID_AVD_HOME='/avd home' ")
+            && cmd.contains("emu -delete-avd golden-rebuild-")
+            && cmd.ends_with("; exit $s"),
         "{cmd}"
     );
     assert!(!cmd.contains("farm-1") && !cmd.contains("pixel"), "never an AVD a person or job uses: {cmd}");
     assert!(g["shape"].as_str().is_some_and(|n| n.contains("default shape only") && n.contains("create")), "{g}");
     assert_eq!(golden_step(&inv, "system-images;android-35;default;arm64-v8a", "3", Path::new("/a"), Path::new("/s"))["status"], "none");
     assert!(golden_step(&inv, ID, "3", Path::new("/a"), Path::new("/s")).is_null(), "only system images have goldens");
+}
+
+#[test]
+fn each_rebuild_gets_its_own_throwaway_name() {
+    let (a, b) = (rebuild_name(), rebuild_name());
+    assert_ne!(a, b);
+    assert!(a.starts_with("golden-rebuild-") && a.len() > tooling_apply::REBUILD_AVD.len() + 1, "{a}");
 }
 
 #[test]

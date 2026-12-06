@@ -58,16 +58,20 @@ fn start_with(
     let fail = |why: String| {
         if opts.require_golden { Err(anyhow::anyhow!("no golden for {name}: {why} (-require-golden)")) } else { Ok(()) }
     };
-    let avd = match env.load(name) {
-        Ok(a) => a,
-        // `create_avd` has already warned that the image isn't installed.
-        Err(e) => return fail(e.to_string()),
-    };
-    if let Err(why) = boot_check(&avd) {
-        println!("golden: skipped, {why}");
-        return fail(why);
+    // `create_avd` has already warned when the image isn't installed.
+    if let Err(e) = env.load(name) {
+        return fail(e.to_string());
     }
-    match env.ensure_golden(name, build, &mut |m| println!("golden: {m}")) {
+    // The host's ability to boot is asked only when a golden has to be built: an existing golden
+    // is cloned on a host that can't boot, and `-require-golden` is met by it.
+    let mut build_if_bootable = |a: &Avd| {
+        if let Err(why) = boot_check(a) {
+            println!("golden: skipped, {why}");
+            return Err(Error::Config(why));
+        }
+        build(a)
+    };
+    match env.ensure_golden(name, &mut build_if_bootable, &mut |m| println!("golden: {m}")) {
         Ok(o) => {
             println!("golden: {}", report(&o));
             Ok(())
@@ -497,6 +501,28 @@ mod tests {
         assert!(e.contains("no golden for missing"), "{e}");
         // -no-golden and -dry-run never ask for one.
         assert!(start_with(&env, "a", &Opts { require_golden: true, dry_run: true, ..Opts::default() }, &no_boot, never).is_ok());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn an_existing_golden_satisfies_the_requirement_on_a_host_that_cannot_boot() {
+        let (tmp, env) = fake_env("existing");
+        let required = Opts { require_golden: true, ..Opts::default() };
+        let settle = &mut |avd: &Avd| -> emu_avd::Result<()> {
+            let d = emu_avd::state_dir(&avd.dir);
+            std::fs::create_dir_all(&d).expect("simee");
+            for f in ["userdata.img", "cache.img", "encryptionkey.img"] {
+                std::fs::write(d.join(f), f).expect("disk");
+            }
+            Ok(())
+        };
+        start_with(&env, "a", &required, &|_| Ok(()), settle).expect("built");
+        assert_eq!(env.goldens().len(), 1);
+        // A second AVD of the same image, on a host that can't boot: cloned, no boot check needed.
+        env.create_avd(&emu_avd::NewAvd::for_image("b", "system-images/android-36/default/x86_64")).expect("create b");
+        let no_boot = |_: &Avd| Err("this host boots arm64 images only".to_string());
+        let never = &mut |_: &Avd| -> emu_avd::Result<()> { panic!("no boot") };
+        start_with(&env, "b", &required, &no_boot, never).expect("the golden exists");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

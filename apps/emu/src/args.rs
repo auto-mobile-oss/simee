@@ -499,9 +499,11 @@ mod tests {
             0,
         )
         .expect("plan");
-        let name = sim_core::tooling_apply::rebuild_name();
+        let name = format!("{}-ab12", sim_core::tooling_apply::REBUILD_AVD);
         let command = plan.command("/avd", "/sdk", &name).expect("rebuild");
-        let [create, delete] = command.split(" && ").collect::<Vec<_>>()[..] else { panic!("two steps: {command}") };
+        // The delete runs whether or not the create succeeded, and the create's status is kept.
+        let [create, status, delete, exit] = command.split("; ").collect::<Vec<_>>()[..] else { panic!("four parts: {command}") };
+        assert_eq!((status, exit), ("s=$?", "exit $s"), "{command}");
         // The AVD home and SDK are environment prefixes, which emu reads itself.
         let args = |step: &str| {
             let (env, rest) = step.split_once(" emu ").expect("an emu command");

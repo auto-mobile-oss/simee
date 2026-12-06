@@ -287,6 +287,17 @@ fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
     referrers_of(inventory, id, "avd")
 }
 
+/// A throwaway AVD name no other call has: `tooling_apply::REBUILD_AVD`, a dash and random hex
+/// (clock nanoseconds when the OS gives no random bytes). Here, not in sim-core, which the
+/// website builds for wasm (no OS entropy, no clock).
+fn rebuild_name() -> String {
+    let tail = sim_core::entropy::hex(4).unwrap_or_else(|_| {
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        format!("{:x}{:x}", d.as_secs(), d.subsec_nanos())
+    });
+    format!("{}-{tail}", tooling_apply::REBUILD_AVD)
+}
+
 /// The golden step of a system image's switch: which goldens are stale and how to rebuild.
 /// `installed` is the revision now in place.
 fn golden_step(inventory: &Value, id: &str, installed: &str, avd_home: &Path, sdk_root: &Path) -> Value {
@@ -303,7 +314,7 @@ fn golden_step(inventory: &Value, id: &str, installed: &str, avd_home: &Path, sd
         .collect();
     match tooling_apply::GoldenPlan::new(id, installed, &goldens, avds_of(inventory, id).len()) {
         Some(p) => {
-            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(&avd_home.to_string_lossy(), &sdk_root.to_string_lossy(), &tooling_apply::rebuild_name()), "shape": tooling_apply::SHAPE_NOTE,
+            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(&avd_home.to_string_lossy(), &sdk_root.to_string_lossy(), &rebuild_name()), "shape": tooling_apply::SHAPE_NOTE,
             "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden; `-require-golden` makes it fail when none is built) and deletes it, under the AVD home and SDK named in the command; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"})
         }
         None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
