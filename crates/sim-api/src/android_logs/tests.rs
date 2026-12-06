@@ -86,6 +86,10 @@ fn bad_options_are_refused_before_anything_runs() {
     assert!(opts(json!({"lines": 0})).expect_err("zero").contains("at least 1"));
     assert!(opts(json!({"predicate": "process == \"a\""})).expect_err("predicate").contains("iOS"));
     assert!(opts(json!({"stream": "yes"})).is_err(), "stream is a bool");
+    // `stop_stream: true` is refused; false or null stops nothing and is fine.
+    assert!(opts(json!({"stop_stream": true})).expect_err("stop_stream").contains("iOS"));
+    assert!(opts(json!({"stop_stream": false})).is_ok());
+    assert!(opts(json!({"stop_stream": null})).is_ok());
     // A null predicate is no predicate.
     assert!(opts(json!({"predicate": null})).is_ok());
 }
