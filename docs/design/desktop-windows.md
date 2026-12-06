@@ -159,13 +159,13 @@ against a Windows 11 machine and corrects this table if one differs.
 | Accent fill, default accent (`AccentFillColorDefault`) | `#005FB8` | `#60CDFF` |
 | Text on accent (`TextOnAccentFillColorPrimary`) | `#FFFFFF` | `#000000` |
 
-**Rune gap #2005** (anomalyco/rune#3875). `system_accent()` has no Windows reader and returns
-macOS's blue on every host but macOS (`rune/src/platform/accent.rs:16-22`, `:54-61`), with focus
-colors at 50% of it, AppKit's ring (`:24-28`). Until the fix is pinned, the Windows look uses
-Windows 11's default accent, `#0078D4`, mapped as WinUI maps it (the accent fill row above:
-`SystemAccentColorDark1` on light, `SystemAccentColorLight2` on dark) and never reads
-`Cx::focus_color()`. Because the view draws with `Cx::accent()` where it means the accent, the fix
-arrives with a Rune bump.
+**Rune gap #2005** (anomalyco/rune#3875, fixed at the pin). On Windows `system_accent()` and
+`Cx::accent()` read the user's accent from `UISettings`, mapped as WinUI maps it (the accent fill
+row above: `AccentDark1` on light, `AccentLight2` on dark), and follow changes live. Where Rune
+still reports its fallback, macOS's blue (headless runs, the Windows look emulated on another
+host, a Windows without `UISettings`), the Windows look draws Windows 11's default accent,
+`#0078D4`, with the same mapping (`desktop/src/host_look.rs`). Rune's Windows focus color stays
+the accent at 50%, so the Windows look keeps its own focus visual rather than `Cx::focus_color()`.
 
 **Rejected.**
 
@@ -291,11 +291,10 @@ and the toolbar together, the menus collapse into one menu button (three lines) 
 - **Words:** Settings, not Preferences; Exit, not Quit; Show in File Explorer, not Finder. The table
   is `desktop/src/host_terms.rs` (#2029) and grows the rows in [Terminology](#8-terminology).
 
-**Rune.** At the pin Rune has no menu bar off macOS, and simee's comments say so
-(`desktop/src/panes.rs:817-819`). Rune `dev` has two: a native Win32 menu bar (anomalyco/rune#3168),
-which doesn't attach to custom-title-bar windows, and rune-kit's in-window `Menubar`
-(`crates/rune-kit/src/overlays/menu/menubar.rs` at `dev`), which does. simee uses `Menubar`, which
-needs a Rune bump in both workspaces.
+**Rune.** The pin has a native Win32 menu bar (anomalyco/rune#3168), but it attaches only to
+standard-frame windows, and every simee window on Windows (main, pop-outs, Settings) draws Rune's
+titlebar (#2017). So simee draws its own bar in the title band (`desktop/src/menubar.rs`) from the
+same `MenuEntry` data macOS installs, and installs native menus on macOS only.
 
 **Rune gap #2007** (anomalyco/rune#3877). `Menubar` has no Windows keyboard model: no Alt, F10 or
 access keys, and Rune escapes `&` even in native menus. Until it does, #2018 binds F10 and
@@ -516,10 +515,10 @@ picture shows and a test alone doesn't.
 
 | Gap | Upstream | What simee does until it lands |
 |---|---|---|
-| #2005: no Windows accent reader (`rune/src/platform/accent.rs:54-61`) | anomalyco/rune#3875 | Windows 11's default accent, mapped as WinUI does; never `Cx::focus_color()` |
-| #2006: "Always show scrollbars" ignored (`rune/src/platform/scroll_bars.rs:132-137`) | anomalyco/rune#3876 | Asks `system_scroll_bars()`; tests set both states |
+| #2005: no Windows accent reader | anomalyco/rune#3875 (fixed at the pin) | `Cx::accent()`; Windows 11's default accent where Rune reports its fallback; never `Cx::focus_color()` |
+| #2006: "Always show scrollbars" ignored | anomalyco/rune#3876 (fixed at the pin) | Nothing yet: the panes draw no scroll bars, so nothing reads `Cx::scroll_bars()` |
 | #2007: no Alt, F10 or access keys in `Menubar` | anomalyco/rune#3877 | Binds F10 and Alt+letter in the window, draws underlines |
-| `Menubar` is after the pin | anomalyco/rune#3168 and rune-kit's menu bar | Bump Rune in `desktop/` and `website/` together (AGENTS.md) |
+| Native Win32 menu bar skips custom-titlebar windows | anomalyco/rune#3168 (by design) | Draws its own bar in the title band (`desktop/src/menubar.rs`) |
 | Caption buttons draw only in a Windows window | (not filed) | Scenes draw a stand-in with the same metrics |
 | One-stroke focus ring | (not filed) | 2-px outer ring with a 1-pt gap; inner stroke drawn on accent buttons |
 
