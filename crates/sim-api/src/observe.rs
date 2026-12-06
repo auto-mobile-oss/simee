@@ -244,6 +244,7 @@ impl<C> Conns<C> {
     /// place, and `op` runs again on it, so every holder sees the replacement and no second one
     /// starts beside it. A `renew` that fails is the call's error, and the connection stays kept
     /// for the next call to renew. With none kept, it is [`Conns::with`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn with_renew<T>(
         &self,
         device: &str,
