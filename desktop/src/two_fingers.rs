@@ -25,11 +25,30 @@ pub struct Fingers {
     held: Option<FingerPair>,
     /// Samples waiting for the next poll, both fingers in screen pixels, in order.
     pub queue: Vec<([(f32, f32); 2], Phase)>,
+    /// The Android device last told its emu takes no `touches`, so it is said once.
+    told: Option<String>,
+}
+
+/// An Android device whose emu predates the display socket's `touches` line
+/// ([`sim_core::stream::TOUCHES_INPUT_VERSION`]): an Option-drag stays one touch there.
+fn old_emu(s: &State) -> bool {
+    s.live.is_none() && s.screen.as_ref().is_some_and(|sc| !sc.takes_touches())
+}
+
+/// What the status line says, once, when [`old_emu`] keeps an Option-drag one touch.
+pub fn old_emu_status(udid: &str) -> String {
+    format!("{udid}'s emu predates two fingers: Option-drag is one touch. Boot it with this build's emu")
 }
 
 /// Whether the selected device takes two fingers from the pointer now: a phone or a tablet,
-/// with no stylus, head unit, ruler or magnifier taking the pointer instead.
+/// with no stylus, head unit, ruler or magnifier taking the pointer instead, and on Android an
+/// emu that reads `touches`.
 fn available(s: &State) -> bool {
+    pointer_free(s) && !old_emu(s)
+}
+
+/// [`available`] but for the emu's version.
+fn pointer_free(s: &State) -> bool {
     takes_two_fingers(s.selected_info().and_then(sim_core::device::DeviceInfo::kind))
         && !s.stylus.on
         && s.car_view().is_none()
@@ -62,7 +81,9 @@ pub fn on_leave(s: &mut State) {
 }
 
 /// One phase of a drag on the screen. A press with Option held starts a two-finger gesture and
-/// takes the drag until its release; anything else is left to the single touch (false).
+/// takes the drag until its release; anything else is left to the single touch (false). Alt
+/// held for the gesture is no tap for the Windows menu bar. On an emu that takes no `touches`
+/// the press stays one touch, and the status line says why once per device.
 pub fn on_drag(s: &mut State, d: &Drag, mods: Mods) -> bool {
     let size = s.screen_size();
     let at = (d.x / d.w.max(1.0) * size.0 as f32, d.y / d.h.max(1.0) * size.1 as f32);
@@ -72,10 +93,19 @@ pub fn on_drag(s: &mut State, d: &Drag, mods: Mods) -> bool {
         rune::Phase::Up => Phase::Up,
     };
     if phase == Phase::Down {
-        let Some(mode) = mode_of(mods).filter(|_| available(s)) else {
+        let asked = mode_of(mods).filter(|_| pointer_free(s));
+        if asked.is_some() && old_emu(s) {
+            let udid = s.screen.as_ref().map(|sc| sc.udid.clone()).unwrap_or_default();
+            if s.fingers.told.as_deref() != Some(udid.as_str()) {
+                s.status = Some(old_emu_status(&udid));
+                s.fingers.told = Some(udid);
+            }
+        }
+        let Some(mode) = asked.filter(|_| !old_emu(s)) else {
             s.fingers.held = None;
             return false;
         };
+        crate::menubar::cancel_alt_tap(s);
         s.fingers.held = Some(FingerPair::start(mode, at, size));
     }
     let Some(pair) = s.fingers.held else { return false };
@@ -127,7 +157,7 @@ pub fn layer(device: El, s: &State) -> El {
 
 /// Sends the queued samples to the device shown, each as both fingers at once, keeping only the
 /// newest of each run of moves (as single touches are coalesced). Offline, or with no device, they
-/// go nowhere.
+/// go nowhere. On Android each is one `touches` line: `touches <phase> x1 y1 x2 y2`.
 pub fn flush(s: &mut State) {
     let queue = coalesce(std::mem::take(&mut s.fingers.queue));
     if s.offline {
@@ -260,9 +290,84 @@ mod tests {
         assert!(rt.state.fingers.queue.is_empty());
     }
 
+    /// On Android an Option-drag goes out as `touches` lines, both fingers each, exactly as the
+    /// display socket reads them, when the emu advertises them; an older emu's gets the single
+    /// touch instead, and the status line says why once.
+    #[test]
+    #[cfg(unix)]
+    fn android_sends_touches_lines_only_to_an_emu_that_reads_them() {
+        for version in [sim_core::stream::TOUCHES_INPUT_VERSION, 1] {
+            let (dir, lines) = crate::tests::recording_display(&format!("two-fingers-{version}"));
+            let mut rt = window(crate::android_scene);
+            rt.poll = Some(crate::poll);
+            rt.update(|s, _| {
+                s.offline = false;
+                s.offline_screen = false;
+                let find = crate::android::lookup(sim_android::Android::default(), "pixel_9".into());
+                let console = crate::work::Worker::start("test-console", find, s.outbox.clone());
+                let sc = crate::android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect");
+                sc.set_input_version(version);
+                s.screen = Some(sc);
+            });
+            rt.frame(1.0 / 60.0);
+            let (cx, cy) = center(info(&rt, "device-screen").expect("the screen"));
+            hold(&mut rt, true, false);
+            let mut said = Vec::new();
+            for _ in 0..2 {
+                rt.state.status = None;
+                rt.pointer_move(cx - 40.0, cy - 60.0);
+                rt.pointer_down(cx - 40.0, cy - 60.0);
+                rt.frame(1.0 / 60.0);
+                rt.pointer_move(cx - 80.0, cy - 120.0);
+                rt.frame(1.0 / 60.0);
+                rt.pointer_up(cx - 80.0, cy - 120.0);
+                rt.frame(1.0 / 60.0);
+                said.push(rt.state.status.take());
+            }
+            let once = if version == 1 { vec![Some(old_emu_status("pixel_9")), None] } else { vec![None, None] };
+            assert_eq!(said, once, "said at the first press only");
+            let expected = |rt: &Runtime<State>| -> Vec<String> {
+                let (w, h) = rt.state.screen_size();
+                let size = (w, h);
+                let to_px = |x: f32, y: f32| {
+                    let r = info(rt, "device-screen").expect("the screen");
+                    ((x - r[0]) / r[2] * w as f32, (y - r[1]) / r[3] * h as f32)
+                };
+                let pair = FingerPair::start(TwoFingers::Pinch, to_px(cx - 40.0, cy - 60.0), size);
+                [
+                    (to_px(cx - 40.0, cy - 60.0), Phase::Down),
+                    (to_px(cx - 80.0, cy - 120.0), Phase::Move),
+                    (to_px(cx - 80.0, cy - 120.0), Phase::Up),
+                ]
+                .into_iter()
+                .map(|(p, phase)| sim_core::stream::Input::Touches { points: pair.at(p, size).to_vec(), phase }.to_line())
+                .collect()
+            };
+            let want = expected(&rt);
+            let wanted = if version == 1 { 0 } else { 2 * want.len() };
+            let read = |prefix: &str| lines.lock().expect("lines").iter().filter(|l| l.starts_with(prefix)).cloned().collect::<Vec<_>>();
+            let start = std::time::Instant::now();
+            while read("touch").len() < wanted.max(6) && start.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let touches = read("touches ");
+            if version == 1 {
+                assert!(touches.is_empty(), "an old emu gets no touches: {touches:?}");
+                let single = read("touch ");
+                assert!(single.iter().any(|l| l.ends_with(" down")) && single.iter().any(|l| l.ends_with(" up")), "{single:?}");
+            } else {
+                assert_eq!(touches.len(), wanted, "{touches:?}");
+                assert_eq!(touches[..want.len()], want[..], "the exact lines");
+                assert!(touches[0].starts_with("touches down ") && touches[0].split(' ').count() == 6, "{}", touches[0]);
+                assert!(read("touch ").is_empty(), "no single touch beside them");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// Moves between polls go out as the newest one; downs and ups keep their order.
     #[test]
-    fn a_flush_keeps_the_newest_move_and_sends_nothing_offline() {
+    fn a_flush_keeps_the_newest_move_and_empties_the_queue() {
         let mut s = crate::init();
         crate::demo(&mut s);
         let p = |x: f32| [(x, x), (x, x)];

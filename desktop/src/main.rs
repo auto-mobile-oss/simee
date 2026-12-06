@@ -721,10 +721,13 @@ impl State {
                     // The worker looks the AVD up for each job: this scan's copy goes stale
                     // when the AVD starts, stops or restarts elsewhere.
                     let backend = self.android_backend.clone().unwrap_or_default();
+                    // What its display socket reads: an older emu takes no `touches` (#1176).
+                    let input_version = device.running.as_ref().map_or(1, |r| backend.display_input_version(r));
                     let find = android::lookup(backend, info.udid.clone());
                     let console = work::Worker::start("simee-android-console", find, self.outbox.clone());
                     match android::Screen::connect(&info.udid, dir, android::stream_max_width(self.offline_size), console) {
                         Ok(sc) => {
+                            sc.set_input_version(input_version);
                             sc.set_visible(self.visible);
                             self.screen = Some(sc);
                             self.status = None;
