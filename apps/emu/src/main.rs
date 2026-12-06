@@ -661,6 +661,8 @@ fn boot(
             software_mode: false,
             rotation_unknown: instance::rotation_unknown(&avd),
             clock: inst.clock.clone(),
+            profiler: inst.profiler.clone(),
+            profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
     let _advert_guard = AdvertGuard(&held);

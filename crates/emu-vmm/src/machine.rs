@@ -428,6 +428,9 @@ pub struct MachineConfig {
     /// The guest's clock (console `clock`), bound to this boot's vCPUs where the backend
     /// drives it (`Hypervisor::use_clock`), and read by the RTC.
     pub clock: Arc<crate::clock::GuestClock>,
+    /// The whole-system profiler (console `profile`), bound to this boot's vCPUs where the
+    /// backend samples them (`Hypervisor::use_profiler`).
+    pub profiler: Arc<crate::profile::hub::Hub>,
     /// The modem on the `modem` vport (console `sms`, `gsm`).
     pub telephony: Arc<telephony::Telephony>,
     /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
@@ -876,6 +879,9 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     *EXIT_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(cpus.stats.clone());
     // Bound last, so the guest's counter starts near zero at the vCPUs' start, not at setup.
     vm.use_clock(&cfg.clock)?;
+    vm.use_profiler(&cfg.profiler, &mem);
+    // Unbound however this boot ends, so a failed start doesn't leave a sampler of dead vCPUs.
+    let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
     let threads = vm.start_vcpus(&cpus, entry, DTB_ADDR)?;
     if let Some(launched) = cfg.launched {
         eprintln!(
@@ -893,6 +899,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         teardown_step(Some(&format!("joining vcpu{i}")), verbose);
         let _ = t.join();
     }
+    drop(profiler_bound);
     let exits = cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect();
     let kernel_notifies = vm.kernel_notifies();
     // Devices (and their worker threads) go first, then the VM, then guest RAM. One device at a

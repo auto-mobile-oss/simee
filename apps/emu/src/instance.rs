@@ -119,6 +119,10 @@ pub struct Instance {
     /// boot (a reboot starts it over at real time).
     #[cfg_attr(not(hv), allow(dead_code))]
     pub clock: std::sync::Arc<emu_vmm::clock::GuestClock>,
+    /// The whole-system profiler (#186): the console's `profile` runs it, the machine binds it to
+    /// each boot's vCPUs.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub profiler: std::sync::Arc<emu_vmm::profile::hub::Hub>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
@@ -377,6 +381,7 @@ impl Instance {
             gps: Default::default(),
             battery: Default::default(),
             clock: Default::default(),
+            profiler: Default::default(),
             telephony: Default::default(),
             bt_netsim,
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
@@ -469,6 +474,7 @@ impl Instance {
             gps: self.gps.clone(),
             battery: self.battery.clone(),
             clock: self.clock.clone(),
+            profiler: self.profiler.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
             network: self.network.clone(),

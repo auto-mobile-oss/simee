@@ -33,6 +33,12 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The accessibility helper's stand-in speaks its JSON (`axserver`'s tests).
+serde_json.workspace = true
+# The accessibility helper's e2e builds it for the device's simulator SDK, as callers do.
+sim-netshape.workspace = true
+
 # FFI boundary: this crate talks to the Objective-C runtime, so `unsafe` is allowed here (and only
 # in the FFI crates). Everything else mirrors the workspace lints.
 [lints.rust]

@@ -153,6 +153,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "lease_token" | "label" => Str,
         // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
+        // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
+        "seconds" | "rate" if method == "profile_vm" => Int,
         "bytes" if method == "record_ring" => Int,
         "logs" if matches!(method, "record_ring" | "record_start") => Bool,
         // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
@@ -849,6 +851,7 @@ mod tests {
             (Platform::Android, m) if crate::android_mem::METHODS.contains(&m) => text(crate::android_mem::options(m, p)),
             (Platform::Android, "ui_updates") => text(crate::android_ui_updates::options(p)),
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
+            (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),

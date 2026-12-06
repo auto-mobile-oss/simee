@@ -40,6 +40,7 @@ pub mod state;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod ui;
+pub mod vm_profile;
 pub mod wear;
 pub mod wear_debug;
 pub mod wear_direct;

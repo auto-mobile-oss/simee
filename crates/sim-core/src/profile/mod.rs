@@ -9,10 +9,12 @@
 //! - [`symbolize`]: an address as a function in the kernel, a library, JIT code or `[unknown]`.
 //! - [`folded`]: samples as folded stacks, a flame graph's input, and the kernel's share.
 //! - [`trace`]: samples as a Perfetto trace of `PerfSample` packets.
+//! - [`raw`]: the file emu writes: a run's numbers and its samples' raw addresses.
 
 pub mod elf;
 pub mod folded;
 pub mod kallsyms;
+pub mod raw;
 pub mod symbolize;
 pub mod trace;
 

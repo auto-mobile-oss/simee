@@ -58,6 +58,10 @@ pub struct ConsoleInfo {
     /// The guest's clock (`clock`); unbound, and so applying nothing, where no hypervisor
     /// backend drives it.
     pub clock: Arc<emu_vmm::clock::GuestClock>,
+    /// The whole-system profiler (`profile`), and the directory its profiles are written to
+    /// (`<avd>/simee/`; `None`: nowhere to write, so `profile start` refuses).
+    pub profiler: Arc<emu_vmm::profile::hub::Hub>,
+    pub profile_dir: Option<std::path::PathBuf>,
 }
 
 /// Stock's reply to a command group without, or with an unknown, sub-command: the group's
@@ -193,6 +197,47 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
             },
             Err(why) => format!("KO: {why}"),
         },
+        _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
+    }
+}
+
+/// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
+/// hypervisor (default 1000 Hz for 10 s) and writes the raw stacks to `<avd>/simee/` when it
+/// ends (`sim_core::profile::raw`); `profile status` says `none`, `running <path>`, `done <path>
+/// <numbers>` or `failed <why>`; `profile stop` ends it early and answers as `status` would once
+/// done. Symbolizing is the client's (`profile_vm`): it reads the guest's kallsyms over adb.
+fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
+    use emu_vmm::profile::{hub, sampler::DEFAULT_RATE_HZ};
+    const SUBCOMMANDS: &[(&str, &str)] = &[
+        ("start", "sample every vCPU's stack: profile start [<rate Hz>] [<seconds>] (default 1000 10)"),
+        ("status", "none, running <path>, done <path> <numbers> or failed <why>"),
+        ("stop", "end the running profile early and write it"),
+    ];
+    const ABOUT: &str = "samples the guest's vCPUs from the hypervisor: kernel and user stacks, nothing in the guest (simee)";
+    const DEFAULT_SECONDS: u64 = 10;
+    static SESSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    match words {
+        [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
+        ["status"] => format!("{}\r\nOK", info.profiler.status()),
+        ["stop"] => match info.profiler.stop() {
+            Ok(f) => format!("done {}\r\nOK", hub::line(&f)),
+            Err(e) => format!("KO: {e}"),
+        },
+        ["start", args @ ..] if args.len() <= 2 => {
+            let Ok(rate) = args.first().map_or(Ok(DEFAULT_RATE_HZ), |r| r.parse::<u32>()) else {
+                return format!("KO: '{}' is not a rate in Hz", args[0]);
+            };
+            let Ok(seconds) = args.get(1).map_or(Ok(DEFAULT_SECONDS), |s| s.parse::<u64>()) else {
+                return format!("KO: '{}' is not a whole number of seconds", args[1]);
+            };
+            let Some(dir) = &info.profile_dir else { return "KO: no state directory to write the profile to".into() };
+            let n = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(format!("profile-{}-{n}.samples", std::process::id()));
+            match info.profiler.start(rate, seconds, path.clone()) {
+                Ok(()) => format!("running {}\r\nOK", path.display()),
+                Err(e) => format!("KO: {e}"),
+            }
+        }
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
 }
@@ -746,6 +791,7 @@ const HELP: &[(&str, &str)] = &[
     ("camera", "list or relink the back and front cameras' sources (simee)"),
     ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
     ("clock", "freeze, resume, step or change the rate of guest time; clock status (simee)"),
+    ("profile", "sample every vCPU's stack from the hypervisor: profile start|status|stop (simee)"),
 ];
 
 /// How long `memory` waits for the guest to answer a request for fresh statistics. Linux's
@@ -1176,6 +1222,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "car" => car(info, &words[1..]),
         "network" => network(info, &words[1..]),
         "clock" => clock(&info.clock, &words[1..]),
+        "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
         "memory" => memory(
             info.balloon.as_deref(),
@@ -1483,6 +1530,8 @@ mod tests {
             software_mode: false,
             rotation_unknown: false,
             clock: Default::default(),
+            profiler: Arc::default(),
+            profile_dir: Some(std::env::temp_dir()),
         }
     }
 
@@ -2045,6 +2094,38 @@ mod tests {
         }
         assert!(run(&info, "clock").ends_with("KO: missing sub-command"));
         assert!(run(&info, "clock rewind").ends_with("KO:  bad sub-command"));
+    }
+
+    #[test]
+    fn profile_starts_runs_and_stops_on_bound_vcpus_and_says_why_it_cant_otherwise() {
+        let info = console(FormFactor::Phone);
+        // No hypervisor here: nothing to sample.
+        let unbound = run(&info, "profile start");
+        assert!(unbound.starts_with("KO: no vCPU sampler here"), "{unbound}");
+        assert_eq!(run(&info, "profile status"), "none\r\nOK");
+        assert!(run(&info, "profile stop").starts_with("KO: no profile has run"));
+        for (bad, says) in [
+            ("profile start fast", "KO: 'fast' is not a rate in Hz"),
+            ("profile start 1000 soon", "KO: 'soon' is not a whole number of seconds"),
+        ] {
+            assert_eq!(run(&info, bad), says, "{bad}");
+        }
+        assert!(run(&info, "profile").ends_with("KO: missing sub-command"));
+        assert!(run(&info, "profile start 1 2 3").ends_with("KO:  bad sub-command"));
+        // One vCPU, always idle (never says it runs): every round samples it idle.
+        let _bound = info.profiler.bind(1, Box::new(|_| {}));
+        let started = run(&info, "profile start 100 1");
+        let path = started.strip_prefix("running ").and_then(|r| r.strip_suffix("\r\nOK")).expect("a path").to_string();
+        assert!(path.contains(&format!("profile-{}-", std::process::id())), "{path}");
+        assert!(run(&info, "profile start").starts_with("KO: a profile is already running"));
+        let stopped = run(&info, "profile stop");
+        assert!(stopped.starts_with(&format!("done {path} samples=")), "{stopped}");
+        let (stats, samples) = sim_core::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
+        assert_eq!((stats.requested_hz, samples.len() as u64), (100, stats.rounds));
+        assert!(run(&info, "profile status").starts_with(&format!("done {path}")));
+        let _ = std::fs::remove_file(&path);
+        let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
+        assert_eq!(run(&nowhere, "profile start"), "KO: no state directory to write the profile to");
     }
 
     #[test]

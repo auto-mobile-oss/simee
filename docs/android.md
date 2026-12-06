@@ -1177,6 +1177,19 @@ opens `pipe:qemud:car`, over vsock first; and every property and gear/ignition v
 fixture). Its vendor also runs EVS, CAN, broadcast radio and remote-access HALs, none of which
 simee serves.
 
+## Whole-system profiler
+
+emu samples the guest's vCPUs from the hypervisor (#186), on the console as a simee extension:
+`profile start [<rate Hz>] [<seconds>]` (default 1000 Hz for 10 s; 10 to 10,000 Hz, up to 600 s)
+answers `running <path>`, `profile status` answers `none`, `running <path>`, `done <path>
+samples=<n> rounds=<n> missed=<n> unreadable=<n> dropped=<n> rate_hz=<x> slowed=<n>
+overhead=<x> per_sample_ns=<n>` or `failed <why>`, and `profile stop` ends a run early. The raw
+stacks (`sim_core::profile::raw`) go to `<avd>/simee/profile-<pid>-<n>.samples`; `profile_vm`
+(docs/api.md) runs it, reads the guest kernel's kallsyms over adb as root and writes the folded
+stacks and a Perfetto trace beside them. Hypervisor.framework only: KVM and software mode answer
+`KO: no vCPU sampler here`. Design and what is left: [research/vm-profiler.md](research/vm-profiler.md);
+the evidence for kicking rather than sampling at exits is in "Performance notes" below.
+
 ## Guest clock
 
 emu controls the guest's time (#187), on the console as a simee extension (stock has no
@@ -1235,6 +1248,19 @@ guest's wall clock back to the host's.
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
+- **The whole-system profiler kicks the vCPUs; it can't wait for their exits (#186).** On an API
+  35 `google_apis` guest (4 vCPUs, macOS 26, 2026-12-06) `-verbose` counted no WFI and no vtimer
+  exits at all: Hypervisor.framework's in-kernel GIC handles both, and an idle vCPU waits inside
+  `hv_vcpu_run`. The exits left are device MMIO (vcpu1: about 37,000 in 150 s from boot, bunched at I/O),
+  and a CPU-bound vCPU makes almost none, so sampling at exits would see neither busy code nor
+  the rate asked for. `profile_vm` instead forces every vCPU out together each round
+  (`hv_vcpus_exit`, one call) and each samples itself at that exit; a kick that finds a vCPU just
+  past a `wfi` is counted idle (all 40,854 kernel samples in `cpu_do_idle` of a first run were at
+  the instruction after its `wfi`). At 1 kHz the time each sample held its vCPU out of the guest
+  was 350 to 550 ns (0.04% of the vCPUs' time, emu's own count, which leaves out the exit and
+  re-entry); `dd if=/dev/zero of=/dev/null` throughput, four runs each interleaved, was 2.19 s
+  median without and 2.24 s with, inside its run-to-run spread (2.08 to 2.38 s). A spike on a busy
+  host, not a quiet-host benchmark: nothing in docs/benchmarks.md yet.
 - **Thread classes on the frame path (a hypothesis, not yet measured).** Every thread a frame
   crosses, the QoS class and timer tier each gets, and the plan for measuring frame gaps with and
   without a compile running: [research/frame-path-qos.md](research/frame-path-qos.md).

@@ -321,6 +321,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `logs`
   - `ui_updates`
   - `method_trace`
+  - `profile_vm`
   - `observe`
   - `watch`
   - `device_view`
@@ -775,6 +776,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 <!-- generated:tasks -->
 - `type`
 - `mem_alloc_sites`
+- `profile_vm`
 - `boot`
 - `boot_many`
 - `park`

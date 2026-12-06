@@ -10,6 +10,7 @@
 #![cfg(target_os = "macos")]
 
 mod ax;
+pub mod axserver;
 mod bundle;
 mod carplay;
 mod display;
@@ -27,6 +28,7 @@ pub mod surface_port;
 pub mod videotoolbox;
 mod watch;
 
+pub use axserver::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AxServer};
 pub use bundle::Bundles;
 pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
