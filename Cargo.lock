@@ -2292,6 +2292,7 @@ version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "png",
+ "serde_json",
  "sha2",
  "simee-bundle",
  "simee-core",
@@ -2299,6 +2300,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-hvf",
  "simee-host",
+ "simee-hostclock",
  "simee-winpipe",
 ]
 

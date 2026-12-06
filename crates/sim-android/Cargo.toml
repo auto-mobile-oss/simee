@@ -24,6 +24,10 @@ emu-avd.workspace = true
 # the class.
 emu-hvf.workspace = true
 png.workspace = true
+# `ui`: an observe frame is kept as the JSON it arrived as, stamped with `device` and `captured_ns`.
+serde_json.workspace = true
+# `ui`: `captured_ns`, when simee received a frame.
+sim-hostclock.workspace = true
 # `write_file`: the digest an upload is checked against on the device.
 sha2.workspace = true
 sim-bundle.workspace = true

@@ -76,16 +76,20 @@ fn logs_stream_reads_the_guests_logcat() {
     assert!(!read().is_empty());
 }
 
-/// `observe` and `watch` through simee's UiAutomation server (#2104), no APK installed: one read
-/// has SystemUI and the launcher, the input method once a text field has focus, and a watch
-/// pushes a diff after a tap. Ignored by default: it holds the device's one UiAutomation
-/// connection while it runs, and stops the server at the end.
+/// `observe` and `watch` through simee's UiAutomation server (#2104), no APK installed, in the
+/// wire format v1 (`docs/observe.md`): one read has SystemUI and the launcher, every window's hash
+/// recomputed here is the one the Java server sent, the keyboard shows once a text field has
+/// focus, and a watch's diff after a tap applies and hashes the same. Ignored by default: it holds
+/// the device's one UiAutomation connection while it runs, and stops the server at the end.
 ///
 /// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all observe_and_watch`
 #[test]
 #[ignore = "needs a running AVD; holds UiAutomation while it runs"]
 fn observe_and_watch_read_every_window() {
     use std::time::{Duration, Instant};
+
+    use sim_android::ui::Update;
+    use sim_core::a11y::wire::{Frame, ObserveFrame, window_hash};
 
     let Some(avd) = avd() else { return };
     let android = sim_android::Android::from_env();
@@ -100,22 +104,44 @@ fn observe_and_watch_read_every_window() {
     let cold = started.elapsed();
     let mut client = adb.ui_connect().expect("connect");
     let first = Instant::now();
-    let snap = client.observe().expect("observe");
+    let raw = client.observe_value().expect("observe");
     let warm = first.elapsed();
-    let packages: Vec<&str> = snap.windows.iter().filter_map(|w| w.meta.pkg.as_deref()).collect();
+    let snap = ObserveFrame::from_value(&raw).expect("a v1 observe frame");
+    assert_eq!((snap.wire, snap.frame.as_str(), snap.platform.as_str(), snap.source.as_str()), (1, "observe", "android", "uiautomation"));
+    assert_eq!(snap.device, adb.serial, "the host stamps the device");
+    assert!(
+        snap.captured_ns > 0 && snap.device_uptime_ms > 0 && snap.epoch.len() == 16,
+        "{} {} {}",
+        snap.captured_ns,
+        snap.device_uptime_ms,
+        snap.epoch
+    );
+    assert!(!snap.displays.is_empty() && snap.displays.iter().all(|d| d.scale > 0.0 && d.rotation < 4), "{:?}", snap.displays);
+    // The Java server's hash of each window, recomputed here from the JSON it sent.
+    for w in raw["windows"].as_array().expect("windows") {
+        let sent = w["hash"].as_str().expect("a hash");
+        assert_eq!(window_hash(w), sent, "window {}: the hash recomputed in Rust is the one the Java server sent", w["id"]);
+    }
+    Frame::new(&raw).expect("a frame").verify().expect("every window hashes as sent");
+    let w0 = &raw["windows"][0];
+    eprintln!("smoke: window {} hash sent {} recomputed {}", w0["id"], w0["hash"], window_hash(w0));
+    let packages: Vec<&str> = snap.windows.iter().filter_map(|w| w.app.as_deref()).collect();
     assert!(packages.contains(&"com.android.systemui"), "SystemUI's windows: {packages:?}");
     assert!(
-        snap.windows.iter().any(|w| w.meta.kind == "application" && w.meta.pkg.as_deref().is_some_and(|p| p.contains("launcher"))),
+        snap.windows.iter().any(|w| w.kind == "app" && w.app.as_deref().is_some_and(|p| p.contains("launcher"))),
         "the launcher: {packages:?}"
     );
-    let tree = sim_core::a11y::wire::to_a11y(&snap);
-    assert!(tree.count() > 20, "a whole screen's nodes, not {}", tree.count());
+    let nodes: usize = snap.windows.iter().filter_map(|w| w.root.as_ref()).map(|r| r.walk().len()).sum();
+    assert!(nodes > 20, "a whole screen's nodes, not {nodes}");
+    let keyed =
+        snap.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(|r| r.walk()).filter(|n| n.key.starts_with("ffffffff")).count();
+    assert!(keyed > 0, "views keyed by their source node id");
     eprintln!(
-        "smoke: server start {cold:?} (reused: {}), observe {warm:?} round trip, {} ms on the guest, {} windows, {} nodes",
+        "smoke: server start {cold:?} (reused: {}), observe {warm:?} round trip, {} ms on the guest, {} windows, {nodes} nodes, {} bytes",
         server.reused,
-        snap.head.ms,
+        snap.read_ms,
         snap.windows.len(),
-        tree.count()
+        raw.to_string().len()
     );
 
     // A text field with focus brings the input method's window: Settings' search opens with its
@@ -123,49 +149,58 @@ fn observe_and_watch_read_every_window() {
     // queries, so every read of its window waits out the framework's 5 s timeout, for any client.)
     shell("am start -W -a android.settings.APP_SEARCH_SETTINGS");
     let deadline = Instant::now() + Duration::from_secs(15);
-    let ime = loop {
+    let keyboard = loop {
         let s = client.observe().expect("observe");
-        if let Some(id) = s.head.ime {
-            break Some((id, s));
+        if s.windows.iter().any(|w| w.kind == "keyboard") {
+            break Some(s);
         }
         if Instant::now() >= deadline {
             break None;
         }
         std::thread::sleep(Duration::from_millis(300));
     };
-    let (ime_id, with_ime) = ime.expect("the input method's window shows once a field has focus");
-    assert!(with_ime.windows.iter().any(|w| w.meta.id == ime_id && w.meta.kind == "input_method"));
-    assert!(with_ime.head.focus.input.is_some(), "input focus is on the field");
+    let with_ime = keyboard.expect("the keyboard's window shows once a field has focus");
+    let focus = with_ime.focus.as_ref().expect("input focus is on the field");
+    let focused = with_ime.windows.iter().find(|w| w.id == focus.window).and_then(|w| w.root.as_ref()).expect("the focus's window");
+    assert!(focused.walk().iter().any(|n| n.key == focus.node && n.focused == Some(true)), "the focus names the focused node");
 
-    // A watch pushes a diff after a tap.
+    // A watch's diff after a tap applies, and the frame it leads to hashes as the server said.
     shell("input keyevent KEYCODE_HOME");
     std::thread::sleep(Duration::from_secs(1));
     let mut watch = adb.ui_connect().expect("connect").watch().expect("watch");
     while watch.next(Duration::from_millis(500)).expect("settle").is_some() {}
     // An app icon on the home screen: a clickable launcher node with a label.
-    let home = sim_core::a11y::wire::to_a11y(&watch.screen().observation());
-    let icon = sim_core::a11y::flatten(&home)
-        .into_iter()
-        .map(|f| f.node)
-        .find(|n| {
-            n.actions.iter().any(|a| a == "click")
-                && n.label.is_some()
-                && n.native.get("package").and_then(|p| p.as_str()).is_some_and(|p| p.contains("launcher"))
-        })
+    let home = watch.frame().observe().expect("typed");
+    let icon = home
+        .windows
+        .iter()
+        .filter(|w| w.app.as_deref().is_some_and(|p| p.contains("launcher")))
+        .filter_map(|w| w.root.as_ref())
+        .flat_map(|r| r.walk())
+        .find(|n| n.actions.iter().any(|a| a == "click") && n.label.is_some())
+        .cloned()
         .expect("an app icon on the home screen");
     let (x, y) = icon.bounds.expect("bounds").center();
     let tapped = Instant::now();
     shell(&format!("input tap {x} {y}"));
-    let diff = watch.next(Duration::from_secs(5)).expect("next").expect("a diff after the tap");
+    let update = watch.next(Duration::from_secs(5)).expect("next").expect("a diff after the tap");
+    let Update::Diff(diff) = update else { panic!("a diff, not a reset: {update:?}") };
+    watch.frame().verify().expect("the frame the diff leads to hashes as sent");
+    let ops: usize = diff.windows.changed.iter().map(|c| c.ops.len()).sum();
     eprintln!(
-        "smoke: diff {:?} after tapping {:?}: {} nodes, {} dropped, {} windows",
+        "smoke: diff {:?} after tapping {:?}: {} added, {} removed, {} changed ({ops} ops), hashes {:?}",
         tapped.elapsed(),
         icon.label,
-        diff.nodes.len(),
-        diff.drop.len(),
-        diff.windows.len()
+        diff.windows.added.len(),
+        diff.windows.removed.len(),
+        diff.windows.changed.len(),
+        diff.windows.changed.iter().map(|c| (c.id, c.hash.as_str())).collect::<Vec<_>>()
     );
-    drop(watch);
+    // A watch that stops gets nothing after `unwatched`, and its connection observes the screen now.
+    let mut again = watch.stop().expect("unwatch");
+    let after = again.observe().expect("observe after unwatch");
+    assert!(after.seq > diff.seq, "a fresh read, not a frame left over from the watch");
+    drop(again);
     drop(client);
     assert!(adb.ui_stop().expect("stop"), "the server was running");
 }

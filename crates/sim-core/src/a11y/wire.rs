@@ -1,31 +1,29 @@
-//! The Android UI observation server's transport (#2104), v0: frames, messages, the screen they
-//! describe and the diffs `watch` pushes. The server is `crates/sim-android/native/SimeeUi.java`,
-//! which reads every window on every display through UiAutomation; `sim_android::ui` runs it and is
-//! the client. This is that server's own wire, not the observation envelope shared across
-//! platforms: #2113 conforms it to that envelope.
+//! The observe/watch wire format, v1 (`docs/observe.md`, #2113), and the transport of Android's
+//! reader (#2104), `crates/sim-android/native/SimeeUi.java`, which speaks it. `sim_android::ui`
+//! runs that server and is its client.
 //!
-//! A frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, both ways. Requests
-//! are `{"op": ...}` ([`Request`]). Answers carry `t` ([`Message`]):
+//! - Transport: a frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, both
+//!   ways ([`FrameReader`], [`encode_frame`]). Requests are `{"op": ...}` ([`Request`]).
+//! - What the reader answers ([`Message`]): v1 frames, told apart by `frame`: an observe frame
+//!   (the envelope, [`ObserveFrame`]) or a diff frame ([`DiffFrame`]); and the reader's own
+//!   replies, told apart by `t`: `error {code, msg}`, `pong {up}`, `unwatched`, `released`. The
+//!   reader fills every envelope field but the two only the host knows, `device` and
+//!   `captured_ns`, which the client stamps on receipt.
+//! - Hashing ([`window_hash`]): each window's structural hash, FNV-1a 64 over the byte stream
+//!   `docs/observe.md` "Hashing" defines ([`canonical_bytes`]). The Java server computes it the
+//!   same way; a receiver recomputes it to check the tree it built from diffs.
+//! - Applying diffs ([`Frame`]): what a receiver holds, and the nine steps of "Applying a diff".
+//!   [`Frame::diff`] is the reference sender: applying its result to `self` gives `next`.
 //!
-//! - `observe` ([`Observation`]): every window with its node tree, plus displays, focus and the IME
-//!   window. Bounds are `[left, top, right, bottom]` in screen pixels.
-//! - `diff` ([`Diff`]): what changed since the frame whose `seq` is `base`. Nodes are keyed by
-//!   `(window id, k)`, where `k` is the node's source node id (its view's accessibility id and
-//!   virtual id, in hex): stable for as long as the view lives, so a node that moves or changes
-//!   text is one upsert, not a remove and an add. [`Screen`] applies a diff.
-//! - `error` (`code`: `busy` when another UiAutomation client holds the connection, `extract`,
-//!   `timeout` when the watch thread didn't take a `watch`, `bad_request`), `pong`, `unwatched`, `released`.
-//!
-//! Field names are short because a tree is thousands of nodes; [`to_a11y`] maps an observation onto
-//! [`A11yNode`], the schema every other reader converts into.
+//! A [`Frame`] keeps windows' and nodes' fields as the JSON they arrived as, so it hashes exactly
+//! what the sender sent; [`ObserveFrame`] is the typed view of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value, json};
 
-use super::uiautomator::role_for_class;
-use super::{A11yNode, Bounds, Role, finish_windows};
+use super::{Bounds, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -33,58 +31,30 @@ pub const SOCKET: &str = "simee-ui";
 /// kilobytes; the room above that is for text-heavy trees (a long web page's nodes), and a length
 /// past it means the peer isn't speaking this protocol.
 pub const MAX_FRAME: usize = 64 << 20;
+/// The format version every frame carries in `wire`.
+pub const WIRE: u32 = 1;
 
-/// A node's flag bits (`f`), as the server sets them.
-pub mod flag {
-    pub const CLICKABLE: u32 = 1;
-    pub const LONG_CLICKABLE: u32 = 1 << 1;
-    pub const FOCUSABLE: u32 = 1 << 2;
-    pub const FOCUSED: u32 = 1 << 3;
-    pub const A11Y_FOCUSED: u32 = 1 << 4;
-    pub const SCROLLABLE: u32 = 1 << 5;
-    pub const CHECKABLE: u32 = 1 << 6;
-    pub const CHECKED: u32 = 1 << 7;
-    pub const SELECTED: u32 = 1 << 8;
-    pub const ENABLED: u32 = 1 << 9;
-    pub const PASSWORD: u32 = 1 << 10;
-    pub const EDITABLE: u32 = 1 << 11;
-    pub const VISIBLE: u32 = 1 << 12;
-    pub const HEADING: u32 = 1 << 13;
-    pub const IMPORTANT: u32 = 1 << 14;
-    pub const MULTI_LINE: u32 = 1 << 15;
-    pub const CONTENT_INVALID: u32 = 1 << 16;
-    pub const DISMISSABLE: u32 = 1 << 17;
-    pub const CONTEXT_CLICKABLE: u32 = 1 << 18;
-    pub const SCREEN_READER_FOCUSABLE: u32 = 1 << 19;
-    pub const SHOWING_HINT: u32 = 1 << 20;
-    pub const TEXT_ENTRY_KEY: u32 = 1 << 21;
-
-    /// Each bit's name, for `native.flags`.
-    pub const NAMES: [(u32, &str); 22] = [
-        (CLICKABLE, "clickable"),
-        (LONG_CLICKABLE, "long_clickable"),
-        (FOCUSABLE, "focusable"),
-        (FOCUSED, "focused"),
-        (A11Y_FOCUSED, "accessibility_focused"),
-        (SCROLLABLE, "scrollable"),
-        (CHECKABLE, "checkable"),
-        (CHECKED, "checked"),
-        (SELECTED, "selected"),
-        (ENABLED, "enabled"),
-        (PASSWORD, "password"),
-        (EDITABLE, "editable"),
-        (VISIBLE, "visible_to_user"),
-        (HEADING, "heading"),
-        (IMPORTANT, "important"),
-        (MULTI_LINE, "multi_line"),
-        (CONTENT_INVALID, "content_invalid"),
-        (DISMISSABLE, "dismissable"),
-        (CONTEXT_CLICKABLE, "context_clickable"),
-        (SCREEN_READER_FOCUSABLE, "screen_reader_focusable"),
-        (SHOWING_HINT, "showing_hint"),
-        (TEXT_ENTRY_KEY, "text_entry_key"),
-    ];
-}
+/// A window's hashed fields (`docs/observe.md` "Hashing"): not `id`, not `hash`.
+pub const WINDOW_HASHED: [&str; 11] = ["kind", "pid", "app", "bounds", "display", "layer", "active", "focused", "title", "pip", "root"];
+/// A node's hashed fields: not `id`, `order` or a diff's `child_keys`.
+pub const NODE_HASHED: [&str; 16] = [
+    "key",
+    "role",
+    "label",
+    "value",
+    "hint",
+    "identifier",
+    "bounds",
+    "enabled",
+    "focusable",
+    "focused",
+    "selected",
+    "checked",
+    "heading",
+    "actions",
+    "native",
+    "children",
+];
 
 // ---- Frames ---------------------------------------------------------------------------------
 
@@ -143,14 +113,14 @@ impl FrameReader {
     }
 }
 
-// ---- Messages -------------------------------------------------------------------------------
+// ---- Requests and messages --------------------------------------------------------------------
 
 /// What a client asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// One observation.
+    /// One observe frame.
     Observe,
-    /// An observation now, then a diff after each settled change.
+    /// An observe frame now, then a diff frame after each settled change.
     Watch,
     /// Stop the diffs (the connection stays).
     Unwatch,
@@ -177,218 +147,29 @@ impl Request {
     }
 }
 
-/// A box as the wire sends it: `[left, top, right, bottom]`.
-pub type Ltrb = [i32; 4];
-
-fn bounds(b: Ltrb) -> Bounds {
-    Bounds::from_corners(b[0], b[1], b[2], b[3])
-}
-
-/// One display.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Display {
-    pub id: i32,
-    /// Real size in pixels, as the display is turned.
-    pub w: i32,
-    pub h: i32,
-    /// `Surface.ROTATION_*`: 0, 1 (90°), 2, 3.
-    pub rot: i32,
-    pub dpi: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-/// A node named by window and key.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct NodeRef {
-    pub w: i32,
-    pub k: String,
-}
-
-/// Input and accessibility focus, when some node has them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Focus {
-    #[serde(default)]
-    pub input: Option<NodeRef>,
-    #[serde(default)]
-    pub a11y: Option<NodeRef>,
-}
-
-/// One node of a window's tree. Text fields are absent when empty.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct WireNode {
-    /// The key: unique in its window, stable while the view lives.
-    pub k: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cls: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// Content description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desc: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
-    /// The view's resource id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Error text (`setError`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub err: Option<String>,
-    /// State description (API 30+).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tip: Option<String>,
-    /// `getUniqueId` (API 33+), when the app set one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uid: Option<String>,
-    /// The node's package, only when it differs from its window's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pkg: Option<String>,
-    #[serde(default)]
-    pub b: Ltrb,
-    /// [`flag`] bits.
-    #[serde(default)]
-    pub f: u32,
-    /// Actions by name (`click`, `scroll_forward`...); a custom action is `custom:<label>`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub a: Vec<String>,
-    /// `[type, min, max, current]`; type 0 int, 1 float, 2 percent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range: Option<[f64; 4]>,
-    /// `[rows, columns, hierarchical, selection mode]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coll: Option<[i32; 4]>,
-    /// `[row, row span, column, column span, heading, selected]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item: Option<[i32; 6]>,
-    /// `InputType` bits.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub it: Option<i32>,
-    /// Live region: 1 polite, 2 assertive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lr: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<i32>,
-    /// Drawing order among siblings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub z: Option<i32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub c: Vec<WireNode>,
-}
-
-impl WireNode {
-    pub fn has(&self, bit: u32) -> bool {
-        self.f & bit != 0
-    }
-
-    fn without_children(&self) -> WireNode {
-        WireNode { c: Vec::new(), ..self.clone() }
-    }
-}
-
-/// A window's own fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowMeta {
-    pub id: i32,
-    /// `application`, `input_method`, `system`, `accessibility_overlay`, `split_screen_divider`,
-    /// `magnification_overlay`.
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub layer: i32,
-    pub b: Ltrb,
-    pub active: bool,
-    pub focused: bool,
-    pub display: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pkg: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub a11y_focused: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pip: bool,
-}
-
-/// A window and its tree, as `observe` sends it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Window {
-    #[serde(flatten)]
-    pub meta: WindowMeta,
-    /// Null when the window has no content to read (a window being torn down).
-    pub root: Option<WireNode>,
-}
-
-/// What every frame that describes the screen starts with.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Head {
-    /// Counts the server's extractions; a diff's `base` names the frame it applies to.
-    pub seq: u64,
-    /// The guest's `SystemClock.uptimeMillis()` when the extraction ended.
-    pub up: u64,
-    /// How long the extraction took on the guest, in ms.
-    pub ms: u64,
-    pub api: u32,
-    pub displays: Vec<Display>,
-    #[serde(default)]
-    pub focus: Focus,
-    /// The input method's window, while it shows.
-    #[serde(default)]
-    pub ime: Option<i32>,
-}
-
-/// One whole screen.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Observation {
-    #[serde(flatten)]
-    pub head: Head,
-    /// In the order the system lists them: topmost first.
-    pub windows: Vec<Window>,
-}
-
-/// A window's fields in a diff: its meta and its root's key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowUpsert {
-    #[serde(flatten)]
-    pub meta: WindowMeta,
-    pub r: Option<String>,
-}
-
-/// A node added or changed: its own fields and its children's keys, in order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct NodeUpsert {
-    pub w: i32,
-    #[serde(flatten)]
-    pub node: WireNode,
-    pub ck: Vec<String>,
-}
-
-/// What changed between two observations.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Diff {
-    #[serde(flatten)]
-    pub head: Head,
-    /// The `seq` of the observation this applies to.
-    pub base: u64,
-    /// Every window's id, in order, after the change.
-    pub order: Vec<i32>,
-    /// Windows added, or whose fields or root changed.
-    pub windows: Vec<WindowUpsert>,
-    /// Windows that closed.
-    pub gone: Vec<i32>,
-    pub nodes: Vec<NodeUpsert>,
-    /// Nodes removed from windows that remain.
-    pub drop: Vec<NodeRef>,
-}
-
-/// One frame from the server.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
+/// One frame from the reader.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    Observe(Observation),
-    Diff(Diff),
+    /// An observe frame, as the JSON it arrived as (what [`Frame::new`] takes, so nothing the
+    /// sender hashed is lost to a typed round trip); [`ObserveFrame::from_value`] reads it.
+    Observe(Value),
+    Diff(Box<DiffFrame>),
+    /// `code`: `busy` (another UiAutomation client holds the connection), `extract`, `timeout`
+    /// (the watch thread didn't take a `watch`) or `bad_request`.
+    Error {
+        code: String,
+        msg: String,
+    },
+    Pong {
+        up: u64,
+    },
+    Unwatched,
+    Released,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Reply {
     Error { code: String, msg: String },
     Pong { up: u64 },
     Unwatched,
@@ -397,278 +178,742 @@ pub enum Message {
 
 impl Message {
     pub fn parse(body: &[u8]) -> Result<Message, String> {
-        serde_json::from_slice(body).map_err(|e| format!("the simee-ui server sent a frame this client can't read: {e}"))
+        let bad = |e: &dyn std::fmt::Display| format!("the simee-ui server sent a frame this client can't read: {e}");
+        let value: Value = serde_json::from_slice(body).map_err(|e| bad(&e))?;
+        if let Some(kind) = value.get("frame").and_then(Value::as_str) {
+            let wire = value.get("wire").and_then(Value::as_u64);
+            if wire != Some(u64::from(WIRE)) {
+                return Err(bad(&format!("wire version {wire:?}; this client reads {WIRE}")));
+            }
+            return match kind {
+                "observe" => Ok(Message::Observe(value)),
+                "diff" => serde_json::from_value(value).map(|d| Message::Diff(Box::new(d))).map_err(|e| bad(&e)),
+                other => Err(bad(&format!("an unknown frame `{other}`"))),
+            };
+        }
+        Ok(match serde_json::from_value(value).map_err(|e| bad(&e))? {
+            Reply::Error { code, msg } => Message::Error { code, msg },
+            Reply::Pong { up } => Message::Pong { up },
+            Reply::Unwatched => Message::Unwatched,
+            Reply::Released => Message::Released,
+        })
     }
 }
 
-// ---- The screen and diffs -------------------------------------------------------------------
+// ---- The typed frames -------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
-struct Entry {
-    node: WireNode,
-    kids: Vec<String>,
+/// One display that has windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub id: i64,
+    /// Size in pixels as the display is turned.
+    pub width: i32,
+    pub height: i32,
+    /// Pixels per point: Android's density in dpi over 160.
+    pub scale: f64,
+    /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3.
+    pub rotation: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct ScreenWindow {
-    meta: WindowMeta,
-    root: Option<String>,
-    nodes: HashMap<String, Entry>,
+/// The node with input focus.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Focus {
+    pub window: i64,
+    pub node: String,
 }
 
-/// The screen as a client keeps it while watching: windows and their nodes by key. A diff applies
-/// to the observation it names; [`Screen::observation`] gives the trees back.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Screen {
-    head: Head,
-    order: Vec<i32>,
-    windows: HashMap<i32, ScreenWindow>,
+/// A node: `A11yNode`'s fields plus `key`. `id` (the path in its window) and `order` (its
+/// pre-order position in its window) come in observe frames only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub key: String,
+    #[serde(default)]
+    pub id: String,
+    pub role: Role,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default)]
+    pub identifier: Option<String>,
+    #[serde(default)]
+    pub bounds: Option<Bounds>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub focusable: Option<bool>,
+    #[serde(default)]
+    pub focused: Option<bool>,
+    #[serde(default)]
+    pub selected: Option<bool>,
+    #[serde(default)]
+    pub checked: Option<bool>,
+    #[serde(default)]
+    pub heading: Option<bool>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub order: u32,
+    /// Platform-only fields: Android's `flags`, `text`, `desc`, `class`... (`docs/observe.md`).
+    #[serde(default)]
+    pub native: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub children: Vec<Node>,
 }
 
-impl Screen {
-    pub fn new(observation: &Observation) -> Screen {
-        let mut windows = HashMap::new();
-        for w in &observation.windows {
-            let mut nodes = HashMap::new();
-            let root = w.root.as_ref().map(|r| {
-                index(r, &mut nodes);
-                r.k.clone()
-            });
-            windows.insert(w.meta.id, ScreenWindow { meta: w.meta.clone(), root, nodes });
+impl Node {
+    /// This node and every node below it, pre-order.
+    pub fn walk(&self) -> Vec<&Node> {
+        let mut out = vec![self];
+        for c in &self.children {
+            out.extend(c.walk());
         }
-        Screen { head: observation.head.clone(), order: observation.windows.iter().map(|w| w.meta.id).collect(), windows }
+        out
     }
+}
 
-    /// The last frame applied.
-    pub fn seq(&self) -> u64 {
-        self.head.seq
+/// A window and its tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub id: i64,
+    /// `app`, `system`, `keyboard`, `alert`, `status_bar` or `overlay`.
+    pub kind: String,
+    #[serde(default)]
+    pub pid: Option<i64>,
+    /// The package (Android) or bundle id (iOS) of its content.
+    #[serde(default)]
+    pub app: Option<String>,
+    pub bounds: Bounds,
+    pub display: i64,
+    pub layer: i64,
+    pub active: bool,
+    pub focused: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub pip: bool,
+    pub hash: String,
+    #[serde(default)]
+    pub root: Option<Node>,
+}
+
+/// The envelope: every window on every display, topmost first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObserveFrame {
+    pub wire: u32,
+    /// `observe`.
+    pub frame: String,
+    pub platform: String,
+    #[serde(default)]
+    pub device: String,
+    pub epoch: String,
+    pub seq: u64,
+    #[serde(default)]
+    pub captured_ns: u64,
+    pub device_uptime_ms: u64,
+    pub source: String,
+    pub read_ms: u64,
+    pub displays: Vec<Display>,
+    #[serde(default)]
+    pub focus: Option<Focus>,
+    pub windows: Vec<Window>,
+}
+
+impl ObserveFrame {
+    pub fn from_value(value: &Value) -> Result<ObserveFrame, String> {
+        ObserveFrame::deserialize(value).map_err(|e| format!("an observe frame this client can't read: {e}"))
     }
+}
 
-    /// Applies `diff`. Refused, leaving the screen as it was, when it is for another frame or names
-    /// nodes or windows it doesn't carry.
-    pub fn apply(&mut self, diff: &Diff) -> Result<(), String> {
-        if diff.base != self.head.seq {
-            return Err(format!("a diff from frame {} onto frame {}; this screen is frame {}", diff.base, diff.head.seq, self.head.seq));
+/// An add, update or remove of one node of a window that stays. A node payload is the node's
+/// fields without `key`, `id`, `order` or `children`, plus `child_keys`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    Add { key: String, node: Map<String, Value> },
+    Update { key: String, node: Map<String, Value> },
+    Remove { key: String },
+}
+
+impl Op {
+    pub fn key(&self) -> &str {
+        match self {
+            Op::Add { key, .. } | Op::Update { key, .. } | Op::Remove { key } => key,
         }
-        let mut next = self.clone();
-        for id in &diff.gone {
-            next.windows.remove(id);
+    }
+}
+
+/// A window that stays and changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowChange {
+    pub id: i64,
+    /// The window's hash after the change.
+    pub hash: String,
+    /// Every own field but `id`, `hash` and `root`, plus `root`: its root's key or null. Present
+    /// only when one of them changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub ops: Vec<Op>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowChanges {
+    /// Whole windows; an id the receiver holds replaces that window.
+    #[serde(default)]
+    pub added: Vec<Map<String, Value>>,
+    #[serde(default)]
+    pub removed: Vec<i64>,
+    #[serde(default)]
+    pub changed: Vec<WindowChange>,
+}
+
+/// A diff frame: from the read `base_seq` to the read `seq`, in one epoch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiffFrame {
+    pub wire: u32,
+    /// `diff`.
+    pub frame: String,
+    pub epoch: String,
+    pub seq: u64,
+    pub base_seq: u64,
+    #[serde(default)]
+    pub captured_ns: u64,
+    #[serde(default)]
+    pub device_uptime_ms: u64,
+    #[serde(default)]
+    pub read_ms: u64,
+    pub windows: WindowChanges,
+    /// Every window id, topmost first; present when it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displays: Option<Vec<Display>>,
+    /// Absent: unchanged. `Some(None)` (JSON null): no node has input focus now.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub focus: Option<Option<Focus>>,
+}
+
+/// A member that is there, null included, is `Some`; an absent one is the `default` `None`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl DiffFrame {
+    /// Whether it changes nothing but the read it names.
+    pub fn is_empty(&self) -> bool {
+        let w = &self.windows;
+        w.added.is_empty()
+            && w.removed.is_empty()
+            && w.changed.is_empty()
+            && self.order.is_none()
+            && self.displays.is_none()
+            && self.focus.is_none()
+    }
+}
+
+// ---- Hashing ----------------------------------------------------------------------------------
+
+/// FNV-1a 64's standard offset basis and prime.
+pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+pub const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// FNV-1a, 64 bits, from the standard offset basis.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(FNV_OFFSET, |h, b| (h ^ u64::from(*b)).wrapping_mul(FNV_PRIME))
+}
+
+/// `value` as `docs/observe.md` "Hashing" writes it: a tag byte and a payload per part, objects'
+/// members sorted by name with null members left out, numbers as big-endian binary64.
+pub fn canonical_bytes(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_canonical(value, &mut out);
+    out
+}
+
+fn write_len(len: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes());
+}
+
+fn write_str(s: &str, out: &mut Vec<u8>) {
+    out.push(b's');
+    write_len(s.len(), out);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn write_canonical(value: &Value, out: &mut Vec<u8>) {
+    match value {
+        Value::Null => out.push(b'n'),
+        Value::Bool(b) => out.push(if *b { b't' } else { b'f' }),
+        Value::Number(n) => {
+            let d = n.as_f64().unwrap_or(0.0);
+            // -0 is written as 0.
+            let d = if d == 0.0 { 0.0 } else { d };
+            out.push(b'd');
+            out.extend_from_slice(&d.to_bits().to_be_bytes());
         }
-        for w in &diff.windows {
-            let entry =
-                next.windows.entry(w.meta.id).or_insert_with(|| ScreenWindow { meta: w.meta.clone(), root: None, nodes: HashMap::new() });
-            entry.meta = w.meta.clone();
-            entry.root = w.r.clone();
-        }
-        for n in &diff.nodes {
-            let window = next
-                .windows
-                .get_mut(&n.w)
-                .ok_or_else(|| format!("a diff changes node {} of window {}, which isn't on screen", n.node.k, n.w))?;
-            window.nodes.insert(n.node.k.clone(), Entry { node: n.node.without_children(), kids: n.ck.clone() });
-        }
-        for d in &diff.drop {
-            if let Some(window) = next.windows.get_mut(&d.w) {
-                window.nodes.remove(&d.k);
+        Value::String(s) => write_str(s, out),
+        Value::Array(items) => {
+            out.push(b'a');
+            write_len(items.len(), out);
+            for item in items {
+                write_canonical(item, out);
             }
         }
-        next.order = diff.order.clone();
-        next.head = diff.head.clone();
-        next.check()?;
+        Value::Object(members) => {
+            let mut kept: Vec<(&String, &Value)> = members.iter().filter(|(_, v)| !v.is_null()).collect();
+            kept.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            out.push(b'o');
+            write_len(kept.len(), out);
+            for (name, v) in kept {
+                write_str(name, out);
+                write_canonical(v, out);
+            }
+        }
+    }
+}
+
+/// FNV-1a 64 of `value`'s canonical bytes, as 16 lowercase hex digits.
+pub fn hash_hex(value: &Value) -> String {
+    format!("{:016x}", fnv1a64(&canonical_bytes(value)))
+}
+
+/// The value a window's hash is taken over: its hashed fields, and each node's.
+pub fn window_hash_input(window: &Value) -> Value {
+    let Some(w) = window.as_object() else { return window.clone() };
+    let mut out = Map::new();
+    for name in WINDOW_HASHED {
+        if let Some(v) = w.get(name) {
+            out.insert(name.to_owned(), if name == "root" { node_hash_input(v) } else { v.clone() });
+        }
+    }
+    Value::Object(out)
+}
+
+fn node_hash_input(node: &Value) -> Value {
+    let Some(n) = node.as_object() else { return node.clone() };
+    let mut out = Map::new();
+    for name in NODE_HASHED {
+        if let Some(v) = n.get(name) {
+            let v = match (name, v) {
+                ("children", Value::Array(kids)) => Value::Array(kids.iter().map(node_hash_input).collect()),
+                _ => v.clone(),
+            };
+            out.insert(name.to_owned(), v);
+        }
+    }
+    Value::Object(out)
+}
+
+/// A window's hash (`hash` in an observe frame and a diff), from the window as JSON.
+pub fn window_hash(window: &Value) -> String {
+    hash_hex(&window_hash_input(window))
+}
+
+// ---- The receiver -----------------------------------------------------------------------------
+
+/// A window's members that aren't its own fields.
+const NOT_WINDOW_FIELDS: [&str; 3] = ["id", "hash", "root"];
+/// A node's members that aren't its own fields.
+const NOT_NODE_FIELDS: [&str; 5] = ["key", "id", "order", "children", "child_keys"];
+
+fn without(members: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
+    members.iter().filter(|(k, _)| !names.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct HeldNode {
+    fields: Map<String, Value>,
+    child_keys: Vec<String>,
+}
+
+impl HeldNode {
+    /// An op's node: its fields and `child_keys`.
+    fn from_op(key: &str, node: &Map<String, Value>) -> Result<HeldNode, String> {
+        let child_keys = match node.get("child_keys") {
+            Some(Value::Array(keys)) => keys
+                .iter()
+                .map(|k| k.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("node {key}'s child_keys aren't strings"))?,
+            _ => return Err(format!("node {key} has no child_keys")),
+        };
+        Ok(HeldNode { fields: without(node, &NOT_NODE_FIELDS), child_keys })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    /// Own fields: every member but `id`, `hash` and `root`.
+    fields: Map<String, Value>,
+    root: Option<String>,
+    nodes: HashMap<String, HeldNode>,
+    /// The hash the sender gave.
+    hash: String,
+}
+
+impl Held {
+    /// A whole window, as an observe frame or a diff's `added` carries it.
+    fn from_window(w: &Map<String, Value>) -> Result<(i64, Held), String> {
+        let id = w.get("id").and_then(Value::as_i64).ok_or("a window without an integer id")?;
+        let hash = w.get("hash").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let mut nodes = HashMap::new();
+        let root = match w.get("root") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some(index(r, id, &mut nodes)?),
+        };
+        Ok((id, Held { fields: without(w, &NOT_WINDOW_FIELDS), root, nodes, hash }))
+    }
+
+    /// The node `key` and its subtree as JSON; with a `path`, each node's `id` (its path) and
+    /// `order` (counted in `next`) too.
+    fn tree(&self, key: &str, path: Option<String>, next: &mut u32) -> Value {
+        let Some(n) = self.nodes.get(key) else { return Value::Null };
+        let mut out = n.fields.clone();
+        out.insert("key".into(), json!(key));
+        if let Some(p) = &path {
+            out.insert("id".into(), json!(p));
+            out.insert("order".into(), json!(*next));
+            *next += 1;
+        }
+        let kids = n.child_keys.iter().enumerate().map(|(i, k)| self.tree(k, path.as_ref().map(|p| format!("{p}.{i}")), next)).collect();
+        out.insert("children".into(), Value::Array(kids));
+        Value::Object(out)
+    }
+
+    /// The window as JSON: `id`, its fields, `hash` and its tree.
+    fn value(&self, id: i64, numbered: bool) -> Value {
+        let mut out = self.fields.clone();
+        out.insert("id".into(), json!(id));
+        out.insert("hash".into(), json!(self.hash));
+        let root = self.root.as_deref().map_or(Value::Null, |r| self.tree(r, numbered.then(|| "0".to_owned()), &mut 0));
+        out.insert("root".into(), root);
+        Value::Object(out)
+    }
+
+    /// The hash of what is held now.
+    fn computed_hash(&self) -> String {
+        window_hash(&self.value(0, false))
+    }
+
+    /// Keys reached from the root along `child_keys`, pre-order; refused when a key isn't held or
+    /// is reached twice.
+    fn walk(&self, id: i64) -> Result<Vec<String>, String> {
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        let mut stack: Vec<&String> = self.root.iter().collect();
+        while let Some(key) = stack.pop() {
+            if !seen.insert(key) {
+                return Err(format!("node {key} of window {id} is reached twice"));
+            }
+            let n = self.nodes.get(key).ok_or_else(|| format!("window {id} reaches node {key}, which it doesn't hold"))?;
+            order.push(key.clone());
+            stack.extend(n.child_keys.iter().rev());
+        }
+        Ok(order)
+    }
+
+    fn display(&self) -> Option<i64> {
+        self.fields.get("display").and_then(Value::as_i64)
+    }
+}
+
+/// Indexes a whole node tree; a key twice in one window is refused.
+fn index(node: &Value, window: i64, out: &mut HashMap<String, HeldNode>) -> Result<String, String> {
+    let m = node.as_object().ok_or_else(|| format!("a node of window {window} isn't an object"))?;
+    let key = m.get("key").and_then(Value::as_str).ok_or_else(|| format!("a node of window {window} has no key"))?.to_owned();
+    let kids: &[Value] = match m.get("children") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Array(kids)) => kids,
+        Some(_) => return Err(format!("node {key}'s children aren't an array")),
+    };
+    let mut child_keys = Vec::with_capacity(kids.len());
+    for c in kids {
+        child_keys.push(index(c, window, out)?);
+    }
+    if out.insert(key.clone(), HeldNode { fields: without(m, &NOT_NODE_FIELDS), child_keys }).is_some() {
+        return Err(format!("key {key} is in window {window} twice"));
+    }
+    Ok(key)
+}
+
+/// What a receiver holds: the envelope's fields, the window order, and per window its own fields,
+/// its root key and its nodes by key. [`Frame::apply`] applies a diff to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// The envelope's members other than `windows`.
+    head: Map<String, Value>,
+    order: Vec<i64>,
+    windows: HashMap<i64, Held>,
+}
+
+impl Frame {
+    /// The frame an observe frame describes. Refused when it isn't one, or a window or key is in it
+    /// twice; hashes aren't checked here ([`Frame::verify`] does).
+    pub fn new(observe: &Value) -> Result<Frame, String> {
+        let m = observe.as_object().ok_or("an observe frame isn't an object")?;
+        let windows = m.get("windows").and_then(Value::as_array).ok_or("an observe frame has no windows")?;
+        let mut frame = Frame { head: without(m, &["windows"]), order: Vec::new(), windows: HashMap::new() };
+        for w in windows {
+            let (id, held) = Held::from_window(w.as_object().ok_or("a window isn't an object")?)?;
+            if frame.windows.insert(id, held).is_some() {
+                return Err(format!("window {id} is in the frame twice"));
+            }
+            frame.order.push(id);
+        }
+        Ok(frame)
+    }
+
+    pub fn epoch(&self) -> &str {
+        self.head.get("epoch").and_then(Value::as_str).unwrap_or_default()
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.head.get("seq").and_then(Value::as_u64).unwrap_or_default()
+    }
+
+    /// Window ids, topmost first.
+    pub fn order(&self) -> &[i64] {
+        &self.order
+    }
+
+    /// Every window's hash, recomputed from what is held, is the one its sender gave.
+    pub fn verify(&self) -> Result<(), String> {
+        for id in &self.order {
+            let w = &self.windows[id];
+            let computed = w.computed_hash();
+            if computed != w.hash {
+                return Err(format!("window {id}'s hash is {computed} here; the sender said {}", w.hash));
+            }
+        }
+        Ok(())
+    }
+
+    /// The frame as an observe frame's JSON, with each node's `id` and `order`.
+    pub fn to_value(&self) -> Value {
+        let mut out = self.head.clone();
+        out.insert("windows".into(), Value::Array(self.order.iter().map(|id| self.windows[id].value(*id, true)).collect()));
+        Value::Object(out)
+    }
+
+    /// The typed observe frame.
+    pub fn observe(&self) -> Result<ObserveFrame, String> {
+        ObserveFrame::from_value(&self.to_value())
+    }
+
+    /// Applies `diff` (`docs/observe.md` "Applying a diff"). Any failed step refuses all of it and
+    /// leaves the frame as it was; the receiver then starts again from a fresh observe frame.
+    pub fn apply(&mut self, diff: &DiffFrame) -> Result<(), String> {
+        // 1. The same epoch, from this frame's read.
+        if diff.epoch != self.epoch() {
+            return Err(format!("a diff of epoch {} onto a frame of epoch {}", diff.epoch, self.epoch()));
+        }
+        if diff.base_seq != self.seq() {
+            return Err(format!("a diff from read {} onto read {}; this frame is read {}", diff.base_seq, diff.seq, self.seq()));
+        }
+        // 2. No id twice across the lists; no key twice in one window's ops.
+        let w = &diff.windows;
+        let mut named = HashSet::new();
+        let mut added = Vec::with_capacity(w.added.len());
+        for a in &w.added {
+            let (id, held) = Held::from_window(a)?;
+            added.push((id, held));
+        }
+        for id in w.removed.iter().chain(added.iter().map(|(id, _)| id)).chain(w.changed.iter().map(|c| &c.id)) {
+            if !named.insert(*id) {
+                return Err(format!("window {id} is named twice in a diff"));
+            }
+        }
+        for c in &w.changed {
+            let mut keys = HashSet::new();
+            if let Some(op) = c.ops.iter().find(|op| !keys.insert(op.key())) {
+                return Err(format!("node {} of window {} has two ops", op.key(), c.id));
+            }
+        }
+        let mut next = self.clone();
+        // 3. Removed windows go with their nodes.
+        for id in &w.removed {
+            next.windows.remove(id).ok_or_else(|| format!("a diff removes window {id}, which this frame doesn't hold"))?;
+        }
+        // 4. Added windows are stored whole.
+        for (id, held) in added {
+            next.windows.insert(id, held);
+        }
+        // 5. Changed windows: fields, ops, the walk, and what it didn't reach goes.
+        for c in &w.changed {
+            let held =
+                next.windows.get_mut(&c.id).ok_or_else(|| format!("a diff changes window {}, which this frame doesn't hold", c.id))?;
+            if let Some(fields) = &c.window {
+                held.root = match fields.get("root") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(k)) => Some(k.clone()),
+                    Some(_) => return Err(format!("window {}'s root isn't a key", c.id)),
+                };
+                held.fields = without(fields, &NOT_WINDOW_FIELDS);
+            }
+            for op in &c.ops {
+                match op {
+                    Op::Add { key, node } => {
+                        if held.nodes.contains_key(key) {
+                            return Err(format!("a diff adds node {key} to window {}, which has it", c.id));
+                        }
+                        held.nodes.insert(key.clone(), HeldNode::from_op(key, node)?);
+                    }
+                    Op::Update { key, node } => {
+                        let slot = held
+                            .nodes
+                            .get_mut(key)
+                            .ok_or_else(|| format!("a diff updates node {key} of window {}, which doesn't have it", c.id))?;
+                        *slot = HeldNode::from_op(key, node)?;
+                    }
+                    Op::Remove { key } => {
+                        held.nodes
+                            .remove(key)
+                            .ok_or_else(|| format!("a diff removes node {key} of window {}, which doesn't have it", c.id))?;
+                    }
+                }
+            }
+            let reached: HashSet<String> = held.walk(c.id)?.into_iter().collect();
+            held.nodes.retain(|k, _| reached.contains(k));
+            held.hash = c.hash.clone();
+        }
+        // 6. The hashes of what is held now are the sender's.
+        for id in diff.windows.added.iter().filter_map(|a| a.get("id").and_then(Value::as_i64)).chain(w.changed.iter().map(|c| c.id)) {
+            let held = &next.windows[&id];
+            let computed = held.computed_hash();
+            if computed != held.hash {
+                return Err(format!("window {id}'s hash after the diff is {computed}; the sender said {}", held.hash));
+            }
+        }
+        // 7. The order names every window held exactly once.
+        match &diff.order {
+            Some(order) => {
+                let mut seen = HashSet::new();
+                for id in order {
+                    if !seen.insert(*id) {
+                        return Err(format!("the order names window {id} twice"));
+                    }
+                    if !next.windows.contains_key(id) {
+                        return Err(format!("the order names window {id}, which isn't held"));
+                    }
+                }
+                if seen.len() != next.windows.len() {
+                    return Err("the order leaves out a window that is held".to_owned());
+                }
+                next.order = order.clone();
+            }
+            None => {
+                let old: HashSet<&i64> = next.order.iter().collect();
+                if old.len() != next.windows.len() || next.windows.keys().any(|id| !old.contains(id)) {
+                    return Err("windows were added or removed and the diff has no order".to_owned());
+                }
+            }
+        }
+        // 8. Displays and focus, and what they must name.
+        if let Some(displays) = &diff.displays {
+            next.head.insert("displays".into(), serde_json::to_value(displays).map_err(|e| e.to_string())?);
+        }
+        if let Some(focus) = &diff.focus {
+            next.head.insert("focus".into(), serde_json::to_value(focus).map_err(|e| e.to_string())?);
+        }
+        next.check_names()?;
+        // 9. The read it leads to.
+        next.head.insert("seq".into(), json!(diff.seq));
+        next.head.insert("captured_ns".into(), json!(diff.captured_ns));
+        next.head.insert("device_uptime_ms".into(), json!(diff.device_uptime_ms));
+        next.head.insert("read_ms".into(), json!(diff.read_ms));
         *self = next;
         Ok(())
     }
 
-    /// Every window in order has its fields, and every key a window's tree reaches is there.
-    fn check(&self) -> Result<(), String> {
+    /// The focus names a window held and a node in it; every window is on one of the displays.
+    fn check_names(&self) -> Result<(), String> {
+        if let Some(f) = self.head.get("focus").filter(|f| !f.is_null()) {
+            let focus = Focus::deserialize(f).map_err(|e| format!("the focus isn't {{window, node}}: {e}"))?;
+            let held =
+                self.windows.get(&focus.window).ok_or_else(|| format!("the focus names window {}, which isn't held", focus.window))?;
+            if !held.nodes.contains_key(&focus.node) {
+                return Err(format!("the focus names node {} of window {}, which it doesn't hold", focus.node, focus.window));
+            }
+        }
+        let displays: HashSet<i64> = self
+            .head
+            .get("displays")
+            .and_then(Value::as_array)
+            .map(|ds| ds.iter().filter_map(|d| d.get("id").and_then(Value::as_i64)).collect())
+            .unwrap_or_default();
         for id in &self.order {
-            let w = self.windows.get(id).ok_or_else(|| format!("window {id} is in the order but was never described"))?;
-            let mut stack: Vec<&String> = w.root.iter().collect();
-            let mut seen = HashSet::new();
-            while let Some(key) = stack.pop() {
-                if !seen.insert(key) {
-                    return Err(format!("node {key} of window {id} is reached twice"));
-                }
-                let e = w.nodes.get(key).ok_or_else(|| format!("window {id} reaches node {key}, which was never described"))?;
-                stack.extend(e.kids.iter());
+            let d = self.windows[id].display();
+            if !d.is_some_and(|d| displays.contains(&d)) {
+                return Err(format!("window {id} is on display {d:?}, which isn't one of the displays"));
             }
         }
         Ok(())
     }
 
-    /// The screen as one observation, windows in order.
-    pub fn observation(&self) -> Observation {
-        let windows = self
-            .order
-            .iter()
-            .filter_map(|id| self.windows.get(id))
-            .map(|w| Window { meta: w.meta.clone(), root: w.root.as_ref().and_then(|k| build(&w.nodes, k)) })
-            .collect();
-        Observation { head: self.head.clone(), windows }
-    }
-
-    /// What changed from `self` to `next`: what the server pushes. `apply` of the result on `self`
-    /// gives `next`.
-    pub fn diff(&self, next: &Screen) -> Diff {
-        let mut diff = Diff {
-            head: next.head.clone(),
-            base: self.head.seq,
-            order: next.order.clone(),
-            windows: Vec::new(),
-            gone: self.order.iter().copied().filter(|id| !next.windows.contains_key(id)).collect(),
-            nodes: Vec::new(),
-            drop: Vec::new(),
+    /// The diff from `self` to `next`, as a sender writes it: changed windows as ops (adds and
+    /// updates pre-order, then one remove per removed subtree), `order`, `displays` and `focus`
+    /// only when they changed. Applying it to `self` gives `next`.
+    pub fn diff(&self, next: &Frame) -> DiffFrame {
+        let num = |name: &str| next.head.get(name).and_then(Value::as_u64).unwrap_or_default();
+        let mut windows = WindowChanges {
+            removed: self.order.iter().copied().filter(|id| !next.windows.contains_key(id)).collect(),
+            ..WindowChanges::default()
         };
         for id in &next.order {
-            let Some(w) = next.windows.get(id) else { continue };
-            let old = self.windows.get(id);
-            if old.is_none_or(|o| o.meta != w.meta || o.root != w.root) {
-                diff.windows.push(WindowUpsert { meta: w.meta.clone(), r: w.root.clone() });
-            }
-            let mut keys: Vec<&String> = w.nodes.keys().collect();
-            keys.sort();
-            for key in keys {
-                let e = &w.nodes[key];
-                if old.and_then(|o| o.nodes.get(key)) != Some(e) {
-                    diff.nodes.push(NodeUpsert { w: *id, node: e.node.clone(), ck: e.kids.clone() });
+            let w = &next.windows[id];
+            let Some(old) = self.windows.get(id) else {
+                if let Value::Object(m) = w.value(*id, true) {
+                    windows.added.push(m);
+                }
+                continue;
+            };
+            let mut ops = Vec::new();
+            let keys = w.walk(*id).unwrap_or_default();
+            for key in &keys {
+                let n = &w.nodes[key];
+                let mut node = n.fields.clone();
+                node.insert("child_keys".into(), json!(n.child_keys));
+                match old.nodes.get(key) {
+                    None => ops.push(Op::Add { key: key.clone(), node }),
+                    Some(o) if o != n => ops.push(Op::Update { key: key.clone(), node }),
+                    Some(_) => {}
                 }
             }
-            if let Some(o) = old {
-                let mut gone: Vec<&String> = o.nodes.keys().filter(|k| !w.nodes.contains_key(*k)).collect();
-                gone.sort();
-                diff.drop.extend(gone.into_iter().map(|k| NodeRef { w: *id, k: k.clone() }));
+            let parents: HashMap<&String, &String> = old.nodes.iter().flat_map(|(k, n)| n.child_keys.iter().map(move |c| (c, k))).collect();
+            for key in old.walk(*id).unwrap_or_default() {
+                let top = parents.get(&key).is_none_or(|p| w.nodes.contains_key(*p));
+                if !w.nodes.contains_key(&key) && top {
+                    ops.push(Op::Remove { key });
+                }
+            }
+            let window = (old.fields != w.fields || old.root != w.root).then(|| {
+                let mut m = w.fields.clone();
+                m.insert("root".into(), json!(w.root));
+                m
+            });
+            if window.is_some() || !ops.is_empty() {
+                windows.changed.push(WindowChange { id: *id, hash: w.computed_hash(), window, ops });
             }
         }
-        diff
-    }
-}
-
-fn index(node: &WireNode, out: &mut HashMap<String, Entry>) {
-    out.insert(node.k.clone(), Entry { node: node.without_children(), kids: node.c.iter().map(|c| c.k.clone()).collect() });
-    for c in &node.c {
-        index(c, out);
-    }
-}
-
-fn build(nodes: &HashMap<String, Entry>, key: &str) -> Option<WireNode> {
-    let e = nodes.get(key)?;
-    let mut node = e.node.clone();
-    node.c = e.kids.iter().filter_map(|k| build(nodes, k)).collect();
-    Some(node)
-}
-
-// ---- Onto the shared node model -------------------------------------------------------------
-
-/// The observation as the shared accessibility tree: an `application` root over one `group` per
-/// window, bottom window first (so [`super::hit`]'s "later sibling is on top" holds), each holding
-/// its node tree. Window and Android-only fields go in `native`.
-pub fn to_a11y(observation: &Observation) -> A11yNode {
-    let mut root = A11yNode::new(Role::Application);
-    let mut windows: Vec<&Window> = observation.windows.iter().collect();
-    windows.sort_by_key(|w| w.meta.layer);
-    root.children = windows.into_iter().map(|w| window_node(w, &observation.head)).collect();
-    if let Some(d) = observation.head.displays.iter().find(|d| d.id == 0).or(observation.head.displays.first()) {
-        root.bounds = Some(Bounds { x: 0, y: 0, width: d.w, height: d.h });
-        root.native.insert("rotation".into(), json!(d.rot));
-    }
-    if let Some(pkg) = observation.windows.iter().find(|w| w.meta.kind == "application" && w.meta.focused).and_then(|w| w.meta.pkg.clone())
-    {
-        root.native.insert("package".into(), json!(pkg));
-    }
-    root.native.insert("seq".into(), json!(observation.head.seq));
-    root.native.insert("uptime_ms".into(), json!(observation.head.up));
-    finish_windows(&mut root);
-    root
-}
-
-fn window_node(w: &Window, head: &Head) -> A11yNode {
-    let m = &w.meta;
-    let mut node = A11yNode::new(Role::Group);
-    node.label = m.title.clone();
-    node.bounds = Some(bounds(m.b));
-    node.focused = Some(m.focused);
-    let mut native = BTreeMap::new();
-    native.insert("window_id".to_string(), json!(m.id));
-    native.insert("window_type".to_string(), json!(m.kind));
-    native.insert("layer".to_string(), json!(m.layer));
-    native.insert("active".to_string(), json!(m.active));
-    native.insert("display-id".to_string(), json!(m.display));
-    if let Some(pkg) = &m.pkg {
-        native.insert("package".to_string(), json!(pkg));
-    }
-    if head.ime == Some(m.id) {
-        native.insert("ime".to_string(), json!(true));
-    }
-    node.native = native;
-    node.children = w.root.iter().map(|r| convert(r, m.pkg.as_deref())).collect();
-    node
-}
-
-fn convert(n: &WireNode, window_pkg: Option<&str>) -> A11yNode {
-    let class = n.cls.as_deref().unwrap_or_default();
-    let role = role_for_class(class, n.has(flag::CLICKABLE), !n.c.is_empty());
-    let role = if n.has(flag::EDITABLE) && role != Role::TextField { Role::TextField } else { role };
-    let mut node = A11yNode::new(role);
-    if role == Role::TextField {
-        node.label = n.desc.clone();
-        node.value = n.text.clone();
-    } else {
-        node.label = n.desc.clone().or_else(|| n.text.clone());
-        node.value = n.sd.clone();
-    }
-    node.hint = n.hint.clone();
-    node.identifier = n.id.clone();
-    node.bounds = Some(bounds(n.b));
-    node.enabled = Some(n.has(flag::ENABLED));
-    node.focusable = Some(n.has(flag::FOCUSABLE));
-    node.focused = Some(n.has(flag::FOCUSED));
-    node.selected = Some(n.has(flag::SELECTED));
-    node.checked = n.has(flag::CHECKABLE).then(|| n.has(flag::CHECKED));
-    node.heading = Some(n.has(flag::HEADING));
-    node.actions = n.a.clone();
-    let mut native = BTreeMap::new();
-    native.insert("key".to_string(), json!(n.k));
-    let text = |native: &mut BTreeMap<String, Value>, key: &str, v: &Option<String>| {
-        if let Some(v) = v {
-            native.insert(key.to_string(), json!(v));
-        }
-    };
-    text(&mut native, "class", &n.cls);
-    text(&mut native, "resource-id", &n.id);
-    text(&mut native, "state_description", &n.sd);
-    text(&mut native, "error", &n.err);
-    text(&mut native, "pane_title", &n.pane);
-    text(&mut native, "tooltip", &n.tip);
-    text(&mut native, "unique_id", &n.uid);
-    if let Some(pkg) = n.pkg.as_deref().or(window_pkg) {
-        native.insert("package".to_string(), json!(pkg));
-    }
-    let flags: Vec<&str> = flag::NAMES.iter().filter(|(bit, _)| n.has(*bit)).map(|(_, name)| *name).collect();
-    native.insert("flags".to_string(), json!(flags));
-    if let Some([kind, min, max, current]) = n.range {
-        native.insert("range".to_string(), json!({ "type": kind, "min": min, "max": max, "current": current }));
-    }
-    if let Some([rows, columns, hierarchical, selection]) = n.coll {
-        native.insert(
-            "collection".to_string(),
-            json!({ "rows": rows, "columns": columns, "hierarchical": hierarchical == 1, "selection_mode": selection }),
-        );
-    }
-    if let Some([row, row_span, column, column_span, heading, selected]) = n.item {
-        native.insert(
-            "collection_item".to_string(),
-            json!({ "row": row, "row_span": row_span, "column": column, "column_span": column_span, "heading": heading == 1, "selected": selected == 1 }),
-        );
-    }
-    for (key, v) in [("input_type", n.it), ("live_region", n.lr), ("max_text_length", n.max), ("drawing-order", n.z)] {
-        if let Some(v) = v {
-            native.insert(key.to_string(), json!(v));
+        let changed =
+            |name: &str| (self.head.get(name) != next.head.get(name)).then(|| next.head.get(name).cloned().unwrap_or(Value::Null));
+        DiffFrame {
+            wire: WIRE,
+            frame: "diff".into(),
+            epoch: next.epoch().to_owned(),
+            seq: next.seq(),
+            base_seq: self.seq(),
+            captured_ns: num("captured_ns"),
+            device_uptime_ms: num("device_uptime_ms"),
+            read_ms: num("read_ms"),
+            windows,
+            order: (self.order != next.order).then(|| next.order.clone()),
+            displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),
+            focus: changed("focus").map(|f| serde_json::from_value(f).unwrap_or_default()),
         }
     }
-    node.native = native;
-    let pkg = n.pkg.as_deref().or(window_pkg);
-    node.children = n.c.iter().map(|c| convert(c, pkg)).collect();
-    node
 }
 
 #[cfg(test)]

@@ -9,19 +9,27 @@
 // serves frames on the abstract socket `simee-ui`.
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests are
-// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}. Answers carry "t": "observe" (every window
-// with its node tree), "diff" (what changed since the frame whose seq is "base"), "pong",
-// "released" or "error". `sim_core::a11y::wire` is the Rust side and documents every field.
+// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}. It answers in the observe/watch wire format
+// v1 (docs/observe.md): observe frames and diff frames, told apart by "frame", with every envelope
+// field but `device` and `captured_ns`, which only the host knows and the client stamps on receipt.
+// Its own replies carry "t": "pong", "unwatched", "released" or "error". `sim_core::a11y::wire` is
+// the Rust side: the same hash, and the receiver that applies the diffs.
+//
+// A frame's nodes and windows are built once as values (`obj()`: sorted maps, lists, strings,
+// Long, Double, Boolean); both the JSON written and the hash are taken from them, so the hash is
+// over exactly what is sent.
 //
 // Watch timing follows AutoMobile's HierarchyDebouncer: a 5 ms quick debounce after an event, a
-// 100 ms animation window after an extraction whose structural hash (everything but bounds) didn't
-// change, and at most one unsolicited extraction every 250 ms. A diff is pushed only when
-// something changed. Accessibility events coalesce: at most one is waiting on the watch thread.
+// 100 ms animation window after a read whose structural hash (bounds left out) didn't change, and
+// at most one unsolicited read every 250 ms. A diff is pushed only when something changed.
+// Accessibility events coalesce: at most one is waiting on the watch thread.
 //
 // Every watcher holds the frame the server diffs from (`Watch.base`): a watcher that joins gets
 // that frame whole, and the base moves only with a diff every watcher gets. Each client has its
 // own writer thread and queue, so a client that stops reading stalls nobody else; one that falls
-// MAX_QUEUED diffs behind has them dropped and gets the whole screen once it reads again.
+// MAX_QUEUED diffs behind has them dropped and gets the whole screen once it reads again. The
+// watcher list and each client's `watching` change only on the watch thread: `watch`, `unwatch`
+// and a disconnect are posted there, in order with the joins and diffs.
 //
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
 // "simee-ui error <code>: <why>" before exiting.
@@ -52,13 +60,17 @@ import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -70,6 +82,8 @@ import org.json.JSONObject;
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /** The wire format version every frame carries. */
+    static final int WIRE = 1;
     static final long QUICK_MS = 5;
     static final long ANIMATION_MS = 100;
     static final long INTERVAL_MS = 250;
@@ -84,17 +98,25 @@ public final class SimeeUi {
     static final long JOIN_LIMIT_MS = 10_000;
     /** How long `release` waits for its answer to be written before the process exits. */
     static final long DRAIN_MS = 1_000;
+    /** A changed window whose ops number more than this and more than half its nodes is sent whole. */
+    static final int WHOLE_OPS = 16;
 
-    // Node flag bits (`sim_core::a11y::wire::flag`).
+    // Node flag bits; bit i is FLAG_NAMES[i], the names `native.flags` lists.
     static final int CLICKABLE = 1, LONG_CLICKABLE = 1 << 1, FOCUSABLE = 1 << 2, FOCUSED = 1 << 3,
             A11Y_FOCUSED = 1 << 4, SCROLLABLE = 1 << 5, CHECKABLE = 1 << 6, CHECKED = 1 << 7,
             SELECTED = 1 << 8, ENABLED = 1 << 9, PASSWORD = 1 << 10, EDITABLE = 1 << 11,
             VISIBLE = 1 << 12, HEADING = 1 << 13, IMPORTANT = 1 << 14, MULTI_LINE = 1 << 15,
             CONTENT_INVALID = 1 << 16, DISMISSABLE = 1 << 17, CONTEXT_CLICKABLE = 1 << 18,
             SCREEN_READER_FOCUSABLE = 1 << 19, SHOWING_HINT = 1 << 20, TEXT_ENTRY_KEY = 1 << 21;
+    static final String[] FLAG_NAMES = {"clickable", "long_clickable", "focusable", "focused", "accessibility_focused",
+            "scrollable", "checkable", "checked", "selected", "enabled", "password", "editable", "visible_to_user", "heading",
+            "important", "multi_line", "content_invalid", "dismissable", "context_clickable", "screen_reader_focusable",
+            "showing_hint", "text_entry_key"};
 
     static UiAutomation ua;
     static final Object EXTRACT = new Object();
+    /** This reader instance: a `seq` means something only within it. */
+    static final String EPOCH = epoch();
     static final AtomicLong SEQ = new AtomicLong();
     static final Map<Integer, String> ACTIONS = new HashMap<>();
     static Method sourceNodeId;
@@ -102,6 +124,11 @@ public final class SimeeUi {
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
     /** An `onEvent` is posted and hasn't run: further events need no other. */
     static final AtomicBoolean EVENT_POSTED = new AtomicBoolean();
+
+    static String epoch() {
+        String hex = Long.toHexString(new SecureRandom().nextLong());
+        return "0000000000000000".substring(hex.length()) + hex;
+    }
 
     public static void main(String[] args) {
         String version = args.length > 0 ? args[0] : "dev";
@@ -300,12 +327,298 @@ public final class SimeeUi {
         ACTIONS.put(action.getId(), name);
     }
 
-    // ---- Extraction --------------------------------------------------------------------------
+    // ---- Values ------------------------------------------------------------------------------
+
+    /** UTF-8 byte order of member names, which is code point order (docs/observe.md "Hashing"). */
+    static final Comparator<String> NAME_ORDER = (a, b) -> {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ca = a.codePointAt(i);
+            int cb = b.codePointAt(j);
+            if (ca != cb) {
+                return Integer.compare(ca, cb);
+            }
+            i += Character.charCount(ca);
+            j += Character.charCount(cb);
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
+    };
+
+    /** A JSON object as a value: members sorted as the hash writes them. Null members are left out. */
+    static TreeMap<String, Object> obj() {
+        return new TreeMap<>(NAME_ORDER);
+    }
+
+    static TreeMap<String, Object> box(Rect b) {
+        TreeMap<String, Object> m = obj();
+        m.put("x", (long) b.left);
+        m.put("y", (long) b.top);
+        m.put("width", (long) Math.max(0, b.right - b.left));
+        m.put("height", (long) Math.max(0, b.bottom - b.top));
+        return m;
+    }
+
+    /** Text as sent: null when empty, an unpaired surrogate as U+FFFD (so its UTF-8 is what JSON carries). */
+    static String nz(CharSequence s) {
+        if (s == null || s.length() == 0) {
+            return null;
+        }
+        String t = s.toString();
+        for (int i = 0; i < t.length(); i++) {
+            if (Character.isSurrogate(t.charAt(i))) {
+                return clean(t);
+            }
+        }
+        return t;
+    }
+
+    static String clean(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                sb.append(c).append(s.charAt(++i));
+            } else if (Character.isSurrogate(c)) {
+                sb.append('�');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** A float as the double its shortest text means, so the number sent and the number hashed agree; NaN and infinities are 0. */
+    static double dbl(float f) {
+        if (Float.isNaN(f) || Float.isInfinite(f)) {
+            return 0;
+        }
+        return Double.parseDouble(Float.toString(f));
+    }
+
+    static void json(StringBuilder sb, Object v) {
+        if (v == null) {
+            sb.append("null");
+        } else if (v instanceof String) {
+            J.quote(sb, (String) v);
+        } else if (v instanceof Double) {
+            sb.append(Double.toString((Double) v));
+        } else if (v instanceof Map) {
+            sb.append('{');
+            members(sb, cast(v));
+            sb.append('}');
+        } else if (v instanceof List) {
+            sb.append('[');
+            boolean first = true;
+            for (Object e : (List<?>) v) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                json(sb, e);
+            }
+            sb.append(']');
+        } else {
+            sb.append(v);
+        }
+    }
+
+    /** An object's members, no braces. */
+    static String members(Map<String, Object> m) {
+        StringBuilder sb = new StringBuilder();
+        members(sb, m);
+        return sb.toString();
+    }
+
+    static void members(StringBuilder sb, Map<String, Object> m) {
+        boolean first = true;
+        for (Map.Entry<String, Object> e : m.entrySet()) {
+            if (e.getValue() == null) {
+                continue;
+            }
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            J.quote(sb, e.getKey());
+            sb.append(':');
+            json(sb, e.getValue());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> cast(Object v) {
+        return (Map<String, Object>) v;
+    }
+
+    // ---- Hashing -----------------------------------------------------------------------------
+
+    /**
+     * FNV-1a 64 from the standard offset basis over docs/observe.md's byte stream: a tag byte and a
+     * payload per part. `skipBounds` leaves every `bounds` member out: the structural hash the
+     * debounce uses, never sent.
+     */
+    static final class H {
+        long h = 0xcbf29ce484222325L;
+        final boolean skipBounds;
+
+        H(boolean skipBounds) {
+            this.skipBounds = skipBounds;
+        }
+
+        void b(int x) {
+            h = (h ^ (x & 0xff)) * 0x100000001b3L;
+        }
+
+        void u32(int n) {
+            b(n >>> 24);
+            b(n >>> 16);
+            b(n >>> 8);
+            b(n);
+        }
+
+        void str(String s) {
+            byte[] u = s.getBytes(StandardCharsets.UTF_8);
+            b('s');
+            u32(u.length);
+            for (byte x : u) {
+                b(x);
+            }
+        }
+
+        void num(double d) {
+            long bits = Double.doubleToLongBits(d == 0 ? 0.0 : d);
+            b('d');
+            for (int shift = 56; shift >= 0; shift -= 8) {
+                b((int) (bits >>> shift));
+            }
+        }
+
+        boolean kept(String name, Object v) {
+            return v != null && !(skipBounds && name.equals("bounds"));
+        }
+
+        int count(Map<String, Object> m) {
+            int n = 0;
+            for (Map.Entry<String, Object> e : m.entrySet()) {
+                if (kept(e.getKey(), e.getValue())) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
+        void value(Object v) {
+            if (v == null) {
+                b('n');
+            } else if (v instanceof Boolean) {
+                b((Boolean) v ? 't' : 'f');
+            } else if (v instanceof Double) {
+                num((Double) v);
+            } else if (v instanceof Number) {
+                num((double) ((Number) v).longValue());
+            } else if (v instanceof String) {
+                str((String) v);
+            } else if (v instanceof List) {
+                List<?> l = (List<?>) v;
+                b('a');
+                u32(l.size());
+                for (Object e : l) {
+                    value(e);
+                }
+            } else {
+                Map<String, Object> m = cast(v);
+                b('o');
+                u32(count(m));
+                for (Map.Entry<String, Object> e : m.entrySet()) {
+                    if (kept(e.getKey(), e.getValue())) {
+                        str(e.getKey());
+                        value(e.getValue());
+                    }
+                }
+            }
+        }
+
+        /** A node: its fields with `key` and `children` merged in at their sorted places. */
+        void node(Win w, String key) {
+            Node n = w.nodes.get(key);
+            b('o');
+            u32(count(n.fields) + 2);
+            boolean children = false;
+            boolean keyDone = false;
+            for (Map.Entry<String, Object> e : n.fields.entrySet()) {
+                String name = e.getKey();
+                if (!kept(name, e.getValue())) {
+                    continue;
+                }
+                if (!children && NAME_ORDER.compare("children", name) < 0) {
+                    children(w, n);
+                    children = true;
+                }
+                if (!keyDone && NAME_ORDER.compare("key", name) < 0) {
+                    str("key");
+                    str(key);
+                    keyDone = true;
+                }
+                str(name);
+                value(e.getValue());
+            }
+            if (!children) {
+                children(w, n);
+            }
+            if (!keyDone) {
+                str("key");
+                str(key);
+            }
+        }
+
+        void children(Win w, Node n) {
+            str("children");
+            b('a');
+            u32(n.kids.size());
+            for (String k : n.kids) {
+                node(w, k);
+            }
+        }
+
+        /** A window: its fields with `root` merged in (not `id`, not `hash`). */
+        void window(Win w) {
+            b('o');
+            u32(count(w.fields) + (w.root == null ? 0 : 1));
+            boolean rootDone = w.root == null;
+            for (Map.Entry<String, Object> e : w.fields.entrySet()) {
+                String name = e.getKey();
+                if (!kept(name, e.getValue())) {
+                    continue;
+                }
+                if (!rootDone && NAME_ORDER.compare("root", name) < 0) {
+                    str("root");
+                    node(w, w.root);
+                    rootDone = true;
+                }
+                str(name);
+                value(e.getValue());
+            }
+            if (!rootDone) {
+                str("root");
+                node(w, w.root);
+            }
+        }
+
+        String hex() {
+            String s = Long.toHexString(h);
+            return "0000000000000000".substring(s.length()) + s;
+        }
+    }
+
+    // ---- Reading -----------------------------------------------------------------------------
 
     static final class Node {
         final String key;
-        /** The node's own fields as JSON members, no braces and no children. */
-        String fields;
+        /** The node's own fields: everything but `key`, `id`, `order` and `children`. */
+        TreeMap<String, Object> fields;
+        /** `fields` as JSON members, no braces: what a diff compares and sends. */
+        String json;
         final List<String> kids = new ArrayList<>();
 
         Node(String key) {
@@ -315,10 +628,15 @@ public final class SimeeUi {
 
     static final class Win {
         int id;
-        /** The window's own fields as JSON members, no braces and no root. */
-        String meta;
+        /** The window's own fields: everything but `id`, `hash` and `root`. */
+        TreeMap<String, Object> fields;
+        String json;
         String root;
+        String hash;
+        long structural;
+        /** Pre-order. */
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
+        final HashSet<String> keys = new HashSet<>();
     }
 
     static final class Obs {
@@ -326,32 +644,16 @@ public final class SimeeUi {
         long up;
         long ms;
         String displays;
-        String focus;
-        String ime;
-        long hash;
+        /** `{"window":..,"node":..}` or `null`. */
+        String focus = "null";
+        long structural;
         final List<Win> windows = new ArrayList<>();
-    }
-
-    /** The extraction in progress: focus found so far and the structural hash. */
-    static final class Walk {
-        String inputFocus;
-        String a11yFocus;
-        long hash = 0xcbf29ce484222325L;
-        final HashSet<String> keys = new HashSet<>();
-
-        void mix(String s) {
-            for (int i = 0; i < s.length(); i++) {
-                hash = (hash ^ s.charAt(i)) * 0x100000001b3L;
-            }
-            hash = (hash ^ 0xff) * 0x100000001b3L;
-        }
     }
 
     static Obs extract() {
         synchronized (EXTRACT) {
             long start = SystemClock.uptimeMillis();
             Obs obs = new Obs();
-            Walk walk = new Walk();
             List<AccessibilityWindowInfo> windows = new ArrayList<>();
             List<Integer> displayOf = new ArrayList<>();
             if (Build.VERSION.SDK_INT >= 30) {
@@ -368,49 +670,49 @@ public final class SimeeUi {
                     displayOf.add(Display.DEFAULT_DISPLAY);
                 }
             }
-            String ime = null;
+            TreeSet<Integer> onDisplays = new TreeSet<>();
+            H structural = new H(true);
             for (int i = 0; i < windows.size(); i++) {
                 AccessibilityWindowInfo w = windows.get(i);
                 Win win = new Win();
                 win.id = w.getId();
-                if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                    ime = Integer.toString(win.id);
-                }
-                AccessibilityNodeInfo root = null;
+                AccessibilityNodeInfo root;
                 try {
                     root = w.getRoot();
                 } catch (RuntimeException e) {
                     root = null;
                 }
-                String pkg = root != null && root.getPackageName() != null ? root.getPackageName().toString() : null;
+                String pkg = root == null ? null : nz(root.getPackageName());
                 Rect b = new Rect();
                 w.getBoundsInScreen(b);
-                J j = new J();
-                j.num("id", win.id).str("type", windowType(w.getType())).num("layer", w.getLayer());
-                j.bounds("b", b).bool("active", w.isActive()).bool("focused", w.isFocused());
-                j.num("display", displayOf.get(i)).str("pkg", pkg);
-                CharSequence title = w.getTitle();
-                j.str("title", title == null ? null : title.toString());
-                if (w.isAccessibilityFocused()) {
-                    j.bool("a11y_focused", true);
-                }
-                if (w.isInPictureInPictureMode()) {
-                    j.bool("pip", true);
-                }
-                win.meta = j.body();
-                walk.mix(win.meta.replace(boundsOf(b), ""));
-                walk.keys.clear();
+                TreeMap<String, Object> f = obj();
+                f.put("kind", kind(w.getType()));
+                f.put("app", pkg);
+                f.put("bounds", box(b));
+                f.put("display", (long) displayOf.get(i));
+                f.put("layer", (long) w.getLayer());
+                f.put("active", w.isActive());
+                f.put("focused", w.isFocused());
+                f.put("title", nz(w.getTitle()));
+                f.put("pip", w.isInPictureInPictureMode());
+                win.fields = f;
+                win.json = members(f);
+                onDisplays.add(displayOf.get(i));
                 if (root != null) {
-                    win.root = visit(root, win, walk, "0", 0);
+                    win.root = visit(root, win, obs, "0", 0, pkg);
                 }
+                H full = new H(false);
+                full.window(win);
+                win.hash = full.hex();
+                H shape = new H(true);
+                shape.window(win);
+                win.structural = shape.h;
+                structural.num(win.id);
+                structural.num(win.structural);
                 obs.windows.add(win);
             }
-            obs.ime = ime;
-            J focus = new J();
-            focus.raw("input", walk.inputFocus).raw("a11y", walk.a11yFocus);
-            obs.focus = "{" + focus.body() + "}";
-            obs.displays = displays(obs);
-            obs.hash = walk.hash;
+            obs.displays = displays(onDisplays);
+            obs.structural = structural.h;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
             obs.seq = SEQ.incrementAndGet();
@@ -418,20 +720,21 @@ public final class SimeeUi {
         }
     }
 
-    static String windowType(int type) {
+    /** docs/observe.md "Windows": the shared kind of an AccessibilityWindowInfo type. */
+    static String kind(int type) {
         switch (type) {
-            case AccessibilityWindowInfo.TYPE_APPLICATION: return "application";
-            case AccessibilityWindowInfo.TYPE_INPUT_METHOD: return "input_method";
-            case AccessibilityWindowInfo.TYPE_SYSTEM: return "system";
-            case AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY: return "accessibility_overlay";
-            case AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER: return "split_screen_divider";
-            case 6: return "magnification_overlay";
-            default: return "unknown_" + type;
+            case AccessibilityWindowInfo.TYPE_APPLICATION: return "app";
+            case AccessibilityWindowInfo.TYPE_INPUT_METHOD: return "keyboard";
+            case AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY:
+            case 6: // TYPE_MAGNIFICATION_OVERLAY
+                return "overlay";
+            // TYPE_SYSTEM, TYPE_SPLIT_SCREEN_DIVIDER, and a type a later release adds.
+            default: return "system";
         }
     }
 
     /** The node's key: its source node id (the view's accessibility id and virtual id), stable for as long as the view lives; its path when that can't be read. */
-    static String keyOf(AccessibilityNodeInfo n, String path, Walk walk) {
+    static String keyOf(AccessibilityNodeInfo n, String path, Win win) {
         String key = null;
         if (sourceNodeId != null) {
             try {
@@ -444,95 +747,21 @@ public final class SimeeUi {
             key = "p" + path;
         }
         String unique = key;
-        for (int i = 1; !walk.keys.add(unique); i++) {
+        for (int i = 1; !win.keys.add(unique); i++) {
             unique = key + "#" + i;
         }
         return unique;
     }
 
-    static String visit(AccessibilityNodeInfo n, Win win, Walk walk, String path, int depth) {
-        String key = keyOf(n, path, walk);
+    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg) {
+        String key = keyOf(n, path, win);
         Node node = new Node(key);
         win.nodes.put(key, node);
-        String ref = "{\"w\":" + win.id + ",\"k\":\"" + key + "\"}";
-        if (n.isFocused() && walk.inputFocus == null) {
-            walk.inputFocus = ref;
+        if (n.isFocused() && obs.focus.equals("null")) {
+            StringBuilder f = new StringBuilder("{\"window\":").append(win.id).append(",\"node\":");
+            J.quote(f, key);
+            obs.focus = f.append('}').toString();
         }
-        if (n.isAccessibilityFocused() && walk.a11yFocus == null) {
-            walk.a11yFocus = ref;
-        }
-        Rect b = new Rect();
-        n.getBoundsInScreen(b);
-        J j = new J();
-        j.str("k", key);
-        j.str("cls", cs(n.getClassName()));
-        j.str("text", cs(n.getText()));
-        j.str("desc", cs(n.getContentDescription()));
-        if (Build.VERSION.SDK_INT >= 26) {
-            j.str("hint", cs(n.getHintText()));
-        }
-        j.str("id", n.getViewIdResourceName());
-        j.str("err", cs(n.getError()));
-        if (Build.VERSION.SDK_INT >= 30) {
-            j.str("sd", cs(n.getStateDescription()));
-        }
-        if (Build.VERSION.SDK_INT >= 28) {
-            j.str("pane", cs(n.getPaneTitle()));
-            j.str("tip", cs(n.getTooltipText()));
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            j.str("uid", n.getUniqueId());
-        }
-        CharSequence pkg = n.getPackageName();
-        if (pkg != null && !pkg.toString().equals(nodePkgOfWindow(win))) {
-            j.str("pkg", pkg.toString());
-        }
-        j.num("f", flags(n));
-        List<AccessibilityNodeInfo.AccessibilityAction> actions = n.getActionList();
-        if (actions != null && !actions.isEmpty()) {
-            StringBuilder a = new StringBuilder("[");
-            for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
-                String name = ACTIONS.get(action.getId());
-                if (name == null) {
-                    CharSequence label = action.getLabel();
-                    name = "custom:" + (label == null ? Integer.toString(action.getId()) : label.toString());
-                }
-                if (a.length() > 1) {
-                    a.append(',');
-                }
-                J.quote(a, name);
-            }
-            j.raw("a", a.append(']').toString());
-        }
-        AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
-        if (range != null) {
-            j.raw("range", "[" + range.getType() + "," + num(range.getMin()) + "," + num(range.getMax()) + "," + num(range.getCurrent()) + "]");
-        }
-        AccessibilityNodeInfo.CollectionInfo coll = n.getCollectionInfo();
-        if (coll != null) {
-            j.raw("coll", "[" + coll.getRowCount() + "," + coll.getColumnCount() + "," + (coll.isHierarchical() ? 1 : 0) + "," + coll.getSelectionMode() + "]");
-        }
-        AccessibilityNodeInfo.CollectionItemInfo item = n.getCollectionItemInfo();
-        if (item != null) {
-            j.raw("item", "[" + item.getRowIndex() + "," + item.getRowSpan() + "," + item.getColumnIndex() + "," + item.getColumnSpan() + ","
-                    + (item.isHeading() ? 1 : 0) + "," + (item.isSelected() ? 1 : 0) + "]");
-        }
-        if (n.getInputType() != 0) {
-            j.num("it", n.getInputType());
-        }
-        if (n.getLiveRegion() != 0) {
-            j.num("lr", n.getLiveRegion());
-        }
-        if (n.getMaxTextLength() > 0) {
-            j.num("max", n.getMaxTextLength());
-        }
-        if (n.getDrawingOrder() != 0) {
-            j.num("z", n.getDrawingOrder());
-        }
-        String structural = j.body();
-        walk.mix(structural);
-        j.bounds("b", b);
-        node.fields = j.body();
         if (depth < MAX_DEPTH) {
             int count = n.getChildCount();
             for (int i = 0; i < count; i++) {
@@ -545,23 +774,156 @@ public final class SimeeUi {
                 if (child == null) {
                     continue;
                 }
-                node.kids.add(visit(child, win, walk, path + "." + i, depth + 1));
+                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg));
                 recycle(child);
             }
         }
-        walk.mix("/" + node.kids.size());
+        node.fields = fields(n, !node.kids.isEmpty(), windowPkg);
+        node.json = members(node.fields);
         return key;
     }
 
-    /** The package the window's root has: a node only says its own when it differs. */
-    static String nodePkgOfWindow(Win win) {
-        int at = win.meta.indexOf("\"pkg\":\"");
-        if (at < 0) {
-            return null;
+    /** docs/observe.md "Nodes": `A11yNode`'s fields, with Android's own under `native`. */
+    static TreeMap<String, Object> fields(AccessibilityNodeInfo n, boolean hasChildren, String windowPkg) {
+        String cls = nz(n.getClassName());
+        String text = nz(n.getText());
+        String desc = nz(n.getContentDescription());
+        String rid = nz(n.getViewIdResourceName());
+        String sd = Build.VERSION.SDK_INT >= 30 ? nz(n.getStateDescription()) : null;
+        String pkg = nz(n.getPackageName());
+        if (pkg == null) {
+            pkg = windowPkg;
         }
-        int start = at + 7;
-        int end = win.meta.indexOf('"', start);
-        return end < 0 ? null : win.meta.substring(start, end);
+        int f = flags(n);
+        String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren);
+        TreeMap<String, Object> m = obj();
+        m.put("role", role);
+        // a11y_tree's rules: a field's text is its value; elsewhere the description, else the text, labels it.
+        if (role.equals("text_field")) {
+            m.put("label", desc);
+            m.put("value", text);
+        } else {
+            m.put("label", desc != null ? desc : text);
+            m.put("value", sd);
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            m.put("hint", nz(n.getHintText()));
+        }
+        m.put("identifier", rid);
+        Rect b = new Rect();
+        n.getBoundsInScreen(b);
+        m.put("bounds", box(b));
+        m.put("enabled", (f & ENABLED) != 0);
+        m.put("focusable", (f & FOCUSABLE) != 0);
+        m.put("focused", (f & FOCUSED) != 0);
+        m.put("selected", (f & SELECTED) != 0);
+        if ((f & CHECKABLE) != 0) {
+            m.put("checked", (f & CHECKED) != 0);
+        }
+        m.put("heading", (f & HEADING) != 0);
+        List<Object> actions = new ArrayList<>();
+        List<AccessibilityNodeInfo.AccessibilityAction> list = n.getActionList();
+        if (list != null) {
+            for (AccessibilityNodeInfo.AccessibilityAction action : list) {
+                String name = ACTIONS.get(action.getId());
+                if (name == null) {
+                    String label = nz(action.getLabel());
+                    name = "custom:" + (label == null ? Integer.toString(action.getId()) : label);
+                }
+                actions.add(name);
+            }
+        }
+        m.put("actions", actions);
+        TreeMap<String, Object> nat = obj();
+        List<Object> names = new ArrayList<>();
+        for (int i = 0; i < FLAG_NAMES.length; i++) {
+            if ((f & (1 << i)) != 0) {
+                names.add(FLAG_NAMES[i]);
+            }
+        }
+        nat.put("flags", names);
+        nat.put("text", text);
+        nat.put("desc", desc);
+        nat.put("class", cls);
+        nat.put("resource-id", rid);
+        nat.put("package", pkg);
+        nat.put("state_description", sd);
+        nat.put("error", nz(n.getError()));
+        if (Build.VERSION.SDK_INT >= 28) {
+            nat.put("pane_title", nz(n.getPaneTitle()));
+            nat.put("tooltip", nz(n.getTooltipText()));
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            nat.put("unique_id", nz(n.getUniqueId()));
+        }
+        AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
+        if (range != null) {
+            TreeMap<String, Object> r = obj();
+            r.put("type", (long) range.getType());
+            r.put("min", dbl(range.getMin()));
+            r.put("max", dbl(range.getMax()));
+            r.put("current", dbl(range.getCurrent()));
+            nat.put("range", r);
+        }
+        AccessibilityNodeInfo.CollectionInfo coll = n.getCollectionInfo();
+        if (coll != null) {
+            TreeMap<String, Object> c = obj();
+            c.put("rows", (long) coll.getRowCount());
+            c.put("columns", (long) coll.getColumnCount());
+            c.put("hierarchical", coll.isHierarchical());
+            c.put("selection_mode", (long) coll.getSelectionMode());
+            nat.put("collection", c);
+        }
+        AccessibilityNodeInfo.CollectionItemInfo item = n.getCollectionItemInfo();
+        if (item != null) {
+            TreeMap<String, Object> c = obj();
+            c.put("row", (long) item.getRowIndex());
+            c.put("row_span", (long) item.getRowSpan());
+            c.put("column", (long) item.getColumnIndex());
+            c.put("column_span", (long) item.getColumnSpan());
+            c.put("heading", item.isHeading());
+            c.put("selected", item.isSelected());
+            nat.put("collection_item", c);
+        }
+        if (n.getInputType() != 0) {
+            nat.put("input_type", (long) n.getInputType());
+        }
+        if (n.getLiveRegion() != 0) {
+            nat.put("live_region", (long) n.getLiveRegion());
+        }
+        if (n.getMaxTextLength() > 0) {
+            nat.put("max_text_length", (long) n.getMaxTextLength());
+        }
+        if (n.getDrawingOrder() != 0) {
+            nat.put("drawing-order", (long) n.getDrawingOrder());
+        }
+        m.put("native", nat);
+        return m;
+    }
+
+    /**
+     * The role a widget class stands for: `sim_core::a11y::uiautomator::role_for_class`, the rule
+     * `a11y_tree` uses for a dump. A bare `View` that can be clicked and holds nothing is how
+     * Compose draws a button.
+     */
+    static String role(String cls, boolean clickable, boolean hasChildren) {
+        String c = cls == null ? "" : cls;
+        String name = c.substring(Math.max(c.lastIndexOf('.'), c.lastIndexOf('$')) + 1);
+        if (name.contains("RadioButton")) return "radio";
+        if (name.contains("CheckBox") || name.contains("Checkbox")) return "checkbox";
+        if (name.contains("Switch") || name.contains("ToggleButton")) return "switch";
+        if (name.contains("EditText") || name.contains("AutoCompleteTextView") || name.equals("TextInputEditText")) return "text_field";
+        if (name.contains("Button") || name.contains("FloatingActionButton") || name.contains("Chip")) return "button";
+        if (name.contains("SeekBar") || name.endsWith("Slider")) return "slider";
+        if (name.contains("ImageView")) return "image";
+        if (name.contains("TextView") || name.equals("Text")) return "text";
+        if (name.contains("WebView")) return "web";
+        if (name.contains("RecyclerView") || name.contains("ListView") || name.contains("GridView")) return "list";
+        if (name.contains("ScrollView") || name.contains("ViewPager")) return "scroll_view";
+        if (name.contains("Tab") && !name.contains("Table")) return "tab";
+        if (clickable && !hasChildren) return "button";
+        if (name.endsWith("Layout") || name.endsWith("ViewGroup") || name.equals("View") || hasChildren) return "group";
+        return "other";
     }
 
     @SuppressWarnings("deprecation")
@@ -599,35 +961,12 @@ public final class SimeeUi {
         return f;
     }
 
-    static String cs(CharSequence s) {
-        return s == null ? null : s.toString();
-    }
-
-    static String num(float f) {
-        if (Float.isNaN(f) || Float.isInfinite(f)) {
-            return "0";
-        }
-        if (f == Math.rint(f) && Math.abs(f) < 1e9) {
-            return Long.toString((long) f);
-        }
-        return Float.toString(f);
-    }
-
-    static String boundsOf(Rect b) {
-        return "\"b\":[" + b.left + "," + b.top + "," + b.right + "," + b.bottom + "]";
-    }
-
-    /** Every display a window is on, and the default one: id, real size, rotation, density. */
-    static String displays(Obs obs) {
-        HashSet<Integer> ids = new HashSet<>();
-        ids.add(Display.DEFAULT_DISPLAY);
+    /** Each display a window is on: id, real size, density over 160, rotation. */
+    static String displays(TreeSet<Integer> ids) {
+        List<Object> out = new ArrayList<>();
         try {
             Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
             Object dm = global.getMethod("getInstance").invoke(null);
-            for (int id : (int[]) global.getMethod("getDisplayIds").invoke(dm)) {
-                ids.add(id);
-            }
-            StringBuilder out = new StringBuilder("[");
             Method real = global.getMethod("getRealDisplay", int.class);
             for (int id : ids) {
                 Display d = (Display) real.invoke(dm, id);
@@ -638,128 +977,177 @@ public final class SimeeUi {
                 d.getRealSize(size);
                 DisplayMetrics m = new DisplayMetrics();
                 d.getRealMetrics(m);
-                J j = new J();
-                j.num("id", id).num("w", size.x).num("h", size.y).num("rot", d.getRotation()).num("dpi", m.densityDpi).str("name", d.getName());
-                if (out.length() > 1) {
-                    out.append(',');
-                }
-                out.append('{').append(j.body()).append('}');
+                TreeMap<String, Object> j = obj();
+                j.put("id", (long) id);
+                j.put("width", (long) size.x);
+                j.put("height", (long) size.y);
+                j.put("scale", m.densityDpi / 160.0);
+                j.put("rotation", (long) d.getRotation());
+                out.add(j);
             }
-            return out.append(']').toString();
         } catch (Throwable t) {
-            return "[]";
+            // A display reflection can't reach is left out; a receiver refuses a frame whose window
+            // names one, and starts again.
         }
+        StringBuilder sb = new StringBuilder();
+        json(sb, out);
+        return sb.toString();
     }
 
     // ---- Frames ------------------------------------------------------------------------------
 
-    static String head(String type, Obs s) {
-        return "\"t\":\"" + type + "\",\"seq\":" + s.seq + ",\"up\":" + s.up + ",\"ms\":" + s.ms + ",\"api\":" + Build.VERSION.SDK_INT
-                + ",\"displays\":" + s.displays + ",\"focus\":" + s.focus + ",\"ime\":" + (s.ime == null ? "null" : s.ime);
+    static String head(String frame, Obs s) {
+        StringBuilder sb = new StringBuilder("\"wire\":").append(WIRE).append(",\"frame\":\"").append(frame).append('"');
+        if (frame.equals("observe")) {
+            sb.append(",\"platform\":\"android\",\"source\":\"uiautomation\"");
+        }
+        return sb.append(",\"epoch\":\"").append(EPOCH).append("\",\"seq\":").append(s.seq).append(",\"device_uptime_ms\":").append(s.up)
+                .append(",\"read_ms\":").append(s.ms).toString();
     }
 
+    /** An observe frame. */
     static String full(Obs s) {
-        StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"windows\":[");
+        StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"displays\":").append(s.displays)
+                .append(",\"focus\":").append(s.focus).append(",\"windows\":[");
         for (int i = 0; i < s.windows.size(); i++) {
-            Win w = s.windows.get(i);
             if (i > 0) {
                 out.append(',');
             }
-            out.append('{').append(w.meta).append(",\"root\":");
-            if (w.root == null) {
-                out.append("null");
-            } else {
-                tree(out, w, w.root);
-            }
-            out.append('}');
+            window(out, s.windows.get(i));
         }
         return out.append("]}").toString();
     }
 
-    static void tree(StringBuilder out, Win w, String key) {
-        Node n = w.nodes.get(key);
-        out.append('{').append(n.fields);
-        if (!n.kids.isEmpty()) {
-            out.append(",\"c\":[");
-            for (int i = 0; i < n.kids.size(); i++) {
-                if (i > 0) {
-                    out.append(',');
-                }
-                tree(out, w, n.kids.get(i));
-            }
-            out.append(']');
+    /** A whole window: `id`, its fields, `hash`, and its tree with each node's `id` and `order`. */
+    static void window(StringBuilder out, Win w) {
+        out.append("{\"id\":").append(w.id).append(',').append(w.json).append(",\"hash\":\"").append(w.hash).append("\",\"root\":");
+        if (w.root == null) {
+            out.append("null");
+        } else {
+            tree(out, w, w.root, "0", new int[1]);
         }
         out.append('}');
     }
 
-    /** What changed from `a` to `b`, or null when nothing did. */
+    static void tree(StringBuilder out, Win w, String key, String path, int[] order) {
+        Node n = w.nodes.get(key);
+        out.append("{\"key\":");
+        J.quote(out, key);
+        out.append(",\"id\":\"").append(path).append("\",\"order\":").append(order[0]++).append(',').append(n.json).append(",\"children\":[");
+        for (int i = 0; i < n.kids.size(); i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            tree(out, w, n.kids.get(i), path + "." + i, order);
+        }
+        out.append("]}");
+    }
+
+    /**
+     * The diff frame from `a` to `b`, or null when nothing differs (bounds included). A window that
+     * stays is sent as ops (adds and updates pre-order, then one remove per removed subtree), or
+     * whole when its ops would outnumber half its nodes.
+     */
     static String diff(Obs a, Obs b) {
         Map<Integer, Win> before = new HashMap<>();
         for (Win w : a.windows) {
             before.put(w.id, w);
         }
-        StringBuilder windows = new StringBuilder();
-        StringBuilder nodes = new StringBuilder();
-        StringBuilder drop = new StringBuilder();
+        StringBuilder added = new StringBuilder();
+        StringBuilder changed = new StringBuilder();
         StringBuilder order = new StringBuilder();
         HashSet<Integer> present = new HashSet<>();
         for (Win w : b.windows) {
             present.add(w.id);
-            if (order.length() > 0) {
-                order.append(',');
-            }
-            order.append(w.id);
+            comma(order).append(w.id);
             Win old = before.get(w.id);
-            boolean metaChanged = old == null || !old.meta.equals(w.meta) || !eq(old.root, w.root);
-            if (metaChanged) {
-                comma(windows).append('{').append(w.meta).append(",\"r\":");
-                if (w.root == null) {
-                    windows.append("null");
-                } else {
-                    J.quote(windows, w.root);
-                }
-                windows.append('}');
+            if (old == null) {
+                window(comma(added), w);
+                continue;
             }
+            StringBuilder ops = new StringBuilder();
+            int count = 0;
             for (Node n : w.nodes.values()) {
-                Node was = old == null ? null : old.nodes.get(n.key);
-                if (was != null && was.fields.equals(n.fields) && was.kids.equals(n.kids)) {
+                Node was = old.nodes.get(n.key);
+                if (was != null && was.json.equals(n.json) && was.kids.equals(n.kids)) {
                     continue;
                 }
-                comma(nodes).append("{\"w\":").append(w.id).append(',').append(n.fields).append(",\"ck\":[");
+                comma(ops).append("{\"op\":\"").append(was == null ? "add" : "update").append("\",\"key\":");
+                J.quote(ops, n.key);
+                ops.append(",\"node\":{").append(n.json).append(",\"child_keys\":[");
                 for (int i = 0; i < n.kids.size(); i++) {
                     if (i > 0) {
-                        nodes.append(',');
+                        ops.append(',');
                     }
-                    J.quote(nodes, n.kids.get(i));
+                    J.quote(ops, n.kids.get(i));
                 }
-                nodes.append("]}");
+                ops.append("]}}");
+                count++;
             }
-            if (old != null) {
-                for (String key : old.nodes.keySet()) {
-                    if (!w.nodes.containsKey(key)) {
-                        comma(drop).append("{\"w\":").append(w.id).append(",\"k\":");
-                        J.quote(drop, key);
-                        drop.append('}');
-                    }
+            Map<String, String> parent = new HashMap<>();
+            for (Node o : old.nodes.values()) {
+                for (String k : o.kids) {
+                    parent.put(k, o.key);
                 }
             }
+            for (Node o : old.nodes.values()) {
+                String p = parent.get(o.key);
+                if (!w.nodes.containsKey(o.key) && (p == null || w.nodes.containsKey(p))) {
+                    comma(ops).append("{\"op\":\"remove\",\"key\":");
+                    J.quote(ops, o.key);
+                    ops.append('}');
+                    count++;
+                }
+            }
+            boolean own = !old.json.equals(w.json) || !eq(old.root, w.root);
+            if (!own && count == 0) {
+                continue;
+            }
+            if (count > WHOLE_OPS && count > w.nodes.size() / 2) {
+                window(comma(added), w);
+                continue;
+            }
+            comma(changed).append("{\"id\":").append(w.id).append(",\"hash\":\"").append(w.hash).append('"');
+            if (own) {
+                changed.append(",\"window\":{").append(w.json).append(",\"root\":");
+                if (w.root == null) {
+                    changed.append("null");
+                } else {
+                    J.quote(changed, w.root);
+                }
+                changed.append('}');
+            }
+            changed.append(",\"ops\":[").append(ops).append("]}");
         }
-        StringBuilder gone = new StringBuilder();
+        StringBuilder removed = new StringBuilder();
         for (Win w : a.windows) {
             if (!present.contains(w.id)) {
-                comma(gone).append(w.id);
+                comma(removed).append(w.id);
             }
         }
         boolean orderChanged = a.windows.size() != b.windows.size();
         for (int i = 0; !orderChanged && i < b.windows.size(); i++) {
             orderChanged = a.windows.get(i).id != b.windows.get(i).id;
         }
-        boolean headChanged = !a.focus.equals(b.focus) || !eq(a.ime, b.ime) || !a.displays.equals(b.displays);
-        if (windows.length() == 0 && nodes.length() == 0 && drop.length() == 0 && gone.length() == 0 && !orderChanged && !headChanged) {
+        boolean displaysChanged = !a.displays.equals(b.displays);
+        boolean focusChanged = !a.focus.equals(b.focus);
+        if (added.length() == 0 && changed.length() == 0 && removed.length() == 0 && !orderChanged && !displaysChanged && !focusChanged) {
             return null;
         }
-        return "{" + head("diff", b) + ",\"base\":" + a.seq + ",\"order\":[" + order + "],\"windows\":[" + windows + "],\"gone\":[" + gone
-                + "],\"nodes\":[" + nodes + "],\"drop\":[" + drop + "]}";
+        StringBuilder out = new StringBuilder("{").append(head("diff", b)).append(",\"base_seq\":").append(a.seq)
+                .append(",\"windows\":{\"added\":[").append(added).append("],\"removed\":[").append(removed)
+                .append("],\"changed\":[").append(changed).append("]}");
+        // The order goes whenever it changed, and whenever a window is added (or sent whole) or removed.
+        if (orderChanged || added.length() > 0 || removed.length() > 0) {
+            out.append(",\"order\":[").append(order).append(']');
+        }
+        if (displaysChanged) {
+            out.append(",\"displays\":").append(b.displays);
+        }
+        if (focusChanged) {
+            out.append(",\"focus\":").append(b.focus);
+        }
+        return out.append('}').toString();
     }
 
     static StringBuilder comma(StringBuilder sb) {
@@ -775,10 +1163,10 @@ public final class SimeeUi {
 
     // ---- Watching ----------------------------------------------------------------------------
 
-    /** The watch stream's state, touched only on the `work` thread. */
+    /** The watch stream's state, and the watcher list's changes, only on the `work` thread. */
     static final class Watch {
         static Obs base;
-        static long lastHash;
+        static long lastStructural;
         static boolean pending;
         static boolean scheduled;
         static boolean animating;
@@ -827,12 +1215,12 @@ public final class SimeeUi {
                 schedule();
                 return;
             }
-            if (s.hash == lastHash) {
+            if (s.structural == lastStructural) {
                 animating = true;
                 animationEnd = SystemClock.uptimeMillis() + ANIMATION_MS;
             } else {
                 animating = false;
-                lastHash = s.hash;
+                lastStructural = s.structural;
             }
             String d = base == null ? null : diff(base, s);
             if (d != null) {
@@ -845,8 +1233,8 @@ public final class SimeeUi {
         /**
          * A watcher joins, or rejoins to resync: it gets the whole screen as of the frame the other
          * watchers hold, so the diffs they get keep following. When the screen changed, they get the
-         * diff to it first and everyone moves on; when it didn't, the base stays where it is (an
-         * extraction counts a new seq, and moving the base to it would leave them a frame behind).
+         * diff to it first and everyone moves on; when it didn't, the base stays where it is (a read
+         * counts a new seq, and moving the base to it would leave them a frame behind).
          */
         static void join(Client c) {
             if (c.closed || !c.watching) {
@@ -869,9 +1257,18 @@ public final class SimeeUi {
                     broadcast(d);
                 }
             }
-            lastHash = s.hash;
+            lastStructural = s.structural;
             if (c.send(full(base))) {
                 watchers.addIfAbsent(c);
+            }
+        }
+
+        /** A watcher leaves: `unwatch` (answered), or its connection ended. */
+        static void leave(Client c, boolean answer) {
+            c.watching = false;
+            watchers.remove(c);
+            if (answer) {
+                c.send("{\"t\":\"unwatched\"}");
             }
         }
 
@@ -910,7 +1307,7 @@ public final class SimeeUi {
         final LocalSocket socket;
         OutputStream out;
         volatile boolean closed;
-        /** Set by `watch`, cleared by `unwatch` and on disconnect: whether a resync rejoins. */
+        /** Whether a resync rejoins: set by `watch`, cleared by `unwatch` and on disconnect, on the watch thread. */
         volatile boolean watching;
         // Guarded by `this`.
         private final ArrayDeque<Frame> queue = new ArrayDeque<>();
@@ -977,10 +1374,24 @@ public final class SimeeUi {
             }
         }
 
+        /**
+         * Ends the connection: both ways shut first, which wakes this client's reader and writer
+         * threads where a bare close may not (Linux).
+         */
         synchronized void close() {
             closed = true;
             queue.clear();
             notifyAll();
+            try {
+                socket.shutdownInput();
+            } catch (IOException ignored) {
+                // Already shut.
+            }
+            try {
+                socket.shutdownOutput();
+            } catch (IOException ignored) {
+                // Already shut.
+            }
             try {
                 socket.close();
             } catch (IOException ignored) {
@@ -1064,8 +1475,7 @@ public final class SimeeUi {
             } catch (IOException e) {
                 // The peer went away.
             } finally {
-                watching = false;
-                watchers.remove(this);
+                work.post(() -> Watch.leave(this, false));
                 if (writer == null) {
                     close();
                 } else {
@@ -1087,21 +1497,29 @@ public final class SimeeUi {
                     }
                     break;
                 case "watch": {
-                    // On the watch thread, which never blocks on a client; waited for so that the
-                    // whole frame goes out before the answer to any later request.
-                    watching = true;
+                    // On the watch thread, which never blocks on a client and is the only thread that
+                    // changes `watching` and the watcher list; waited for so that the whole frame
+                    // goes out before the answer to any later request. A timeout and the join race
+                    // for `taken`: whichever takes it decides, so a timed-out watch never joins later.
+                    final AtomicBoolean taken = new AtomicBoolean();
                     final CountDownLatch joined = new CountDownLatch(1);
                     work.post(() -> {
                         try {
-                            Watch.join(this);
+                            if (taken.compareAndSet(false, true)) {
+                                watching = true;
+                                Watch.join(this);
+                            }
                         } finally {
                             joined.countDown();
                         }
                     });
                     try {
                         if (!joined.await(JOIN_LIMIT_MS, TimeUnit.MILLISECONDS)) {
-                            watching = false;
-                            send(error("timeout", "the watch thread didn't take the watch within " + JOIN_LIMIT_MS + " ms"));
+                            if (taken.compareAndSet(false, true)) {
+                                send(error("timeout", "the watch thread didn't take the watch within " + JOIN_LIMIT_MS + " ms"));
+                            } else {
+                                joined.await();
+                            }
                         }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
@@ -1109,9 +1527,8 @@ public final class SimeeUi {
                     break;
                 }
                 case "unwatch":
-                    watching = false;
-                    watchers.remove(this);
-                    send("{\"t\":\"unwatched\"}");
+                    // On the watch thread, after any join or diff already posted: nothing follows `unwatched`.
+                    work.post(() -> Watch.leave(this, true));
                     break;
                 case "ping":
                     send("{\"t\":\"pong\",\"up\":" + SystemClock.uptimeMillis() + "}");
@@ -1129,50 +1546,7 @@ public final class SimeeUi {
 
     // ---- JSON --------------------------------------------------------------------------------
 
-    /** Writes JSON object members; null strings are left out. */
     static final class J {
-        final StringBuilder sb = new StringBuilder();
-
-        J key(String k) {
-            if (sb.length() > 0) {
-                sb.append(',');
-            }
-            sb.append('"').append(k).append("\":");
-            return this;
-        }
-
-        J str(String k, String v) {
-            if (v != null) {
-                key(k);
-                quote(sb, v);
-            }
-            return this;
-        }
-
-        J num(String k, long v) {
-            key(k).sb.append(v);
-            return this;
-        }
-
-        J bool(String k, boolean v) {
-            key(k).sb.append(v);
-            return this;
-        }
-
-        J raw(String k, String json) {
-            key(k).sb.append(json == null ? "null" : json);
-            return this;
-        }
-
-        J bounds(String k, Rect b) {
-            key(k).sb.append('[').append(b.left).append(',').append(b.top).append(',').append(b.right).append(',').append(b.bottom).append(']');
-            return this;
-        }
-
-        String body() {
-            return sb.toString();
-        }
-
         /** A JSON string; an unpaired surrogate becomes U+FFFD, which JSON parsers accept. */
         static void quote(StringBuilder sb, String s) {
             sb.append('"');
