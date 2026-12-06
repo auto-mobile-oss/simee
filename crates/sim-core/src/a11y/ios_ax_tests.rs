@@ -156,6 +156,34 @@ fn a_window_that_reports_pixels_is_not_scaled_again() {
 }
 
 #[test]
+fn a_window_reports_pixels_by_its_frame_alone_whatever_its_class() {
+    // The status bar window above is 402 x 874 points, ordinary 3x scaling, so only the root scene
+    // window there needs the heuristic. Here the frame decides: windows of one class whose frames
+    // are the whole screen in pixels (either orientation) are not scaled again, a window that is
+    // merely screen-sized in points is, and so is one a pixel off the screen's size.
+    let window = |frame: [f64; 4]| json!({"class": "UIWindow", "type": 2, "frame": frame, "children": [{"class": "UIView", "frame": [10.0, 20.0, 30.0, 40.0]}]});
+    let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+    "class": "App", "type": 1, "children": [
+        window([0.0, 0.0, 1206.0, 2622.0]),
+        window([0.0, 0.0, 2622.0, 1206.0]),
+        window([0.0, 0.0, 402.0, 874.0]),
+        window([0.0, 0.0, 1206.0, 2300.0]),
+    ]}}]});
+    let o = match parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let sizes: Vec<(i32, i32)> = o.windows.iter().map(|w| w.bounds.map(|b| (b.width, b.height)).expect("bounds")).collect();
+    assert_eq!(sizes, [(1206, 2622), (2622, 1206), (1206, 2622), (3618, 6900)]);
+    // The nodes inside follow their window's scale: 1 in a pixel window, 3 in the others.
+    let child: Vec<Bounds> = o.windows.iter().map(|w| w.root.children[0].bounds.expect("bounds")).collect();
+    assert_eq!(child[0], Bounds { x: 10, y: 20, width: 30, height: 40 });
+    assert_eq!(child[1], child[0]);
+    assert_eq!(child[2], Bounds { x: 30, y: 60, width: 90, height: 120 });
+    assert_eq!(child[3], child[2]);
+}
+
+#[test]
 fn edges_round_half_away_from_zero() {
     let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
     "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0, 0, 402, 874], "children": [
