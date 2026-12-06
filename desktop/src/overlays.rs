@@ -45,6 +45,9 @@ pub const LOUPE: f32 = 128.0;
 const LOUPE_GAP: f32 = 18.0;
 /// The magnifier's zooms: points per device pixel.
 pub const ZOOMS: [u32; 3] = [4, 8, 16];
+/// The record bar's height: its 30-point button and 5 points of padding above and below.
+const RECORD_BAR_H: f32 = 40.0;
+
 /// The readout's key, and its inset from the stage's corner.
 pub const READOUT: &str = "overlay-readout";
 const INSET: f32 = 8.0;
@@ -649,7 +652,7 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
         .child(cell)
 }
 
-/// The readout over the stage's bottom-right corner (top-right in the 3D view): what is on, the ruler's reading, the picked
+/// The readout over the stage's bottom-right corner, above the record bar (top-right in the 3D view): what is on, the ruler's reading, the picked
 /// colors (a press copies one's hex) and their contrast.
 pub fn readout(s: &State) -> Option<El> {
     if !shown(s) {
@@ -660,7 +663,10 @@ pub fn readout(s: &State) -> Option<El> {
     // Over the top-right corner the readout covers the Dynamic Island once the stage is narrow or
     // a pick is long (#190): flat, it sits in the bottom-right corner, where no cutout is. The 3D
     // view's bottom-right is the look panel's.
-    let pin = if s.scene.view3d.on { (None, Some(INSET), Some(INSET), None) } else { (None, None, Some(INSET), Some(INSET)) };
+    // Above the record bar (bottom center, 40 points tall), never over its button (#2147).
+    let bar = if s.media { crate::record::INSET } else { crate::record::INSET.max(crate::scene::hud_bottom(s)) };
+    let above = bar + RECORD_BAR_H + INSET;
+    let pin = if s.scene.view3d.on { (None, Some(INSET), Some(INSET), None) } else { (None, None, Some(INSET), Some(above)) };
     let mut panel = col()
         .key(READOUT)
         .pin(pin.0, pin.1, pin.2, pin.3)
@@ -728,7 +734,7 @@ pub fn scene_android(s: &mut State) {
 }
 
 /// `--scene overlays-loupe`: the iPhone with the magnifier at 8x under the pointer and one picked
-/// color, the readout beside the island, never over it (#190).
+/// color: the readout clears the island (#190) and the record button (#2147).
 pub fn scene_loupe(s: &mut State) {
     crate::demo(s);
     let o = &mut s.overlays;
@@ -1280,6 +1286,26 @@ mod tests {
                 || readout[1] >= island[1] + island[3]
                 || island[1] >= readout[1] + readout[3];
             assert!(apart, "{width}: the readout {readout:?} covers the island {island:?}");
+        }
+    }
+
+    #[test]
+    fn the_readout_clears_the_record_button_and_the_button_still_takes_its_press() {
+        let sizes = [crate::panes::MIN_WINDOW, (900.0, 700.0), (1240.0, 870.0), (1600.0, 1000.0), (2400.0, 1400.0)];
+        for size in sizes {
+            for scene in [scene_loupe as fn(&mut State), scene_android] {
+                let rt = window_of(scene, size);
+                let readout = info(&rt, READOUT).expect("the readout").rect;
+                let button = info(&rt, crate::record::BUTTON_KEY).expect("the record button").rect;
+                let apart = readout[0] >= button[0] + button[2]
+                    || button[0] >= readout[0] + readout[2]
+                    || readout[1] >= button[1] + button[3]
+                    || button[1] >= readout[1] + readout[3];
+                assert!(apart, "{size:?}: the readout {readout:?} covers the record button {button:?}");
+                let (x, y) = (button[0] + button[2] / 2.0, button[1] + button[3] / 2.0);
+                let picked = rt.element_at_with(x, y, rune::Pick::new().interactive(true)).expect("the button takes the press");
+                assert_eq!(picked.key(), Some(crate::record::BUTTON_KEY), "{size:?}");
+            }
         }
     }
 

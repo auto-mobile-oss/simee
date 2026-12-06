@@ -33,8 +33,11 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed, hud, hud-android, hud-3d, overlays,
-//! overlays-android, overlays-android-light, overlays-android-os, overlays-loupe, overlays-loupe-light, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed,
+//! hud, hud-android, hud-3d, overlays,
+//! overlays-android, overlays-android-light, overlays-android-os,
+//! overlays-loupe, overlays-loupe-light,
+//! `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
 //! playback, playback-foldable, playback-watch and their -light, preferences-edit, preferences-add,
 //! preferences-delete, preferences-relaunch); a release
 //! build needs `--features tooling` for it.
