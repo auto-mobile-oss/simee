@@ -229,6 +229,13 @@ impl Settler {
     }
 }
 
+/// How often an iOS settle wait reads the device's process tree. A walk reads the host's process
+/// table and the CPU of the device's few hundred processes (libproc, no spawn), so twice a second
+/// costs little and a settle is reported within 0.5 s of the window going quiet instead of 1 s.
+/// The window itself is unchanged: a late burst still has to leave a whole quiet window behind
+/// it. An Android wait reads its tree over adb and keeps [`Host`]'s 1 s.
+pub const IOS_SAMPLE_EVERY: Duration = Duration::from_millis(500);
+
 /// How many devices `boot_many` boots at once by default on a host with `cpus` logical CPUs: a
 /// boot storm keeps about four cores busy, so a quarter of the host's CPUs, at least 2.
 pub fn default_concurrency(cpus: usize) -> usize {
@@ -454,6 +461,43 @@ mod tests {
         assert_eq!(settled_at, Some(6));
         assert!(s.cpu_pct().is_some_and(|p| (p - 2.0).abs() < 0.01), "{:?}", s.cpu_pct());
         assert_eq!(s.procs(), 3);
+    }
+
+    /// Samples every [`IOS_SAMPLE_EVERY`] from 0 to `until` s of a tree whose SpringBoard uses
+    /// `pct(t)` % of a core at time `t`; the first time it reads settled.
+    fn settles_at(rule: Rule, until: f64, pct: impl Fn(f64) -> f64) -> Option<f64> {
+        let mut s = Settler::new(rule);
+        let step = IOS_SAMPLE_EVERY.as_secs_f64();
+        let (mut cpu, mut t) = (0.0, 0.0);
+        while t <= until {
+            if s.push(t, sample(cpu)) {
+                return Some(t);
+            }
+            cpu += pct(t) / 100.0 * step;
+            t += step;
+        }
+        None
+    }
+
+    #[test]
+    fn half_second_samples_settle_within_half_a_second_of_the_window() {
+        // A boot storm (400 %) for the first 4 s, then 2 %: the 10 s window is quiet from 14 s,
+        // read at 14 s (a 1 s sampler could only say so on a whole second).
+        let at = settles_at(Rule::default(), 40.0, |t| if t < 4.0 { 400.0 } else { 2.0 });
+        assert_eq!(at, Some(14.0));
+    }
+
+    #[test]
+    fn a_late_burst_after_a_quiet_gap_is_not_a_false_settle_at_half_second_samples() {
+        // The late companion bursts of the 2026-11-24 settle investigation: busy for 2 s, quiet
+        // for 5 s, a 1 s burst at 400 % from 7 s, quiet again. The default 10 s window never
+        // reads settled before a whole window after the burst, however often it is sampled.
+        let pct = |t: f64| if t < 2.0 || (7.0..8.0).contains(&t) { 400.0 } else { 1.0 };
+        let at = settles_at(Rule::default(), 60.0, pct).expect("settles after the burst");
+        assert_eq!(at, 18.0, "a whole window after the burst, and no later");
+        // A 5 s window, the shorter one #112 asks to measure, would have settled in the gap.
+        let short = Rule { window: Duration::from_secs(5), ..Rule::default() };
+        assert_eq!(settles_at(short, 60.0, pct), Some(7.0), "the 5 s gap reads settled with a 5 s window");
     }
 
     #[test]
