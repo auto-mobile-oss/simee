@@ -6,10 +6,11 @@ it. One resident reader per device produces it: on Android an `app_process` serv
 UiAutomation (#2104), on iOS an in-device accessibility helper (#2118). Nothing is installed in the
 device or the app.
 
-The first cut is Android's reader and its codec in `crates/sim-core/src/a11y/wire.rs` (#2104, PR
-#2124). That code speaks the reader's own protocol, described in [The Android reader
-protocol](#the-android-reader-protocol-first-cut). It does not yet produce everything this page
-specifies; [Gaps in the first cut](#gaps-in-the-first-cut) lists each difference.
+The first cut is Android's reader (#2104, PR #2124), which speaks this format itself since #2113:
+`crates/sim-android/native/SimeeUi.java` sends v1 frames, and `crates/sim-core/src/a11y/wire.rs`
+holds the typed frames, the hash and the receiver that applies diffs. [The Android reader
+protocol](#the-android-reader-protocol-first-cut) describes the transport between them; [Gaps in the
+first cut](#gaps-in-the-first-cut) lists what still differs from this page.
 
 ## Commands
 
@@ -509,87 +510,58 @@ pixels on Android and points on iOS, so only iOS divides by the scale.
 
 ## The Android reader protocol (first cut)
 
-This is what PR #2124 implements: the protocol between the Android reader and simee, in
-`crates/sim-core/src/a11y/wire.rs` (codec and screen model), `crates/sim-android/native/SimeeUi.java`
-(the server) and `crates/sim-android/src/ui.rs` (the client). It is internal; the envelope above is
-what simee answers.
+How simee reaches the Android reader: `crates/sim-android/native/SimeeUi.java` (the server),
+`crates/sim-android/src/ui.rs` (the client) and `crates/sim-core/src/a11y/wire.rs` (the frames, the
+hash and the receiver). The frames on this socket are the v1 frames above; only the transport and the
+reader's own replies are internal.
 
 - Transport: the abstract socket `simee-ui`, reached by `adb forward tcp:0 localabstract:simee-ui`.
   A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, both ways; a client
   refuses a frame over 64 MiB.
 - Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`.
-- Answers carry `t`: `observe` (a whole screen), `diff`, `pong {up}`, `unwatched`, `released`, and
-  `error {code, msg}` with `code` `busy` (another UiAutomation client holds the connection),
-  `extract` or `bad_request`.
-- A screen frame's head: `seq`, `up` (device uptime in ms), `ms` (read time in ms), `api` (the SDK
-  level), `displays` (`[{id, w, h, rot, dpi, name?}]`), `focus {input, a11y}` (each `{w, k}` or
-  null) and `ime` (the input method's window id or null). Then `windows`, topmost first.
-- A window: `id`, `type` (`application`, `input_method`, `system`, `accessibility_overlay`,
-  `split_screen_divider`, `magnification_overlay`), `layer`, `b` (`[left, top, right, bottom]` in
-  pixels), `active`, `focused`, `display`, `pkg`, `title`, `a11y_focused`, `pip`, and `root`.
-- A node, with short names to keep frames small: `k` (the key), `cls`, `text`, `desc`, `hint`, `id`
-  (resource id), `err`, `sd`, `pane`, `tip`, `uid`, `pkg` (only when it differs from the window's),
-  `b`, `f` (flag bits), `a` (actions), `range`, `coll`, `item`, `it`, `lr`, `max`, `z`, and `c`
-  (children). Empty text fields are left out. Reading stops 256 levels deep.
-- A diff: the head, `base` (the `seq` it applies to), `order` (every window id after the change),
-  `windows` (windows added or whose fields or root changed, with `r`, the root's key), `gone`
-  (windows closed), `nodes` (each added or changed node with its window `w`, its own fields and
-  `ck`, its children's keys) and `drop` (`{w, k}` of nodes removed from windows that remain).
-- `Screen` keeps windows and nodes by key while watching. `Screen::apply` refuses a diff whose `base`
-  isn't its `seq`, that leaves a window reaching a node never described or reaching one twice, that
-  puts a node in a window that isn't on screen, or whose `order` names a window never described, and
-  keeps what it had. A `drop` for a window it doesn't hold is ignored. `Screen::diff` gives the diff
-  between two screens, and applying it gives the second.
-- The first `watch` answer is a whole `observe` frame; diffs follow. When a second client starts
+- Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
+  apart by `t`: `pong {up}`, `unwatched`, `released`, and `error {code, msg}` with `code` `busy`
+  (another UiAutomation client holds the connection), `extract`, `timeout` (the watch thread didn't
+  take a `watch`) or `bad_request`.
+- The server fills every envelope field but the two only the host knows: the client stamps `device`
+  (the emulator's serial) on each observe frame and `captured_ns` (`sim_hostclock::mono_ns()` when the
+  frame arrived) on each observe and diff frame.
+- `epoch` is 16 random hex digits the server picks when it starts; `seq` counts every read the
+  process makes, so the reads a client sees can skip numbers.
+- The server builds each node's and window's fields once and takes both the JSON it writes and the
+  hash from them, so a window's `hash` is over exactly what is sent; `wire::window_hash` is the same
+  hash in Rust.
+- A diff sends a changed window as ops (adds and updates in pre-order, then one `remove` per removed
+  subtree), or whole in `added` when it has more than 16 ops and more than half its nodes. `order` is
+  sent whenever it changed or a window was added, sent whole or removed.
+- The first `watch` answer is a whole observe frame; diffs follow. When a second client starts
   watching, the server reads again, sends the others a diff to that read, and sends the newcomer the
-  read whole.
-- `to_a11y` turns a screen frame into one `A11yNode` tree: an `application` root, one `group` per
-  window (bottom first) with `native.window_id`, `window_type`, `layer`, `active`, `display-id`,
-  `package` and `ime`, and each window's nodes under it. The root's `native` has `rotation`,
-  `package` (the focused app), `seq` and `uptime_ms`.
+  read whole. `watch`, `unwatch` and a disconnect are handled on the server's watch thread, in order
+  with its reads, so nothing follows `unwatched`. A client 16 diffs behind has them dropped and gets a
+  whole frame once it reads again.
+- The client keeps a `wire::Frame` and checks every whole frame's hashes. `Watch::next` gives either
+  a diff, already applied, or a reset: a whole frame that replaced what it held. A diff the receiver
+  refuses ([Applying a diff](#applying-a-diff)) makes it send `watch` again and skip diffs until the
+  whole frame, which comes back as a reset; so does a whole frame the server sends on its own. A
+  refused diff right after a reset ends the watch with an error.
 - Debounce: as in [Debounce](#debounce) (`QUICK_MS` 5, `ANIMATION_MS` 100, `INTERVAL_MS` 250). Its
-  structural hash is FNV-1a 64 from the standard offset basis over the whole screen, bounds left out.
+  structural hash is the window hash with every `bounds` left out, over the whole screen.
 
 ## Gaps in the first cut
 
-Where #2124's code and this spec differ. Each needs a code change before the contract holds.
+Where the code and this spec still differ, or the spec leaves a choice open.
 
-1. There is no envelope type. Nothing in `wire.rs` produces `wire`, `frame`, `platform`, `device`,
-   `epoch`, `captured_ns` or `source`; `to_a11y` folds windows into one `A11yNode` tree instead of a
-   `windows` array. `read_ms` and `device_uptime_ms` exist only as the reader's `ms` and `up`.
-2. No `wire` version field anywhere. The server's `version` is its source hash, which only keeps a
-   stale dex from running.
-3. `displays` entries are `{id, w, h, rot, dpi, name?}`, with `dpi` and no `scale`; the spec's are
-   `{id, width, height, scale, rotation}`.
-4. Window `kind` is Android's type name (`application`, `input_method`, ...), not the shared kinds.
-   `alert` and `status_bar` can't come from the type alone; the rule for them is undecided.
-5. Windows have no `pid` (AccessibilityWindowInfo doesn't give one) and no `hash`. They have
-   `a11y_focused`, and the head has `ime`, which the spec leaves out.
-6. `focus` is `{input, a11y}`, each `{w, k}`; the spec has one `{window, node}`. Where accessibility
-   focus goes is undecided.
-7. The node's key is `native.key` after `to_a11y`, not a top-level `key`.
-8. The hash leaves bounds out, covers the whole screen rather than each window, mixes Java `char`s
-   (UTF-16 code units) with a `0xff` byte after each field instead of the byte stream in
-   [Hashing](#hashing), stops with the tree at 256 levels, and is never sent, so a receiver can't
-   check a tree it built from diffs.
-9. The diff shape differs: flat `nodes` upserts and `drop` refs across windows, `gone`, `order` and
-   `base`, instead of `windows {added, removed, changed: [{id, hash, window?, ops}]}` and `base_seq`.
-   There is no add/update distinction, no whole-window resend for a window that changed too much,
-   no timing fields, and a `drop` names each removed node rather than the top of its subtree.
-10. The cursor `watch {device, cursor, wait_ms}` isn't there: the reader pushes on a socket, and
-    `sim_android::ui::Watch::next` reads the next diff. The API layer (#2121) owns the cursor and the
-    [error codes](#errors) other than `busy` and `extract`.
-11. `to_a11y` keeps `content-desc` or `text` in `label`, not both, and has no `native.text` or
-    `native.desc`, so a node other than a text field that has both loses its text (a text field keeps
-    the description in `label` and the text in `value`); AutoMobile reads both fields.
-12. `rotation` is reported per display as a quarter-turn count and on the root as `native.rotation`;
-    the envelope has none.
-13. iOS: nothing yet (#2117, #2118); `source: "axserver"`, `native.traits` and the iOS key rule are
-    unimplemented.
-14. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
-    `global_action` are #2115's work.
-15. `seq` is a per-process counter (`SimeeUi.SEQ`) that starts at 1 again when the server restarts,
-    and nothing names the reader instance, so a stale `base` can match a different tree.
-16. `Screen::apply` refuses and accepts differently from [Applying a diff](#applying-a-diff): it also
-    refuses a node in a window that isn't on screen and an `order` naming a window never described,
-    and it ignores a `drop` for a window it doesn't hold, where the spec refuses.
+1. Window `kind` is never `alert` or `status_bar` on Android: they can't come from the window type
+   alone, and the rule for them is undecided. A window type a later Android adds reads as `system`.
+2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
+3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
+   `accessibility_focused` in `native.flags`. Where it goes is undecided.
+4. The reader stops 256 levels deep, and the Rust receiver refuses a frame whose tree is deeper than
+   about 60 levels (serde_json's default nesting limit of 128).
+5. The cursor `watch {device, cursor, wait_ms}` isn't there: the reader pushes on a socket, and
+   `sim_android::ui::Watch::next` gives the next diff or a reset. The API layer (#2121) owns the
+   cursor and the [error codes](#errors) other than `busy` and `extract`.
+6. iOS: nothing yet (#2117, #2118); `source: "axserver"`, `native.traits` and the iOS key rule are
+   unimplemented.
+7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
+   `global_action` are #2115's work.
