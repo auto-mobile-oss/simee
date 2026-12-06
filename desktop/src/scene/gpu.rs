@@ -43,6 +43,7 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
+use rune::wgpu;
 #[cfg(test)]
 use sim_core::body::Face;
 use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};

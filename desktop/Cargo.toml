@@ -32,10 +32,8 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 # (the C runtime's SIGINT and SIGBREAK, through `signal_hook::flag`; the iterator is unix only). The
 # root workspace's entry, repeated here because this is a workspace of its own.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
-# The 3D view's own pipeline (`src/scene/`) in a Rune compositor, which hands it Rune's wgpu
-# device. Rune doesn't re-export wgpu: this is the version and features Rune already builds, so
-# it adds no crate (its backends come from Rune's per-target features). Bump it with Rune's.
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
+# The 3D view's own pipeline (`src/scene/`) draws with Rune's wgpu through `rune::wgpu`, so no
+# wgpu entry of its own.
 rune = { git = "https://github.com/anomalyco/rune", rev = "abfa9dbb48d3654453f2eef44dc3a12bb22eae55" }
 
 # HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
