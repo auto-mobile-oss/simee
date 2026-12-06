@@ -52,6 +52,9 @@ pub fn effect(method: &str) -> Option<Effect> {
     use Effect::*;
     Some(match method {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
+        // The UI reader (#2121): reads the screen; starting the reader takes the device's one
+        // UiAutomation connection, which another client then can't have until it is released.
+        "observe" | "watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -406,7 +409,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" => Observe,
+        | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
