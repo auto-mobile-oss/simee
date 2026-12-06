@@ -463,6 +463,7 @@ fn a_switched_image_reports_its_stale_golden_and_the_rebuild() {
     let cmd = g["rebuild"].as_str().expect("command");
     assert!(cmd.starts_with("simee create golden-rebuild ") && cmd.ends_with("&& simee delete golden-rebuild"), "{cmd}");
     assert!(!cmd.contains("farm-1") && !cmd.contains("pixel"), "never an AVD a person or job uses: {cmd}");
+    assert!(g["shape"].as_str().is_some_and(|n| n.contains("default shape only") && n.contains("create")), "{g}");
     assert_eq!(golden_step(&inv, "system-images;android-35;default;arm64-v8a", "3")["status"], "none");
     assert!(golden_step(&inv, ID, "3").is_null(), "only system images have goldens");
 }

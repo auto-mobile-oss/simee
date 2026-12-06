@@ -493,8 +493,15 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    `tooling_cleanup` offers a golden only once its image is no longer installed, so an in-place
    switch leaves them to the build. After a rollback and re-apply a golden that already matches
    the installed revision is not listed as stale, and `rebuild` is `null`. Without the rebuild the
-   next `create` pays the first boot (190 to 200 s in software mode,
-   docs/research/software-mode-profile.md).
+   next `create` pays the first boot: 381.4 s on a fresh userdata in software mode, one run on
+   a Linux VM ([benchmarks.md](benchmarks.md), "On GitHub's `ubuntu-latest`").
+
+   The throwaway AVD has the default shape, and a golden's key includes the AVD's shape (screen,
+   data partition size, hardware keys, `boot.prop`), of which `golden.ini` keeps only a hash. The
+   result's `shape` says so: the command covers the default shape only. A farm on a tablet or
+   another profile adds its own `create` flags (`--device`, profile) to the command; otherwise the
+   build removes the old golden of that image, publishes a default-shaped one, and the farm's next
+   `create` still pays a full first boot.
 4. **Pre-warm the dyld shared cache (iOS runtimes).** `tooling_apply {platform: "ios"}` builds
    the new runtime's cache after adding it (`prewarm: false` skips it); by hand:
    `xcrun simctl runtime dyld_shared_cache update <runtime id>`. Pass the runtime identifier

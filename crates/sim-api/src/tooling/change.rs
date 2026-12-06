@@ -300,8 +300,10 @@ fn golden_step(inventory: &Value, id: &str, installed: &str) -> Value {
         .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["revision"].as_str().map(str::to_owned))))
         .collect();
     match tooling_apply::GoldenPlan::new(id, installed, &goldens, avds_of(inventory, id).len()) {
-        Some(p) => json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(),
-            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden) and deletes it; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"}),
+        Some(p) => {
+            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(), "shape": tooling_apply::SHAPE_NOTE,
+            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden) and deletes it; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"})
+        }
         None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
     }
 }

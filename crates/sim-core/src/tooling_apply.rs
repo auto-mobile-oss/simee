@@ -49,6 +49,12 @@ pub struct GoldenPlan {
     pub current: bool,
 }
 
+/// What the rebuild covers. A golden's key includes the AVD's shape (screen, data partition size,
+/// hardware keys, `boot.prop`) and `golden.ini` keeps only a hash of it, so the shape of a stale
+/// golden can't be recovered. The throwaway AVD has the default shape, and the build removes every
+/// golden of the image's package, whatever its shape.
+pub const SHAPE_NOTE: &str = "covers the default shape only: a farm on another profile (a tablet, another screen or data size) adds its own `create` flags (`--device`, profile) to the command, or its next `create` still pays a full first boot";
+
 /// The throwaway AVD's name.
 pub const REBUILD_AVD: &str = "golden-rebuild";
 
