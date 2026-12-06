@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'SimeeDesktop.psm1') -Force
 
 $w = Wait-AppWindow -ProcessId $ProcessId -Seconds $WaitSeconds
-if (-not $w) { Write-Error "process $ProcessId has no visible top-level window after $WaitSeconds s"; exit 1 }
+if (-not $w) { Write-Error "process $ProcessId has no visible, titled top-level window after $WaitSeconds s"; exit 1 }
 $lines = @(Get-UiaTree -Hwnd $w.Hwnd -MaxDepth $MaxDepth | Format-UiaTree)
 if ($Path) {
   $lines | Set-Content -Path $Path -Encoding utf8

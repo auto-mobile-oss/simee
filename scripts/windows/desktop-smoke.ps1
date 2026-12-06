@@ -188,7 +188,7 @@ try {
   $win = Wait-AppWindow -ProcessId $script:procId -Seconds $LaunchSeconds -Process $script:proc
   $took = [Math]::Round(([DateTime]::UtcNow - $started).TotalSeconds, 1)
   if (-not $win) {
-    $why = if ($script:proc.HasExited) { "the app exited with code $($script:proc.ExitCode) before showing a window" } else { "no visible top-level window after $LaunchSeconds s" }
+    $why = if ($script:proc.HasExited) { "the app exited with code $($script:proc.ExitCode) before showing a window" } else { "no visible, titled top-level window after $LaunchSeconds s" }
     Add-Result -Step '1 launch' -Check 'window found by process id' -Status 'fail' -Detail $why
     Write-Diagnostics 'no window'
     throw 'stop'
