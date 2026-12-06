@@ -27,7 +27,7 @@ refused() { # port, expected message
   local out rc
   out=$("$here/soft-host.sh" --emu /bin/true --simee /bin/true --skip-build --skip-boot --out "$work" --port "$1" 2>&1)
   rc=$?
-  if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q "$2"; then echo ok; fi
+  if [ "$rc" = 2 ] && grep -q "$2" <<<"$out"; then echo ok; fi
 }
 check "--port 5554 (a protected console) is refused, exit 2" "$(refused 5554 protected)"
 check "--port 5555 (odd) is refused, exit 2" "$(refused 5555 odd)"
@@ -50,19 +50,19 @@ PY
 )"
 # cloud-host.sh: --plan names the host's kind and the commands it would run, and runs nothing.
 check "cloud-host.sh: a Claude cloud session is detected" "$(
-  CLAUDE_CODE_REMOTE=true GITHUB_ACTIONS='' "$here/cloud-host.sh" --plan --out "$work/cloud" | grep -q '^kind: claude-cloud$' && echo ok
+  grep -q '^kind: claude-cloud$' <<<"$(CLAUDE_CODE_REMOTE=true GITHUB_ACTIONS='' "$here/cloud-host.sh" --plan --out "$work/cloud")" && echo ok
 )"
 check "cloud-host.sh: a GitHub Actions runner is detected" "$(
-  CLAUDE_CODE_REMOTE='' GITHUB_ACTIONS=true "$here/cloud-host.sh" --plan --out "$work/cloud" | grep -q '^kind: github-actions$' && echo ok
+  grep -q '^kind: github-actions$' <<<"$(CLAUDE_CODE_REMOTE='' GITHUB_ACTIONS=true "$here/cloud-host.sh" --plan --out "$work/cloud")" && echo ok
 )"
 check "cloud-host.sh: --kind wins, and options after -- go to soft-host.sh" "$(
   out=$(CLAUDE_CODE_REMOTE=true "$here/cloud-host.sh" --plan --kind hive --rounds 5 --out "$work/cloud" -- --memory 2048)
-  printf '%s\n' "$out" | grep -q '^kind: hive$' &&
-    printf '%s\n' "$out" | grep -q '^soft-host: .*soft-host.sh --build-qemu --out .*/cloud-host-hive-[0-9-]* --rounds 5 --memory 2048$' &&
-    printf '%s\n' "$out" | grep -q '^encode: .*encode-linux.sh --out .* --rounds 5$' && echo ok
+  grep -q '^kind: hive$' <<<"$out" &&
+    grep -q '^soft-host: .*soft-host.sh --build-qemu --out .*/cloud-host-hive-[0-9-]* --rounds 5 --memory 2048$' <<<"$out" &&
+    grep -q '^encode: .*encode-linux.sh --out .* --rounds 5$' <<<"$out" && echo ok
 )"
 check "cloud-host.sh: --skip-encode leaves the encoder out" "$(
-  "$here/cloud-host.sh" --plan --skip-encode --out "$work/cloud" | grep -q '^encode: skipped$' && echo ok
+  grep -q '^encode: skipped$' <<<"$("$here/cloud-host.sh" --plan --skip-encode --out "$work/cloud")" && echo ok
 )"
 check "cloud-host.sh: a bad --kind or an unknown option is refused, exit 2" "$(
   "$here/cloud-host.sh" --plan --kind 'Bad Kind' >/dev/null 2>&1

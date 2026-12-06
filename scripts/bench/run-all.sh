@@ -147,7 +147,7 @@ if [ "$quiet" = 1 ]; then
   BENCH_QUIET_WAIT=0 BENCH_QUIET_WHO=run-all.sh bash "$quiet_sh" gate >/dev/null || exit 4
 fi
 if [ -n "$only" ]; then
-  for n in ${only//,/ }; do registry | grep -q "^$n|" || {
+  for n in ${only//,/ }; do grep -q "^$n|" < <(registry) || {
     echo "run-all.sh: no benchmark $n (--list)" >&2
     exit 2
   }; done
