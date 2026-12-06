@@ -169,14 +169,8 @@ jobs:
           make install
       - run: $EMU_QEMU -version
       - run: cargo build --locked --release -p simee-emu -p simee
-      - id: sdk-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sdk
-          key: sdk-android-36-default-x86_64-${{ runner.os }}-v1
       # emu's own provisioning: verified downloads, no Java.
       - name: Provision
-        if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: |
           target/release/emu -provision 36 -tag default -abi x86_64
       # The TCG leg's AVD starts from a cached golden user data (#214): the first boot's work
