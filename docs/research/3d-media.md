@@ -6,6 +6,9 @@ comparison of ways to show the motion on simee.dev. Run on an Apple M3 Max (Mac1
 2026-11-28, while the host's 1-minute load was 16 to 43, so none of the timings below is a
 quiet-host number ([bench-protocol.md](bench-protocol.md)). Sizes and SSIM do not depend on load.
 
+Scripted, storyboarded 3D capture (a timeline on the virtual clock, `scene_record`, depth of field,
+real device frames) is researched in [3d-capture.md](3d-capture.md).
+
 Nothing here is a `docs/benchmarks.md` row: the loops are not a product number, and the one live
 timing is a single run.
 
