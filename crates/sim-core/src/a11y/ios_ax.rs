@@ -85,6 +85,8 @@ struct Answer {
     #[serde(default)]
     enabled_app_accessibility: bool,
     #[serde(default)]
+    automation: Option<bool>,
+    #[serde(default)]
     processes: Vec<RawProcess>,
     #[serde(default)]
     code: Option<String>,
@@ -273,6 +275,9 @@ pub struct Observation {
     pub errors: Vec<ProcessError>,
     /// Whether this read turned ApplicationAccessibility on (the device's first).
     pub enabled_app_accessibility: bool,
+    /// Whether the device's automation mode was on at the read (`ios_automation`); `None` from a
+    /// helper that doesn't say.
+    pub automation: Option<bool>,
     /// How long the helper took, in milliseconds.
     pub helper_ms: f64,
 }
@@ -326,7 +331,14 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         }
     }
     let focus = focus(&mut windows);
-    Observation { windows, focus, errors, enabled_app_accessibility: answer.enabled_app_accessibility, helper_ms: answer.ms }
+    Observation {
+        windows,
+        focus,
+        errors,
+        enabled_app_accessibility: answer.enabled_app_accessibility,
+        automation: answer.automation,
+        helper_ms: answer.ms,
+    }
 }
 
 fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, key: String, screen: Screen) -> Window {

@@ -118,6 +118,11 @@ and keep the identity only as a hint for matching within one session.
 - Coexistence: with testmanagerd running and Maestro 1.41.0's XCTest driver used before and after, the helper's
   reads worked, and `maestro hierarchy` still returned the same tree after the helper's observer reset the
   switches. AutoMobile's XCUITest runner was not tried.
+- Follow-up (#2120, iOS 27.2): the reset happens only while testmanagerd isn't running; once an XCUITest
+  runner has started it (it stays running), an observer's exit, SIGKILL included, leaves the switches alone.
+  A runner itself turns automation mode on for its session and both switches off when it ends. A process
+  that only sets the switches leaves them when it exits, and setting them right after an observer's exit
+  sticks. `docs/observe.md` "Automation mode (iOS)" has the rules simee follows.
 
 ### S5, a host-only push: doesn't (static check)
 
