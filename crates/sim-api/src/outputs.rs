@@ -555,7 +555,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("tap", "null"),
     ("swipe", "null"),
-    ("scroll", "{strokes: number}"),
+    ("scroll", "{strokes: number, via: string}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),

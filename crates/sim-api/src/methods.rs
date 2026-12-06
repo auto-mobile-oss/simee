@@ -881,7 +881,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "scroll",
         "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
-         with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it. Answers {strokes}",
+         with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
+         screen scrolls as a trackpad does instead, with the pointer moved to (x, y). Answers {strokes, via} (via: drag or wheel)",
     ),
     (
         "pinch",

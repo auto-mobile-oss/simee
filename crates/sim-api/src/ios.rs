@@ -17,9 +17,10 @@ use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
 use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
-use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
+use sim_core::pointer::{self, Held, HeldPointer, Mover, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::{Epoch, Rotation};
+use sim_core::scroll::WheelStopped;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
@@ -2686,16 +2687,23 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
     played.map(|()| Value::Null)
 }
 
-/// `scroll` (#1243) as planned touch drags on the screen in use ([`sim_core::scroll`]): the plan
-/// needs that screen's size (upright, or the panel's with `panel`), so it is made on the input
-/// worker. The pointer service's
-/// own scroll is untried here (the issue's research step); a drag scrolls every iOS version.
+/// `scroll` (#1243). On an iPad's main screen, as a trackpad scrolls ([`wheel_on`]); elsewhere,
+/// or where the pointer service can't scroll, as planned touch drags on the screen in use
+/// ([`sim_core::scroll`]): the plan needs that screen's size (upright, or the panel's with
+/// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
+/// scrolls nothing (iOS 26.5 and 27.2), so it always drags.
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     if which == duo::Display::CarPlay {
         return Err("`scroll` is for the device's own screen, not CarPlay's".into());
     }
     let (at, dx, dy) = scroll_params(p)?;
+    if which == duo::Display::Active
+        && !panel
+        && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
+    {
+        return Ok(answer);
+    }
     let mut strokes = 0;
     input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
@@ -2703,7 +2711,43 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         strokes = plan.len();
         play(hid, screen, &sim_core::scroll::samples(&plan), None)
     })?;
-    Ok(json!({"strokes": strokes}))
+    Ok(json!({"strokes": strokes, "via": "drag"}))
+}
+
+/// `scroll` on an iPad as a trackpad does it: the pointer moves to `at` (as `pointer` moves it),
+/// then a phased scroll of `(dx, dy)` pixels in points goes to the pointer service
+/// ([`sim_core::scroll::wheel`]), resting before it ends so the content doesn't coast. `None`
+/// (drag instead) on anything but an iPad, while `pointer` holds a button, or where the runtime
+/// can't scroll the pointer ([`Hid::can_pointer_scroll`], checked before the pointer moves, so a
+/// device that drags never homes it). The device's pointer mark ([`PointerMark`]) is held from the
+/// move to the scroll's end, so another simee process's pointer can't move in between. A failure
+/// after the scroll began still ends it ([`sim_core::scroll::send_wheel`]).
+fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Result<Option<Value>, String> {
+    let boot = input.boot(udid)?;
+    if !matches!(input.pointer.get(boot), Held::Nothing) {
+        return Ok(None);
+    }
+    let scale = match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll().map(|()| hid.scale())))? {
+        Ok(scale) if scale > 0.0 => scale,
+        Ok(_) => 1.0,
+        Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
+        Err(other) => return Err(err(other)),
+    };
+    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    if plan.is_empty() {
+        return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
+    }
+    let mut mark = PointerMark::hold(input, udid)?;
+    pointer_marked(input, udid, &json!({"x": at.x, "y": at.y}), &mut mark)?;
+    let sent = input.run(udid, false, |hid, _| {
+        let started = Instant::now();
+        match sim_core::scroll::send_wheel(&plan, || started.elapsed(), sleep, |e| hid.pointer_scroll(e.dx, e.dy, e.phase)) {
+            Ok(()) => Ok(true),
+            Err(WheelStopped { error: sim_coresim::Error::Unavailable(_), sent: 0 }) => Ok(false),
+            Err(stopped) => Err(err(stopped.error)),
+        }
+    })?;
+    Ok(sent.then(|| json!({"strokes": 1, "via": "wheel"})))
 }
 
 /// `pinch`, `multi_touch`, `drag_path` and `drag_and_drop` (#1176), planned on the screen in use as `scroll` is
@@ -2851,27 +2895,102 @@ fn vision_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     Ok(json!({"yaw": next.head.yaw, "pitch": next.head.pitch, "position": next.head.position, "pinching": next.pinch.is_some()}))
 }
 
+/// This process's token in the device's pointer mark ([`Mover::owner`]): its PID with the time it
+/// first moved a pointer, so a reused PID is another owner.
+fn mark_owner() -> u64 {
+    static OWNER: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        (u64::from(std::process::id()) << 32) | (nanos as u64 & 0xffff_ffff)
+    })
+}
+
+/// How long a pointer call waits for another simee process moving the same device's pointer.
+const MARK_WAIT: Duration = Duration::from_secs(30);
+
+/// A device's pointer mark, held: `<data>/simee/pointer-mark` holds the [`Mover`] that last moved
+/// the pointer, and its `flock`, held from before a call's first move to its end, keeps two simee
+/// processes (a server, the desktop, a CLI call) from moving one pointer at once. Released on drop.
+struct PointerMark {
+    file: std::fs::File,
+    /// The mark as read when taken (`None`: none yet, or unreadable, so the call homes).
+    last: Option<Mover>,
+}
+
+impl PointerMark {
+    /// Takes `udid`'s mark, waiting up to [`MARK_WAIT`] for another process that holds it.
+    fn hold(input: &mut Input, udid: &str) -> Result<Self, String> {
+        input.boot(udid)?;
+        let data = input.device.as_ref().map(Device::data_path).ok_or("no device")?;
+        let path = Path::new(&data).join("simee").join("pointer-mark");
+        let fail = |e: std::io::Error| format!("taking the device's pointer mark ({}): {e}", path.display());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(fail)?;
+        let deadline = Instant::now() + MARK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "another simee process has been moving this device's pointer for {}s; try again when it's done",
+                        MARK_WAIT.as_secs()
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
+            }
+        }
+        let mut text = String::new();
+        let last = std::io::Read::read_to_string(&mut file, &mut text).ok().and_then(|_| Mover::parse(&text));
+        Ok(Self { file, last })
+    }
+
+    /// Writes this process's next mark, before the call moves the pointer: the mark written, or
+    /// `None` when it couldn't be (the next call homes).
+    fn claim(&mut self) -> Option<Mover> {
+        use std::io::{Seek, Write};
+        let mine = Mover::next(self.last, mark_owner());
+        let written = self.file.set_len(0).and_then(|()| self.file.rewind()).and_then(|()| self.file.write_all(mine.render().as_bytes()));
+        self.last = Some(mine);
+        written.is_ok().then_some(mine)
+    }
+}
+
 /// `pointer`: brings the iPad's pointer to a point (pixels) and hovers, clicks, presses or releases
 /// a button there, or drags from it to another. The pointer only moves relatively, so it moves on
-/// from where the last call on this server in this boot left it, or from where a held button
+/// from where the last call on this server in this boot left it (while no other simee process
+/// has moved it since: the device's [`PointerMark`]), or from where a held button
 /// (`down`) keeps it, and is homed against the screen's edges first (`sim_core::pointer`) when
-/// neither is known: the first call, after a failure or a rotation, and every
+/// neither is known: the first call, after another process's move, a failure or a rotation, and every
 /// [`pointer::REHOME_EVERY`] calls (touches, the only other input, don't move the pointer). A
 /// `down` that no later call could see (a CLI call run in its own process), an `up` with nothing held, and a
 /// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]).
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
+    pointer_request(p)?;
+    let mut mark = PointerMark::hold(input, udid)?;
+    pointer_marked(input, udid, p, &mut mark)
+}
+
+/// [`pointer_on`] holding the device's pointer mark: it moves on from where this process left the
+/// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
+/// writes its own before it sends anything.
+fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMark) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
     let boot = input.boot(udid)?;
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
+    let last = mark.last;
+    let mine = mark.claim();
     let result = input.run(udid, true, |hid, screen| {
         let screen = screen.ok_or("no screen size")?;
         // Where the pointer is known to be, under the interface orientation the screen shows now:
         // a rotation made by another process (the desktop, Simulator.app) homes it too.
         let epoch = Epoch::new(turns, screen.ui);
-        let from = kept.start(boot, epoch);
+        let from = kept.start(boot, epoch, last);
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
@@ -2936,7 +3055,7 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
         Ok((left(to, buttons), known(to, late), from.is_none(), epoch))
     });
     match result {
-        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch),
+        Ok((next, at, homed, epoch)) => input.pointer.set(boot, next, at, homed, epoch, mine),
         Err(e) => {
             input.pointer.failed(boot, held, drag_to.is_some() || matches!(action, PointerAction::Click | PointerAction::Down));
             return Err(e);

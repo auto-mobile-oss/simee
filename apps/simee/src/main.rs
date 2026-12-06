@@ -567,7 +567,8 @@ enum Cmd {
         edge: Option<String>,
     },
     /// Scroll what is at a point by --dx/--dy pixels (dy > 0 scrolls down, dx > 0 right), with
-    /// touch drags that rest before each lift (no fling). Prints how many strokes it took.
+    /// touch drags that rest before each lift (no fling), or on an iPad as a trackpad does. Prints
+    /// how many strokes it took, or that it scrolled as a trackpad.
     #[command(allow_negative_numbers = true)]
     Scroll {
         device: String,
@@ -2177,7 +2178,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Scroll { device, x, y, dy, dx, display } => {
             let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
-            writeln!(out, "{} strokes", r["strokes"])?;
+            match r["via"].as_str() {
+                Some("wheel") => writeln!(out, "scrolled as a trackpad")?,
+                _ => writeln!(out, "{} strokes", r["strokes"])?,
+            }
             input = true;
         }
         Cmd::Pinch { device, scale, direction, rotation, at, distance_start, distance_end, duration_ms, display } => {

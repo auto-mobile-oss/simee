@@ -8,6 +8,9 @@
 //! lifts, and comes down again on the box's far side of each axis it ran out of, the other axis
 //! staying where the finger was: the next stroke carries on the same scroll. The plan is pure;
 //! each platform plays its samples through its own touch path.
+//!
+//! An iPad scrolls the way a trackpad does instead ([`wheel`]): the pointer service takes a
+//! phased scroll event where the pointer is, about one point of content per point of delta.
 
 use std::time::Duration;
 
@@ -187,6 +190,100 @@ pub fn samples(strokes: &[Stroke]) -> Vec<Sample> {
     }
     debug_assert!(out.iter().filter(|s| s.phase == Phase::Down).count() == strokes.len());
     out
+}
+
+/// A pointer scroll event's phase, numbered as `IOHIDEventPhaseBits` numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelPhase {
+    MayBegin,
+    Began,
+    Changed,
+    Ended,
+}
+
+impl WheelPhase {
+    /// The phase's `IOHIDEventPhaseBits` value.
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::MayBegin => 0x80,
+            Self::Began => 1,
+            Self::Changed => 2,
+            Self::Ended => 4,
+        }
+    }
+}
+
+/// One scroll event of a [`wheel`] plan: sent `delay` after the one before, moving content by
+/// `(dx, dy)` points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelEvent {
+    pub delay: Duration,
+    pub dx: f64,
+    pub dy: f64,
+    pub phase: WheelPhase,
+}
+
+/// The time between a [`wheel`] plan's events: a trackpad's report rate.
+pub const WHEEL_STEP: Duration = Duration::from_millis(16);
+/// The most points one event moves while the plan stays under [`WHEEL_MAX_EVENTS`] events
+/// (1000 points a second): iPadOS follows it without dropping any.
+pub const WHEEL_POINTS: f64 = 16.0;
+/// The most moving events a plan has; a longer scroll takes longer steps instead.
+pub const WHEEL_MAX_EVENTS: usize = 120;
+/// Still events before the end: the scroll's velocity is zero when it ends, so the content
+/// doesn't coast on (a phased scroll that ends moving flings).
+pub const WHEEL_REST: usize = 8;
+
+/// A trackpad-style scroll by `(dx, dy)` points (dy > 0 scrolls down, as `plan` takes it): a
+/// may-begin, the delta split evenly over a began and changed events [`WHEEL_STEP`] apart, still
+/// events, and the end. Nothing for a delta under half a point or one that isn't a number.
+pub fn wheel(dx: f64, dy: f64) -> Vec<WheelEvent> {
+    if !dx.is_finite() || !dy.is_finite() || dx.abs().max(dy.abs()) < 0.5 {
+        return Vec::new();
+    }
+    let n = ((dx.abs().max(dy.abs()) / WHEEL_POINTS).ceil() as usize).clamp(1, WHEEL_MAX_EVENTS);
+    let (sx, sy) = (dx / n as f64, dy / n as f64);
+    let event = |delay, dx, dy, phase| WheelEvent { delay, dx, dy, phase };
+    let mut out = vec![event(Duration::ZERO, 0.0, 0.0, WheelPhase::MayBegin), event(WHEEL_STEP, sx, sy, WheelPhase::Began)];
+    out.extend((1..n).map(|_| event(WHEEL_STEP, sx, sy, WheelPhase::Changed)));
+    out.extend((0..WHEEL_REST).map(|_| event(WHEEL_STEP, 0.0, 0.0, WheelPhase::Changed)));
+    out.push(event(WHEEL_STEP, 0.0, 0.0, WheelPhase::Ended));
+    out
+}
+
+/// A [`send_wheel`] that stopped: the error, and how many of the plan's events went out before it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WheelStopped<E> {
+    pub error: E,
+    pub sent: usize,
+}
+
+/// Sends a [`wheel`] plan through `send`, against deadlines from its first event
+/// ([`crate::gesture::pace`]). A failure after an event went out still ends the scroll: one
+/// still [`WheelPhase::Ended`] event goes out (its own failure ignored) before the error comes
+/// back, so the guest's scroll view isn't left tracking a scroll that never ends. A failure on
+/// the first event (`sent` 0) sent nothing, so the caller can scroll another way. `elapsed` and
+/// `sleep` are injected, so a fake clock tests this anywhere.
+pub fn send_wheel<E>(
+    plan: &[WheelEvent],
+    elapsed: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+    mut send: impl FnMut(&WheelEvent) -> Result<(), E>,
+) -> Result<(), WheelStopped<E>> {
+    let delays: Vec<Duration> = plan.iter().map(|e| e.delay).collect();
+    let mut sent = 0;
+    let result = crate::gesture::pace(&delays, elapsed, sleep, |i| {
+        send(&plan[i])?;
+        sent = i + 1;
+        Ok(())
+    });
+    result.map_err(|error| {
+        let failed = plan.get(sent).map(|e| e.phase);
+        if sent > 0 && failed != Some(WheelPhase::Ended) {
+            let _ = send(&WheelEvent { delay: Duration::ZERO, dx: 0.0, dy: 0.0, phase: WheelPhase::Ended });
+        }
+        WheelStopped { error, sent }
+    })
 }
 
 #[cfg(test)]
@@ -377,5 +474,97 @@ mod tests {
         }
         let total: Duration = samples.iter().map(|s| s.delay).sum();
         assert!(total <= LONGEST, "{total:?}");
+    }
+
+    #[test]
+    fn a_wheel_moves_the_whole_delta_then_rests_before_it_ends() {
+        let plan = wheel(0.0, 100.0);
+        assert_eq!(plan[0].phase, WheelPhase::MayBegin);
+        assert_eq!(plan[1].phase, WheelPhase::Began);
+        assert_eq!(plan.last().map(|e| e.phase), Some(WheelPhase::Ended));
+        let total: f64 = plan.iter().map(|e| e.dy).sum();
+        assert!((total - 100.0).abs() < 1e-9);
+        assert!(plan.iter().all(|e| e.dy.abs() <= WHEEL_POINTS + 1e-9 && e.dx == 0.0));
+        // The last moving event is followed by WHEEL_REST still ones and the end.
+        let tail = &plan[plan.len() - WHEEL_REST - 1..];
+        assert!(tail.iter().all(|e| e.dx == 0.0 && e.dy == 0.0));
+        assert!(plan[1..].iter().all(|e| e.delay == WHEEL_STEP));
+    }
+
+    #[test]
+    fn a_wheel_keeps_the_sign_and_both_axes() {
+        let plan = wheel(-30.0, -60.0);
+        let (x, y) = plan.iter().fold((0.0, 0.0), |(x, y), e| (x + e.dx, y + e.dy));
+        assert!((x + 30.0).abs() < 1e-9 && (y + 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_long_wheel_takes_longer_steps_not_more_events() {
+        let plan = wheel(0.0, 10_000.0);
+        let moving = plan.iter().filter(|e| e.dy != 0.0).count();
+        assert_eq!(moving, WHEEL_MAX_EVENTS);
+        assert!(WHEEL_STEP * plan.len() as u32 <= LONGEST);
+    }
+
+    #[test]
+    fn a_tiny_or_broken_wheel_plans_nothing() {
+        assert!(wheel(0.2, -0.3).is_empty());
+        assert!(wheel(f64::NAN, 5.0).is_empty());
+        assert!(wheel(0.0, f64::INFINITY).is_empty());
+    }
+
+    /// Sends `plan` through a fake that fails on event `fail_at`; what went out, in order.
+    fn send_failing(plan: &[WheelEvent], fail_at: usize) -> (Result<(), WheelStopped<&'static str>>, Vec<WheelPhase>) {
+        use std::cell::Cell;
+        let now = Cell::new(Duration::ZERO);
+        let (mut tried, mut out) = (0, Vec::new());
+        let result = send_wheel(
+            plan,
+            || now.get(),
+            |d| now.set(now.get() + d),
+            |e| {
+                tried += 1;
+                if tried - 1 == fail_at {
+                    return Err("builder returned nothing");
+                }
+                out.push(e.phase);
+                Ok(())
+            },
+        );
+        (result, out)
+    }
+
+    #[test]
+    fn a_wheel_sends_every_event_in_order() {
+        let plan = wheel(0.0, 100.0);
+        let (result, out) = send_failing(&plan, usize::MAX);
+        assert_eq!(result, Ok(()));
+        assert_eq!(out, plan.iter().map(|e| e.phase).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_wheel_that_fails_partway_still_ends_the_scroll() {
+        let plan = wheel(0.0, 100.0);
+        let (result, out) = send_failing(&plan, 3);
+        assert_eq!(result, Err(WheelStopped { error: "builder returned nothing", sent: 3 }));
+        assert_eq!(out[..3], [WheelPhase::MayBegin, WheelPhase::Began, WheelPhase::Changed]);
+        assert_eq!(out[3..], [WheelPhase::Ended], "an end goes out after the failure");
+    }
+
+    #[test]
+    fn a_wheel_that_fails_first_sends_nothing_more() {
+        let (result, out) = send_failing(&wheel(0.0, 100.0), 0);
+        assert_eq!(result, Err(WheelStopped { error: "builder returned nothing", sent: 0 }));
+        assert!(out.is_empty(), "nothing went out, so there is nothing to end: {out:?}");
+    }
+
+    #[test]
+    fn a_wheel_whose_end_fails_doesnt_send_it_twice() {
+        let plan = wheel(0.0, 100.0);
+        let last = plan.len() - 1;
+        let (result, out) = send_failing(&plan, last);
+        assert_eq!(result.map_err(|s| s.sent), Err(last));
+        assert_eq!(out.len(), last);
+        assert!(!out.contains(&WheelPhase::Ended));
     }
 }
