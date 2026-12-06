@@ -366,6 +366,66 @@ So the reader starts at most one event-driven read, and sends at most one unsoli
 250 ms. The one read outside that limit is the one a new watcher causes: the newcomer gets it whole and
 the other watchers get a diff to it.
 
+### iOS triggers and settling
+
+The iOS reader (#2119, `sim_core::a11y::watch`, `sim_coresim::axwatch`) uses the same debounce, fed
+by two trigger sources, and settles the screen before it reads:
+
+- The helper's trigger stream: a pid-0 `AXObserver` on the system-wide element for notifications
+  1000, 1001, 1005, 1017, 1021, 1072, 4002 and 5000 (spike S2, `docs/research/a11y-tree.md`). 1025 is
+  left out (100+ in 6 s on an idle screen). A 1021 (an app resumed or suspended) counts only for an app
+  on screen or one that was at the last 1021: background processes send several a second for about a
+  minute after boot. A 4002 whose event is `RunLoopIsIdle` or `AnimationsNonActive` is an app
+  answering the settle actions, never a trigger.
+- simee's own calls on the device: the dispatcher pokes the device's watchers after every successful
+  input-track or app-track call (`tap`, `swipe`, `type`, `launch`, `terminate`, `open_url`...), and
+  `note_input` after a front end's own input, through `sim_core::a11y::watch::pokes`. The registry
+  is per process: a poke reaches only watchers in the process that sent the input. An API call
+  reaches the watchers of the `simee serve` or `simee mcp` that ran it. Input that the desktop
+  sends itself (hand input in its window) reaches only watchers in the desktop process. A watch
+  held by a separate `simee serve` or `simee mcp` (AutoMobile's path) still catches the change
+  through the device's own notifications (1001, 1021, 4002), but without `simee` as its cause.
+  The registry is keyed by device UDID. A call that names its device by UDID is matched without a
+  lookup, and nothing more happens when nobody in the process watches that device. A call that
+  names a device by name or as `booted` costs one `info` lookup, but only while something in the
+  process watches a device.
+
+Settling follows the owner's decision C: by default a read waits until no trigger has come for 300 ms
+(held back at most 2 s after the first), on top of the 250 ms interval and the animation window. When
+the device's automation mode is already on, the helper instead runs the run-loop-idle (`0x7fa`) and
+animations-done (`0x7fb`) actions on each app on screen, one app at a time, and skips the quiet
+wait. For each app it waits up to 1 s, and only for the answers to the actions that app accepted.
+An answer counts only for the app being waited on, so a late answer from an earlier app or an
+earlier settle doesn't end the wait for the next app. simee never turns
+automation mode on for this: toggled per settle it was unreliable, and it adds container nodes (spike
+S4: Settings 134 to 167).
+
+A change carries its causes: each trigger the read answered, once with its count, in the order first
+seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibility",
+"notification": 1021, "name": "app_switched", "pid": 812, "count": 1}`). A read that found nothing
+drops its causes. A static screen gets no read: there is no idle poll.
+
+Seen on iPhone 17 simulators, iOS 26.5 and 27.2, automation off: a static Settings screen made no read
+in 60 s; a tap through simee was a change; a tap and a home button press over HID
+with nothing poked were caught by 1001 and 1021 (automation off sends no 4002 for touches; with it on,
+`TouchEventsCompleted` came). In the first 20 to 45 s after a fresh boot the home screen really
+changes (widgets fill in, SpringBoard's tree becomes readable, the clock's minute) and each is a change.
+
+Seen on an iPhone 17 simulator, iOS 27.2, with automation mode turned on for the test only (spike
+S4's tool) and off again afterward (`with_automation_on_the_settle_actions_settle_reads_and_dont_loop`
+in `crates/sim-coresim/tests/axwatch_e2e.rs`). Every read was settled by the actions. The answers
+carry the asked app's pid, and each settle counted at most one answer of each kind per app. A
+static home screen and a static Settings screen each made no read in 20 s, so the answers and the
+actions themselves don't start reads. After the launch, the reads stopped after 4 more, and after
+a tap on General after 3 more. A settle whose apps had answered returned in 1 to 390 ms. The one
+that took 856 ms was Settings still opening. At launch, Settings answered nothing, and the settle
+still returned in 1 ms instead of waiting out the second: no action was accepted, or Settings
+had no element yet. With automation
+on, touches sent `TouchEventsCompleted` 4002s.
+
+Watching has a cost on the device: a process that created a pid-0 `AXObserver` turns
+ApplicationAccessibility and automation mode off when it exits, whoever turned them on (spike S4).
+
 ## Versioning
 
 Every frame carries `wire`. Within version 1, changes are additive only: a new field, a new window
@@ -588,7 +648,12 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
    message text, not a code it sends: the client reports the server's start failure as text.
    There is no API method to stop the Android server and give UiAutomation back yet (#2173).
-6. iOS: nothing yet (#2117, #2118); `source: "axserver"`, `native.traits` and the iOS key rule are
-   unimplemented.
+6. iOS: the helper (#2118) and the watch loop (#2119) produce `ios_ax::Observation`s and changes
+   with causes, not v1 frames yet; `source: "axserver"`, `native.traits` and the iOS key rule are
+   unimplemented, and nothing calls the watch from the API yet (#2180). A read whose process failed (an
+   app or SpringBoard whose accessibility server isn't loaded yet) is read again only at the next
+   trigger. Until then the watch keeps that process's last good windows
+   (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
+   going away and coming back. The failure is still listed in the observation's `errors`.
 7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
    `global_action` are #2115's work.
