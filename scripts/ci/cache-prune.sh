@@ -16,7 +16,7 @@ superseded='
     | select(.ref == "refs/heads/main" and (.key | test("^v0-rust-.+-[0-9a-f]+-[0-9a-f]+$")))
     | . + {prefix: (.key | sub("-[0-9a-f]+-[0-9a-f]+$"; ""))}]
   | group_by(.prefix)[]
-  | sort_by(.created_at) | reverse | .[1:][]
+  | sort_by(.last_accessed_at // .created_at) | reverse | .[1:][]
   | "\(.id)\t\(.size_in_bytes)\t\(.key)"'
 if [ -n "${1:-}" ]; then
   json=$(cat "$1") || exit 2
