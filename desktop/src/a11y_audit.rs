@@ -11,9 +11,23 @@
 //! built as a plain button is found only by its key (`toggle`, `-switch`, `-checkbox`). One built
 //! as `role("switch")`/`checked` is exposed properly and passes.
 //!
+//! Names are read as UI Automation reads them (`accesskit_windows`' `name`, over
+//! `accesskit_consumer`'s `write_label`): a node's own label, a `Label`'s value, and only for
+//! the roles AccessKit names from their content (buttons, check boxes, links, menu items, radio
+//! buttons) the labels of the `Label` and `Image` children under them. Rune sets the label of
+//! the other content-named roles (tabs, options, list items, switches, status) itself. A field's
+//! value or a container's text is not its UIA name.
+//!
+//! Past names, what UIA needs that VoiceOver forgives:
+//! - a switch, check box or radio button carries its state (`Toggled`), or UIA has no Toggle
+//!   pattern and Narrator reads no "on"/"off";
+//! - an image (the device's screen, a chart) has a name, or Accessibility Insights flags it;
+//! - a status or alert is a live region with a name: `accesskit_windows` raises
+//!   `UIA_LiveRegionChangedEventId` only for a named node whose `Live` isn't `Off`.
+//!
 //! What the walk can't tell stays in [`ALLOWED`], each with its reason and the file to fix.
 
-use rune::accesskit::{Node, NodeId, Role, TreeUpdate};
+use rune::accesskit::{Live, Node, NodeId, Role, TreeUpdate};
 use rune::{Env, Runtime};
 use std::collections::HashMap;
 
@@ -33,7 +47,21 @@ enum Check {
     ToggleAsButton,
     /// A list item, tab or option with no position in its set.
     NoPosition,
+    /// A switch, check box, radio button or checkable menu item with no toggled state: no UIA
+    /// Toggle pattern (or SelectionItem, for a radio button).
+    NoState,
+    /// An image with no name: the device's screen, a chart, a thumbnail.
+    UnnamedImage,
+    /// A status, alert or log that UIA won't announce: no name, or its live setting `Off`.
+    SilentLive,
+    /// One of the [`LIVE_KEYS`] (a device booting, the window's work) that isn't a live region,
+    /// so Narrator and NVDA don't say when it changes.
+    NotLive,
 }
+
+/// Elements whose words change while the user waits and must be announced: the selected
+/// device's job ("Booting…") and the window's work ("1 device booting").
+const LIVE_KEYS: &[&str] = &["busy", "window-busy"];
 
 /// Findings in files another lane owns (panes.rs, popout.rs, settings_window.rs, new_device.rs,
 /// main.rs, windows.rs, split_view.rs, icons.rs, type_ramp.rs): listed, not fixed here.
@@ -49,7 +77,30 @@ const ALLOWED: &[Allowed] = &[
     // The new-device sheet's step list items carry no position.
     // TODO(new_device.rs, another lane's): `.position_in_set(i + 1, steps.len())` on each `new-device-step-*`.
     ("*", "new-device-step-*", Check::NoPosition),
+    // The device's screen is a keyed, focusable picture: an Image to UIA, with no name.
+    // TODO(view.rs `screen`, another lane's): `.label(format!("{name} screen, {state}"))` on
+    // `device-screen`, and `.role("none")` on `live_surface`'s inner `device-pixels` (the outer
+    // element carries the name; frames change pixels, not the tree, so UIA isn't flooded).
+    ("*", "device-screen", Check::UnnamedImage),
+    ("*", "device-pixels", Check::UnnamedImage),
+    // TODO(popout.rs `screen`, another lane's): the same label on `popout-screen`.
+    ("*", "popout-screen", Check::UnnamedImage),
+    // TODO(split_view.rs / popout.rs, another lane's): `.label("<device name> screen")` on each
+    // split pane's `pane-screen-*` and `pane-companion-*` (a foldable's second screen).
+    ("*", "pane-screen-*", Check::UnnamedImage),
+    ("*", "pane-companion-*", Check::UnnamedImage),
+    // "Booting…" is plain text: Narrator says nothing when it changes.
+    // TODO(view.rs `stage`, another lane's): `.live_region(LiveRegion::Polite)` on `busy`, and on
+    // the sidebar's `window-busy` ("1 device booting"), which no scene shows yet: the first scene
+    // that does fails here until it is live.
+    ("*", "busy", Check::NotLive),
 ];
+
+/// Rune's own announcer: the window's last child, a keyless `Status` that is `Polite` and has a
+/// name only while `Tx::announce` has words. Silent by design between announcements.
+fn is_announcer(n: &Node) -> bool {
+    n.role() == Role::Status && n.author_id().is_none() && n.children().is_empty() && n.live().is_some()
+}
 
 /// One finding.
 #[derive(Debug)]
@@ -86,19 +137,70 @@ fn has_alnum(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric)
 }
 
-fn is_field(role: Role) -> bool {
-    matches!(role, Role::TextInput | Role::MultilineTextInput | Role::SearchInput | Role::ComboBox)
+/// The roles `accesskit_consumer` names from the `Label` and `Image` nodes under them when they
+/// have no label of their own (`NodeRef::labelled_by`).
+fn named_from_descendants(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::CheckBox
+            | Role::DefaultButton
+            | Role::Link
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::RadioButton
+    )
 }
 
-/// The name a screen reader reads for `id`: its label, or the text under it. A field's value is
-/// what the user typed, not its name, so an unlabeled field with text in it is still unnamed.
-fn name_of(nodes: &HashMap<NodeId, &Node>, id: NodeId, depth: usize) -> String {
-    let Some(n) = nodes.get(&id) else { return String::new() };
-    let own = if is_field(n.role()) { n.label() } else { n.label().or_else(|| n.value()) }.unwrap_or_default();
-    if has_alnum(own) || depth == 0 {
-        return own.to_string();
+/// A node's own words as a labeling descendant gives them: a `Label`'s value, else its label.
+fn direct_words(n: &Node) -> &str {
+    if n.role() == Role::Label { n.value() } else { n.label() }.unwrap_or_default()
+}
+
+/// The words under `id` that name a content-named parent: `Label` and `Image` children, looking
+/// through `GenericContainer`s and skipping every other subtree (`descendant_label_filter`).
+fn descendant_words(nodes: &HashMap<NodeId, &Node>, id: NodeId, out: &mut Vec<String>) {
+    let Some(n) = nodes.get(&id) else { return };
+    for c in n.children() {
+        let Some(child) = nodes.get(c) else { continue };
+        match child.role() {
+            Role::Label | Role::Image => out.push(direct_words(child).to_string()),
+            Role::GenericContainer => descendant_words(nodes, *c, out),
+            _ => {}
+        }
     }
-    n.children().iter().map(|c| name_of(nodes, *c, depth.saturating_sub(1))).find(|s| has_alnum(s)).unwrap_or_default()
+}
+
+/// The name UI Automation reads for `id` (`accesskit_windows`' `name`): its label, a `Label`'s
+/// value, the labels that label it, or for [`named_from_descendants`] roles the words under
+/// it. A field's value is what the user typed, not its name, and a container's text isn't either.
+fn name_of(nodes: &HashMap<NodeId, &Node>, id: NodeId) -> String {
+    let Some(n) = nodes.get(&id) else { return String::new() };
+    if n.role() == Role::Label {
+        return n.value().unwrap_or_default().to_string();
+    }
+    if let Some(l) = n.label() {
+        return l.to_string();
+    }
+    let mut words = Vec::new();
+    if n.labelled_by().is_empty() && named_from_descendants(n.role()) {
+        descendant_words(nodes, id, &mut words);
+    } else {
+        words.extend(n.labelled_by().iter().filter_map(|l| nodes.get(l)).map(|l| direct_words(l).to_string()));
+    }
+    words.retain(|w| !w.is_empty());
+    words.join(" ")
+}
+
+/// Roles whose state UIA reads from `Toggled`: the Toggle pattern, or SelectionItem for radios.
+fn stateful(role: Role) -> bool {
+    matches!(role, Role::Switch | Role::CheckBox | Role::RadioButton | Role::MenuItemCheckBox | Role::MenuItemRadio)
+}
+
+/// Roles that are live regions by nature: their changes are meant to be announced.
+fn live_role(role: Role) -> bool {
+    matches!(role, Role::Status | Role::Alert | Role::Log)
 }
 
 fn toggle_like(key: &str) -> bool {
@@ -129,8 +231,24 @@ fn audit(tree: &TreeUpdate) -> Vec<Finding> {
         let role = n.role();
         let label = n.label().unwrap_or_default().to_string();
         let mut found = |check| out.push(Finding { check, key: key.clone(), role, label: label.clone() });
-        if interactive(role) && !has_alnum(&name_of(&nodes, *id, 3)) {
+        let named = has_alnum(&name_of(&nodes, *id));
+        if interactive(role) && !named {
             found(Check::Unnamed);
+        }
+        if stateful(role) && n.toggled().is_none() {
+            found(Check::NoState);
+        }
+        if matches!(role, Role::Image | Role::Canvas) && !named {
+            found(Check::UnnamedImage);
+        }
+        // A node that is live by role or by setting must be heard: named, and not `Off`.
+        let live = n.live();
+        let heard = named && live.is_some_and(|l| l != Live::Off);
+        if (live_role(role) || live.is_some_and(|l| l != Live::Off)) && !heard && !is_announcer(n) {
+            found(Check::SilentLive);
+        }
+        if LIVE_KEYS.contains(&key.as_str()) && live.is_none_or(|l| l == Live::Off) {
+            found(Check::NotLive);
         }
         if role == Role::Button && toggle_like(&key) && n.toggled().is_none() && n.is_expanded().is_none() {
             found(Check::ToggleAsButton);
@@ -252,17 +370,18 @@ fn the_audit_catches_what_it_names() {
     on.set_toggled(Toggled::True);
     let mut item = Node::new(Role::ListItem);
     item.set_label("iPhone");
-    // Named by the text under it: passes. Its sibling's child text has no letters: fails.
+    // Named by the text under it (a `Label`'s value, as AccessKit reads it): passes. Its
+    // sibling's child text has no letters: fails.
     let mut by_child = Node::new(Role::Button);
     by_child.set_author_id("by-child");
     by_child.set_children(vec![NodeId(7)]);
     let mut child_text = Node::new(Role::Label);
-    child_text.set_label("Open");
+    child_text.set_value("Open");
     let mut icon_only = Node::new(Role::Button);
     icon_only.set_author_id("icon-only");
     icon_only.set_children(vec![NodeId(9)]);
     let mut glyph = Node::new(Role::Label);
-    glyph.set_label("\u{2022}");
+    glyph.set_value("\u{2022}");
     // A field's value is not its name.
     let mut field = Node::new(Role::TextInput);
     field.set_author_id("field");
@@ -273,12 +392,66 @@ fn the_audit_catches_what_it_names() {
     let mut option = Node::new(Role::ListBoxOption);
     option.set_author_id("an-option");
     option.set_label("Large");
-    root.set_children((2..=12).map(NodeId).collect::<Vec<_>>());
-    let nodes: Vec<(NodeId, Node)> = [bare, toggle, on, item, by_child, child_text, icon_only, glyph, field, tab, option]
-        .into_iter()
-        .enumerate()
-        .map(|(i, n)| (NodeId(i as u64 + 2), n))
-        .collect();
+    // A switch with no state fails; a check box with one passes.
+    let mut switch = Node::new(Role::Switch);
+    switch.set_author_id("a-switch");
+    switch.set_label("Wi-Fi");
+    let mut check = Node::new(Role::CheckBox);
+    check.set_author_id("a-check");
+    check.set_label("Keep");
+    check.set_toggled(Toggled::False);
+    // An image with no name fails.
+    let mut screen = Node::new(Role::Image);
+    screen.set_author_id("a-screen");
+    // A status that isn't live fails; one that is passes, and so does Rune's silent announcer.
+    let mut status = Node::new(Role::Status);
+    status.set_author_id("a-status");
+    status.set_label("API on");
+    let mut busy = Node::new(Role::Label);
+    busy.set_author_id("busy");
+    busy.set_value("Booting\u{2026}");
+    let mut announcer = Node::new(Role::Status);
+    announcer.set_live(Live::Polite);
+    // UIA doesn't name a button from text inside a group under it.
+    let mut in_group = Node::new(Role::Button);
+    in_group.set_author_id("in-group");
+    in_group.set_children(vec![NodeId(20)]);
+    let mut group = Node::new(Role::Group);
+    group.set_children(vec![NodeId(21)]);
+    let mut hidden_text = Node::new(Role::Label);
+    hidden_text.set_value("Hidden");
+    let mut live_ok = Node::new(Role::Status);
+    live_ok.set_author_id("live-ok");
+    live_ok.set_label("Saved");
+    live_ok.set_live(Live::Polite);
+    root.set_children((2..=22).map(NodeId).collect::<Vec<_>>());
+    let nodes: Vec<(NodeId, Node)> = [
+        bare,
+        toggle,
+        on,
+        item,
+        by_child,
+        child_text,
+        icon_only,
+        glyph,
+        field,
+        tab,
+        option,
+        switch,
+        check,
+        screen,
+        status,
+        busy,
+        announcer,
+        in_group,
+        group,
+        hidden_text,
+        live_ok,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, n)| (NodeId(i as u64 + 2), n))
+    .collect();
     let tree = TreeUpdate {
         nodes: std::iter::once((NodeId(1), root)).chain(nodes).collect(),
         tree: Some(TreeInfo::new(NodeId(1))),
@@ -296,6 +469,11 @@ fn the_audit_catches_what_it_names() {
             (Check::Unnamed, "field".into()),
             (Check::NoPosition, "a-tab".into()),
             (Check::NoPosition, "an-option".into()),
+            (Check::NoState, "a-switch".into()),
+            (Check::UnnamedImage, "a-screen".into()),
+            (Check::SilentLive, "a-status".into()),
+            (Check::NotLive, "busy".into()),
+            (Check::Unnamed, "in-group".into()),
         ]
     );
 }

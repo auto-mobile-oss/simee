@@ -759,7 +759,7 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_core::timeline::Track], dark: b
                 .fill(tok::accent(0, true))
                 .child(text("Playback").font(type_::LABEL).color(rune::Color::WHITE)),
         )
-        .child(text(title).key("playback-title").font(type_::TITLE).color(t.text).truncate())
+        .child(text(title.clone()).key("playback-title").font(type_::TITLE).color(t.text).truncate())
         .child(el().grow(1.0))
         .child(text(LIVE_OFF).key("playback-live-off").font(type_::LABEL).color(t.text_secondary).truncate())
         .child(crate::debug::icon_button("playback-close", &icons::CLOSE, "Back to the live device (Esc)", false, t, push(Op::Close)));
@@ -768,6 +768,8 @@ pub fn canvas(p: &PlaybackSession, hidden: &[sim_core::timeline::Track], dark: b
             let (w, h) = p.pixels.size();
             let ratio = w as f32 / h.max(1) as f32;
             el().key("playback-frame")
+                // An image to UI Automation: named, or Accessibility Insights flags it (#2026).
+                .label(format!("Recording frame: {title}"))
                 .aspect_fit(ratio)
                 .radius(crate::view::screen_radius(p.shape(), 10_000.0))
                 .pixels_fit(&p.pixels, SurfaceFit::Fill)
