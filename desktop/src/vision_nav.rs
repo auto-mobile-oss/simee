@@ -344,6 +344,10 @@ fn nav_key(k: &KeyEvent, head: Head) -> Option<NavKey> {
 pub fn key(s: &mut impl Host, k: &KeyEvent) -> bool {
     let Some(kind) = head(s) else { return false };
     if kind == Head::Xr && k.key == Key::Command('g') && !k.mods.alt {
+        // With no screen shown there is nothing to navigate: the key stays free.
+        if s.head_screen().is_none() {
+            return false;
+        }
         toggle(s);
         return true;
     }
@@ -365,6 +369,12 @@ pub fn key(s: &mut impl Host, k: &KeyEvent) -> bool {
         Head::Vision => s.nav_mut().push(nav.step()),
     }
     true
+}
+
+/// The window lost focus: no key it saw go down will be seen to come up, so none stays held.
+pub fn focus_lost(s: &mut impl Host) {
+    s.nav_mut().held.clear();
+    s.nav_mut().last_tick = None;
 }
 
 /// A key came up: it stops walking or turning at the next tick. True when it was one the head
@@ -465,6 +475,10 @@ pub fn tick(s: &mut impl Host, dt: f32) {
 /// in flight at a time; what is made meanwhile folds into the next.
 fn flush_xr(s: &mut impl Host) -> bool {
     if s.nav().xr_busy.load(Ordering::Acquire) {
+        return !s.nav().head.is_empty();
+    }
+    // Before the screen attaches the steps keep waiting, not dropped.
+    if s.head_screen().is_none() {
         return !s.nav().head.is_empty();
     }
     let steps = s.nav_mut().head.take();

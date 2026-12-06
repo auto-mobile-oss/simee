@@ -1854,6 +1854,8 @@ fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     s.focused = focused;
     if focused {
         tx.wake_after(Duration::ZERO);
+    } else {
+        vision_nav::focus_lost(s);
     }
 }
 
@@ -3582,10 +3584,13 @@ mod tests {
         assert!(!vision_nav::flush(s));
         let calls = nav_calls(&rt, 2);
         assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("look"), Some("G7")));
-        assert!((calls[0]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
-        assert_eq!(calls[1]["action"], "move");
-        assert!((calls[1]["dz"].as_f64().unwrap_or(0.0) + 2.0 * f64::from(MOVE_STEP)).abs() < 1e-6, "{calls:?}");
+        // The move goes first, carried back through the 9° turn waiting behind it.
+        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("move"), Some("G7")));
+        let (dx, dz) = (calls[0]["dx"].as_f64().unwrap_or(0.0), calls[0]["dz"].as_f64().unwrap_or(0.0));
+        let ahead = 2.0 * f64::from(MOVE_STEP);
+        assert!((dx.hypot(dz) - ahead).abs() < 1e-5 && (dz + ahead * 9f64.to_radians().cos()).abs() < 1e-5, "{calls:?}");
+        assert_eq!(calls[1]["action"], "look");
+        assert!((calls[1]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
 
         let s = &mut rt.state;
         assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
@@ -3724,7 +3729,9 @@ mod tests {
         assert!(!vision_nav::input(s, &Input::Down(5.0, 5.0)), "a click is the hand's pinch");
         assert!(!vision_nav::key(s, &text("w")) && !vision_nav::wheel(s, 10.0), "keys type and scroll scrolls");
 
-        assert!(vision_nav::key(s, &KeyEvent::from(Key::Command('g'))), "the mode switch");
+        // The scene shows no screen, so ⌘G is left alone; the toolbar's eye switches.
+        assert!(!vision_nav::key(s, &KeyEvent::from(Key::Command('g'))) && !s.nav.look_around);
+        vision_nav::toggle(s);
         assert!(s.nav.look_around && s.status.as_deref() == Some(vision_nav::xr_help().as_str()));
 
         // A drag 1/10 of the screen right turns 9°.
@@ -3808,6 +3815,26 @@ mod tests {
         assert!(!s.nav.look_around && s.nav.held.is_idle());
         let phone = &mut polled_runtime(demo).state;
         assert!(!vision_nav::key(phone, &KeyEvent::from(Key::Command('g'))) && !vision_nav::wheel(phone, 10.0));
+    }
+
+    /// A key held when the window loses focus is let go: its key-up goes to another window, so
+    /// the head would walk until the user came back. ⌘G with no screen shown is left alone.
+    #[test]
+    fn losing_focus_lets_held_keys_go() {
+        let mut rt = polled_runtime(android_xr_scene);
+        let s = &mut rt.state;
+        vision_nav::toggle(s);
+        s.nav.held.press(sim_core::headnav::NavKey::Forward);
+        vision_nav::tick(s, 1.0 / 60.0);
+        assert!(!s.nav.head.is_empty() && !s.nav.held.is_idle());
+        s.nav.head.clear();
+        let mut tx = Tx::default();
+        on_focus(s, false, &mut tx);
+        assert!(s.nav.held.is_idle());
+        vision_nav::tick(s, 1.0 / 60.0);
+        assert!(s.nav.head.is_empty(), "nothing walks after the focus went");
+        assert!(s.nav.look_around, "the mode stays");
+        assert!(!vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Command('g'))) && s.nav.look_around);
     }
 
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).

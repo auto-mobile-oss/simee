@@ -75,15 +75,6 @@ pub struct Step {
 }
 
 impl Step {
-    /// This step and `other` one after the other. Exact only for turns alone or moves alone: a
-    /// move's direction depends on the turns before it, so [`Pending`] never folds the two kinds
-    /// together.
-    pub fn then(self, other: Step) -> Step {
-        let [x, y, z] = self.by;
-        let [a, b, c] = other.by;
-        Step { yaw: self.yaw + other.yaw, pitch: self.pitch + other.pitch, by: [x + a, y + b, z + c] }
-    }
-
     /// This step for Android XR's `xr` (`XrCommand`): a turn as `rotate` in radians (about +x
     /// looks up, about +y turns left, as here), else a move. A step that does both is two
     /// calls; [`Pending`] never hands one out.
@@ -158,42 +149,50 @@ impl MouseLook {
     }
 }
 
-/// The steps waiting to go out, in order: each new turn is folded into the turn waiting last,
-/// each new move into the move waiting last, so a device slower than the keyboard's repeat or the
-/// pointer gets a few bigger steps, never a backlog. A move and a turn stay apart and in the order
-/// they were made: W then a drag walks straight ahead and then turns, never the other way round.
+/// The steps waiting to go out: at most one move and one turn, so a device slower than the
+/// keyboard's repeat or the pointer gets one bigger step of each, never a backlog. A move made
+/// after a turn that still waits is carried back through that turn into the frame the head has
+/// now, so the move goes out first and the turn after it and the head still ends where the steps
+/// in order would have put it: W, a drag, then W walks ahead, turns, and walks the new way.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pending(Vec<Step>);
+pub struct Pending {
+    walk: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+}
 
 impl Pending {
     pub fn add(&mut self, step: Step) {
-        let turn = Step { by: [0.0; 3], ..step };
-        let walk = Step { yaw: 0.0, pitch: 0.0, ..step };
-        for part in [turn, walk] {
-            if part.is_zero() {
-                continue;
-            }
-            match self.0.last_mut() {
-                Some(last) if last.turns() == part.turns() => *last = last.then(part),
-                _ => self.0.push(part),
-            }
+        let [x, y, z] = step.by;
+        // Back through the turn waiting: the pitch (about x) first, then the yaw (about y).
+        let (sp, cp) = self.pitch.to_radians().sin_cos();
+        let (y, z) = (y * cp - z * sp, y * sp + z * cp);
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+        for (w, d) in self.walk.iter_mut().zip([x, y, z]) {
+            *w += d;
         }
+        self.yaw += step.yaw;
+        self.pitch += step.pitch;
     }
 
-    /// What is waiting, oldest first, each a turn alone or a move alone (none that cancelled out);
-    /// nothing waits after.
+    /// What is waiting, a move then a turn (none that cancelled out); nothing waits after.
     pub fn take(&mut self) -> Vec<Step> {
-        std::mem::take(&mut self.0).into_iter().filter(|s| !s.is_zero()).collect()
+        let p = std::mem::take(self);
+        [Step { by: p.walk, ..Step::default() }, Step { yaw: p.yaw, pitch: p.pitch, by: [0.0; 3] }]
+            .into_iter()
+            .filter(|s| !s.is_zero())
+            .collect()
     }
 
     /// Whether nothing is waiting.
     pub fn is_empty(&self) -> bool {
-        self.0.iter().all(Step::is_zero)
+        self.walk == [0.0; 3] && self.yaw == 0.0 && self.pitch == 0.0
     }
 
     /// Drops what is waiting (a recenter makes it moot).
     pub fn clear(&mut self) {
-        self.0.clear();
+        *self = Pending::default();
     }
 }
 
@@ -457,20 +456,41 @@ mod tests {
         assert!((steps[0].yaw + 9.0).abs() < 1e-3, "{steps:?}");
     }
 
-    /// W then a 45° drag walks ahead, then turns; a drag then W turns, then walks the new way.
-    /// Folding them into one step would send the turn first and walk the wrong way (#1452 review).
+    /// W then a 45° drag then W: one move, then one turn. The second W is carried back through
+    /// the turn, so the head ends where the three steps in order put it.
     #[test]
-    fn a_move_and_a_turn_keep_the_order_they_were_made_in() {
+    fn a_move_after_a_waiting_turn_is_carried_back_through_it() {
         let mut p = Pending::default();
         p.add(NavKey::Forward.step());
         p.add(drag((0.0, 0.0), (1920.0, 0.0), 3840));
         p.add(NavKey::Forward.step());
         let steps = p.take();
-        assert_eq!(steps.iter().map(|s| (s.moves(), s.turns())).collect::<Vec<_>>(), [(true, false), (false, true), (true, false)]);
+        assert_eq!(steps.iter().map(|s| (s.moves(), s.turns())).collect::<Vec<_>>(), [(true, false), (false, true)]);
+        // Turned 45° left (drag right grabs the world, yaw 45), the second step forward is 45° off.
+        let yaw = steps[1].yaw.to_radians();
         assert!((steps[1].yaw - 45.0).abs() < 1e-4, "{steps:?}");
-        // A step that both turns and moves goes out as its turn, then its move.
+        let [x, _, z] = steps[0].by;
+        assert!((x + MOVE_STEP * yaw.sin()).abs() < 1e-5 && (z + MOVE_STEP * (1.0 + yaw.cos())).abs() < 1e-5, "{steps:?}");
+        // A step that both turns and moves goes out as its move, then its turn.
         p.add(Step { yaw: 10.0, pitch: 0.0, by: [0.0, 0.0, -1.0] });
-        assert_eq!(p.take(), [Step { yaw: 10.0, ..Step::default() }, Step { by: [0.0, 0.0, -1.0], ..Step::default() }]);
+        assert_eq!(p.take(), [Step { by: [0.0, 0.0, -1.0], ..Step::default() }, Step { yaw: 10.0, ..Step::default() }]);
+    }
+
+    /// Walking and turning at once while the line is busy never grows what waits.
+    #[test]
+    fn a_walk_and_a_turn_made_every_tick_stay_one_move_and_one_turn() {
+        let mut p = Pending::default();
+        let mut h = Held::default();
+        h.press(NavKey::Forward);
+        h.press(NavKey::TurnLeft);
+        for _ in 0..500 {
+            if let Some(step) = h.tick(1.0 / 60.0, Speed::Normal) {
+                p.add(step);
+            }
+        }
+        let steps = p.take();
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert!(steps[0].moves() && !steps[0].turns() && steps[1].turns() && !steps[1].moves());
     }
 
     #[test]

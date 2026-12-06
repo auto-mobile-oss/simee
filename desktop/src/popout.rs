@@ -1537,6 +1537,7 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         .on_close(on_close)
         .on_quit(on_quit)
         .on_visibility(on_visibility)
+        .on_focus(on_focus)
         .maximized(maximized);
     // Its 3D panes, each its own scene (#1459).
     #[cfg(not(feature = "hot"))]
@@ -2211,6 +2212,13 @@ fn setup(w: &mut Window, waker: Waker) {
 }
 
 /// Closing the window hands the device back to the main window; the app quitting doesn't.
+/// The pop-out lost focus: a key held for its device's head is let go, its key-up won't arrive.
+fn on_focus(w: &mut Window, focused: bool, _: &mut Tx) {
+    if !focused {
+        crate::vision_nav::focus_lost(w);
+    }
+}
+
 fn on_close(w: &mut Window, _: &mut Tx) {
     if !rune::quitting() {
         w.give_back();
