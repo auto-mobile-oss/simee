@@ -304,6 +304,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "watch" && params.get("stop").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return Some(Effect::Set);
     }
+    // `observe` and `watch` read; `automation: "assert"` turns the device's automation mode on and
+    // holds it until `observe_stop` (iOS, #2180).
+    if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
+        return Some(Effect::Set);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -560,6 +565,9 @@ mod tests {
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": null})), Some(Effect::Read));
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": true})), Some(Effect::Set));
         assert_eq!(call_effect("observe_stop", &json!({"device": "d"})), Some(Effect::Set));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "report"})), Some(Effect::Read));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "assert"})), Some(Effect::Set));
+        assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "automation": "assert"})), Some(Effect::Set));
     }
 
     /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then

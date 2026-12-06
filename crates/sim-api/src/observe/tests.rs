@@ -38,6 +38,8 @@ struct Fake {
     screen: Arc<Mutex<Option<Value>>>,
     /// Each action asked: the request frame's JSON.
     acted: Arc<Mutex<Vec<Value>>>,
+    /// Each call's ask to assert automation mode: (`observe`, `watch` or `assert`, whether).
+    asserts: Arc<Mutex<Vec<(&'static str, bool)>>>,
 }
 
 impl Fake {
@@ -58,7 +60,8 @@ struct FakeStream {
 }
 
 impl Reader for Fake {
-    fn observe(&mut self, _: &str) -> Result<Value, String> {
+    fn observe(&mut self, _: &str, assert: bool) -> Result<Value, String> {
+        self.asserts.lock().expect("lock").push(("observe", assert));
         match self.refuse.lock().expect("lock").clone() {
             Some(e) => Err(e),
             None => Ok(self.screen.lock().expect("lock").clone().unwrap_or_else(|| frame(7, "now"))),
@@ -79,7 +82,8 @@ impl Reader for Fake {
         Ok(Acted { accepted: true, offered: None })
     }
 
-    fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
+    fn watch(&mut self, _: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
+        self.asserts.lock().expect("lock").push(("watch", assert));
         if let Some(e) = self.refuse.lock().expect("lock").clone() {
             return Err(e);
         }
@@ -87,6 +91,11 @@ impl Reader for Fake {
         let (tx, rx) = channel();
         self.senders.lock().expect("lock").push(tx);
         Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
+    }
+
+    fn assert_automation(&mut self, _: &str) -> Result<(), String> {
+        self.asserts.lock().expect("lock").push(("assert", true));
+        Ok(())
     }
 
     fn stop(&mut self, _: &str) -> Result<bool, String> {
@@ -178,16 +187,38 @@ fn errors_carry_a_code() {
 }
 
 #[test]
-fn ios_says_not_yet_with_its_issue() {
-    let mut s = Session::default();
+fn a_platform_without_a_reader_here_says_so() {
+    let mut none = Unavailable { why: IOS_NOT_HERE };
     for method in METHODS {
-        let e = call(s.reader(Platform::Ios), Platform::Ios, "booted", method, &json!({})).expect_err(method);
-        assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{method}: {e}");
+        let e = call(&mut none, Platform::Ios, "booted", method, &json!({})).expect_err(method);
+        assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{method}: {e}");
     }
     // `stop` too: it says the platform has no reader, not that a feed ended.
-    let e =
-        call(s.reader(Platform::Ios), Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
-    assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{e}");
+    let e = call(&mut none, Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
+    assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{e}");
+}
+
+#[test]
+fn automation_assert_reaches_the_reader_on_ios_and_is_refused_on_android() {
+    assert_eq!(automation_arg(&json!({}), Platform::Ios), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "report"}), Platform::Android), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "assert"}), Platform::Ios), Ok(true));
+    assert!(automation_arg(&json!({"automation": "assert"}), Platform::Android).expect_err("Android").contains("iOS's"));
+    assert!(automation_arg(&json!({"automation": true}), Platform::Ios).expect_err("a bool").contains("`report` or `assert`"));
+
+    let mut fake = Fake::default();
+    let dev = device("automation");
+    let assert = json!({"automation": "assert"});
+    call(&mut fake, Platform::Ios, &dev, "observe", &assert).expect("observe");
+    let e = call(&mut fake, Platform::Android, &dev, "observe", &assert).expect_err("Android");
+    assert!(e.contains("iOS's") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "a bad parameter, no code: {e}");
+    // A watch that starts the feed asks its reader to assert; one that joins it asserts on the
+    // running reader; one that doesn't ask changes nothing.
+    let c = cursor(&call(&mut fake, Platform::Ios, &dev, "watch", &assert).expect("watch"));
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c, "automation": "assert"})).expect("joins");
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c})).expect("joins");
+    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", true), ("watch", true), ("assert", true)]);
+    call(&mut fake, Platform::Ios, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 #[test]
@@ -332,6 +363,109 @@ fn a_read_waits_for_a_stop_in_progress() {
     assert_eq!(reader.join().expect("join"), Ok((1, true)), "the read connected after the stop");
 }
 
+/// A fake iOS helper: one device-wide assert marker, and how many helpers run.
+#[derive(Default)]
+struct HelperHost {
+    running: AtomicUsize,
+    started: AtomicUsize,
+    /// The generation that holds the device's assert marker.
+    marker: Mutex<Option<usize>>,
+}
+
+/// One fake helper: its generation, whether its connection broke, whether it asserts.
+struct FakeHelper {
+    host: Arc<HelperHost>,
+    generation: usize,
+    broken: bool,
+    stopped: bool,
+}
+
+impl HelperHost {
+    /// Starts a helper; an assert claims the marker and is refused (`busy`) while one is held, by
+    /// any helper, as `sim_coresim`'s claim does.
+    fn start(self: &Arc<Self>, assert: bool) -> Result<FakeHelper, String> {
+        let generation = self.started.fetch_add(1, Ordering::SeqCst);
+        if assert {
+            let mut marker = self.marker.lock().expect("marker");
+            if let Some(held) = *marker {
+                return Err(format!("busy: another simee process holds the marker ({held})"));
+            }
+            *marker = Some(generation);
+        }
+        self.running.fetch_add(1, Ordering::SeqCst);
+        Ok(FakeHelper { host: self.clone(), generation, broken: false, stopped: false })
+    }
+}
+
+impl FakeHelper {
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.broken = true;
+        self.host.running.fetch_sub(1, Ordering::SeqCst);
+        let mut marker = self.host.marker.lock().expect("marker");
+        if *marker == Some(self.generation) {
+            *marker = None;
+        }
+    }
+}
+
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[test]
+fn a_failed_read_restarts_the_helper_the_feed_shares_in_place() {
+    // iOS's shape: the kept helper is shared (the watch feed holds it too); a read that fails on it
+    // stops it and starts the new one in the same slot, so the feed sees the replacement, one
+    // helper runs, and the new assert never meets this process's own marker.
+    type Shared = Arc<Mutex<FakeHelper>>;
+    let conns: Conns<Shared> = Conns::new(|| true);
+    let host = Arc::new(HelperHost::default());
+    let start = |assert: bool| host.start(assert);
+    let connect = || start(true).map(|h| Arc::new(Mutex::new(h)));
+    let renew = |assert: bool| {
+        move |h: &mut Shared| {
+            let mut helper = h.lock().expect("helper");
+            helper.stop();
+            *helper = start(assert)?;
+            Ok(())
+        }
+    };
+    let read = |h: &mut Shared| {
+        let helper = h.lock().expect("helper");
+        if helper.broken { Err("extract: the helper closed the connection".to_owned()) } else { Ok(helper.generation) }
+    };
+    // `watch {automation: "assert"}`: the feed holds the kept helper.
+    let feed: Shared = conns.with_renew("d", connect, renew(true), |h| Ok(h.clone())).expect("watch");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(0));
+    // One read fails; the next `observe {automation: "assert"}` restarts it in place.
+    feed.lock().expect("helper").broken = true;
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(true), read), Ok(1));
+    assert_eq!(host.running.load(Ordering::SeqCst), 1, "one helper per device");
+    assert_eq!(feed.lock().expect("helper").generation, 1, "the feed reads through the replacement");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(1), "the new helper asserts: no busy against itself");
+    // A restart that fails is the call's error; the stopped helper stays kept, and the next call
+    // restarts it.
+    feed.lock().expect("helper").broken = true;
+    let gone = |h: &mut Shared| {
+        h.lock().expect("helper").stop();
+        Err::<(), _>("not_booted: the device shut down".to_owned())
+    };
+    assert_eq!(conns.with_renew("d", || panic!("kept"), gone, read), Err("not_booted: the device shut down".to_owned()));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0);
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(false), read), Ok(2));
+    assert_eq!((host.running.load(Ordering::SeqCst), feed.lock().expect("helper").generation), (1, 2));
+    // With nothing kept it connects, as `with` does.
+    drop(feed);
+    assert!(conns.close("d"));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0, "the last holder let go");
+    assert_eq!(conns.with_renew("d", connect, renew(true), read), Ok(3));
+}
+
 #[test]
 fn observe_stop_ends_the_devices_feed_and_stops_the_reader() {
     let mut fake = Fake::default();
@@ -445,7 +579,7 @@ fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
 #[test]
 fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let mut fake = Fake::default();
-    let stream = fake.watch("x").expect("a stream");
+    let stream = fake.watch("x", false).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
     let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
@@ -526,7 +660,7 @@ fn a_waiting_caller_wakes_when_the_feed_ends() {
 #[test]
 fn a_feed_nobody_reads_ends_on_its_own() {
     let mut fake = Fake::default();
-    let feed = Feed::start(fake.watch("x").expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
+    let feed = Feed::start(fake.watch("x", false).expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !feed.state().ended && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
