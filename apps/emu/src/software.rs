@@ -197,7 +197,7 @@ pub fn boot(
             1
         }
     };
-    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, display, verbose: opts.verbose })
+    crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
 }
 
 #[cfg(test)]

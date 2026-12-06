@@ -7,6 +7,8 @@
 //! it doesn't continue the last), and a full disk ends the tee with its error in the status.
 //! Holders are named (a recorder's own id), so two recorders of one device share one ring and
 //! one stopping never ends the other's audio; the ring and its thread go when the last lets go.
+//! A holder named `rec-<pid>-<n>` whose process is gone is dropped at the next hold or status, so
+//! a recorder that died without letting go doesn't keep the tee (and its copy per buffer) alive.
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,11 +69,32 @@ pub struct Tee {
     path: PathBuf,
     layout: Layout,
     inner: Mutex<Inner>,
+    /// Whether a process no longer exists (replaced in tests).
+    gone: fn(u32) -> bool,
 }
 
-/// Whether `holder` is a name a console line can carry and a status can list.
+/// Whether `holder` is a name a console line can carry and a status can list: printable, no
+/// spaces, and none of `,` (a status lists holders joined by it) or `:` (its fields' separator).
 pub fn valid_holder(holder: &str) -> bool {
-    !holder.is_empty() && holder.len() <= MAX_HOLDER_LEN && holder.bytes().all(|b| b.is_ascii_graphic())
+    !holder.is_empty() && holder.len() <= MAX_HOLDER_LEN && holder.bytes().all(|b| b.is_ascii_graphic() && b != b',' && b != b':')
+}
+
+/// The process a holder named `rec-<pid>-<n>` stands for; `None` for any other name.
+pub fn holder_pid(holder: &str) -> Option<u32> {
+    holder.strip_prefix("rec-")?.split('-').next()?.parse().ok()
+}
+
+/// Whether no process `pid` exists (another user's live process answers EPERM, so isn't gone).
+#[cfg(unix)]
+fn process_gone(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|p| {
+        rustix::process::Pid::from_raw(p).is_none_or(|p| rustix::process::test_kill_process(p).is_err_and(|e| e == rustix::io::Errno::SRCH))
+    })
+}
+
+#[cfg(windows)]
+fn process_gone(pid: u32) -> bool {
+    !emu_hvf::host::process_alive(pid)
 }
 
 impl Tee {
@@ -81,7 +104,7 @@ impl Tee {
     }
 
     pub fn with_layout(tap: Arc<Tap>, path: PathBuf, layout: Layout) -> Tee {
-        Tee { tap, path, layout, inner: Mutex::new(Inner::default()) }
+        Tee { tap, path, layout, inner: Mutex::new(Inner::default()), gone: process_gone }
     }
 
     pub fn path(&self) -> &Path {
@@ -97,6 +120,11 @@ impl Tee {
             return Err("this device has no sound card to tee".into());
         }
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.drop_dead_holders(&mut inner);
+        // A writer that ended (a full disk) is replaced: the hold is for a ring that advances.
+        if inner.running.as_ref().is_some_and(|r| r.thread.is_finished()) {
+            self.stop(&mut inner);
+        }
         if !inner.holders.contains(holder) && inner.holders.len() >= MAX_HOLDERS {
             return Err(format!("the tee has {MAX_HOLDERS} holders already; one must stop first"));
         }
@@ -122,7 +150,18 @@ impl Tee {
     }
 
     pub fn status(&self) -> TeeStatus {
-        self.report(&self.inner.lock().unwrap_or_else(|p| p.into_inner()))
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.drop_dead_holders(&mut inner);
+        self.report(&inner)
+    }
+
+    /// Drops holders whose process is gone; the ring stops when none remain.
+    fn drop_dead_holders(&self, inner: &mut Inner) {
+        let before = inner.holders.len();
+        inner.holders.retain(|h| !holder_pid(h).is_some_and(self.gone));
+        if before != inner.holders.len() && inner.holders.is_empty() {
+            self.stop(inner);
+        }
     }
 
     fn report(&self, inner: &Inner) -> TeeStatus {
@@ -294,6 +333,74 @@ mod tests {
         drop(tee);
         assert!(!path.exists());
         assert!(!tap.is_active());
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn holder_names_refuse_the_status_separators() {
+        for ok in ["rec-1", "rec-4242-3", "a.b_c"] {
+            assert!(valid_holder(ok), "{ok}");
+        }
+        for bad in ["", "a b", "a,b", "a:b", "rec-1,rec-2", "tab\t", "é"] {
+            assert!(!valid_holder(bad), "{bad:?}");
+        }
+        assert_eq!(
+            (holder_pid("rec-4242-3"), holder_pid("rec-x-1"), holder_pid("other-1-2"), holder_pid("rec-7")),
+            (Some(4242), None, None, Some(7))
+        );
+    }
+
+    /// A writer that hit an error is not left as the tee: the next hold starts a new one.
+    #[test]
+    fn a_hold_after_the_writer_ended_records_again() {
+        let tap = Arc::new(Tap::default());
+        tap.set_card(true);
+        let path = temp("restart");
+        let tee = Tee::new(tap.clone(), path.clone());
+        tee.hold("rec-1").expect("hold");
+        // End the writer the way a write error does: its thread returns.
+        {
+            let inner = tee.inner.lock().expect("inner");
+            inner.running.as_ref().expect("running").stop.store(true, Ordering::Release);
+        }
+        wait_for(|| !tee.status().running);
+        assert!(!tee.status().running, "the finished writer reports stopped");
+        tee.hold("rec-2").expect("hold again");
+        let status = tee.status();
+        assert!(status.running && status.holders == ["rec-1", "rec-2"], "{status:?}");
+        let mut reader = Reader::open(std::fs::File::open(&path).expect("ring")).expect("reader");
+        tap.offer_at(MONO16, &[1, 0], 5_000);
+        wait_for(|| tee.status().records == 1);
+        assert_eq!(reader.read_next().expect("read").expect("record").t_mono_ns, 5_000);
+        drop(tee);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    /// A recorder that died without letting go doesn't keep the tee: its holder goes at the next
+    /// hold, and the ring when none is left.
+    #[test]
+    fn holders_whose_process_is_gone_are_dropped() {
+        let tap = Arc::new(Tap::default());
+        tap.set_card(true);
+        let path = temp("dead");
+        let mut tee = Tee::new(tap.clone(), path.clone());
+        tee.gone = |pid| pid == 999_999_999;
+        tee.hold("rec-999999999-1").expect("hold");
+        tee.hold("named-by-hand").expect("not a rec-<pid> name: never judged");
+        tee.hold("rec-1-1").expect("hold");
+        assert_eq!(tee.status().holders, ["named-by-hand", "rec-1-1"], "the dead one went with the status");
+        assert!(tee.status().running);
+        tee.release("named-by-hand").expect("release");
+        tee.release("rec-1-1").expect("release");
+        tee.hold("rec-999999999-2").expect("hold");
+        assert!(path.exists());
+        // Only dead holders: the next hold stops the ring they kept, then starts its own.
+        tee.hold("rec-1-2").expect("hold");
+        assert_eq!(tee.status().holders, ["rec-1-2"]);
+        tee.release("rec-1-2").expect("release");
+        tee.hold("rec-999999999-3").expect("hold");
+        assert!(tee.status().holders.is_empty(), "dead on the next look");
+        assert!(!path.exists() && !tap.is_active(), "no holder left: the ring and its listener are gone");
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 

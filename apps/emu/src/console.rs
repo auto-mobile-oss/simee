@@ -705,6 +705,13 @@ pub fn audio_tee(avd_dir: &std::path::Path, tap: &Arc<emu_vmm::audio::tap::Tap>)
     }
 }
 
+/// Removes this process's audio tee ring from `<avd>/simee/` (an orderly exit: the tee's thread
+/// and its `Tee` are never dropped, as the exit is `_exit`). Others' rings are the next boot's
+/// stale-ring sweep to judge.
+pub fn remove_audio_tee_ring(avd_dir: &std::path::Path) {
+    let _ = std::fs::remove_file(avd_dir.join("simee").join(sim_core::audio_tee::file_name(std::process::id())));
+}
+
 const NO_TOUCH: &str = "KO: this device has no touch screen (hw.screen=no-touch)";
 
 /// Commands this console implements (stock names first, then simee extensions).
@@ -1967,6 +1974,28 @@ mod tests {
         assert!(!ring.exists());
         assert!(run(&info, "audio tee status").contains("holders: none\r\n"));
         assert!(run(&info, "audio tee start").starts_with("KO: usage: "));
+        for bad in ["a,b", "a:b"] {
+            assert!(run(&info, &format!("audio tee start {bad}")).starts_with("KO: a holder is 1 to "), "{bad}");
+        }
+        assert!(run(&info, "audio tee status").contains("holders: none\r\n"), "a refused name holds nothing");
+        let _ = std::fs::remove_dir_all(&avd);
+    }
+
+    /// An orderly exit is `_exit`: the tee's ring, held by a recorder, is removed by name; another
+    /// process's is left for the stale-ring sweep.
+    #[test]
+    fn an_orderly_exit_removes_its_own_tee_ring_only() {
+        let avd = std::env::temp_dir().join(format!("emu-audio-tee-exit-{}", std::process::id()));
+        let dir = avd.join("simee");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let own = dir.join(sim_core::audio_tee::file_name(std::process::id()));
+        let other = dir.join(sim_core::audio_tee::file_name(std::process::id() + 1));
+        for f in [&own, &other] {
+            std::fs::write(f, b"ring").expect("write");
+        }
+        remove_audio_tee_ring(&avd);
+        assert!(!own.exists() && other.exists());
+        remove_audio_tee_ring(&avd); // already gone: fine
         let _ = std::fs::remove_dir_all(&avd);
     }
 

@@ -1082,11 +1082,16 @@ queued before it, from the stream's cursor), on the host clock a recording uses
 queue and thread, so it never delays a buffer's completion: a listener that falls behind loses
 buffers (counted), and the next record says it doesn't continue the last, as does one the reader
 was lapped on, so the recording starts a new segment there instead of joining across the hole.
-Holders are named (`record_start` uses `rec-<pid>-<n>`), so two takes of one device share the ring
-and neither ends the other's; a holder whose process died stays until emu exits (its cost is one
-copy per buffer). The ring is the user's own file in the private state directory; one left by a
-crashed emu is removed by its PID at the next boot, as the display's rings are. The stock emulator
-and software mode (QEMU) have no tee.
+Holders are named (`record_start` uses `rec-<pid>-<n>`; no spaces, `,` or `:`), so two takes of one
+device share the ring and neither ends the other's. A holder named `rec-<pid>-<n>` whose process
+is gone is dropped at the next `audio tee start` or `status` (the tee stops when none remain), so
+a recorder that died costs one copy per buffer only until then. A writer that stopped on an error
+(a full disk) is replaced by the next `start`, which makes a new ring (a reader of the old one
+must reopen), and `start` refuses to name a ring that isn't running. The ring is the user's own
+file in the private state directory; emu removes it on an orderly exit (power-off, a signal, `kill`),
+and one left by a crashed or force-quit emu is removed by its PID at the next boot, as the
+display's rings are. The stock emulator has no tee; software mode (QEMU) builds one but has no
+sound card, so `start` answers `KO: this device has no sound card to tee`.
 
 `audio_mute` before API 35 sets the media volume to 0, keeping the index it replaced in the
 guest's `/data/local/tmp/simee-media-mute` for the unmute. On API 34 the shell's `cmd
