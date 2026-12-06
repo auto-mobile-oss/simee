@@ -760,6 +760,31 @@ fn an_ffmpeg_that_died_in_a_shutdown_before_the_watcher_looked_is_requeued() {
 }
 
 #[test]
+fn a_worker_in_a_shutdown_starts_no_job() {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 0);
+    let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    assert!(m.warnings.is_empty(), "a job that never ran spent a retry: {:?}", m.warnings);
+}
+
+#[test]
+fn a_shutdown_waits_for_the_worker_to_finish_its_job() {
+    let kicker = Kicker::default();
+    assert!(kicker.wait_idle(Duration::ZERO), "no worker runs yet");
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    kicker.kick(PathBuf::from("/r"), move |_| {
+        release_rx.lock().unwrap().recv().unwrap();
+    });
+    assert!(!kicker.wait_idle(Duration::from_millis(50)), "the worker is mid-job");
+    release_tx.send(()).unwrap();
+    assert!(kicker.wait_idle(Duration::from_secs(20)));
+}
+
+#[test]
 fn a_recording_interrupted_too_often_is_failed() {
     let (rig, id) = shutdown_rig();
     for _ in 1..MAX_INTERRUPTS {

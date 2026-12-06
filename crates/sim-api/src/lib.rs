@@ -614,12 +614,16 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`): call it before the
-/// process exits.
+/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
     ios::stop_log_streams();
+    // A shutdown's: the transcode worker kills its ffmpeg and requeues the job before the exit.
+    if shutdown::shutting_down() {
+        transcode::wait_for_shutdown();
+    }
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it

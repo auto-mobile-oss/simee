@@ -236,7 +236,7 @@ impl std::error::Error for CheckError {}
 
 /// Whether a parsed file is the recording's WebM: whole, with Cues that point at Clusters, the
 /// first frame at presentation time 0 (within 1 ms), the last at `span - offset` within one
-/// frame interval, and the Info duration within [`DURATION_SLACK_NS`] of that.
+/// frame interval and one tick of the file's timecode scale, and the Info duration within [`DURATION_SLACK_NS`] of that.
 pub fn check(info: &Info, expect: Expect) -> std::result::Result<(), CheckError> {
     if info.truncated {
         return Err(CheckError::Truncated);
@@ -257,7 +257,9 @@ pub fn check(info: &Info, expect: Expect) -> std::result::Result<(), CheckError>
         return Err(CheckError::FirstFrame { pts_ns: first });
     }
     let want = time_of(expect.span_ns, expect.offset_ns);
-    if last.abs_diff(want) > expect.frame_interval_ns {
+    // The file stores times in ticks of its timecode scale (1 ms from ffmpeg): a frame a hair
+    // under one interval from the end can read a tick further.
+    if last.abs_diff(want) > expect.frame_interval_ns.saturating_add(info.timecode_scale_ns) {
         return Err(CheckError::LastFrame { pts_ns: last, want_ns: want });
     }
     match info.duration_ns {
@@ -980,6 +982,21 @@ pub(crate) mod tests {
         // First sample at 33 ms; span 1.783 s: the last frame (1.75 s) is at span - offset.
         let e = Expect { span_ns: 1_783_000_000, offset_ns: 33_000_000, frame_interval_ns: 33_333_333 };
         assert_eq!(check(&info, e), Ok(()));
+    }
+
+    #[test]
+    fn a_last_frame_a_tick_past_one_interval_is_accepted() {
+        // A device take (#1048): the source's last frame 33.25 ms before the end, which needs no
+        // hold, reads 5.558 s in the WebM's 1 ms ticks, 33.36 ms before it.
+        let mut info = parse_bytes(&file()).unwrap();
+        assert_eq!(info.timecode_scale_ns, 1_000_000);
+        info.last_pts_ns = Some(5_558_000_000);
+        info.duration_ns = Some(5_591_000_000);
+        let e = Expect { span_ns: 5_710_408_250, offset_ns: 119_046_334, frame_interval_ns: 33_333_333 };
+        assert_eq!(check(&info, e), Ok(()));
+        // A whole tick further is a missing frame.
+        info.last_pts_ns = Some(5_557_000_000);
+        assert!(matches!(check(&info, e), Err(CheckError::LastFrame { .. })));
     }
 
     #[test]
