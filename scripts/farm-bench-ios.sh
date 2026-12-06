@@ -23,6 +23,8 @@
 #   ROUNDS        boot the same devices this many times (round 1 is their first boot) [1]
 #   SETTLE_CPU    [10]  SETTLE_WINDOW [10]  TIMEOUT [600] seconds  IDLE_AFTER [60] seconds
 #   ON_CREATE     a command run with each new device's UDID as its last argument (e.g. to record it)
+#   SIMEE_IOS_DEVICE_SET  the iOS device set the farm works in, as every simee command reads it
+#                 (an absolute path; unset or empty: the default set). Disk use is measured there.
 #   KEEP=1        don't delete the devices (they are still shut down)
 #
 # Memory: `mem_mb_per` is the system-wide delta (vm_stat: anonymous + wired + compressor-occupied
@@ -50,6 +52,22 @@ on_exit() {
   for j in $(jobs -p); do kill -INT "$j" 2>/dev/null; done
   wait 2>/dev/null
   cleanup_devices >&2
+}
+
+# The directory of device $1 in the farm's device set: $SIMEE_IOS_DEVICE_SET as simee's
+# `device_set` reads it (an absolute path, `.` and doubled slashes dropped), else the default set.
+device_dir() {
+  local set=${SIMEE_IOS_DEVICE_SET:-}
+  if [ -z "$set" ]; then
+    echo "$HOME/Library/Developer/CoreSimulator/Devices/$1"
+    return
+  fi
+  if [ "${set#/}" = "$set" ]; then
+    echo "SIMEE_IOS_DEVICE_SET must be an absolute path, not $set" >&2
+    return 1
+  fi
+  set=$(echo "$set" | tr -s / | sed -e 's|/\./|/|g' -e 's|/\.$||' -e 's|\(.\)/$|\1|')
+  echo "$set/$1"
 }
 
 now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
@@ -215,7 +233,12 @@ for n in "$@"; do
   # volume's used space before and after creating them (what the copies really took).
   disk_mb=$(( $(df -m "$HOME" | awk 'NR == 2 { print $3 }') - disk0 ))
   data_mb=0
-  for u in "${udids[@]}"; do data_mb=$((data_mb + $(du -sm "$HOME/Library/Developer/CoreSimulator/Devices/$u" | cut -f1))); done
+  for u in "${udids[@]}"; do
+    dir=$(device_dir "$u") || exit 2
+    sz=$(du -sm "$dir" | cut -f1)
+    [ -n "$sz" ] || echo "no device directory $dir: its size isn't counted" >&2
+    data_mb=$((data_mb + ${sz:-0}))
+  done
   for round in $(seq 1 "$ROUNDS"); do
     measure "$n" "$round"
     [ "$round" -lt "$ROUNDS" ] && shutdown_all >&2
