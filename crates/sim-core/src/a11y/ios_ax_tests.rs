@@ -110,8 +110,13 @@ fn a_web_views_content_hangs_under_its_host_with_the_web_content_pid() {
     let host =
         all(&safari.root).into_iter().find(|n| n.native.get("class").and_then(Value::as_str) == Some("AXRemoteElement")).expect("host");
     assert!(key(link).starts_with(key(host)), "{} under {}", key(link), key(host));
-    // The focus is Safari's window when nothing is being edited.
+    // Nothing is being edited: the page marks its heading, paragraphs and links with native focus,
+    // which isn't input focus. The focus is Safari's window, with no node.
     assert_eq!(o.focus.as_ref().map(|f| o.windows[f.window].class.as_deref()), Some(Some("MobileSafariWindow")));
+    assert_eq!(o.focus.as_ref().and_then(|f| f.key.as_deref()), None);
+    let web: Vec<_> = all(&safari.root).into_iter().filter(|n| n.native.get("pid").and_then(Value::as_i64) == Some(web_pid)).collect();
+    assert!(web.iter().any(|n| n.native.get("native_focus") == Some(&json!(true))), "native focus is kept as a native field");
+    assert!(web.iter().all(|n| n.focused != Some(true)), "no web node has input focus");
 }
 
 #[test]

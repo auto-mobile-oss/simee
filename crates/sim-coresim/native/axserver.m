@@ -5,7 +5,8 @@
 // Run with one argument, the socket's host path (an in-device program shares the host's file
 // system). It prints "ready" once it listens, or "unavailable: <what>" and exits 69 when a framework,
 // class or symbol it needs is missing (each is looked up with dlopen, dlsym and respondsToSelector:
-// first). It exits when its stdin reaches EOF, removing the socket.
+// first). It exits when its stdin reaches EOF, removing the socket and turning ApplicationAccessibility
+// back off if it turned it on (below).
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
@@ -22,10 +23,18 @@
 // WebContent, a remote view service) is an AXRemoteElement leaf: it is read with one more call and
 // its tree hung under it, once per remote element (its own tree holds a placeholder back to the host).
 //
-// Before the first read it turns ApplicationAccessibility on (a process answers only once its
+// Before a read it turns ApplicationAccessibility on when it is off (a process answers only once its
 // accessibility server is loaded, and keeps it after); until then reads fail with
 // kAXErrorServerNotFound (-25215), and for a few seconds after with -25218, so a read is retried until
-// `wait_ms` has passed. It creates no AXObserver: a process that does resets the switches when it exits.
+// `wait_ms` has passed. An answer's "enabled_app_accessibility" says whether that read turned it on.
+// When the helper turned it on, it turns it back off when it exits (stdin's EOF, or the listener
+// closing), so the device is left as it was found; a device that had it on keeps it on. It creates
+// no AXObserver: a process that does resets the switches when it exits, whoever set them.
+//
+// The deadline is shared: processes are read in order, each retried until `wait_ms` from the
+// request has passed, so a SpringBoard that takes all of it leaves each later app one attempt (its
+// error says so). The servers load at the same time once the switch is on, so splitting the wait
+// would cut SpringBoard's in the window it needs most.
 //
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,
@@ -35,6 +44,8 @@
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
 //          "remote_error","children":[node]}
+//   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
+//   frame that isn't finite does.
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
@@ -54,7 +65,8 @@ static void (*SetAppAxEnabled)(Boolean);
 static id gFramework;
 static NSDictionary *gOptions;
 static const char *gSocketPath;
-static BOOL gEnabledByUs;
+// Whether this helper turned ApplicationAccessibility on (it turns it off again when it exits).
+static volatile BOOL gEnabledByUs;
 
 // XCTest's attribute numbers (XCTElementSnapshotRequest's, iOS 26.5 and 27.2).
 enum {
@@ -147,7 +159,10 @@ static NSString *text(id v) {
     return nil;
 }
 
-static NSNumber *number(id v) { return [v isKindOfClass:NSNumber.class] ? v : nil; }
+// A number JSON can carry: nil when it isn't one, or isn't finite.
+static NSNumber *number(id v) {
+    return [v isKindOfClass:NSNumber.class] && isfinite([v doubleValue]) ? v : nil;
+}
 
 // A frame in points; nil when there is none or it isn't finite (an offscreen element's can be
 // infinite, which JSON can't carry).
@@ -359,8 +374,10 @@ static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
+    BOOL enabledNow = NO;
     if (!AppAxEnabled()) {
         SetAppAxEnabled(1);
+        enabledNow = YES;
         gEnabledByUs = YES;
     }
     NSMutableArray *processes = [NSMutableArray array];
@@ -376,7 +393,7 @@ static NSDictionary *observe(NSDictionary *req) {
         [done addObject:pid];
         [processes addObject:readProcess(pid.intValue, app[@"bundle"], @"app", deadline)];
     }
-    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(gEnabledByUs),
+    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
              @"ms": @(now_ms() - t0)};
 }
 
@@ -437,6 +454,14 @@ static void serve(int fd) {
     }
 }
 
+// Leaves the device as the helper found it: ApplicationAccessibility goes back off if it turned it on.
+static void restore(void) {
+    if (gEnabledByUs) {
+        gEnabledByUs = NO;
+        SetAppAxEnabled(0);
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
@@ -458,6 +483,7 @@ int main(int argc, char **argv) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             char buf[256];
             while (read(STDIN_FILENO, buf, sizeof buf) > 0) {}
+            restore();
             unlink(gSocketPath);
             _exit(0);
         });
@@ -471,6 +497,7 @@ int main(int argc, char **argv) {
             serve(c);
             close(c);
         }
+        restore();
         unlink(gSocketPath);
     }
     return 0;

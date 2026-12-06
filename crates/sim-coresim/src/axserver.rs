@@ -8,6 +8,13 @@
 //! answer with `sim_core::a11y::ios_ax`; dropping the server closes the helper's stdin, and it
 //! exits at EOF (it is killed if it hasn't within `END_WITHIN`). The framing and the parsing are
 //! sim-core's; this is only the transport.
+//!
+//! A request whose answer doesn't arrive whole (a timeout, a refused length, a short read) breaks
+//! the connection: the helper's late answer would otherwise be read as the next request's. The
+//! stream is shut down and every later request fails; start a new server.
+//!
+//! The helper turns ApplicationAccessibility on for its first read when it is off, and turns it
+//! back off when it exits at stdin's EOF; a device that already had it on keeps it on.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -50,6 +57,10 @@ pub struct AxServer {
     udid: Option<String>,
     screen: Screen,
     wait_ms: u64,
+    /// How long an answer may take beyond `wait_ms`.
+    slack: Duration,
+    /// Why the connection broke, once a request's answer didn't arrive whole.
+    broken: Option<String>,
 }
 
 impl AxServer {
@@ -120,7 +131,18 @@ impl AxServer {
             Err(e) => return unready(format!("connecting to {}: {e}", socket.display())),
         };
         stream.set_write_timeout(Some(WRITE_WITHIN)).ok();
-        Ok(Self { pid, stdin: Some(input), stream, socket, exited, udid, screen, wait_ms: ios_ax::DEFAULT_WAIT_MS })
+        Ok(Self {
+            pid,
+            stdin: Some(input),
+            stream,
+            socket,
+            exited,
+            udid,
+            screen,
+            wait_ms: ios_ax::DEFAULT_WAIT_MS,
+            slack: ANSWER_SLACK,
+            broken: None,
+        })
     }
 
     /// How long the helper keeps retrying a process whose accessibility server is still loading
@@ -153,16 +175,29 @@ impl AxServer {
     }
 
     fn request(&mut self, body: &[u8]) -> Result<Reply> {
+        if let Some(why) = &self.broken {
+            return Err(service(format!("the connection to the helper broke earlier ({why}); start a new one")));
+        }
         let frame = ios_ax::encode_frame(body).map_err(Error::Invalid)?;
-        self.stream.write_all(&frame).map_err(|e| service(format!("sending to the helper: {e}")))?;
-        let within = Duration::from_millis(self.wait_ms) + ANSWER_SLACK;
+        let answer = self.exchange(&frame).inspect_err(|why| {
+            // The answer may still be on its way, or half read: nothing after it can be trusted.
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            self.broken = Some(why.clone());
+        });
+        ios_ax::parse(&answer.map_err(service)?, self.screen).map_err(service)
+    }
+
+    /// Sends one frame and reads one answer's body whole.
+    fn exchange(&mut self, frame: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        self.stream.write_all(frame).map_err(|e| format!("sending to the helper: {e}"))?;
+        let within = Duration::from_millis(self.wait_ms).saturating_add(self.slack);
         self.stream.set_read_timeout(Some(within)).ok();
         let mut header = [0u8; 4];
-        self.stream.read_exact(&mut header).map_err(|e| service(read_error(&e, within)))?;
-        let len = ios_ax::frame_len(header).map_err(service)?;
+        self.stream.read_exact(&mut header).map_err(|e| read_error(&e, within))?;
+        let len = ios_ax::frame_len(header)?;
         let mut answer = vec![0u8; len];
-        self.stream.read_exact(&mut answer).map_err(|e| service(read_error(&e, within)))?;
-        ios_ax::parse(&answer, self.screen).map_err(service)
+        self.stream.read_exact(&mut answer).map_err(|e| read_error(&e, within))?;
+        Ok(answer)
     }
 }
 
@@ -243,7 +278,9 @@ mod tests {
                 let req: serde_json::Value = serde_json::from_slice(&body).expect("json");
                 let reply = answer(&req);
                 seen.push(req);
-                conn.write_all(&ios_ax::encode_frame(reply.as_bytes()).expect("frame")).expect("answer");
+                if conn.write_all(&ios_ax::encode_frame(reply.as_bytes()).expect("frame")).is_err() {
+                    break;
+                }
             }
             // The client hung up; wait for EOF on stdin, as the helper does, then exit.
             let mut rest = Vec::new();
@@ -276,6 +313,47 @@ mod tests {
         assert_eq!(seen[1]["op"], "observe");
         assert_eq!(seen[1]["wait_ms"], ios_ax::DEFAULT_WAIT_MS);
         assert!(!socket.exists(), "the socket is removed");
+    }
+
+    #[test]
+    fn a_timed_out_answer_breaks_the_connection_and_is_never_read_as_the_next() {
+        let (mut server, helper) = stand_in(|req| match req["op"].as_str() {
+            Some("ping") => {
+                // Later than the client waits.
+                std::thread::sleep(Duration::from_millis(500));
+                r#"{"t":"pong"}"#.into()
+            }
+            _ => r#"{"t":"observe","v":1,"ms":1,"processes":[]}"#.into(),
+        });
+        server.set_wait(Duration::ZERO);
+        server.slack = Duration::from_millis(100);
+        match server.ping() {
+            Err(Error::Service { message, .. }) => assert!(message.contains("didn't answer"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        // Give the late pong time to arrive: it must not be taken for the observation's answer.
+        std::thread::sleep(Duration::from_millis(600));
+        match server.observe() {
+            Err(Error::Service { message, .. }) => assert!(message.contains("broke earlier"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        drop(server);
+        let seen = helper.join().expect("helper");
+        assert_eq!(seen.len(), 1, "the observation was never sent: {seen:?}");
+    }
+
+    #[test]
+    fn a_bad_body_keeps_the_connection_and_a_short_read_breaks_it() {
+        let (mut server, helper) = stand_in(|_| "x".repeat(8));
+        // A body that isn't JSON leaves the stream in step: the next request is still sent.
+        assert!(server.ping().is_err());
+        assert!(server.broken.is_none());
+        server.stream.shutdown(std::net::Shutdown::Read).ok();
+        assert!(server.ping().is_err());
+        assert!(server.broken.is_some());
+        assert!(matches!(server.ping(), Err(Error::Service { message, .. }) if message.contains("broke earlier")));
+        drop(server);
+        helper.join().expect("helper");
     }
 
     #[test]
