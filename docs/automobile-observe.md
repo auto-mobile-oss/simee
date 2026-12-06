@@ -1,0 +1,267 @@
+# AutoMobile on simee's observe and watch
+
+What AutoMobile can take from simee instead of installing its CtrlProxy apps, what still needs an app,
+and how simee's observe frames map onto AutoMobile's node fields (#2123, part of #2112). The wire
+format itself is [docs/observe.md](observe.md); the methods are in [docs/api.md](api.md).
+
+AutoMobile is read at commit `10138d1c` of `auto-mobile-oss/auto-mobile` (the project moved from
+`kaeawc/auto-mobile`). Its paths below are relative to that repository's root, with line numbers at
+that commit.
+
+Status words used on this page:
+
+- **today**: a simee method on main does it now (it is in `crates/sim-api/src/methods.rs` and
+  `docs/api.md`).
+- **planned**: an open simee issue does it; the issue is named.
+- **app only**: it needs code in an Android app or an iOS test runner, for the reason given.
+
+## CtrlProxy parity on Android
+
+AutoMobile's Android CtrlProxy is an accessibility service, an input method and a device admin in one
+APK (`android/control-proxy/src/main/kotlin/dev/jasonpearson/automobile/ctrlproxy/`). Its requests
+are dispatched in `CtrlProxyMessageHandler.kt` by group: hierarchy, text, node, device, prototype,
+storage, system and gesture. This table takes them in that order.
+
+| CtrlProxy capability | simee | Status |
+| --- | --- | --- |
+| Hierarchy (`request_hierarchy`) | `observe`: every window, focus and the display, from the `app_process` UiAutomation reader | planned, #2121 (reader #2104) |
+| Freshness (`request_hierarchy_if_stale`, `set_hierarchy_interval`, `hierarchy_update` pushes) | `watch`: a long poll on a cursor that answers debounced diffs | planned, #2121 |
+| Hit test (`request_hit_test`) | `a11y_element` answers from a `uiautomator` dump; on an observe frame the client walks the bounds itself | today (`a11y_element`); planned on the reader, #2121 |
+| Current focus and traversal order (`get_current_focus`, `get_traversal_order`) | the frame's `focus` and each node's `order` | planned, #2121 |
+| Accessibility audit | `contrast_check` judges contrast from pixels; a node-level audit reads the observe frame | today (`contrast_check`); node audit planned, #2121 |
+| Screenshots (`request_screenshot`) | `screenshot`: emu's framebuffer, read on the host, no call into the device | today |
+| Gestures (tap, swipe, two-finger swipe, drag, pinch, gesture start/move/end) | `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, and `touch` for one raw sample at a time | today |
+| Node actions (`request_action`: click, long click, scroll, focus, set text, copy, paste, ...) | `act {device, window, key, action, args}` | planned, #2115 |
+| Global actions (`request_global_action`: back, home, recents, notifications) | `global_action`; `button` already presses back and home as keys | planned, #2115 (`button` today) |
+| Text entry (`request_set_text`, `request_insert_text`) | `type` (keys or paste), `key`, `select`; `act` with `set_text` | today (`type`); `set_text` planned, #2115 |
+| Clipboard (`request_clipboard`) | `clipboard_get`, `clipboard_set`: emu's clipboard pipe | today |
+| Rotate, shake, location, fingerprint | `rotate`, `shake`, `location` and `location_route`, `biometric`: emu's console (`console` sends any other console command) | today |
+| Settings (`request_settings_get`, `put`, `list`) | `exec` running `settings`; `accessibility`, `locale`, `display_density` and `appearance` for the common ones | today (no dedicated settings method) |
+| Permissions (`get_permission`) | `privacy` grants and revokes; reading one permission's state is `exec` running `dumpsys package` | today (grant and revoke) |
+| Launch, packages (`request_launch_intent`, `request_installed_packages`, `request_package_info`) | `launch`, `terminate`, `apps`, `install`, `uninstall` | today |
+| Device info (`request_device_info`) | `info`, `screen`, `devices` | today |
+| Preferences and DataStore (`get_preferences`, `set_preference`, `get_data_store`, ...) | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch` (SharedPreferences and DataStore) | today |
+| Storage subscriptions (`subscribe_storage`) | `prefs_watch` (#179) | today |
+| CA certificates (`install_ca_cert`, `remove_ca_cert`) | `cert_install`, `cert_remove`, `certs`; `network_inspect` installs simee's own CA | today (system scope needs a google_apis image) |
+| Network mocks and errors (`set_network_mock_rules`, `set_network_error_simulation`) | `network_mock` (responses and delays), `network_shape` (loss, latency, offline) | today |
+| Screen recording (`start_recording`, `stop_recording`) | `record_start`, `record_stop` | today |
+| Guest audio capture | `audio_capture_start`, `audio_capture_stop`: emu's playback tap | today |
+| Logcat, frame metrics, recompositions | `logs`; `frame_stats` and the perf store (`perf_series`); `ui_updates` (`set_recomposition_tracking`) | today |
+
+## What still needs an app
+
+These need code running as an app in the device. simee doesn't plan to replace them in #2112; each has
+a direction for later.
+
+- **The custom input method** (`ime/CtrlProxyIme.kt`). It commits text grapheme by grapheme through the
+  input connection and switches keyboard profiles, so an app sees exactly the text and the IME actions
+  a soft keyboard would send. simee's `type` presses keys or pastes, and `act` with `set_text` replaces
+  a field's text through accessibility: neither goes through an input method. Direction: keep the IME
+  as an optional install for tests that need input-method semantics, and use `type` and `act`
+  everywhere else.
+- **On-device overlays and prototype windows** (`OverlayManager.kt`, `HighlightOverlayView.kt`,
+  `prototype/`). Highlights and prototypes are windows the app draws in the device. Direction:
+  draw highlights on the host, over the screenshots and frames simee already reads from the
+  framebuffer, which leaves the device's windows and the observe tree unchanged. Prototype windows
+  stay in the app.
+- **The device admin** (`AutoMobileDeviceAdminReceiver.kt`). CtrlProxy uses it for one thing: installing
+  CA certificates through `DevicePolicyManager.installCaCert` (`CtrlProxy.kt:663-675`). simee's
+  `cert_install` writes the system store as root instead, so on simee devices the admin isn't needed
+  for certificates. Two related features don't use the admin: keystore reset goes through a content
+  provider the app under test ships (`<package>.automobile.keystore`, `storage/KeystoreReset.kt`), and
+  attestation generates a key in CtrlProxy's own keystore (`storage/KeystoreAttestation.kt`). Both need
+  an app process; whether the shell-uid reader could attest a key has not been tried.
+- **The AutoMobile SDK's broadcast channel.** The SDK in the app under test sends event batches and ANRs
+  as broadcasts to CtrlProxy (`dev.jasonpearson.automobile.sdk.EVENT_BATCH`, `...sdk.ANR`;
+  `SdkBatchReceivers.kt`). With no CtrlProxy installed, nothing receives them. Direction: move the
+  channel to a socket that simee's reader or simee itself listens on, so the SDK sends to it and
+  AutoMobile reads it through simee. That needs a design issue on both sides; it is not filed yet.
+
+## iOS
+
+AutoMobile's iOS observation comes from an XCUITest runner (`ios/control-proxy/`), which
+`IOSCtrlProxyClient` (`src/features/observe/ios/IOSCtrlProxyClient.ts:125`) talks to. The runner
+walks XCUITest snapshots and finds changes by polling: every 1000 ms
+(`ios/control-proxy/Sources/CtrlProxy/HierarchyDebouncer.swift:8`), backing off up to four times that
+on a static screen (lines 20-24).
+
+**What replaces its observation.** The in-device accessibility helper (`axserver`, #2118), spawned
+into the device by simee, reads each app's tree with one `XCTAutomationSupport` call and answers
+`observe` and `watch` in the same format as Android (`source: "axserver"`). The spikes in
+[docs/research/a11y-tree.md "In-device helper spikes"](research/a11y-tree.md#in-device-helper-spikes-2117)
+found:
+
+- S1: the one-call read works on iOS 26.5 and 27.2 for SpringBoard, its alerts, the keyboard (in the
+  app's own tree) and Safari's page (one more call per remote element). The target process needs
+  application accessibility turned on first, and the helper has to find the frontmost pids itself.
+- S2: accessibility notifications reach a helper's observer: screen and layout changes, value changes,
+  app switches (1021) and input completed (4002) are the useful triggers. Scrolling a web page gives
+  only 4002 and a very noisy 1025, so watch also reads after simee's own input (#2119).
+- S3: an element's accessibility identity isn't stable across rebuilds, so iOS keys are structural
+  (path with role and identifier), with the identity kept only as a matching hint.
+- S4: automation mode adds container nodes and is reset when an observer process exits, including
+  under other clients; asserting and restoring it is #2120. The helper coexisted with Maestro's XCTest
+  driver; AutoMobile's runner was not tried.
+- S5: there is no host-only push, so the helper runs in the device.
+
+SpringBoard arrives through `watch` like any other window, so AutoMobile no longer needs to treat a
+cached SpringBoard capture as always stale.
+
+**What the runner keeps.** The runner stays for what simee doesn't do yet:
+
+- requests that go through XCUITest or the app's process: `request_sdk_*` (the iOS SDK channel),
+  `request_storekit`, `request_siri`, `get_voiceover_state` and `set_voiceover_state`,
+  `request_accessibility_focus`, `request_magic_tap`, `request_accessibility_audit` (XCUITest's audit),
+  `query_core_data`;
+- node actions (`request_action`), until #2115 decides what `act` does on iOS (`docs/observe.md` says it
+  is not decided);
+- any input simee's HID path doesn't cover for a given test. simee's `tap`, `swipe`, `pinch`,
+  `multi_touch`, `drag_path`, `type`, `key` and `button` drive iOS devices today without the runner.
+
+Preferences, databases, clipboard, location, rotation, permissions, launch, network mocks and screenshots
+already have simee methods on iOS (`prefs_*`, `db_*`, `clipboard_*`, `location`, `rotate`, `privacy`,
+`launch`, `network_mock`, `screenshot`).
+
+## Field mapping
+
+A converter from an observe frame to AutoMobile's `ViewHierarchyResult` fills one AutoMobile node per
+observe node, children under `node`. AutoMobile's node type is `ViewHierarchyNode`
+(`src/models/ViewHierarchyResult.ts:313`); iOS nodes keep their attributes under `$`
+(`src/features/observe/ios/IosHierarchyConverter.ts:11-16`), Android nodes are flat. The runner-side
+types are `UIElementInfo` on iOS (`ios/control-proxy/Sources/CtrlProxy/Models/UIElementInfo.swift:3-46`)
+and on Android (`android/control-proxy/src/main/kotlin/dev/jasonpearson/automobile/ctrlproxy/models/UIElementInfo.kt:29-77`).
+
+### Points and pixels
+
+simee's bounds are always integer pixels of the window's display, `{x, y, width, height}`, and each
+display carries `scale`, pixels per point (`docs/observe.md` "Bounds and scale"). AutoMobile's
+`ElementBounds` is `{left, top, right, bottom}` (`src/models/ElementBounds.ts:4-9`) in a different unit
+per platform (`src/models/ViewHierarchyResult.ts:319-323`):
+
+- **Android: pixels.** CtrlProxy copies `getBoundsInScreen`'s `Rect` as is
+  (`ctrlproxy/ViewHierarchyExtractor.kt:1533-1534`, `ctrlproxy/models/ElementBounds.kt:12-13`), and the
+  hierarchy's `nativeScale` is exactly 1 (`src/models/ViewHierarchyResult.ts:143-148`). Convert with
+  `left = x`, `top = y`, `right = x + width`, `bottom = y + height`. No division.
+- **iOS: points.** The runner builds bounds from the XCUITest frame in points with
+  `ElementBounds(clamping:)`, which truncates each edge toward zero to an `Int`
+  (`ios/control-proxy/Sources/CtrlProxy/Models/ElementBounds.swift:19-35`, called at
+  `ElementLocator+Snapshot.swift:391`). The hierarchy also carries `nativeScale`, `UIScreen.nativeScale`
+  (`src/features/observe/ios/types.ts:121-124`), which AutoMobile uses to go from points to screenshot
+  pixels (`src/features/observe/hierarchyScreenSize.ts:24-29`). simee's iOS `scale` is that same
+  `nativeScale`. Convert with `left = x / scale`, `top = y / scale`, `right = (x + width) / scale`,
+  `bottom = (y + height) / scale`, keeping the fraction; set the result's `nativeScale` and
+  `screenScale` from the display's `scale`.
+
+Two differences from the runner on iOS follow. simee rounds each edge to the nearest pixel, so dividing
+gives the point edge within half a pixel; the runner truncates to whole points, so its edges can be up
+to one point lower. And AutoMobile's TypeScript type already treats bounds as plain numbers (the comment
+at `ViewHierarchyResult.ts:319-323`), so fractional points need no change on that side. A converter that
+must match the runner exactly can truncate each converted edge.
+
+To tap a node from an observe frame, use its pixels directly: simee's `tap` takes the same pixels.
+
+### Node fields
+
+| AutoMobile field | Android, from the observe node | iOS, from the observe node |
+| --- | --- | --- |
+| `text` | `native.text`; masked as one `•` per character when `native.flags` holds `password` (CtrlProxy masks, `ViewHierarchyExtractor.kt:1656-1658`) | `label` (the runner puts the label in `text` for every element, text fields included: `ElementLocator+Snapshot.swift:508`, 520-521) |
+| `value` | not set by CtrlProxy | `value` for a text field; `""` for an empty one |
+| `content-desc` | `native.desc` | not set (the runner never sets it) |
+| `resource-id` | `native.resource-id` (or `identifier`) | `identifier` |
+| `class` | `native.class`, left out when it is `android.view.View`, `android.widget.FrameLayout`, `android.widget.ScrollView` or `android.widget.TextView` (`ViewHierarchyExtractor.kt:282-288`, 1647-1652) | a UIKit class name derived from the element type (`UIButton`, `UILabel`, `UITextField`; `ElementLocator+Optimization.swift:30-62`); simee's role is the input, see below |
+| `role` | left out (CtrlProxy's extractor doesn't set it) | AutoMobile's role names, not simee's: `textfield` for `text_field`, `listitem` for `list_item`, `text`, `button`, `image`, `link`, `switch`, `checkbox`, `radio`, `slider`, `list`, `tab` (`ElementLocator+Optimization.swift:69-89`); `heading` when `heading` is true |
+| `hint-text` | `hint` | `hint` |
+| `bounds` | see above, pixels | see above, points; left out when the box has no area |
+| `clickable` | `"true"` when `native.flags` holds `clickable` | `"true"` for an enabled control (the runner's list is `isActuallyClickableType`, `ElementLocator+Optimization.swift:114`) |
+| `enabled` | `"false"` only when `enabled` is false; otherwise left out | left out |
+| `focusable` | `"true"` when true | left out |
+| `focused` | `"true"` when true | `"true"` when true |
+| `accessibility-focused` | `"true"` when `native.flags` holds `accessibility_focused` | left out |
+| `scrollable` | `"true"` when `native.flags` holds `scrollable` | `"true"` for `scroll_view`, `list` and `web` |
+| `password` | `"true"` when `native.flags` holds `password` | `"true"` when `native.traits` marks a secure field (#2118 names it) |
+| `checkable` | `"true"` when `native.flags` holds `checkable` | `"true"` for `switch`, `checkbox` and `radio` |
+| `checked` | `"true"` or `"false"` when checkable | `"true"` when `checked` is true |
+| `selected` | `"true"` when true | `"true"` when true |
+| `long-clickable` | `"true"` when `native.flags` holds `long_clickable` | left out |
+| `heading` | `"true"` when `heading` is true | through `role` |
+| `pane-title`, `state-description`, `error-message`, `tooltip-text` | `native.pane_title`, `native.state_description`, `native.error`, `native.tooltip` | left out |
+| `unique-id`, `visible-to-user` | `native.unique_id`; `true` when `native.flags` holds `visible_to_user` | left out |
+| `collection-row-index`, `collection-column-index` | `native.collection_item.row`, `.column` | left out |
+| `actions` | `actions` without the `custom:` ones (CtrlProxy keeps only the standard actions, `ViewHierarchyExtractor.kt:1685-1691`) | `["set_text", "clear_text"]` for an enabled text field, else left out |
+| `view-id` | `native.resource-id`, else a stable id derived from the node's `key` | the same |
+| `node` | `children`, converted the same way | `children`, under `$`'s sibling `node` |
+
+The booleans are strings, and false is mostly "left out", not `"false"`: both runners write only
+`"true"` except for Android's `enabled` and `checked` (`ViewHierarchyExtractor.kt:1743-1752`;
+`ElementLocator+Snapshot.swift:520-547`). Code that compares with `"false"` would see a different tree.
+
+### Window fields
+
+`ViewHierarchyWindowInfo` (`src/models/ViewHierarchyResult.ts:262-270`) takes:
+
+| AutoMobile | From the observe window |
+| --- | --- |
+| `id` | `id` |
+| `displayId` | `display` |
+| `isActive`, `isFocused` | `active`, `focused` |
+| `bounds` | `bounds`, converted as above |
+| `windowLayer` | `layer` |
+| `packageName` | `app` |
+| `type` | Android's `AccessibilityWindowInfo` type number from `kind`: `app` 1, `keyboard` 2, `system` 3, `overlay` 4 |
+
+`kind` folds `TYPE_SPLIT_SCREEN_DIVIDER` (5) into `system` and `TYPE_MAGNIFICATION_OVERLAY` (6) into
+`overlay`, so those two numbers can't be recovered; nothing in AutoMobile's window filtering was found to
+need them.
+
+The hierarchy-level fields come from the envelope: `packageName` from the focused window's `app`,
+`rotation` from the window's display, `updatedAt` from `device_uptime_ms` (it is a device clock, as
+AutoMobile's own `updatedAt` is), and the screen size from the display's `width` and `height` (divided
+by `scale` on iOS).
+
+### What doesn't carry over
+
+- Keys: simee's `key` is the node's identity across reads (`docs/observe.md` "Keys"). AutoMobile derives
+  `view-id` from the resource id or a path hash. The converter can keep both: `view-id` as AutoMobile
+  computes it, `key` in `extras` for diff matching.
+- Hashes: AutoMobile's iOS hasher is seeded per process and skips bounds; simee's window hash is fixed
+  and covers bounds, so AutoMobile should compare simee's hashes, not recompute its own.
+- Filtering: CtrlProxy drops off-screen nodes and collapses some wrappers before sending; simee sends
+  the tree as read. AutoMobile's existing filters (`filterHierarchyNode` in `IosHierarchyConverter.ts`,
+  the Android optimizer) apply after conversion.
+- Android `input-type` is a name in CtrlProxy (`NodeFieldNames.kt:40-57`) and the number in simee's
+  `native.input_type`.
+
+## AutoMobile-side changes
+
+**To file in AutoMobile's repository after simee's #2121 merges (owner decision, 2026-12-06), not
+before.** Each is ready to paste.
+
+1. **Add a simee observation adapter beside the CtrlProxy clients.**
+   On a simee device, hold one connection to simee's API and answer observation from it, next to
+   `IOSCtrlProxyClient` and `AndroidCtrlProxyClient`. Pick it when simee manages the device; keep CtrlProxy
+   for every other device.
+2. **Convert simee observe frames to `ViewHierarchyResult`.**
+   Implement the mapping in simee's `docs/automobile-observe.md` (points from pixels on iOS, string
+   booleans, AutoMobile's role and class names). Test it against simee's fixtures in
+   `crates/sim-core/testdata/observe/`, copied into AutoMobile's tests.
+3. **Use `observe` instead of `request_hierarchy` on simee devices.**
+   The adapter's hierarchy read calls simee's `observe`. `request_hierarchy_if_stale` becomes a read of
+   the frame the adapter already holds from `watch`.
+4. **Use `watch` instead of `hierarchy_update` and the 1 s poll.**
+   Long-poll simee's `watch` with a cursor and apply its diffs; on a refused diff or `reset`, start
+   again with `watch` without a cursor. This replaces the runner's polling debouncer on iOS and the
+   `hierarchy_update` pushes on both platforms.
+5. **Drop the SpringBoard cache exception and the forced direct check on simee devices.**
+   `CtrlProxyHierarchy.ts` never serves a cached SpringBoard capture and forces a capture for it
+   (lines 380, 404, 480, 692-706). Frames from simee's `watch` include SpringBoard's windows, so the
+   cache can serve them like any other.
+6. **Use simee's node and global actions on Android.**
+   Once simee's `act` and `global_action` (#2115) land, route `request_action` and `request_global_action`
+   to them on simee devices, keyed by the observe node's `key`.
+7. **Design a socket channel for the AutoMobile SDK.**
+   Replace the SDK's broadcasts to CtrlProxy (`EVENT_BATCH`, `ANR`) with a socket that works without
+   CtrlProxy installed; needs a matching simee design issue.
+
+The fixtures named in item 2 (one Android envelope, one iOS envelope and a diff, with a sim-core test
+that projects each into AutoMobile's shape) are part of #2123 and land with the v1 codec in
+`crates/sim-core/src/a11y/wire.rs`.
