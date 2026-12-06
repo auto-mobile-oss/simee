@@ -1471,10 +1471,14 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 `narrow`, `room` and `admission` (the admission sheet's "Why?"). The headless scenes
 `sidebar-hidden`, `inspector-hidden`, `panes-hidden`, `panes-wide`, `toggled-list`,
 `toggled-panel` and `panel-empty` show them; `--size 800x870` with any of them shows a
-collapsed panel and the note. A headless `--snap` or `--tree` settles by default (`--settle`
-is added when missing): Rune learns the window's width only after its first layout, so an
-unsettled narrow snap would draw the uncollapsed first frame. `--settle` also holds every `--video`, `--frames`, `--out` and `--strip` frame until the app's
-`settle_ready` is true at that frame's virtual time (Rune `a047e57`), so a scripted render shows frame N's content in frame N; add it to a `--scene-script` video. The live window is always dark; `light` and `light-panes-hidden` draw the layout
+collapsed panel and the note, on its first frame: the view reads the window's width
+(`Cx::window_size`) before it lays anything out (#1364). A headless `--snap` or `--tree` still
+settles by default (`--settle` is added when missing) for the layouts read back after a frame:
+the long device lists and grids, the overlays and the split panes. `--settle` also holds every
+`--video`, `--frames`, `--out` and `--strip` frame until the app's `settle_ready` is true at that
+frame's virtual time (Rune `a047e57`), so a scripted render shows frame N's content in frame N;
+add it to a `--scene-script` video. The `popped` scene's pop-out
+is a window of its own: `--scene popped --window popout-1-1 --snap x.png` captures it (#1362). The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
 traffic lights.

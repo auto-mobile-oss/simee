@@ -118,7 +118,7 @@ pub fn shown(s: &State) -> bool {
 /// Whether the stage is too narrow for the titles, so one menu button stands in for them.
 pub fn compact(s: &State) -> bool {
     use crate::panes::{Side, shown as pane_shown, shown_width};
-    let w = s.panes.window_w;
+    let w = s.panes.window_w.get();
     if w <= 0.0 {
         return false;
     }

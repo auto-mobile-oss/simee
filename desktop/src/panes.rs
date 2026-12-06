@@ -31,7 +31,7 @@
 //! rune-kit's `SplitView` would do this, but rune-kit isn't one of the desktop's dependencies,
 //! so the handles are the small ones here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use rune::tok::Theme;
@@ -310,13 +310,17 @@ impl Collapsed {
 /// The window's own state for the panes, which isn't saved.
 #[derive(Debug, Default)]
 pub struct Panes {
-    /// The window's width in points, as last laid out (0 before the first layout).
-    pub window_w: f32,
+    /// The window's width in points, as the view last read it (`Cx::window_size`,
+    /// anomalyco/rune#3092; 0 before the first view): set by [`size_to`] as the view starts, so a
+    /// view's first pass at a new width lays out for it, and read by handlers and the poll.
+    pub window_w: Cell<f32>,
     /// The stage toolbar's width in points, as last laid out (0 before the first layout): what the
     /// layout leaves it between the stage's padding and the toggles docked there.
     pub toolbar_w: f32,
-    /// Chosen panes the window is too narrow for right now ([`fit`]): back once there's room.
-    pub collapsed: Collapsed,
+    /// Chosen panes the window is too narrow for right now ([`size_to`]): back once there's room.
+    pub collapsed: Cell<Collapsed>,
+    /// The collapse [`fit`] last logged, so the log follows what the view drew.
+    noted: Collapsed,
     /// The last changes, newest last; each is also on stderr.
     pub changes: Vec<Change>,
     /// What the View menu said when it was last titled: each [`ViewItem::ALL`]'s `on`.
@@ -391,12 +395,12 @@ pub fn rail_fits(window_w: f32) -> bool {
 
 /// Whether the rail layout's column is on screen: the inspector isn't, and the window has room.
 pub fn rail_shown(s: &State) -> bool {
-    s.layout == crate::layouts::Layout::Rail && !shown(s, Side::Inspector) && rail_fits(s.panes.window_w)
+    s.layout == crate::layouts::Layout::Rail && !shown(s, Side::Inspector) && rail_fits(s.panes.window_w.get())
 }
 
 /// Whether `side` is on screen: chosen, and with room for it.
 pub fn shown(s: &State, side: Side) -> bool {
-    side.pane(&s.prefs.current).visible && !s.panes.collapsed.of(side)
+    side.pane(&s.prefs.current).visible && !s.panes.collapsed.get().of(side)
 }
 
 /// The width `side` draws at now: its own, narrower while the window is (never under its
@@ -404,7 +408,8 @@ pub fn shown(s: &State, side: Side) -> bool {
 /// gives way. Nothing saved changes: a wider window gives the panes their widths back.
 pub fn shown_width(s: &State, side: Side) -> f32 {
     let c = &s.prefs.current;
-    let w = if s.panes.window_w > 0.0 && rail_shown(s) { s.panes.window_w - crate::layouts::RAIL_W } else { s.panes.window_w };
+    let window_w = s.panes.window_w.get();
+    let w = if window_w > 0.0 && rail_shown(s) { window_w - crate::layouts::RAIL_W } else { window_w };
     let inspector_min = if shown(s, Side::Inspector) { Side::Inspector.range().min } else { 0.0 };
     let sidebar = clamp(Side::Sidebar, c.sidebar.width, w, inspector_min);
     match side {
@@ -413,15 +418,29 @@ pub fn shown_width(s: &State, side: Side) -> f32 {
     }
 }
 
-/// Brings [`Panes::collapsed`] up to date with the window's width and the panes chosen, and
-/// logs each chosen pane the window collapses for room or has room for again. Every poll and
-/// every layout of the window.
+/// The window is `window_w` wide (the view's `Cx::window_size`, read before anything is laid
+/// out): brings [`Panes::window_w`] and [`Panes::collapsed`] up to date with it and the panes
+/// chosen, so the same pass lays out for that width (#1364).
+pub fn size_to(s: &State, window_w: f32) {
+    s.panes.window_w.set(window_w);
+    refit(s);
+}
+
+/// Brings [`Panes::collapsed`] up to date with the width last read and the panes chosen.
+fn refit(s: &State) -> Collapsed {
+    let now = collapse(&s.prefs.current, s.panes.window_w.get(), s.layout == crate::layouts::Layout::Rail);
+    s.panes.collapsed.set(now);
+    now
+}
+
+/// [`refit`], and logs each chosen pane the window collapses for room or has room for again
+/// since the last log. Every poll and every change of the panes chosen.
 pub fn fit(s: &mut State) {
-    let (was, now) = (s.panes.collapsed, collapse(&s.prefs.current, s.panes.window_w, s.layout == crate::layouts::Layout::Rail));
+    let (was, now) = (s.panes.noted, refit(s));
     if now == was {
         return;
     }
-    s.panes.collapsed = now;
+    s.panes.noted = now;
     for side in [Side::Sidebar, Side::Inspector] {
         // A pane hidden by hand neither comes back with room nor is hidden again without it.
         if now.of(side) != was.of(side) && side.pane(&s.prefs.current).visible {
@@ -433,7 +452,8 @@ pub fn fit(s: &mut State) {
 
 /// What the stage says while the window is too narrow for a chosen pane.
 pub fn narrow_note(s: &State) -> Option<&'static str> {
-    match (s.panes.collapsed.sidebar, s.panes.collapsed.inspector) {
+    let c = s.panes.collapsed.get();
+    match (c.sidebar, c.inspector) {
         (true, true) => Some("The window is too narrow for the device list and the panel: widen it to bring them back"),
         (true, false) => Some("The window is too narrow for the device list: widen it to bring it back"),
         (false, true) => Some("The window is too narrow for the panel: widen it to bring it back"),
@@ -456,10 +476,7 @@ pub fn narrow_note(s: &State) -> Option<&'static str> {
 /// after this row ([`toggles`]). `leading` is what the traffic lights take
 /// (`Cx::titlebar_inset`).
 pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: El, stage: El, platform: El) -> El {
-    let mut root = row().key("window").w_full().h_full().fill(t.bg).on_layout(|s: &mut State, r: [f32; 4]| {
-        s.panes.window_w = r[2];
-        fit(s);
-    });
+    let mut root = row().key("window").w_full().h_full().fill(t.bg);
     let motion = |e: El, edge: Edge| {
         if reduce_motion {
             // No motion, and Reduce Motion doesn't stretch it into a fade: the pane unmounts at once.
@@ -671,7 +688,7 @@ fn handle(side: Side, t: Theme) -> El {
             let travel = if side == Side::Sidebar { d.dx } else { -d.dx };
             let want = if d.cancelled() { d.data } else { d.data + travel };
             let other = if shown(s, side.other()) { shown_width(s, side.other()) } else { 0.0 };
-            side.pane_mut(&mut s.prefs.current).width = clamp(side, want, s.panes.window_w, other);
+            side.pane_mut(&mut s.prefs.current).width = clamp(side, want, s.panes.window_w.get(), other);
             tx.request_poll();
         },
     )
@@ -720,7 +737,7 @@ pub fn toggle(s: &mut State, side: Side, cause: Cause) {
 /// Shows `side` for `cause`; while the window is too narrow for it, the status line says so.
 pub fn show(s: &mut State, side: Side, cause: Cause) {
     set(s, side.into(), true, cause);
-    if s.panes.collapsed.of(side) {
+    if s.panes.collapsed.get().of(side) {
         s.status = narrow_note(s).map(str::to_owned);
     }
 }
@@ -894,7 +911,9 @@ impl ViewItem {
 /// One of the menu bar's own items, as data (#1557): what it says, where it goes and what it does.
 /// The menus are built from these on every host, so their tests run everywhere; installing them
 /// ([`sync_menu`], the pop-out's `set_menu`) is macOS's, and Windows draws the main window's in its
-/// title band from the same entries ([`crate::menubar`], #2018).
+/// title band from the same entries ([`crate::menubar`], #2018). Rune's native Win32 menu bar
+/// (anomalyco/rune#3168) attaches only to standard-frame windows, and every simee window on
+/// Windows draws Rune's titlebar (#2017), so nothing is installed there (#1365).
 #[derive(Clone, Debug)]
 pub struct MenuEntry<S> {
     pub id: &'static str,
@@ -1068,9 +1087,9 @@ pub fn in_title_bar((x, y): (i32, i32), d: &rune::Display) -> bool {
 thread_local! {
     /// The window, for its frame as it closes (on the UI thread, where `placement` is read).
     static WINDOW: RefCell<Option<rune::WindowHandle>> = const { RefCell::new(None) };
-    /// The window's frame as a poll last read it, and when: what closing saves on Windows, where
-    /// the window is already destroyed when `on_close` runs and reading it panics in winit
-    /// (`GetWindowRect`: invalid window handle; the Windows smoke job, #2071).
+    /// The window's frame as a poll last read it, and when: what closing saves when the window
+    /// can no longer be read. On Windows it is already destroyed when `on_close` runs, and Rune's
+    /// `placement` answers `None` for it (anomalyco/rune#3967, #2077).
     static LAST_PLACEMENT: std::cell::Cell<Option<(f64, rune::WindowPlacement)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -1087,11 +1106,10 @@ fn note_placement(t: f64) {
     }
 }
 
-/// The frame closing saves: the window's own where it can still be read, the last poll's on
-/// Windows (see [`LAST_PLACEMENT`]).
-fn closing_placement(windows: bool) -> Option<rune::WindowPlacement> {
-    let last = LAST_PLACEMENT.get().map(|(_, p)| p);
-    if windows { last } else { window_placement().or(last) }
+/// The frame closing saves: the window's own where it can still be read, else the last poll's
+/// (see [`LAST_PLACEMENT`]).
+fn closing_placement() -> Option<rune::WindowPlacement> {
+    window_placement().or_else(|| LAST_PLACEMENT.get().map(|(_, p)| p))
 }
 
 /// `App::on_window`: keeps the window's handle.
@@ -1149,7 +1167,7 @@ pub fn frame_of(p: &rune::WindowPlacement) -> Option<WindowFrame> {
 
 /// `App::on_close` and `App::on_quit`: notes the window's frame and writes the settings now.
 pub fn on_close(s: &mut State, _: &mut Tx) {
-    let placement = closing_placement(crate::host_terms::HOST == crate::host_terms::Host::Windows);
+    let placement = closing_placement();
     if let Some(frame) = placement.as_ref().and_then(frame_of) {
         s.prefs.current.window = Some(frame);
     }
@@ -1225,26 +1243,25 @@ mod tests {
     use super::*;
     use rune::{Env, Key, Mods, Runtime};
 
-    /// #2071: on Windows the window is gone when `on_close` runs, so closing saves the frame the
-    /// last poll read and never asks the window; elsewhere it asks, and falls back to that frame.
+    /// #2071, #2077: closing saves the window's live frame where it can be read, and the frame the
+    /// last poll read once it can't (a destroyed window on Windows, whose `placement` is `None`).
     #[test]
-    fn closing_saves_the_last_polled_frame_on_windows() {
+    fn closing_saves_the_last_polled_frame_once_the_window_is_gone() {
         set_test_placement(Some((900.0, 700.0)), (2880, 1800));
         LAST_PLACEMENT.set(None);
         note_placement(10.0);
         let polled = LAST_PLACEMENT.get().map(|(_, p)| p.content_size);
         assert_eq!(polled, Some((1800, 1400)), "a poll notes the frame");
-        // The window changes, then is destroyed: Windows saves what the poll saw.
         set_test_placement(Some((500.0, 600.0)), (2880, 1800));
         note_placement(10.2);
         assert_eq!(LAST_PLACEMENT.get().map(|(_, p)| p.content_size), polled, "not reread within the interval");
-        assert_eq!(closing_placement(true).map(|p| p.content_size), polled);
-        // Elsewhere the live frame wins; with none, the poll's.
-        assert_eq!(closing_placement(false).map(|p| p.content_size), Some((1000, 1200)));
+        // The live frame wins while it can be read; once the window is gone, the poll's.
+        assert_eq!(closing_placement().map(|p| p.content_size), Some((1000, 1200)));
         set_test_placement(None, (2880, 1800));
-        assert_eq!(closing_placement(false).map(|p| p.content_size), polled);
+        assert_eq!(closing_placement().map(|p| p.content_size), polled);
         LAST_PLACEMENT.set(None);
     }
+
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         runtime_with(scene, true)
     }
@@ -1633,6 +1650,37 @@ mod tests {
         assert_in_place(&rt, MIN_WINDOW.0, "at the minimum window");
     }
 
+    /// #1364: a window that opens narrow lays out for its width on its first pass (the view reads
+    /// `Cx::window_size`, anomalyco/rune#3092): the panel collapsed and the note there, with no
+    /// layout round trip, as a headless `--snap` without `--settle` captures it; a resize lays out
+    /// for the new width in its own first frame too, and the poll logs the collapse.
+    #[test]
+    fn a_narrow_window_lays_out_for_its_width_on_its_first_pass() {
+        let mut s = crate::init();
+        s.layout = crate::layouts::Layout::Panes;
+        crate::demo(&mut s);
+        let mut rt = Runtime::new(s, crate::admission::view, (800.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.panes.window_w.get(), 800.0);
+        assert!(rt.find("pane-host").is_none(), "the panel collapsed on the first pass");
+        assert!(rt.find("device-list").is_some());
+        assert!(rt.find("narrow-note").is_some(), "the note on the first pass");
+        rt.set_viewport((MIN_WINDOW.0, 870.0), 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("device-list").is_none(), "both collapsed in the resize's first frame");
+        rt.set_viewport((1240.0, 870.0), 2.0);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.find("device-list").is_some() && rt.find("narrow-note").is_none(), "room again in one frame");
+        // The poll logs what the view drew, once.
+        rt.set_viewport((800.0, 870.0), 2.0);
+        rt.frame(3.0 / 60.0);
+        let logged = rt.state.panes.changes.len();
+        rt.update(|s, _| fit(s));
+        rt.update(|s, _| fit(s));
+        assert_eq!(rt.state.panes.changes.len(), logged + 1, "one note: {:?}", rt.state.panes.changes);
+        assert_eq!(rt.state.panes.changes.last().map(|c| (c.target, c.shown, c.cause)), Some((Target::Inspector, false, Cause::Narrow)));
+    }
+
     /// The rail layout counts its column: the narrow scenes collapse the same panes, the toggles
     /// stay in place at the minimum window, and the stage keeps [`STAGE_MIN`] at the minimum and
     /// at about 600 with the list shown.
@@ -1656,14 +1704,13 @@ mod tests {
         assert!(stage[2] >= STAGE_MIN - 0.5, "the stage keeps its minimum at the minimum window: {stage:?}");
         assert!(target(&rt, "tool-rail").is_none(), "no room for the rail at the minimum window");
         // Beside the rail, the list shows only where the stage keeps its minimum.
-        let mut s = rail_runtime(crate::demo).state;
+        let s = rail_runtime(crate::demo).state;
         let c = s.prefs.current.clone();
         let list_min = Side::Sidebar.range().min;
         let edge = STAGE_MIN + RAIL_W + list_min;
         assert!(!collapse(&c, edge, true).sidebar && collapse(&c, edge - 1.0, true).sidebar, "the list needs the rail's column too");
         for w in [MIN_WINDOW.0, 600.0, edge, 1000.0] {
-            s.panes.window_w = w;
-            fit(&mut s);
+            size_to(&s, w);
             let rail = if rail_shown(&s) { RAIL_W } else { 0.0 };
             let list = if shown(&s, Side::Sidebar) { shown_width(&s, Side::Sidebar) } else { 0.0 };
             assert!(w - rail - list >= STAGE_MIN - 0.5, "at {w}: the stage keeps its minimum ({rail} rail, {list} list)");
@@ -2419,7 +2466,7 @@ mod tests {
         let mut s = crate::init();
         crate::demo(&mut s);
         s.prefs.current.sidebar.visible = false;
-        s.panes.window_w = STAGE_MIN + Side::Sidebar.range().min + Side::Inspector.range().min - 1.0;
+        s.panes.window_w.set(STAGE_MIN + Side::Sidebar.range().min + Side::Inspector.range().min - 1.0);
         fit(&mut s);
         assert!(shown(&s, Side::Inspector), "room for the panel alone");
         toggle(&mut s, Side::Sidebar, Cause::Button);
