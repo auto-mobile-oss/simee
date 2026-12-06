@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `a11y/ios_ax.rs` (iOS observe, #2118: the accessibility helper's frames and requests, and its answer as per-window `A11yNode` trees with structural keys, window kinds, pixel bounds and focus; fixtures in `testdata/a11y-axserver-*`)
+- `a11y/watch.rs` (watch triggers, #2119: the causes a change carries and their merging, the debounce with its quiet and automation-mode settle rules, an iOS observation's structural and full hashes, the iOS helper's `watch`/`settle` frames, and `pokes`, the process's registry that hands simee's own input and app calls to a device's watchers; tests in `watch_tests.rs`)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
 - and `hprof.rs` (a heap dump's class histogram)
@@ -63,7 +64,7 @@
   No FFI.
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
-- `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets; docs/research/vm-profiler.md)
+- `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets, pruning an AVD's old profile sessions to the newest few; docs/research/vm-profiler.md)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);

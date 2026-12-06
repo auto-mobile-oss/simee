@@ -11,6 +11,7 @@
 
 mod ax;
 pub mod axserver;
+pub mod axwatch;
 mod bundle;
 mod carplay;
 mod display;
@@ -28,13 +29,14 @@ pub mod surface_port;
 pub mod videotoolbox;
 mod watch;
 
-pub use axserver::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AxServer};
+pub use axserver::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AxServer, Triggers};
+pub use axwatch::{Change, Watch};
 pub use bundle::Bundles;
 pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
 pub use hid::{Hid, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
-pub use service::{Appearance, BootOptions, Context, Device, ExecOutput, StateWatch, StatusBar, developer_dir};
+pub use service::{Appearance, BootOptions, Context, Device, ExecOutput, Running, StateWatch, StatusBar, developer_dir};
 pub use sim_core::frame::Frame;
 pub use sim_core::hid::{Direction, Orientation, WatchGesture};
 pub use surface_port::{SurfaceInbox, SurfaceOutbox, SurfaceRing};

@@ -273,6 +273,39 @@ fn child(dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The init segment a `index.jsonl` line reads with: the one it names, else the one before it
+/// (only the line that brings a new init names it), else `init.mp4`. `current` is the init the
+/// previous line used, empty before the first.
+pub fn carry_init<'a>(current: &'a mut String, named: Option<&str>) -> &'a str {
+    match named {
+        Some(n) => {
+            n.clone_into(current);
+        }
+        None if current.is_empty() => "init.mp4".clone_into(current),
+        None => {}
+    }
+    current
+}
+
+/// An `.ffconcat` list of `files` (the runs of one take). `starts_ns[i]` is run `i`'s first
+/// sample's time on the segments' clock; each run but the last gets a `duration` of the gap to
+/// the next run's first sample. Without it ffmpeg starts a run where the previous file's last
+/// sample ends, and that sample's duration is only a copy of the gap before it.
+pub fn ffconcat_list(files: &[String], starts_ns: &[Option<u64>]) -> String {
+    let mut text = String::new();
+    for (i, file) in files.iter().enumerate() {
+        text.push_str(&format!("file '{}'\n", file.replace('\'', "'\\''")));
+        let next = starts_ns.get(i + 1).copied().flatten();
+        if let (Some(a), Some(b)) = (starts_ns.get(i).copied().flatten(), next)
+            && b > a
+        {
+            let d = b - a;
+            text.push_str(&format!("duration {}.{:09}\n", d / 1_000_000_000, d % 1_000_000_000));
+        }
+    }
+    text
+}
+
 /// The frame index of the recording in `dir`: its sealed segments while `video/index.jsonl` is
 /// there (as `recording_frame` prefers them), else the WebM.
 pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
@@ -287,10 +320,10 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
         // A torn last line (a take still writing) is skipped, as `recording_frame` skips it.
         for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
             let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
-            let init = line["init"].as_str().unwrap_or("init.mp4");
-            if init != init_name {
+            let before = init_name.clone();
+            let init = carry_init(&mut init_name, line["init"].as_str());
+            if init != before {
                 timescale = fmp4_read::read_init(&read(init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
-                init_name = init.to_owned();
             }
             let name = format!("seg-{seq:06}.m4s");
             let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
@@ -400,6 +433,28 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_line_without_an_init_keeps_the_one_in_force() {
+        let mut cur = String::new();
+        let seen: Vec<String> = [None, None, Some("init-2.mp4"), None, None, Some("init-5.mp4"), None]
+            .iter()
+            .map(|n| carry_init(&mut cur, *n).to_owned())
+            .collect();
+        assert_eq!(seen, ["init.mp4", "init.mp4", "init-2.mp4", "init-2.mp4", "init-2.mp4", "init-5.mp4", "init-5.mp4"]);
+    }
+
+    #[test]
+    fn a_run_lasts_until_the_next_runs_first_sample() {
+        let files = ["/w/run-0.mp4".to_owned(), "/w/it's.mp4".to_owned(), "/w/run-2.mp4".to_owned()];
+        // The gaps (2.5 s, 1 s + 1 ns) are not the last sample's duration; the last run has none.
+        let text = ffconcat_list(&files, &[Some(1_000_000_000), Some(3_500_000_000), Some(4_500_000_001)]);
+        assert_eq!(text, "file '/w/run-0.mp4'\nduration 2.500000000\nfile '/w/it'\\''s.mp4'\nduration 1.000000001\nfile '/w/run-2.mp4'\n");
+        // A run whose start can't be read, or an out-of-order one, gets no duration.
+        let text = ffconcat_list(&files[..2], &[None, Some(5)]);
+        assert!(!text.contains("duration"), "{text}");
+        assert!(!ffconcat_list(&files[..2], &[Some(9), Some(5)]).contains("duration"));
+    }
     use crate::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
     // ----- transport

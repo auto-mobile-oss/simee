@@ -186,6 +186,11 @@ crate:
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
+- `profile_vm` is marked read-only though it has two side effects, both bounded: its kallsyms read
+  lowers the guest's `kptr_restrict` to 0 for that one `cat` (an `EXIT` trap in the same shell puts
+  the old value back, even when the shell is killed), and it leaves its profile files
+  (`profile-<pid>-<n>.samples`, `.folded`, `.perfetto-trace`) in the AVD's `simee/` directory, where
+  each new profile keeps the newest 5 sessions and removes older ones.
 - `processes`, `logs`, `connections`, `devices_usage` (its `devices`) and `recordings` (its `recordings`) page: with `limit` (1 to
   1000) the result is a page, `{items, next_cursor, total}` (a `logs` call with `stop_stream: true` pages `{stream_stopped, lines, next_cursor, total}` instead; `devices_usage` and `recordings` keep their shape, with
   their list cut to the page and `next_cursor` and `total` beside it); pass `next_cursor` back as

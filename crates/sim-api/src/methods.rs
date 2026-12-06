@@ -1299,7 +1299,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          on, with nothing running in the guest. A vCPU halted in WFI is idle. The guest kernel's frames are named from \
          /proc/kallsyms, read as root (su 0, a google_apis image) with kptr_restrict lowered for the one read; user-space \
          frames are [unknown] for now. Writes folded stacks (a flame graph's input) and a Perfetto trace beside emu's raw \
-         samples in the AVD's state dir, and answers with their paths, the kernel, user and idle shares, the hottest leaf \
+         samples in the AVD's state dir (each profile keeps the newest 5 sessions' files there and removes older ones), \
+         and answers with their paths, the kernel, user and idle shares, the hottest leaf \
          functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the \
          vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only",
     ),
@@ -3648,6 +3649,10 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
+    // A watcher of the device reads after simee's own input and app calls (#2119).
+    if outcome.is_ok() && sim_core::a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
+        poke_watchers(s, method, p);
+    }
     let mut result = outcome?;
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
@@ -3658,6 +3663,24 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
         crate::links::put_links(&links, &mut result["device"]);
     }
     Ok(result)
+}
+
+/// Pokes the watchers of the device `p` names after `method` ran on it. A call that names the
+/// device by its UDID (AutoMobile's, a farm's) is matched as it is: nothing more when nobody watches
+/// that device. Only a name, `booted` or an adb serial is looked up (`info`), and only while
+/// something in this process watches a device.
+fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
+    use sim_core::a11y::watch::{Cause, pokes};
+    let named = str_param(p, "device").unwrap_or("booted");
+    if sim_core::device::is_udid(named) {
+        if pokes::watched(named) {
+            pokes::poke(named, Cause::simee(method));
+        }
+        return;
+    }
+    if let Ok(t) = crate::stream::lookup(s, p, false) {
+        pokes::poke(&t.udid, Cause::simee(method));
+    }
 }
 
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
