@@ -7,7 +7,8 @@
 //! emptying `Library/Caches` and `tmp` in each of its app, plugin and app-group containers (the
 //! directories stay; what an app rebuilds goes), and **`sim_runtime`**, a runtime disk image no
 //! device uses and no installed Xcode's SDK is paired with, deleted with `simctl runtime delete`.
-//! Never offered: a device, an app's own data, anything the Apple inventory can't settle. What
+//! Never offered: a device, a golden (`ios_golden`, #1100) or its caches, an app's own data,
+//! anything the Apple inventory can't settle. What
 //! counts as unused is `sim_core::apple_cleanup`; the files are touched here.
 
 use std::collections::BTreeSet;
@@ -101,6 +102,8 @@ fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Cand
                     home: None,
                 });
             }
+            // A golden (#1100) is never a candidate: not its caches, not the device.
+            k if !plan::plannable(k) => keep(plan::never_planned_why(k).unwrap_or("never offered").to_owned()),
             "sim_runtime" => {
                 if let Some(why) =
                     rules_of::runtime_kept(item, ctx).or_else(|| protection(rules, id)).or_else(|| build_protection(rules, item))

@@ -206,7 +206,8 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
 
 /// The inventory kinds `storage` lists ([`model::from_inventory`]), the only ones it measures: an
 /// Xcode, the SDK's `emulator` and `platform-tools` are never walked for it (#1546).
-const SIZED_KINDS: &[&str] = &["avd", "orphan_avd_dir", "golden", "system_image", "renderer", "downloads", "sim_runtime", "sim_device"];
+const SIZED_KINDS: &[&str] =
+    &["avd", "orphan_avd_dir", "golden", "system_image", "renderer", "downloads", "sim_runtime", "sim_device", "ios_golden"];
 
 /// The items on this host, with what was read beside the inventory, and notes on what couldn't be.
 fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
@@ -262,7 +263,7 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
     // farm's set protects its devices too.
     let sets: Vec<String> = raw
         .iter()
-        .filter(|i| i["kind"] == "sim_device")
+        .filter(|i| i["kind"] == "sim_device" || i["kind"] == "ios_golden")
         .filter_map(|i| i["set"].as_str().map(str::to_owned))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()

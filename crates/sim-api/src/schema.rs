@@ -139,6 +139,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // park, unpark and boot_many's spares (#653)
         "ready" => Bool,
         "ready_timeout_s" | "park_spare" => Int,
+        // golden_ensure and boot_many's clones of a golden (#1100)
+        "clone_from" => Str,
+        "rebuild" if method == "golden_ensure" => Bool,
         // Android's logs filters (#158)
         "tag" | "min_level" => Str,
         // Android's kill and exec (#414)
@@ -754,7 +757,7 @@ mod tests {
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
-            assert!(!s["required"].as_array().expect("required").contains(&json!("admission")), "{method}");
+            assert!(!s["required"].as_array().is_some_and(|r| r.contains(&json!("admission"))), "{method}");
         }
         let boot = schema("boot_many");
         assert_eq!(boot["properties"]["admission_timeout_s"], json!({"type": "integer", "description": "seconds"}));
@@ -905,6 +908,8 @@ mod tests {
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot_many") => text(crate::ios::boot_plan_text(p, true)),
+            #[cfg(target_os = "macos")]
+            (Platform::Ios, "golden_ensure") => text(crate::ios::golden_options_text(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "settle") => text(crate::ios::settle_options(p)),
             #[cfg(target_os = "macos")]

@@ -326,8 +326,15 @@ enum Cmd {
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
     /// time is counted in `unsettled`).
     BootMany {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "clone_from")]
         devices: Vec<String>,
+        /// iOS: make --count clones of this golden (`simee golden ensure`) and boot those instead of
+        /// named devices.
+        #[arg(long, value_name = "GOLDEN", conflicts_with = "devices", requires = "count")]
+        clone_from: Option<String>,
+        /// iOS: how many clones of --clone-from to make and boot.
+        #[arg(long, value_name = "N", requires = "clone_from")]
+        count: Option<u64>,
         /// Boots in flight at once (default: a quarter of the host's CPUs, at least 2).
         #[arg(short = 'j', long)]
         concurrency: Option<u64>,
@@ -960,6 +967,13 @@ enum Cmd {
         #[command(subcommand)]
         command: CertsCmd,
     },
+    /// iOS: the goldens a farm is cloned from (`boot-many --clone-from`): a simulator booted once
+    /// until it settled, shut down and never booted again. `ensure` prints the UDID of the one for a
+    /// device type and runtime, building it when there is none or its runtime's build changed.
+    Golden {
+        #[command(subcommand)]
+        command: GoldenCmd,
+    },
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel
@@ -1134,6 +1148,33 @@ enum CameraCmd {
     /// Each linked device camera (of one device, or of every device) and its state.
     Links {
         device: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `simee golden`'s commands.
+#[derive(Subcommand)]
+enum GoldenCmd {
+    /// The golden of a device type on a runtime: the recorded one while it is valid, else built
+    /// (created, booted once until settled, shut down: 20 s to minutes). Prints its UDID.
+    Ensure {
+        device_type: String,
+        runtime: String,
+        /// The new golden's name (default `simee golden <device type> <runtime>`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Build a new one even when the recorded one is valid.
+        #[arg(long)]
+        rebuild: bool,
+        /// Seconds the boot may take to settle (default 600).
+        #[arg(long)]
+        settle_timeout: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The recorded goldens, one per line: UDID, runtime build, valid or why not, name.
+    List {
         #[arg(long)]
         json: bool,
     },
@@ -1834,6 +1875,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::BootMany {
             devices,
+            clone_from,
+            count,
             concurrency,
             timeout,
             settle: _,
@@ -1847,7 +1890,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             admission_timeout,
             json,
         } => {
-            let mut params = json!({"devices": devices, "concurrency": concurrency, "timeout_s": timeout});
+            let mut params = json!({"concurrency": concurrency, "timeout_s": timeout});
+            match &clone_from {
+                Some(golden) => {
+                    params["clone_from"] = json!(golden);
+                    params["count"] = json!(count);
+                }
+                None => params["devices"] = json!(devices),
+            }
             // Each only when given: the backend has the defaults (iOS settles; Android has no
             // settle and rejects iOS-only parameters).
             for (key, v) in [
@@ -1864,7 +1914,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             set_admission(&mut params, admission, admission_timeout);
             let r = call("boot_many", params)?;
-            print_boot_many(&r, devices.len(), json, out, err)?;
+            for c in r["cloned"].as_array().into_iter().flatten() {
+                writeln!(err, "simee: cloned {} as {} in {} s", text(&c["device"]), text(&c["name"]), c["clone_s"])?;
+            }
+            let n = if clone_from.is_some() { count.unwrap_or(0) as usize } else { devices.len() };
+            print_boot_many(&r, n, json, out, err)?;
         }
         Cmd::Park { device, force } => {
             let r = call("park", json!({"device": device, "force": force}))?;
@@ -2363,6 +2417,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Camera { command } => camera(command, &mut call, out, err)?,
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
+        Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
@@ -2403,6 +2458,53 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
 }
 
 /// `simee certs ...`: the certificate methods, printed one line per CA (or as JSON).
+/// `simee golden ensure|list`.
+fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    match command {
+        GoldenCmd::Ensure { device_type, runtime, name, rebuild, settle_timeout, json } => {
+            let mut params = json!({"device_type": device_type, "runtime": runtime, "rebuild": rebuild});
+            if let Some(n) = name {
+                params["name"] = json!(n);
+            }
+            if let Some(t) = settle_timeout {
+                params["settle_timeout_s"] = json!(t);
+            }
+            let r = call("golden_ensure", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            let g = &r["golden"];
+            if r["built"] == json!(true) {
+                writeln!(
+                    err,
+                    "simee: built {} ({}, runtime build {}) in {} s",
+                    text(&g["name"]),
+                    text(&g["udid"]),
+                    text(&g["runtime_build"]),
+                    r["build_s"]
+                )?;
+            }
+            if let Some(why) = r["replaced"]["why"].as_str() {
+                writeln!(err, "simee: replaced {}: {why}", text(&r["replaced"]["udid"]))?;
+            }
+            writeln!(out, "{}", text(&g["udid"]))?;
+        }
+        GoldenCmd::List { json } => {
+            let r = call("golden_list", json!({}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            for g in r.as_array().into_iter().flatten() {
+                let state = if g["valid"] == json!(true) { "valid".to_owned() } else { format!("stale ({})", text(&g["stale_reason"])) };
+                writeln!(out, "{} {} {} {}", text(&g["udid"]), text(&g["runtime_build"]), state, text(&g["name"]))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
@@ -4381,6 +4483,17 @@ mod tests {
         assert!(parse(&["boot-many", "a", "--settle", "--no-settle"]).is_err());
         assert!(matches!(parse(&["boot-many", "a", "--first-port", "5600"]), Ok(Cmd::BootMany { first_port: Some(5600), .. })));
         assert!(matches!(parse(&["boot-many", "a", "b", "--park-spare", "1"]), Ok(Cmd::BootMany { park_spare: Some(1), .. })));
+        assert!(matches!(
+            parse(&["boot-many", "--clone-from", "G", "--count", "4"]),
+            Ok(Cmd::BootMany { clone_from: Some(_), count: Some(4), .. })
+        ));
+        assert!(parse(&["boot-many", "a", "--clone-from", "G", "--count", "4"]).is_err(), "devices or a golden, not both");
+        assert!(parse(&["boot-many", "--clone-from", "G"]).is_err(), "a golden needs a count");
+        assert!(parse(&["boot-many"]).is_err(), "devices or a golden");
+        assert!(matches!(
+            parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--rebuild"]),
+            Ok(Cmd::Golden { command: GoldenCmd::Ensure { rebuild: true, .. } })
+        ));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["park", "a", "--force"]), Ok(Cmd::Park { force: true, .. })));

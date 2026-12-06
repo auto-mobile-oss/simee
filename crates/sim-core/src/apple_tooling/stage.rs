@@ -309,7 +309,7 @@ mod tests {
             exists: true,
             devices: parse_devices(DEVICES),
         }];
-        inventory(&Inventory { xcodes: vec![xcode], runtimes: parse_runtimes(RUNTIMES), sets, sizes: false }, None)
+        inventory(&Inventory { xcodes: vec![xcode], runtimes: parse_runtimes(RUNTIMES), sets, sizes: false, goldens: Vec::new() }, None)
     }
 
     #[test]

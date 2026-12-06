@@ -344,10 +344,20 @@ pub struct Inventory {
     pub sets: Vec<DeviceSet>,
     /// Whether to report sizes (`sizes: false` drops them).
     pub sizes: bool,
+    /// The goldens the registry records (`crate::ios_golden`): their devices are listed as
+    /// `ios_golden`, not `sim_device`.
+    pub goldens: Vec<GoldenMark>,
+}
+
+/// A golden as the inventory lists it: its record, and whether a clone of it is in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoldenMark {
+    pub golden: crate::ios_golden::Golden,
+    pub cloning: bool,
 }
 
 /// The Apple item kinds, in the order [`inventory`] lists them.
-pub const KINDS: &[&str] = &["xcode", "sim_runtime", "sim_device"];
+pub const KINDS: &[&str] = &["xcode", "sim_runtime", "sim_device", "ios_golden"];
 
 /// The Apple part of `tooling_inventory`: `items` (each with the Android items' fields: `kind`,
 /// `id`, `path`, `revision`, `bytes`, `last_used_unix`, `referenced_by`, `in_use`, `in_use_by`,
@@ -419,7 +429,8 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
     }
     for r in runtimes {
         let on: Vec<&(&str, &SimDevice)> = devices.iter().filter(|(_, d)| d.runtime_id == r.runtime_id).collect();
-        let mut referenced_by: Vec<Value> = on.iter().map(|(set, d)| json!({"kind": "sim_device", "id": d.udid, "set": set})).collect();
+        let mut referenced_by: Vec<Value> =
+            on.iter().map(|(set, d)| json!({"kind": device_kind(inv, &d.udid), "id": d.udid, "set": set})).collect();
         for x in &inv.xcodes {
             for m in x.matches.as_ref().map(Vec::as_slice).unwrap_or_default() {
                 if m.os == r.os && m.chosen_build.as_deref() == Some(r.build.as_str()) {
@@ -490,6 +501,9 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
         } else if !installed && !runtimes.is_empty() {
             item["note"] = json!("its runtime isn't a disk image simctl lists: bundled with an Xcode, or gone");
         }
+        if let Some(mark) = golden_of(inv, &d.udid) {
+            mark_golden(&mut item, mark, d, inv.runtimes.as_ref().ok().map(|r| r.as_slice()));
+        }
         items.push(item);
     }
     items.retain(|i| kind.is_none_or(|k| i["kind"] == k));
@@ -518,6 +532,45 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
         out["errors"] = json!(errors);
     }
     out
+}
+
+fn golden_of<'a>(inv: &'a Inventory, udid: &str) -> Option<&'a GoldenMark> {
+    inv.goldens.iter().find(|m| m.golden.udid.eq_ignore_ascii_case(udid))
+}
+
+/// What a device is listed as: `ios_golden` when the registry records it, else `sim_device`.
+fn device_kind(inv: &Inventory, udid: &str) -> &'static str {
+    if golden_of(inv, udid).is_some() { "ios_golden" } else { "sim_device" }
+}
+
+/// A `sim_device` item made the `ios_golden` item of `mark`: its record, whether it can still be
+/// cloned (`valid`; `null` when the runtimes couldn't be listed), and `in_use` while it is booted
+/// or a clone of it is in flight. Never `managed`: `tooling_cleanup` doesn't offer it.
+fn mark_golden(item: &mut Value, mark: &GoldenMark, d: &SimDevice, runtimes: Option<&[Runtime]>) {
+    let g = &mark.golden;
+    let validity = runtimes.map(|rs| {
+        let build = rs.iter().find(|r| r.runtime_id.eq_ignore_ascii_case(&g.runtime)).map(|r| r.build.as_str());
+        crate::ios_golden::validity(g, true, build)
+    });
+    item["kind"] = json!("ios_golden");
+    item["golden"] = json!({
+        "device_type": g.device_type,
+        "runtime": g.runtime,
+        "runtime_build": g.runtime_build,
+        "xcode": g.xcode,
+        "created_unix": g.created_unix,
+        "valid": validity.as_ref().map(crate::ios_golden::Validity::is_valid),
+        "stale_reason": validity.as_ref().and_then(crate::ios_golden::Validity::reason),
+    });
+    let mut by: Vec<String> = if d.booted() { vec![d.udid.clone()] } else { Vec::new() };
+    if mark.cloning {
+        by.push("clone in progress".into());
+    }
+    item["in_use"] = json!(!by.is_empty());
+    item["in_use_by"] = json!(by);
+    if item.get("note").is_none() {
+        item["note"] = json!("a golden: farm devices are cloned from it (`boot_many {clone_from}`); never booted or cleaned up");
+    }
 }
 
 fn match_json(xcode: &str, c: &MatchCheck) -> Value {
@@ -785,6 +838,7 @@ mod tests {
                 },
             ],
             sizes,
+            goldens: Vec::new(),
         }
     }
 
@@ -888,6 +942,42 @@ mod tests {
         let device = items.iter().find(|i| i["kind"] == "sim_device").expect("device");
         assert!(device["path"].as_str().is_some_and(|p| !p.ends_with("/data")), "{device}");
         assert!(v["bytes"].as_u64().is_some_and(|b| b > 77_045_772_687));
+    }
+
+    #[test]
+    fn a_recorded_golden_is_listed_as_ios_golden() {
+        let mut inv = fixture_inventory(false);
+        let devices = parse_devices(DEVICES).expect("fixture");
+        let d = devices.iter().find(|d| d.runtime_id.ends_with("iOS-27-2") && !d.booted()).expect("an idle iPhone");
+        let build = parse_runtimes(RUNTIMES).expect("runtimes").into_iter().find(|r| r.runtime_id == d.runtime_id).expect("rt").build;
+        let golden = crate::ios_golden::Golden {
+            udid: d.udid.clone(),
+            name: d.name.clone(),
+            device_type: d.device_type.clone().unwrap_or_default(),
+            runtime: d.runtime_id.clone(),
+            runtime_build: build.clone(),
+            xcode: None,
+            created_unix: 1,
+            set: None,
+        };
+        inv.goldens = vec![GoldenMark { golden: golden.clone(), cloning: true }];
+        let v = inventory(&inv, None);
+        let items = v["items"].as_array().expect("items");
+        let g = items.iter().find(|i| i["id"] == d.udid.as_str()).expect("golden");
+        assert_eq!(g["kind"], "ios_golden");
+        assert_eq!(g["golden"]["valid"], true);
+        assert_eq!((g["in_use"].clone(), g["in_use_by"].clone()), (json!(true), json!(["clone in progress"])));
+        assert_eq!(g["managed"], false);
+        assert_eq!((v["totals"]["sim_device"]["count"].clone(), v["totals"]["ios_golden"]["count"].clone()), (json!(58), json!(1)));
+        let rt = items.iter().find(|i| i["id"] == d.runtime_id.as_str()).expect("runtime");
+        assert!(rt["referenced_by"].as_array().expect("refs").iter().any(|r| r["kind"] == "ios_golden" && r["id"] == d.udid.as_str()));
+        // A runtime update since the golden was made: listed, but stale.
+        inv.goldens[0].golden.runtime_build = "0A000".into();
+        inv.goldens[0].cloning = false;
+        let v = inventory(&inv, Some("ios_golden"));
+        let g = &v["items"][0];
+        assert_eq!((g["golden"]["valid"].clone(), g["in_use"].clone()), (json!(false), json!(false)));
+        assert!(g["golden"]["stale_reason"].as_str().is_some_and(|r| r.contains(&build)), "{g}");
     }
 
     #[test]

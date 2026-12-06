@@ -236,3 +236,22 @@ fn a_runtime_pinned_by_its_build_is_kept() {
     let kept = plan["kept"].as_array().expect("kept");
     assert!(kept.iter().any(|k| k["id"] == "rt-free" && k["why"].as_str().is_some_and(|w| w.contains("tvos:24K150 is pinned"))), "{plan}");
 }
+
+#[test]
+fn a_golden_is_never_planned_nor_its_caches_cleared() {
+    let w = World::new("golden");
+    // The same device listed as a golden (#1100): idle, full caches, its runtime used by nothing else.
+    let mut golden = device("U1", &w.device("U1"), false);
+    golden["kind"] = json!("ios_golden");
+    golden["golden"] = json!({"runtime_build": "24B8117", "valid": true});
+    w.set(json!([
+        golden,
+        runtime("rt-used", "img-used", json!([{"kind": "ios_golden", "id": "U1", "set": "/s"}]), false),
+        json!({"kind": "xcode", "id": "Xcode 27.2.0"})
+    ]));
+    let plan = cleanup(&w.view(), &opts(json!({"older_than_days": 0}))).expect("plan");
+    assert_eq!(ids(&plan, "candidates"), [] as [(&str, &str); 0]);
+    let kept = ids(&plan, "kept");
+    assert!(kept.contains(&("ios_golden", "U1")) && kept.contains(&("sim_runtime", "rt-used")), "{kept:?}");
+    assert!(w.device("U1").join("data/Containers/Data/Application/APP1/Library/Caches/blob").exists());
+}

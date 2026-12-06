@@ -35,8 +35,12 @@ use crate::params::{
 pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{not_settled, put_load, round, rule as settle_rule};
 
+mod golden;
 mod park;
 mod paste;
+#[cfg(test)]
+pub(crate) use golden::options_text as golden_options_text;
+pub(crate) use golden::{clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
@@ -3818,11 +3822,15 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     // storms in flight (what the K sweep measured), not just the service's boot calls.
     let mut exact = Vec::with_capacity(udids.len());
     let mut runtimes = Vec::with_capacity(udids.len());
+    let mut named = Vec::with_capacity(udids.len());
     for q in &udids {
         let (_, info) = s.ctx()?.resolve(q).map_err(err)?;
+        named.push((info.udid.clone(), info.name));
         exact.push(info.udid);
         runtimes.push(info.runtime_id);
     }
+    // A golden is never booted here: clones of it are (`clone_from`).
+    golden::refuse_goldens(&named)?;
     let plan = boot_plan(p, concurrency.min(udids.len()), true, || build_shapers(&runtimes))?;
     if spares > 0 && plan.settle.is_none() {
         return Err("park_spare parks devices once they settle: leave settle on".into());
@@ -4034,6 +4042,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        "golden_ensure" => golden::ensure(s, p),
+        "golden_list" => golden::list(s),
         "park" => park::park(s, p),
         "unpark" => park::unpark(s, p),
         "settle" => {

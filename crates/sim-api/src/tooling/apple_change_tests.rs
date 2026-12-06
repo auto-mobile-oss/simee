@@ -34,7 +34,10 @@ fn fixture() -> Value {
         exists: true,
         devices: at::parse_devices(DEVICES),
     }];
-    at::inventory(&Inventory { xcodes: vec![xcode], runtimes: at::parse_runtimes(RUNTIMES), sets, sizes: true }, Some("sim_runtime"))
+    at::inventory(
+        &Inventory { xcodes: vec![xcode], runtimes: at::parse_runtimes(RUNTIMES), sets, sizes: true, goldens: Vec::new() },
+        Some("sim_runtime"),
+    )
 }
 
 /// How the fake xcodebuild download ends.

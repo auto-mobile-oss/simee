@@ -5,13 +5,16 @@
 #   scripts/bench/ios-farm.sh [--n N] [--k K] [--profiles "default slim"] [--device-type TYPE]
 #                             [--runtime ID] [--simee BIN] [--rounds N] [--quick] [--out DIR]
 #
-# Creates a template simulator, boots it once until settled (`simee boot --settle`) and shuts it
-# down. Each round, for each profile in turn (order alternating), runs scripts/farm-bench-ios.sh
+# The template is the device type's golden on the runtime (`simee golden ensure`: the recorded
+# one while its runtime build is unchanged, else created, booted once until settled and shut
+# down; kept for the next run). A simee without `golden` gets the old per-run template instead:
+# created, booted once until settled (`simee boot --settle`), shut down, deleted at the end.
+# Each round, for each profile in turn (order alternating), runs scripts/farm-bench-ios.sh
 # with MODE=clone BOOT=many: it clones the template N times (`simee clone`), boots the clones with
 # `simee boot-many -j K` (with --profile slim for the slim arm), judges each settled from outside
-# (its launchd_sim tree under 10% of a core for 10 s), measures them and deletes them. The
-# template is deleted at the end. Per run: seconds until all settled (or how many didn't within
-# 600 s), footprint and processes per device, the devices' CPU 60 s after settling.
+# (its launchd_sim tree under 10% of a core for 10 s), measures them and deletes them. Per run:
+# seconds until all settled (or how many didn't within 600 s), footprint and processes per
+# device, the devices' CPU 60 s after settling.
 #
 # Defaults: --n 8, --k 4, --device-type "iPhone 17", --runtime the newest iOS runtime.
 # --quick: --n 1, one round. Every simee call runs in its own process (SIMEE_IN_PROCESS=1).
@@ -80,10 +83,16 @@ for devs in json.load(sys.stdin)["devices"].values():
   done
 }
 bench_on_exit sweep_clones
-ios_create "simee-bench-farm-template-$$" "$type" "$runtime"
-template=$IOS_UDID
-"$BENCH_SIMEE" boot "$template" --settle --timeout 600 >&2 || bench_die "the template didn't boot"
-ios_shutdown "$template" || bench_die "the template didn't shut down"
+if "$BENCH_SIMEE" golden --help >/dev/null 2>&1; then
+  # The golden outlives the run: it is never booted, only cloned (#1100).
+  template=$("$BENCH_SIMEE" golden ensure "$type" "$runtime") || bench_die "simee golden ensure '$type' $runtime failed"
+  bench_log "golden $template ($type, $runtime)"
+else
+  ios_create "simee-bench-farm-template-$$" "$type" "$runtime"
+  template=$IOS_UDID
+  "$BENCH_SIMEE" boot "$template" --settle --timeout 600 >&2 || bench_die "the template didn't boot"
+  ios_shutdown "$template" || bench_die "the template didn't shut down"
+fi
 read -r -a profile_list <<<"$profiles"
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do

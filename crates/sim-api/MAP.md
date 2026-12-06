@@ -25,7 +25,7 @@ the JSON-lines unix socket API:
   - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
-- the iOS backend's methods (`ios.rs`; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139)
+- the iOS backend's methods (`ios.rs`; `ios/golden.rs`: `golden_ensure`, `golden_list` and `boot_many {clone_from}`'s clones, #1100; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139)
 - the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections)
 - the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`)
 - `tooling_apply` and `tooling_rollback` (`tooling/change.rs`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`)

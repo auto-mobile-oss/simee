@@ -38,7 +38,7 @@ const DEFS: &[(&str, &str)] = &[
         r#"{platform: "ios", developer_dir?: object, xcode_select?: string|null,
             helpers?: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
             device_sets: [{path: string, sources: [string], exists: boolean, devices?: number, booted?: number, error?: string}],
-            items: [{kind: "xcode"|"sim_runtime"|"sim_device", id: string, path: string|null, revision?: string|null, bytes?: number,
+            items: [{kind: "xcode"|"sim_runtime"|"sim_device"|"ios_golden", id: string, path: string|null, revision?: string|null, bytes?: number,
                 last_used_unix?: number, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, note?: string}],
             mismatches: [@sdk_match], totals: {*: {count: number, bytes?: number}}, bytes?: number, errors?: [string]}"#,
     ),
@@ -189,6 +189,12 @@ const DEFS: &[(&str, &str)] = &[
     ),
     ("reading", "{property: string, id: string, area_id: number, status: string, value: any}"),
     ("parked", "{...@parked_fields}"),
+    // An iOS golden as `golden_ensure` and `golden_list` return it (#1100).
+    (
+        "golden",
+        "{udid: string, name: string, device_type: string, runtime: string, runtime_build: string, xcode: string|null, created_unix: number,
+            set: string|null, valid: boolean, stale_reason: string|null}",
+    ),
     (
         "parked_fields",
         "device: string, stopped: number, procs: number, passes: number, gone: number, stop_ms: number, errors?: [string], note?: string",
@@ -215,7 +221,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "devices",
-        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null}]",
+        "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
+            golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
@@ -326,8 +333,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{concurrency: number, all_s: number, failed: number, unsettled: number, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: number,
             serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
-            parked?: number, admission?: @admission, pacing?: @pacing}",
+            parked?: number, cloned?: [{device: string, name: string, clone_s: number}], admission?: @admission, pacing?: @pacing}",
     ),
+    (
+        "golden_ensure",
+        "{golden: @golden, built: boolean, build_s?: number, boot?: object, replaced?: {udid: string, runtime_build: string, why: string}}",
+    ),
+    ("golden_list", "[@golden]"),
     ("park", "{...@parked_fields, settle_check_s?: number}"),
     (
         "unpark",

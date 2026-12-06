@@ -88,6 +88,32 @@
                 "null"
               ]
             },
+            "golden": {
+              "properties": {
+                "created_unix": {
+                  "type": "number"
+                },
+                "runtime": {
+                  "type": "string"
+                },
+                "runtime_build": {
+                  "type": "string"
+                },
+                "xcode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "runtime",
+                "runtime_build",
+                "xcode",
+                "created_unix"
+              ],
+              "type": "object"
+            },
             "links": {
               "items": {
                 "type": "object"

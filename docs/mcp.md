@@ -255,6 +255,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `settle`
   - `profile`
   - `clone`
+  - `golden_ensure`
+  - `golden_list`
   - `rename`
   - `export`
   - `import`
@@ -778,6 +780,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `keyboard_layout`
 - `create`
 - `clone`
+- `golden_ensure`
 - `install`
 - `add_media`
 - `settle`
