@@ -1080,7 +1080,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "keyboard_layout",
-        "device, layout?, set?",
+        "device, layout?, save?, restore_to?, set?",
         "The hardware keyboard's layout: a name (`German`), a Mac input source (`com.apple.keylayout.German`), `host` (the \
          Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard \
          for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout, posts \
@@ -1095,7 +1095,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop \
          and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`: `type`'s keys are still a US \
          keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for \
-         exact text. A set and a restore also answer `note`, which say so",
+         exact text. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a \
+         set changes as the device has them now; a `restore` given it as `restore_to` writes exactly that back and \
+         leaves what a plain `restore` puts back alone, and a set with `save: false` keeps nothing for a plain `restore` \
+         (the desktop follows the host's layout this way, #1244)",
     ),
     ("ca_debug", "device, option, on, set?", "Render overlay (see ca_debug_state for names)"),
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),

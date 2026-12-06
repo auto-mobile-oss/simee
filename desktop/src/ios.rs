@@ -40,6 +40,9 @@ pub struct Live {
     /// An iPhone Duo's rotate thread ([`crate::device::spawn_rotator`]), started at its first
     /// Rotate; dropped (its queue closed, never waited for) with this connection.
     rotator: Option<crate::device::Rotator>,
+    /// This window driving the device: its keys type the host's layout until this, the last field,
+    /// drops after the capture thread stopped and puts the device's own back (#1244).
+    _keyboard: crate::keyboard_follow::Hold,
 }
 
 impl Live {
@@ -53,7 +56,7 @@ impl Live {
         let hidden = Arc::new(AtomicBool::new(false));
         let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone(), hidden.clone())?;
         // Its keys type the host's layout while a window drives it (#1244); the drop restores it.
-        crate::keyboard_follow::attach(udid);
+        let keyboard = crate::keyboard_follow::Hold::new(udid);
         Ok(Self {
             udid: udid.to_owned(),
             device,
@@ -65,6 +68,7 @@ impl Live {
             dark: false,
             route: std::sync::Mutex::default(),
             rotator: None,
+            _keyboard: keyboard,
         })
     }
 
@@ -260,7 +264,6 @@ impl Drop for Live {
             t.thread().unpark();
             t.join().ok();
         }
-        crate::keyboard_follow::detach(&self.udid);
     }
 }
 

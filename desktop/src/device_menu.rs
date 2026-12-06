@@ -432,8 +432,11 @@ fn restart(s: &mut State, d: &DeviceInfo) {
     let call = s.api;
     let p = target(d);
     let screen = if shown(s, &d.udid) { s.release_screen() } else { None };
+    let udid = d.udid.clone();
     let started = s.run_job(&d.udid.clone(), crate::jobs::RESTARTING, move || {
         drop(screen);
+        // An iOS connection let go of above queued its keyboard restore (#1244): it runs first.
+        crate::keyboard_follow::settle(&udid);
         call(&mut Session::default(), "shutdown", &p).map(drop)
     });
     if started {

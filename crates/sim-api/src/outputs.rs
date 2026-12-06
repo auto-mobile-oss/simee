@@ -620,7 +620,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "keyboard_layout",
         "{layout: string|null, hw: string|null, input_source: string|null, keyboards: [string], previous: [string], commands: [string], \
-         switched_to: string|null, known: [string]}",
+         switched_to: string|null, known: [string], restore_to?: {*: [string]|null}}",
     ),
     ("ca_debug", "null"),
     ("ca_debug_state", "[{id: number, option: string, label: string, on: any}]"),

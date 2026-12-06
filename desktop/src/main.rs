@@ -2094,6 +2094,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     drop(live);
                     let device = udid.clone();
                     if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                        // The connection's drop queued the device's keyboard restore (#1244):
+                        // it runs before the device stops, not under the shutdown.
+                        keyboard_follow::settle(&device);
                         let params = serde_json::json!({"device": device, "platform": "ios"});
                         sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
                     }) {
