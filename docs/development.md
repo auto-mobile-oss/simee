@@ -216,6 +216,56 @@ The Windows job's `rust-cache` entry is saved by `main` and restored by pull req
 Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
 with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
+### The live window on `windows-latest`
+
+The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
+`Windows desktop smoke` workflow ([`windows-desktop-smoke.yml`](../.github/workflows/windows-desktop-smoke.yml),
+[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a pull request that can reach the
+desktop's build (`desktop/`, the crates it builds, `scripts/windows/`) or a manual run, it builds
+`simee-desktop.exe` in the `ci` profile (restoring `desktop-windows`' cache entry, saving none)
+and runs [`scripts/windows/desktop-smoke.ps1`](../scripts/windows/desktop-smoke.ps1). The app
+starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_AVD_HOME` under the
+output folder, so it shows no devices. The script then:
+
+1. finds the window by process id (the process's largest visible top-level window);
+2. screenshots it, both the screen under its bounds and a `PrintWindow` copy;
+3. dumps its UI Automation tree (`System.Windows.Automation`, raw view, the app's AccessKit nodes
+   included) and asserts a window title containing `simee`, the caption buttons (`Minimize`,
+   `Maximize` or `Restore`, `Close`) and at least five named elements;
+4. sends Alt, Escape, F10, Escape, Alt+V and Escape with `SendInput`, asserting through UI
+   Automation that Alt and F10 put focus on the menu bar, Alt+V opens View and Escape closes it;
+5. resizes the window with `SetWindowPos`, maximizes and restores it with `ShowWindow`, with a
+   screenshot and a tree after each;
+6. posts `WM_CLOSE` and asserts the process exits 0 within 20 s.
+
+The workflow passes `-RequireMenuBar` (the menu bar, [#2018](https://github.com/kaeawc/simee/issues/2018)),
+so a window whose tree has no menu bar fails. Without the switch (a local run against an older
+build) the keys are still sent and the trees recorded, but the key checks only report (a warning
+annotation). F10 is asserted to start from focus outside the bar, and the smoke step has a
+10-minute timeout.
+
+The job fails only on an assertion, never on what a screenshot shows: there are no reference
+images. Every screenshot (`*.png`), tree (`uia-*.txt`), the app's stdout and stderr, the script's
+transcript (`driver.log`), `results.json` and `summary.md` go to the `windows-desktop-smoke`
+artifact, and the summary table is the job's step summary. A check the script can't make (the
+window not coming to the front, a caption button reading `Maximize` while maximized) is reported
+with the foreground window, the focused element and the process's top-level windows printed beside
+it. The job is not in `ci-ok`.
+
+Each script runs by hand on a Windows machine:
+
+```powershell
+cd desktop; cargo build --profile ci
+..\scripts\windows\desktop-smoke.ps1 -Bin target\ci\simee-desktop.exe -Out smoke
+..\scripts\windows\desktop-smoke.ps1 -AttachProcessId (Get-Process simee-desktop).Id -Out smoke   # a window you started; never closed or killed
+..\scripts\windows\uia-tree.ps1 -ProcessId (Get-Process simee-desktop).Id                         # the tree as text
+..\scripts\windows\window-shot.ps1 -ProcessId (Get-Process simee-desktop).Id -Path shot.png -PrintWindow
+```
+
+`scripts/windows/SimeeDesktop.psm1` holds the Win32 calls (window lookup, foreground, `SendInput`,
+`ShowWindow`, `SetWindowPos`, `PrintWindow`, `WM_CLOSE`) and the UI Automation walk the three
+share.
+
 ## Support matrix
 
 `simee doctor` (`--json` for the same as JSON) checks this host against the table below. It

@@ -26,4 +26,5 @@
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
+- `windows/`: the desktop's live-window smoke on Windows (`desktop-smoke.ps1`, with `SimeeDesktop.psm1`, `uia-tree.ps1`, `window-shot.ps1`; #2071)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)

@@ -1,0 +1,105 @@
+name: Windows desktop smoke
+
+# The real desktop window on windows-latest (#2071): ci.yml's `desktop-windows` builds, lints and
+# tests the desktop and renders headless scenes on WARP, but nothing there opens the window. This
+# job launches `simee-desktop.exe` with a private state folder and no devices, then
+# scripts/windows/desktop-smoke.ps1 finds its window by process id, screenshots it, dumps its UI
+# Automation tree and asserts a title, the caption buttons and named elements, sends Alt, F10,
+# Alt+V and Escape with SendInput, maximizes, restores and resizes it, and closes it with WM_CLOSE
+# expecting exit code 0 (docs/development.md "Windows"). It fails on an assertion, never on what a
+# screenshot shows; every screenshot, tree and log is the `windows-desktop-smoke` artifact.
+#
+# The menu bar (#2018, #2068) is on main, so the job passes -RequireMenuBar: a window without the
+# bar fails.
+#
+# Its own workflow, not in `ci-ok`: a pull request that can reach the desktop's build runs it, and
+# so does a manual run.
+
+on:
+  pull_request:
+    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs),
+    # what they inherit from the root workspace, and this job's own files.
+    paths:
+      - "desktop/**"
+      - "crates/emu-avd/**"
+      - "crates/emu-ext4/**"
+      - "crates/emu-hvf/**"
+      - "crates/emu-sdk/**"
+      - "crates/emu-sparse/**"
+      - "crates/sim-android/**"
+      - "crates/sim-api/**"
+      - "crates/sim-audio/**"
+      - "crates/sim-bundle/**"
+      - "crates/sim-camera/**"
+      - "crates/sim-core/**"
+      - "crates/sim-coresim/**"
+      - "crates/sim-debug/**"
+      - "crates/sim-encode/**"
+      - "crates/sim-host/**"
+      - "crates/sim-hostclock/**"
+      - "crates/sim-netshape/**"
+      - "crates/sim-rtc/**"
+      - "crates/sim-winpipe/**"
+      - "assets/brand/**"
+      - "Cargo.toml"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust-toolchain/**"
+      - "scripts/windows/**"
+      - ".github/workflows/windows-desktop-smoke.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: windows-desktop-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# The same `CARGO_*` and `RUST*` variables as ci.yml: rust-cache hashes them into its key, and this
+# job restores `desktop-windows`' entry.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    # A cold desktop build is about 17 min on windows-latest (#2024); the smoke itself is about two.
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # OpenH264's x86 assembly (#2024), as in ci.yml's `desktop-windows`: windows-latest doesn't
+      # ship nasm.
+      - name: Install nasm
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      # Restores the entry ci.yml's `desktop-windows` saves on main (the same `ci` profile build);
+      # this job never saves one, so it adds nothing to the repository's 10 GB cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: desktop-windows
+          save-if: false
+      - run: cargo build --locked --profile ci
+      - name: Smoke-test the live window
+        shell: pwsh
+        timeout-minutes: 10
+        run: ../scripts/windows/desktop-smoke.ps1 -Bin target/ci/simee-desktop.exe -Out smoke -RequireMenuBar
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-desktop-smoke
+          path: desktop/smoke/
+          if-no-files-found: warn
