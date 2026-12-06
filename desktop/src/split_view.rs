@@ -54,7 +54,7 @@ use rune::{
     Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
     text,
 };
-use rune_kit::{Kit, SplitAxis, SplitPane};
+use rune_kit::{Kit, MinApplies, SplitAxis, SplitPane};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::Direction;
@@ -1361,10 +1361,10 @@ pub fn tree_body<S: Host>(s: &S, pane: &mut dyn FnMut(&S, &Pane) -> El) -> El {
 
 /// A split is rune-kit's two-pane [`SplitPane`] (#851), nested as the tree is: its divider is the
 /// 6 pt gap between the panes, drawn as nothing; a drag sets the split's share and Escape puts it
-/// back. The share is held by [`split::clamp_ratio`] as it is set ([`resize`]), not by the kit's
-/// minimum sizes, which would also hold it as it is drawn: a pane keeps the share it has when a
-/// narrow window leaves it less than [`split::MIN_PANE`] (#1545), and the tree's geometry
-/// ([`Tree::layout`]) stays what is on screen.
+/// back. The kit holds drags, keys and assistive steps to [`split::MIN_PANE`] per pane, and with
+/// `MinApplies::Changes` leaves the drawn share alone: a pane keeps the share it has when a narrow
+/// window leaves it less than the minimum (#1545), and the tree's geometry ([`Tree::layout`])
+/// stays what is on screen.
 fn node<S: Host>(s: &S, n: &Node, path: String, kit: &Kit, pane: &mut dyn FnMut(&S, &Pane) -> El) -> El {
     match n {
         Node::Pane(p) => pane(s, p),
@@ -1383,18 +1383,15 @@ fn node<S: Host>(s: &S, n: &Node, path: String, kit: &Kit, pane: &mut dyn FnMut(
                 .divider_color(Color::TRANSPARENT)
                 .active_color(Color::TRANSPARENT)
                 .label("Pane divider")
-                .on_change(move |s: &mut S, ratio: f32| resize(s.sv_mut(), &path, ratio))
+                .help("Drag to resize the panes")
+                .min_sizes(split::MIN_PANE, split::MIN_PANE)
+                .min_applies(MinApplies::Changes)
+                .on_change(move |s: &mut S, ratio: f32| {
+                    s.sv_mut().tree.set_ratio(&path, ratio);
+                })
                 .build(kit)
         }
     }
-}
-
-/// Sets the split at `path` to `ratio`, held by [`split::clamp_ratio`] in the room the split has:
-/// where [`Tree::layout`] puts it in the stage as last laid out, which is where it is drawn.
-fn resize(sv: &mut SplitView, path: &str, ratio: f32) {
-    let room = sv.stage_rect.and_then(|r| sv.tree.layout(r).dividers.into_iter().find(|d| d.path == path));
-    let extent = room.map_or(0.0, |d| if d.axis == Axis::Row { d.room[2] } else { d.room[3] });
-    sv.tree.resize(path, ratio, extent);
 }
 
 /// A small icon button in a pane's title.
@@ -2622,6 +2619,13 @@ mod tests {
         rt.update(|s, _| s.split.tree.pane_mut(2).unwrap().device = Some("A1".into()));
         settle(&mut rt);
         assert!(rt.state.split.side.is_empty(), "one device on screen, one connection: the window's");
+    }
+
+    #[test]
+    fn the_divider_says_how_to_resize() {
+        let rt = runtime(split_2_scene);
+        let d = element(&rt, "split-divider-").expect("the divider");
+        assert_eq!(d.help.as_deref(), Some("Drag to resize the panes"));
     }
 
     #[test]
