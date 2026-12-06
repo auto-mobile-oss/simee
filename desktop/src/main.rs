@@ -118,6 +118,7 @@ mod thumbs;
 mod timeline;
 mod tooling_pane;
 mod tools;
+mod two_fingers;
 mod type_ramp;
 mod view;
 mod vision_nav;
@@ -342,6 +343,9 @@ pub struct State {
     focused: bool,
     /// Android tablets: the pointer as a stylus and its line to the device ([`stylus`]).
     pub stylus: stylus::Stylus,
+    /// Phones and tablets: Option-drag pinches, Shift+Option-drag pans with two fingers
+    /// ([`two_fingers`], #1176).
+    pub fingers: two_fingers::Fingers,
     /// Vision Pro and Android XR: Look around, the head's steps and gaze waiting for the line,
     /// a ⌘ look ([`vision_nav`]).
     pub nav: vision_nav::Nav,
@@ -877,6 +881,7 @@ fn init() -> State {
         visible: true,
         focused: true,
         stylus: stylus::Stylus::default(),
+        fingers: two_fingers::Fingers::default(),
         nav: vision_nav::Nav::default(),
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -2235,6 +2240,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             input => apply(s, input),
         }
     }
+    // Option held or let go with the pointer still: the two touch points show or go (#1176).
+    if two_fingers::on_mods(s, tx.mods()) {
+        tx.request_poll();
+    }
+    two_fingers::flush(s);
     if vision_nav::flush(s) {
         tx.request_poll();
     }
@@ -3241,6 +3251,11 @@ fn main() {
             .args(rune_args(std::env::args().skip(1)))
             .on_visibility(on_visibility)
             .on_focus(on_focus)
+            .on_modifiers(|s: &mut State, mods, tx: &mut Tx| {
+                if two_fingers::on_mods(s, mods) {
+                    tx.request_poll();
+                }
+            })
             .on_window(panes::remember_window)
             .on_close_request(record::on_close_request)
             .on_quit_request(record::on_quit_request)

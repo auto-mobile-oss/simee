@@ -308,6 +308,13 @@ impl Screen {
         self.send(&Input::Touch { x, y, phase });
     }
 
+    /// Two or more fingers at device pixels, sharing `phase` (the display socket's `touches`
+    /// line, #1176): each keeps its slot across a gesture's samples. An emu older than
+    /// `sim_core::stream::TOUCHES_INPUT_VERSION` drops the line.
+    pub fn touches(&self, points: &[(f32, f32)], phase: Phase) {
+        self.send(&Input::Touches { points: points.to_vec(), phase });
+    }
+
     /// Presses and releases a key by console name or Linux keycode.
     pub fn key(&self, name: &str) {
         crate::record::note_key(&self.udid, name);

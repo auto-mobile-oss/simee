@@ -3,7 +3,8 @@
 //! A phone, tablet, watch or TV takes a touch. A Vision Pro ignores touches: it takes a gaze
 //! with a pinch (`vision pinch`, [`VisionCommand`]). Android XR takes the hand ray's pointer
 //! (`xr hand`, [`XrCommand::Hand`]): aiming with the button up, pinching with it down. The 3D
-//! view's hit, a pixel and a phase, goes through [`route`] to one of these.
+//! view's hit, a pixel and a phase, goes through [`route`] to one of these. On a phone or a
+//! tablet, Option held makes one pointer two fingers ([`TwoFingers`], [`FingerPair`], #1176).
 
 use crate::form_factor::{FormFactor, Kind};
 use crate::gesture::Phase;
@@ -70,12 +71,134 @@ pub fn route(pointing: Pointing, phase: Phase, x: f32, y: f32, size: (u32, u32))
     }
 }
 
+/// Two fingers from one pointer (#1176), as Simulator.app does it: with Option held the pointer
+/// is one finger and its mirror around the screen's center the other, so a drag pinches and
+/// turns; Shift as well moves both together (a two-finger pan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TwoFingers {
+    /// The second finger mirrors the first around the screen's center.
+    Pinch,
+    /// The second finger keeps the offset it had at the press.
+    Pan,
+}
+
+impl TwoFingers {
+    /// The mode the held modifiers ask for: Option pinches, Shift+Option pans, none without
+    /// Option. `cmd`/`ctrl` held leave the pointer a single touch.
+    pub fn from_mods(alt: bool, shift: bool, cmd_or_ctrl: bool) -> Option<Self> {
+        match (alt && !cmd_or_ctrl, shift) {
+            (false, _) => None,
+            (true, false) => Some(Self::Pinch),
+            (true, true) => Some(Self::Pan),
+        }
+    }
+}
+
+/// Whether a device of `kind` takes two fingers from one pointer: phones and tablets only. A
+/// watch's and a TV's screens take no pinch, and a headset's press is a gaze and a pinch
+/// ([`pointing`]); a device whose kind isn't known keeps its single touch.
+pub fn takes_two_fingers(kind: Option<Kind>) -> bool {
+    matches!(kind, Some(k) if matches!(k.form_factor, FormFactor::Phone | FormFactor::Tablet)) && pointing(kind) == Pointing::Touch
+}
+
+/// `p` held to a screen of `size` pixels.
+fn on_screen((x, y): (f32, f32), size: (u32, u32)) -> (f32, f32) {
+    (x.clamp(0.0, size.0.saturating_sub(1) as f32), y.clamp(0.0, size.1.saturating_sub(1) as f32))
+}
+
+/// `p` mirrored around the center of a screen of `size` pixels, held to the screen.
+pub fn mirrored((x, y): (f32, f32), size: (u32, u32)) -> (f32, f32) {
+    on_screen((size.0 as f32 - x, size.1 as f32 - y), size)
+}
+
+/// One two-finger gesture from a pointer: the mode and the second finger's offset from the
+/// first, fixed at the press (a pan keeps it; a pinch recomputes it from the mirror).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FingerPair {
+    pub mode: TwoFingers,
+    offset: (f32, f32),
+}
+
+impl FingerPair {
+    /// A pair pressed (or previewed) with the pointer at `at` on a screen of `size` pixels: the
+    /// second finger starts at the mirror of the first in both modes.
+    pub fn start(mode: TwoFingers, at: (f32, f32), size: (u32, u32)) -> Self {
+        let first = on_screen(at, size);
+        let second = mirrored(first, size);
+        Self { mode, offset: (second.0 - first.0, second.1 - first.1) }
+    }
+
+    /// Both fingers with the pointer at `at`, each held to the screen: a pinch's second finger at
+    /// the first's mirror, a pan's at the offset it had at the press.
+    pub fn at(&self, at: (f32, f32), size: (u32, u32)) -> [(f32, f32); 2] {
+        let first = on_screen(at, size);
+        let second = match self.mode {
+            TwoFingers::Pinch => mirrored(first, size),
+            TwoFingers::Pan => on_screen((first.0 + self.offset.0, first.1 + self.offset.1), size),
+        };
+        [first, second]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::form_factor::FormFactor::*;
 
     const SIZE: (u32, u32) = (1366, 1024);
+
+    #[test]
+    fn option_pinches_shift_option_pans_and_command_keeps_one_touch() {
+        assert_eq!(TwoFingers::from_mods(false, false, false), None);
+        assert_eq!(TwoFingers::from_mods(false, true, false), None, "Shift alone is a single touch");
+        assert_eq!(TwoFingers::from_mods(true, false, false), Some(TwoFingers::Pinch));
+        assert_eq!(TwoFingers::from_mods(true, true, false), Some(TwoFingers::Pan));
+        assert_eq!(TwoFingers::from_mods(true, false, true), None, "⌘⌥ is a window shortcut");
+    }
+
+    #[test]
+    fn only_phones_and_tablets_take_two_fingers() {
+        for (p, f) in [(Platform::Ios, Phone), (Platform::Ios, Tablet), (Platform::Android, Phone), (Platform::Android, Tablet)] {
+            assert!(takes_two_fingers(kind(p, f)), "{p:?} {f:?}");
+        }
+        for (p, f) in
+            [(Platform::Ios, Watch), (Platform::Ios, Tv), (Platform::Ios, Vision), (Platform::Android, Vision), (Platform::Android, Watch)]
+        {
+            assert!(!takes_two_fingers(kind(p, f)), "{p:?} {f:?}");
+        }
+        assert!(!takes_two_fingers(None));
+    }
+
+    #[test]
+    fn a_pinch_mirrors_the_pointer_around_the_center() {
+        let size = (1000, 2000);
+        let pair = FingerPair::start(TwoFingers::Pinch, (400.0, 900.0), size);
+        assert_eq!(pair.at((400.0, 900.0), size), [(400.0, 900.0), (600.0, 1100.0)]);
+        // Dragging out spreads them, dragging in closes them, around the same center.
+        assert_eq!(pair.at((100.0, 500.0), size), [(100.0, 500.0), (900.0, 1500.0)]);
+        assert_eq!(pair.at((500.0, 1000.0), size), [(500.0, 1000.0), (500.0, 1000.0)]);
+        // A turn: the mirror goes round the other side.
+        assert_eq!(pair.at((600.0, 900.0), size), [(600.0, 900.0), (400.0, 1100.0)]);
+    }
+
+    #[test]
+    fn a_pan_moves_both_fingers_together() {
+        let size = (1000, 2000);
+        let pair = FingerPair::start(TwoFingers::Pan, (400.0, 900.0), size);
+        assert_eq!(pair.at((400.0, 900.0), size), [(400.0, 900.0), (600.0, 1100.0)], "starts mirrored");
+        assert_eq!(pair.at((300.0, 500.0), size), [(300.0, 500.0), (500.0, 700.0)]);
+    }
+
+    #[test]
+    fn fingers_stay_on_the_screen() {
+        let size = (1000, 2000);
+        let pinch = FingerPair::start(TwoFingers::Pinch, (400.0, 900.0), size);
+        assert_eq!(pinch.at((-50.0, 2500.0), size), [(0.0, 1999.0), (999.0, 1.0)]);
+        assert_eq!(mirrored((0.0, 0.0), size), (999.0, 1999.0));
+        let pan = FingerPair::start(TwoFingers::Pan, (100.0, 100.0), size);
+        // The second finger starts at (900, 1900); dragged right it stops at the edge.
+        assert_eq!(pan.at((500.0, 100.0), size), [(500.0, 100.0), (999.0, 1900.0)]);
+    }
 
     #[test]
     fn panel_input_never_reads_the_orientation() {

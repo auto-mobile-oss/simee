@@ -110,6 +110,24 @@ impl Live {
         self.send_touches(hid, routed);
     }
 
+    /// Sends two fingers at once at points given in the panel's pixels, as [`Live::touch`] takes
+    /// one (#1176): the HID builder's second point ([`Hid::touch_pair`]) on the screen shown. The
+    /// CarPlay display takes one finger, so a pair goes nowhere while it shows.
+    pub fn touch_pair(&self, a: (f32, f32), b: (f32, f32), phase: Phase) {
+        let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
+        let screen_id = match Target::of(self.shared.showing_carplay.load(Ordering::Relaxed), self.shared.screen_id.load(Ordering::Relaxed))
+        {
+            Target::CarPlay => return,
+            Target::Main => None,
+            Target::Screen(id) => Some(id),
+        };
+        let at = |(x, y): (f32, f32)| screen.normalize(Point::new(f64::from(x), f64::from(y)));
+        if let Err(e) = hid.touch_pair(screen_id, at(a), at(b), phase) {
+            eprintln!("touch pair: {e}");
+        }
+        self.kick();
+    }
+
     fn send_touches(&self, hid: &Hid, routed: Vec<(Target, Point, Phase)>) {
         for (target, at, phase) in routed {
             let sent = match target {

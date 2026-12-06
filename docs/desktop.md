@@ -470,6 +470,18 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
 
+On a phone or a tablet, **hold Option** over the screen for two fingers, as Simulator.app does
+(#1176): two touch points show, the pointer and its mirror around the screen's center. An
+Option-drag moves them toward or away from each other (a pinch; going round the center turns
+them), and **Shift+Option**-drag moves both together (a two-finger pan, the offset fixed at the
+press). Both fingers go down, move and lift together, each held to the screen's edge
+(`sim_core::pointing::FingerPair`). An Android device gets the display socket's `touches` line
+(real slots; an emu older than display input 2 drops it), an iOS device `Hid::touch_pair`, the
+HID builder's second point. A watch, a TV, a foldable and a headset keep their single touch
+(`pointing::takes_two_fingers`), and so does the screen while the stylus, a ruler or magnifier,
+or a head unit takes the pointer. Only the main window's flat screen does this for now: a pop-out,
+a split pane and the 3D view keep the single touch.
+
 The Android Auto button (a phone or foldable, as the inspector gates `car_start`, #1960) runs the
 head unit through `car_start` and shows its screen in the phone's place, as CarPlay does for an
 iPhone: the canvas reads the DHU's screenshots about eight times a second, a press and release on it
