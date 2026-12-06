@@ -162,20 +162,20 @@ fn the_size_preset_is_two_passes_and_the_fast_preset_one() {
     assert_eq!(
         args(&p, 1).join(" "),
         format!(
-            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -pass 1 -passlogfile /w/pass -an -f null -"
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -pass 1 -passlogfile /w/pass -an -f null -"
         )
     );
     assert_eq!(
         args(&p, 2).join(" "),
         format!(
-            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -pass 2 -passlogfile /w/pass -an -f webm /r/video.webm.part"
+            "{COMMON} -crf 36 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -pass 2 -passlogfile /w/pass -an -f webm /r/video.webm.part"
         )
     );
     let fast = plan(Preset::Fast, None);
     assert_eq!(
         args(&fast, 1).join(" "),
         format!(
-            "{COMMON} -crf 38 -deadline good -cpu-used 5 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -an -f webm /r/video.webm.part"
+            "{COMMON} -crf 38 -deadline good -cpu-used 5 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr -enc_time_base:v 1/1000 -an -f webm /r/video.webm.part"
         )
     );
     assert!(!args(&p, 2).iter().any(|a| a == "-copyts"));
@@ -188,7 +188,7 @@ fn the_frame_time_option_is_the_one_the_probe_found() {
     let mut p = plan(Preset::Fast, None);
     p.sync = "-vsync";
     let a = args(&p, 1).join(" ");
-    assert!(a.contains("-auto-alt-ref 0 -vsync vfr -an") && !a.contains("-fps_mode"), "{a}");
+    assert!(a.contains("-auto-alt-ref 0 -vsync vfr -enc_time_base:v 1/1000 -an") && !a.contains("-fps_mode"), "{a}");
 }
 
 #[test]
@@ -536,14 +536,14 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
 }
 
-/// Writes a recording's `video/` the way the segmenter does from a real two-second 30 fps H.264
-/// clip with no B-frames: `init.mp4`, one `seg-<n>.m4s` per fragment (a `moof` and its `mdat`)
-/// and their index. `None` when the host's ffmpeg can't make the clip.
-fn real_segments(report: &Report, tmp: &Path, video: &Path) -> Option<()> {
+/// Writes a recording's `video/` the way the segmenter does from a real two-second H.264 clip at
+/// `rate` frames a second with no B-frames: `init.mp4`, one `seg-<n>.m4s` per fragment (a `moof`
+/// and its `mdat`) and their index. `None` when the host's ffmpeg can't make the clip.
+fn real_segments(report: &Report, tmp: &Path, video: &Path, rate: u32) -> Option<()> {
     let src = tmp.join("src.mp4");
     let made = Command::new(&report.path)
-        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=2", "-c:v", "libx264"])
-        .args(["-bf", "0", "-g", "30", "-movflags", "empty_moov+frag_keyframe+default_base_moof", "-pix_fmt", "yuv420p"])
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", &format!("testsrc=size=320x240:rate={rate}:duration=2"), "-c:v", "libx264"])
+        .args(["-bf", "0", "-g", &rate.to_string(), "-movflags", "empty_moov+frag_keyframe+default_base_moof", "-pix_fmt", "yuv420p"])
         .arg(&src)
         .status();
     if !made.is_ok_and(|s| s.success()) {
@@ -582,7 +582,7 @@ fn a_still_tail_is_held_to_the_end_of_the_span() {
     let rig = Rig::new();
     let id = rig.recording("dev", VideoState::Segments);
     let dir = rig.store.dir("dev", &id).unwrap();
-    if real_segments(report, &rig._tmp.0, &dir.join("video")).is_none() {
+    if real_segments(report, &rig._tmp.0, &dir.join("video"), 30).is_none() {
         eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
         return;
     }
@@ -593,6 +593,43 @@ fn a_still_tail_is_held_to_the_end_of_the_span() {
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
     let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
     assert_eq!(info.last_pts_ns, Some(3_500_000_000), "the last frame is held to the span's end");
+}
+
+/// #1875: an iOS display sends a frame about every half second while the screen is still, so a
+/// take's average frame rate can be a few a second. ffmpeg's default encoder time base is one over
+/// that rate, which moved the held frame (and every other) onto a grid of that step, here 500 ms:
+/// the last frame missed the span's end by more than a frame. A millisecond time base keeps it.
+#[test]
+fn a_slow_take_keeps_each_frames_time_and_its_hold_lands_on_the_end() {
+    let status = ffmpeg::status();
+    let Ok(report) = status.require() else {
+        eprintln!("SKIP: no ffmpeg with libvpx-vp9 and Opus ({})", status.require().unwrap_err());
+        return;
+    };
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    if real_segments(report, &rig._tmp.0, &dir.join("video"), 2).is_none() {
+        eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
+        return;
+    }
+    // Frames at 0, 0.5, 1 and 1.5 s; the take went on, still, to 2.7 s (not on the 500 ms grid).
+    rig.store.update("dev", &id, |m| m.span.t1_ns = 2_700_000_000).unwrap();
+    assert_eq!(source_times(&dir.join("video")), Some((0, 1_500_000_000)));
+    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
+    assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+    let info = webm::parse(BufReader::new(File::open(dir.join(WEBM)).unwrap())).unwrap();
+    assert_eq!(info.last_pts_ns, Some(2_700_000_000), "the last frame is held to the span's end");
+}
+
+#[test]
+fn every_pass_encodes_on_a_millisecond_time_base() {
+    let p = plan(Preset::Size, None);
+    for pass in 1..=2 {
+        let a = args(&p, pass);
+        let at = a.iter().position(|a| a == "-enc_time_base:v").expect("the encoder's time base");
+        assert_eq!(a[at + 1], "1/1000", "pass {pass}");
+    }
 }
 
 #[test]

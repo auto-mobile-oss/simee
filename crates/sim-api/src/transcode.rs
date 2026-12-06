@@ -283,6 +283,10 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
     a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
     a.extend(["-g", "60", "-auto-alt-ref", "0", plan.sync, "vfr"].map(String::from));
+    // The encoder's time base is otherwise one over the input's average frame rate, a few frames a
+    // second for a mostly still iOS take (#1875): every frame, the hold's clone too, moved onto a
+    // grid that coarse. A WebM keeps milliseconds, so the encoder does too.
+    a.extend(["-enc_time_base:v", "1/1000"].map(String::from));
     // In every pass: a second pass reads the first's statistics frame by frame.
     if let Some(hold) = plan.hold {
         a.extend(["-vf".into(), hold.filter()]);
