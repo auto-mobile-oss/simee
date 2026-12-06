@@ -25,6 +25,7 @@
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 
 - `test-check-map.sh`: `check-map.py` on a fixture tree
+- `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
 - `windows/`: the desktop's live-window smoke on Windows (`desktop-smoke.ps1`, with `SimeeDesktop.psm1`, `uia-tree.ps1`, `window-shot.ps1`; #2071)

@@ -319,7 +319,6 @@ scripts/ci-scope.py
 scripts/cloud-env-setup.sh
 scripts/coverage-prune.sh
 scripts/farm-bench-android.sh
-scripts/farm-bench-ios.sh
 scripts/golden-bench.sh
 scripts/install-hooks.sh
 scripts/ios-safe-areas.sh
