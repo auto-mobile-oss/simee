@@ -269,15 +269,43 @@ fn use_state(inventory: &Value, id: &str) -> Use {
     }
 }
 
-/// AVDs that name the package (they keep their userdata across a switch).
-fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
+/// What `kind` (`avd`, `golden`) names the package in `inventory`.
+fn referrers_of(inventory: &Value, id: &str, kind: &str) -> Vec<String> {
     let item = inventory["items"].as_array().into_iter().flatten().find(|i| i["id"] == id);
     item.and_then(|i| i["referenced_by"].as_array())
         .into_iter()
         .flatten()
-        .filter(|r| r["kind"] == "avd")
+        .filter(|r| r["kind"] == kind)
         .filter_map(|r| r["id"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// AVDs that name the package (they keep their userdata across a switch).
+fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
+    referrers_of(inventory, id, "avd")
+}
+
+/// The golden step of a system image's switch: which goldens are stale and how to rebuild.
+/// `installed` is the revision now in place.
+fn golden_step(inventory: &Value, id: &str, installed: &str) -> Value {
+    if !id.starts_with("system-images;") {
+        return Value::Null;
+    }
+    let item = inventory["items"].as_array().into_iter().flatten().find(|i| i["id"] == id);
+    let goldens: Vec<(String, Option<String>)> = item
+        .and_then(|i| i["referenced_by"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "golden")
+        .filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["revision"].as_str().map(str::to_owned))))
+        .collect();
+    match tooling_apply::GoldenPlan::new(id, installed, &goldens, avds_of(inventory, id).len()) {
+        Some(p) => {
+            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(), "shape": tooling_apply::SHAPE_NOTE,
+            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden) and deletes it; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"})
+        }
+        None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
+    }
 }
 
 fn consequences(id: &str, avds: &[String]) -> Vec<String> {
@@ -290,7 +318,7 @@ fn consequences(id: &str, avds: &[String]) -> Vec<String> {
                 if avds.len() == 1 { "s" } else { "" }
             ));
         }
-        notes.push("the image's golden is rebuilt on the next `create`, which costs one first boot".into());
+        notes.push("the image's golden is rebuilt on the next `create`, which costs one first boot (`golden` says how to do it in the maintenance window)".into());
     }
     notes
 }
@@ -557,7 +585,7 @@ fn apply_one(h: &HostView, rules: &Rules, o: &ApplyOptions, inventory: &Value, i
             id,
             "applied",
             json!({"from": a.from, "to": a.to, "dir": a.dest, "rollback_copy": a.previous, "by": who, "notes": consequences(id, &avds),
-                   "undo": format!("`tooling_rollback` with item \"{id}\"")}),
+                   "golden": golden_step(inventory, id, to), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
         ),
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": to})),
     }

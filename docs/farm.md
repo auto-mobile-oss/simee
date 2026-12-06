@@ -461,6 +461,61 @@ its dirty memory, the guest pages it has touched included) and `idle_wakeups_s` 
 IDLE_S -stats pid,idlew`: how often the process woke a core out of idle), with their medians, beside
 the host CPU and vCPU exits. On a loaded host few cores are idle, so the wakeup count reads low.
 
+## Maintenance windows: pre-stage, apply, pre-warm
+
+A farm updates its tooling in two steps so a job never waits on a download or a first boot. Both
+are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_policy`.
+
+1. **Pre-stage, any time.** `tooling_stage` downloads and unpacks the newest revision beside the
+   installed one and changes nothing a device uses. Under `download: auto` it only fetches a
+   revision the lock file names; auto mode needs a lock file.
+2. **Apply, in the window.** Set the policy once:
+   `tooling_policy {apply: "auto", window: "02:00-05:00", lock: <path>}`. Inside the window
+   `tooling_apply {when: "idle"}` waits for the last device on a package to stop, switches it in
+   (the installed copy is the one rollback copy, kept until the next good apply or 7 days) and
+   records it in `history.jsonl`. Outside the window `auto` asks a person. `tooling_rollback`
+   undoes it.
+3. **Rebuild the golden (Android images).** An applied system image has a new identity, so the
+   goldens built from the old revision never match again. The apply result's `golden` field
+   lists them as `stale` and gives the command that builds the new one. Only a fresh, never-booted
+   AVD builds a golden, and only `emu -create-avd` does it (`simee create` writes the AVD's
+   config and builds none); booting an existing AVD on its own userdata builds
+   nothing, so the rebuild uses a throwaway AVD and leaves every farm device alone:
+
+   ```bash
+   emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a \
+     && emu -delete-avd golden-rebuild   # one boot to the launcher builds the golden; the golden stays
+   ```
+
+   Later `create`s on that image start from the golden, with no first boot.
+
+   `apply` doesn't run the rebuild: it boots a device. Run it in the same window. The golden's
+   build removes the stale goldens of the replaced revision when it publishes;
+   `tooling_cleanup` offers a golden only once its image is no longer installed, so an in-place
+   switch leaves them to the build. After a rollback and re-apply a golden that already matches
+   the installed revision is not listed as stale, and `rebuild` is `null`. Without the rebuild the
+   next `create` pays the first boot: 381.4 s on a fresh userdata in software mode, one run on
+   a Firecracker VM without `/dev/kvm` ([benchmarks.md](benchmarks.md), "Software mode through
+   `emu -avd`": "This host's first boot"; GitHub's runner took 243.9 s).
+
+   The throwaway AVD has the default shape, and a golden's key includes the AVD's shape (screen,
+   data partition size, hardware keys, `boot.prop`), of which `golden.ini` keeps only a hash. The
+   result's `shape` says so: the command covers the default shape only. A farm on a tablet or
+   another profile adds its own `-create-avd` flags (`-lcd`, `-profile`, `-cores`, `-memory`) to the command; otherwise the
+   build removes the old golden of that image, publishes a default-shaped one, and the farm's next
+   `create` still pays a full first boot.
+4. **Pre-warm the dyld shared cache (iOS runtimes).** `tooling_apply {platform: "ios"}` builds
+   the new runtime's cache after adding it (`prewarm: false` skips it); by hand:
+   `xcrun simctl runtime dyld_shared_cache update <runtime id>`. Pass the runtime identifier
+   (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`) or its name (`"iOS 26.5"`), not the disk
+   image UUID or the build. No sudo is needed. Caches are keyed by the host macOS build, so a
+   macOS update invalidates every runtime's: pre-warm them all in the window after one. How long
+   a rebuild takes and what it costs on disk is not yet measured.
+
+Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the first boot and the
+settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
+a row in `docs/benchmarks.md`, nothing above claims a speedup.
+
 ## Queued boots and the ceiling
 
 Both platforms (#207). Admission ([api.md](api.md#admission)) judges each boot by measured

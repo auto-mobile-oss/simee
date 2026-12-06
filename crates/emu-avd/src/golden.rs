@@ -83,6 +83,9 @@ pub struct GoldenKey {
     pub image: String,
     /// BLAKE3 of the AVD's shape.
     pub shape: String,
+    /// The image's SDK revision when it was built (`golden.ini`'s `revision`); empty for a golden
+    /// built before it was recorded.
+    pub revision: String,
 }
 
 /// A complete golden.
@@ -177,7 +180,7 @@ impl Env {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| avd.sysdir.display().to_string());
         let name = format!("{}_{}_{}_{}{}", fs_safe(&id.api), fs_safe(&id.tag), fs_safe(&id.abi), &image[..12], &shape[..8]);
-        Ok(GoldenKey { name, package, image, shape })
+        Ok(GoldenKey { name, package, image, shape, revision: id.revision.clone() })
     }
 
     /// The BLAKE3 of image file `path`, remembered in `<golden root>/.hashes/` under the file's
@@ -339,11 +342,12 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
         }
         let list: Vec<String> = disks.iter().map(|(f, n)| format!("{f}:{n}")).collect();
         let body = format!(
-            "disks={}\nimage={}\nshape={}\npackage={}\nsimee_version={}\nbuilt_unix={}\nguest_identity={DUPLICATED_IDENTITY}\ncomplete=yes\n",
+            "disks={}\nimage={}\nshape={}\npackage={}\nrevision={}\nsimee_version={}\nbuilt_unix={}\nguest_identity={DUPLICATED_IDENTITY}\ncomplete=yes\n",
             list.join(","),
             key.image,
             key.shape,
             key.package,
+            key.revision,
             env!("CARGO_PKG_VERSION"),
             now_unix()
         );
@@ -439,6 +443,7 @@ fn read_golden(dir: &Path) -> Option<Golden> {
             package: ini.get("package")?.clone(),
             image: ini.get("image")?.clone(),
             shape: ini.get("shape")?.clone(),
+            revision: ini.get("revision").cloned().unwrap_or_default(),
         },
         disks,
         built_unix: ini.get("built_unix").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -611,6 +616,30 @@ mod tests {
         avd(&env, "c");
         let c = env.ensure_golden("c", |x| settle(x, "imagethr"), &mut |_| {}).expect("c");
         assert_eq!(c.source, Source::Built);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn only_a_fresh_avd_builds_a_golden_and_deleting_it_keeps_what_it_built() {
+        // What `GoldenPlan::command` (sim-core) relies on: after an image switch, an AVD that
+        // already exists only reads the goldens (booting it builds nothing); a temporary AVD made
+        // on the new image builds the golden, records its revision, replaces the old golden, and
+        // the golden outlives the temporary AVD.
+        let (tmp, env) = sdk("rebuild", "2");
+        avd(&env, "farm-1");
+        let old = env.ensure_golden("farm-1", |x| settle(x, "imageone"), &mut |_| {}).expect("old");
+        assert_eq!(old.key.revision, "2");
+        install_image(&env, "3", "system, rebuilt");
+        let stale = env.goldens();
+        assert_eq!(stale.len(), 1, "farm-1 booting and stopping on its own disks publishes nothing");
+        assert_eq!(stale[0].key.revision, "2");
+        avd(&env, "golden-rebuild");
+        let built = env.ensure_golden("golden-rebuild", |x| settle(x, "imagetwo"), &mut |_| {}).expect("built");
+        assert_eq!((built.source, built.key.revision.as_str()), (Source::Built, "3"));
+        env.delete_avd("golden-rebuild").expect("delete");
+        let goldens = env.goldens();
+        assert_eq!(goldens.len(), 1, "the old golden is gone, the new one stays");
+        assert_eq!(goldens[0].key.name, built.key.name);
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -816,7 +845,13 @@ mod tests {
         std::fs::write(dir.join("userdata.img"), b"data").expect("userdata");
         let golden = Golden {
             dir,
-            key: GoldenKey { name: "g".into(), package: String::new(), image: String::new(), shape: String::new() },
+            key: GoldenKey {
+                name: "g".into(),
+                package: String::new(),
+                image: String::new(),
+                shape: String::new(),
+                revision: String::new(),
+            },
             disks: vec![("userdata.img".into(), 4), ("cache.img".into(), 5)],
             built_unix: 0,
         };

@@ -27,6 +27,65 @@ pub fn runtime_space_needed(estimate: Option<u64>) -> u64 {
     estimate.unwrap_or(RUNTIME_ESTIMATE).saturating_add(MARGIN)
 }
 
+/// What switching a system image (#869) leaves to rebuild. A golden's id hashes the image's
+/// revision and files, so a switched image never matches the golden built from the old one: the
+/// next `create` on it boots once to build a new one. A farm does that in its maintenance window,
+/// not on a job's first `create`.
+///
+/// Only a fresh, never-booted AVD builds a golden (`emu_avd::Env::ensure_golden`, called from
+/// `emu -create-avd`; `simee create` writes the config only); booting an existing AVD on its
+/// own userdata builds nothing. So the rebuild creates a throwaway AVD on the image and deletes it: the golden stays, and no device a person
+/// or a job uses is touched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoldenPlan {
+    /// Goldens of an older revision than the one now installed. The next golden build for the
+    /// image removes them when it publishes; `tooling_cleanup` offers a golden only once its
+    /// image is gone, so an in-place switch leaves them to the build.
+    pub stale: Vec<String>,
+    /// The system image package the throwaway AVD is created on.
+    pub image: String,
+    /// Whether a golden of the installed revision already exists (a rollback and re-apply):
+    /// nothing to rebuild.
+    pub current: bool,
+}
+
+/// What the rebuild covers. A golden's key includes the AVD's shape (screen, data partition size,
+/// hardware keys, `boot.prop`) and `golden.ini` keeps only a hash of it, so the shape of a stale
+/// golden can't be recovered. The throwaway AVD has the default shape, and the build removes every
+/// golden of the image's package, whatever its shape.
+pub const SHAPE_NOTE: &str = "covers the default shape only: a farm on another profile (a tablet, another screen or data size) adds its own `-create-avd` flags (`-lcd`, `-profile`, `-cores`, `-memory`) to the command, or its next `create` still pays a full first boot";
+
+/// The throwaway AVD's name.
+pub const REBUILD_AVD: &str = "golden-rebuild";
+
+impl GoldenPlan {
+    /// `goldens`: `(id, revision)` of each golden built from `image`, the revision empty or `None`
+    /// when not recorded (an older build); `installed` is the revision now installed. A golden
+    /// recorded at `installed` isn't stale, and neither is one of unknown revision that is the
+    /// only trace left: it is listed, since nothing says it matches. `None` when nothing was
+    /// built from the image and no AVD uses it.
+    pub fn new(image: &str, installed: &str, goldens: &[(String, Option<String>)], avds: usize) -> Option<Self> {
+        let mut stale: Vec<String> =
+            goldens.iter().filter(|(_, r)| r.as_deref().filter(|r| !r.is_empty()) != Some(installed)).map(|(id, _)| id.clone()).collect();
+        stale.sort();
+        stale.dedup();
+        let current = goldens.iter().any(|(_, r)| r.as_deref() == Some(installed));
+        (!goldens.is_empty() || avds > 0).then(|| Self { stale, image: image.to_owned(), current })
+    }
+
+    /// The image as `emu -sysdir` spells it: the package id's `;` as `/`.
+    pub fn sysdir(&self) -> String {
+        self.image.replace(';', "/")
+    }
+
+    /// The command that builds the golden: `None` when one of the installed revision exists.
+    /// `emu -create-avd` makes a throwaway AVD and builds the golden (`simee create` only writes
+    /// the AVD's config), and `emu -delete-avd` removes the AVD at once.
+    pub fn command(&self) -> Option<String> {
+        (!self.current).then(|| format!("emu -create-avd {REBUILD_AVD} -sysdir {} && emu -delete-avd {REBUILD_AVD}", self.sysdir()))
+    }
+}
+
 /// `Err` naming the numbers when `free` bytes can't take a stage that needs `need`. An unknown
 /// `free` (no `statvfs` on this host) passes: the download itself fails if the disk fills.
 pub fn check_space(free: Option<u64>, need: u64, what: &str) -> Result<(), String> {
@@ -158,6 +217,35 @@ mod tests {
         assert!(e.contains("system-images;android-36") && e.contains("6.1 GB") && e.contains("2.0 GB is free"), "{e}");
         assert_eq!(check_space(Some(need), need, "x"), Ok(()), "exactly enough");
         assert_eq!(check_space(None, need, "x"), Ok(()));
+    }
+
+    #[test]
+    fn a_golden_plan_rebuilds_on_a_throwaway_avd_never_on_a_users() {
+        const IMG: &str = "system-images;android-36;google_apis;arm64-v8a";
+        let g = |id: &str, r: Option<&str>| (id.to_owned(), r.map(str::to_owned));
+        assert_eq!(GoldenPlan::new(IMG, "3", &[], 0), None);
+        let p = GoldenPlan::new(IMG, "3", &[g("g2", Some("2")), g("g1", None), g("g2", Some("2"))], 1).expect("plan");
+        assert_eq!(p.stale, ["g1", "g2"]);
+        let c = p.command().expect("rebuild");
+        // A new AVD is the only thing that builds a golden; the command names none of the farm's.
+        assert_eq!(
+            c,
+            "emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a && emu -delete-avd golden-rebuild"
+        );
+        assert!(!c.contains("boot") && !c.contains("shutdown"), "booting an existing AVD builds nothing: {c}");
+        // No AVD on the image still rebuilds: the golden is the point, not the AVDs.
+        assert!(GoldenPlan::new(IMG, "3", &[g("g2", Some("2"))], 0).and_then(|p| p.command()).is_some());
+    }
+
+    #[test]
+    fn a_golden_already_at_the_installed_revision_is_not_stale_and_needs_no_rebuild() {
+        // A rollback and a re-apply: the golden built before the first switch matches again.
+        let g = |id: &str, r: &str| (id.to_owned(), Some(r.to_owned()));
+        let p = GoldenPlan::new("img", "3", &[g("old", "2"), g("new", "3")], 2).expect("plan");
+        assert_eq!(p.stale, ["old"]);
+        assert_eq!(p.command(), None);
+        let q = GoldenPlan::new("img", "3", &[g("new", "3")], 0).expect("plan");
+        assert!(q.stale.is_empty() && q.command().is_none());
     }
 
     #[test]
