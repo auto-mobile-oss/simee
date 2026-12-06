@@ -1,0 +1,33 @@
+name: mold linker
+description: >-
+  Links every binary of a Linux x86_64 job with mold (#1656). `mold` must already be installed (put
+  it on the job's `scripts/ci/apt-install.sh` line, before this step). The action sets
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER to scripts/ci/mold-cc.sh for the rest of the job: a
+  `cc` that ends its arguments with `-fuse-ld=mold`. Rust links x86_64-unknown-linux-gnu with its
+  bundled rust-lld by default (1.90 and later), so this is mold against lld, not against GNU ld.
+  The linker is set for that one target and not through RUSTFLAGS for three reasons: RUSTFLAGS
+  reaches every `--target` (`cargo tree --target aarch64-apple-darwin` in `device_stacks.rs` fails
+  on `-C linker-features=-lld`, unstable there), cargo-llvm-cov replaces the RUSTFLAGS it is given
+  with its own, and a `target.<triple>.linker` is read by neither. A probe binary is linked and its
+  `.comment` checked, so a linker that stops working fails here instead of silently linking with
+  lld. Put it after `rust-toolchain` and before `rust-cache`: rust-cache hashes CARGO* variables
+  into its key, and every job that shares an entry (`linux` and `mediamtx`) must set the same
+  value. CI only: local builds and `.cargo/config.toml` are unchanged, so nobody needs mold.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        linker="$GITHUB_WORKSPACE/scripts/ci/mold-cc.sh"
+        probe="$RUNNER_TEMP/mold-probe"
+        echo 'fn main() {}' > "$probe.rs"
+        rustc --target x86_64-unknown-linux-gnu -C linker="$linker" -o "$probe" "$probe.rs"
+        # Captured, not piped into `grep -q`: under pipefail its early exit can fail readelf.
+        comment=$(readelf -p .comment "$probe")
+        if ! grep -q mold <<<"$comment"; then
+          echo "::error::the probe was not linked by mold"
+          echo "$comment"
+          exit 1
+        fi
+        ld.mold --version
+        echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$linker" >> "$GITHUB_ENV"
