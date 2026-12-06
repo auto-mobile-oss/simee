@@ -2705,24 +2705,23 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
 /// `pinch`, `multi_touch`, `drag_path` and `drag_and_drop` (#1176), planned on the screen in use as `scroll` is
 /// ([`sim_core::multitouch`]): the plan needs that screen's size, so the parameters are read on
 /// the input worker, and anything refused is refused before any input. Two fingers go through the
-/// HID builder's second point ([`Hid::touch_pair`]); the builder takes two points, so three or
-/// more are refused (AutoMobile sends those through XCTest).
+/// HID builder's second point, three to five as that message with more finger events
+/// ([`Hid::touch_fingers`]).
 fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
     use sim_core::multitouch::{Frame, pace_frames, plan_drag_and_drop, plan_drag_path, plan_multi_touch, plan_pinch};
     let (which, panel) = (display(p)?, opt_panel(p)?);
     if which == duo::Display::CarPlay {
         return Err(format!("`{method}` is for the device's own screen, not CarPlay's"));
     }
-    let two = |hid: &Hid, screen: Touched, frames: &[Frame]| {
+    let fingers = |hid: &Hid, screen: Touched, frames: &[Frame]| {
         let started = Instant::now();
         pace_frames(
             frames,
             || started.elapsed(),
             sleep,
             |f| {
-                let (a, _) = screen.on_panel(f.points[0], None);
-                let (b, _) = screen.on_panel(f.points[1], None);
-                hid.touch_pair(screen.id, a, b, f.phase).map_err(err)
+                let points: Vec<_> = f.points.iter().map(|&p| screen.on_panel(p, None).0).collect();
+                hid.touch_fingers(screen.id, &points, f.phase).map_err(err)
             },
         )
     };
@@ -2733,17 +2732,12 @@ fn gesture_on(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<
             "pinch" => {
                 let pinch = plan_pinch(&crate::params::pinch_request(p)?, screen.size())?;
                 answer = crate::params::pinch_answer(&pinch);
-                two(hid, screen, &pinch.frames())
+                fingers(hid, screen, &pinch.frames())
             }
             "multi_touch" => {
                 let plan = plan_multi_touch(&crate::params::multi_touch_request(p)?, screen.size())?;
-                if plan.points.len() > 2 {
-                    return Err(
-                        "iOS sends at most 2 fingers at once (the simulator's HID message builder takes two points); use fingers 2".into(),
-                    );
-                }
                 answer = crate::params::multi_touch_answer(&plan);
-                two(hid, screen, &plan.frames())
+                fingers(hid, screen, &plan.frames())
             }
             "drag_and_drop" => {
                 let plan = plan_drag_and_drop(&crate::params::drag_and_drop_request(p)?, screen.size())?;

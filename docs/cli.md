@@ -189,7 +189,7 @@ simee scroll <device> 540 1200 --dy 300 [--dx N]  # scroll what is at (540, 1200
 # tap, swipe, scroll, pinch, multi-touch, drag-path and drag-and-drop take --display outer|inner (an iPhone Duo's screen);
 # screenshot, tap and swipe also take --display carplay (an iPhone's CarPlay screen, after `carplay on`)
 simee pinch <device> --scale 2 [--rotation 45] [--at 540 1200]  # two fingers about the center (or --direction in|out)
-simee multi-touch <device> tap|long-press|swipe --fingers 3 [--direction up]  # fingers in a row (iOS: 2)
+simee multi-touch <device> tap|long-press|swipe --fingers 3 [--direction up]  # 2-5 fingers in a row
                                               # (an unknown action is refused before any call)
 simee drag-path <device> 100 200 400 600 700 200 [--segment-ms 200] [--hold-ms 500]  # one finger along X Y points
 simee drag-and-drop <device> 540 800 540 1400 [--hold-ms 600] [--duration-ms 500]  # press, drag, pause, drop

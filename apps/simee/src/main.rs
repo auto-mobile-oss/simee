@@ -607,7 +607,7 @@ enum Cmd {
         display: String,
     },
     /// Several fingers in a row about a point (default: the screen's center) tap, long-press or
-    /// swipe toward --direction (Android 2-5 fingers, iOS 2).
+    /// swipe toward --direction (2-5 fingers).
     #[command(allow_negative_numbers = true)]
     MultiTouch {
         device: String,

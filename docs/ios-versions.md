@@ -84,6 +84,10 @@ speedup.
 | CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
+| `pinch`, 2-finger `multi_touch`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
+| `multi_touch` with 3-5 fingers⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
+| `drag_path`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
+| `drag_and_drop` (list reorder)⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -120,6 +124,25 @@ speedup.
    `hardware_keyboard {on: false}` showed the on-screen keyboard and `{on: true}` hid it again;
    `memory_warning` made 25 or more processes log `Received memory warning.` within 2 s, Settings
    (the foreground app) and SpringBoard among them (also #1244's check on 27.2 and a 26.5 iPad).
+6. Measured 2026-12-06 on iOS 27.2 (24B8117) and 26.5 (23F77), iPhone 17 Pro, Xcode 26.6 (#1176),
+   in two test apps built for the run: a UIKit view that shows `event.allTouches` on every began,
+   moved and ended, and a SwiftUI `List` in edit mode with `.onMove`. **Fingers:** `pinch --scale 2`
+   showed `n=2`, 301 to 603 px apart; `multi-touch swipe --fingers 3|4|5 --direction down` and
+   `multi-touch tap --fingers 5` showed `n=3`, `n=4` and `n=5`, each finger at its own place, on
+   both runtimes. On 27.2 a 3-finger pan moved Apple Maps with the fingers, and on a 26.5 iPad Pro
+   11-inch (M5) a 4-finger swipe up from mid-screen in Settings opened the App Switcher (iPadOS's
+   own multitasking gesture). Three to five fingers are the builder's two-finger message with a
+   finger event added for each (`indigo::add_fingers`): that message is already a hand event and
+   one finger event a contact, and the guest makes one digitizer collection of them however many
+   there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
+   finger children did the same, but needs IOKit's private constructors, so it is not used.
+   `IndigoHIDMessageForPointerEventFromHIDEventRef` can't carry contacts: it returns NULL for
+   anything but a pointer event (type 0x11) and copies only pointer and button children (its
+   disassembly in Xcode 26.6's SimulatorKit). **Drags:** `drag-and-drop` from Row 1's reorder
+   handle to Row 4's place (`1057 537 1057 1100`, defaults: held 600 ms, dragged 500 ms, paused
+   200 ms) made the list `2 3 4 1 5 6 7 8`, and Row 8 back up to the top `8 2 3 4 1 5 6 7`, on
+   both runtimes; `drag-path 1057 880 1057 1300 1057 1560 --hold-ms 300` then moved Row 3 to
+   seventh place (`8 2 4 1 5 6 3 7`). Not run: iOS 18, 27.0 and 27.1, and Photos.
 
 ## Safe areas and the sensor housing (#1511)
 

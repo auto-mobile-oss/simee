@@ -255,9 +255,17 @@ impl Hid {
     /// [`Hid::touch`]: the builder's second point, which it turns into a second contact in the
     /// same digitizer message (AutoMobile's simulator HID helper pinches through it). On the main
     /// digitizer, or the screen `screen_id` names (an iPhone Duo's inner one). A move the
-    /// service coalesced (null) is dropped as one finger's is. The builder takes two points, so
-    /// three or more fingers can't be sent this way.
+    /// service coalesced (null) is dropped as one finger's is. More fingers: [`Hid::touch_fingers`].
     pub fn touch_pair(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Result<()> {
+        let message = self.pair_message(screen_id, a, b, phase);
+        if message.is_null() && phase == Phase::Move {
+            return Ok(());
+        }
+        self.send(message)
+    }
+
+    /// The builder's two-finger message (null for a move it coalesced).
+    fn pair_message(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Message {
         let target = screen_id.map_or(TARGET_TOUCH, sim_core::duo::digitizer_target);
         let event_type = match phase {
             Phase::Down => 1,
@@ -268,11 +276,32 @@ impl Hid {
         let second = CGPoint { x: b.x.clamp(0.0, 1.0), y: b.y.clamp(0.0, 1.0) };
         // SAFETY: both points outlive the call; a non-null second point makes the builder add a
         // second contact; size (1, 1) makes it treat both as normalized; edge 0 (none).
-        let message = unsafe { (self.mouse)(&first, &second, target, event_type, 0, 1.0, 1.0) };
-        if message.is_null() && phase == Phase::Move {
-            return Ok(());
+        unsafe { (self.mouse)(&first, &second, target, event_type, 0, 1.0, 1.0) }
+    }
+
+    /// Two to five fingers at once, each normalized like [`Hid::touch`], on the main digitizer or
+    /// the screen `screen_id` names. Two go as [`Hid::touch_pair`]; for more, the builder's
+    /// two-finger message (a hand and two finger events) gets one finger event per extra point
+    /// ([`indigo::add_fingers`]), which the guest turns into one digitizer collection of N
+    /// contacts. A move the service coalesced is dropped, as one finger's is.
+    pub fn touch_fingers(&self, screen_id: Option<u32>, points: &[Point], phase: Phase) -> Result<()> {
+        let ([a, b, rest @ ..], true) = (points, points.len() <= indigo::MAX_FINGERS) else {
+            return Err(Error::Invalid(format!("touch_fingers takes 2 to {} points", indigo::MAX_FINGERS)));
+        };
+        if rest.is_empty() {
+            return self.touch_pair(screen_id, *a, *b, phase);
         }
-        self.send(message)
+        let message = self.pair_message(screen_id, *a, *b, phase);
+        if message.is_null() {
+            return if phase == Phase::Move { Ok(()) } else { self.send(message) };
+        }
+        let extra: Vec<(f64, f64)> = rest.iter().map(|p| (p.x, p.y)).collect();
+        let more = message_bytes(message).and_then(|bytes| indigo::add_fingers(bytes, &extra));
+        // SAFETY: the message is malloc'd and wasn't handed to the client; its bytes were copied.
+        unsafe { libc_free(message) };
+        let more =
+            more.ok_or_else(|| Error::Unavailable("IndigoHIDMessageForMouseNSEvent builds a touch this version doesn't know".into()))?;
+        self.send_bytes(&more)
     }
 
     /// Sends one touch sample. `at` is normalized to `0..=1` on both axes, origin top-left.
