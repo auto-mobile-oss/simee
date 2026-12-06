@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::a11y::act::{self, Act, Acted, Global};
 use sim_core::a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 
 use crate::apps::{Adb, failure};
@@ -504,6 +505,10 @@ impl Adb {
 
 // ---- The client ------------------------------------------------------------------------------
 
+/// How an action's error starts when the request never reached a running server (the write
+/// failed, or the connection was found closed with no answer): safe to send again on a new one.
+pub const NOT_SENT: &str = "not sent";
+
 /// One connection to the UI server. Use it either for `observe` calls or for one `watch`.
 #[derive(Debug)]
 pub struct UiClient {
@@ -620,6 +625,41 @@ impl UiClient {
                 }
                 Message::Diff(_) | Message::Pong { .. } | Message::Unwatched => {}
                 other => return Err(format!("the UI server answered `watch` with {other:?}")),
+            }
+        }
+    }
+
+    /// Runs an accessibility action on one node (#2115). A key the window no longer holds is the
+    /// server's `stale` refusal (`... (stale): ...`), and nothing was performed.
+    pub fn act(&mut self, act: &Act) -> Result<Acted, String> {
+        self.request_action("act", &act.request())
+    }
+
+    /// Runs a global action (back, home, recents...) (#2115).
+    pub fn global(&mut self, global: &Global) -> Result<Acted, String> {
+        self.request_action("global", &global.request())
+    }
+
+    /// Sends an action request and waits for its `acted` answer. An error starting with
+    /// [`NOT_SENT`] never reached a running server and may be sent again on a new connection; any
+    /// other may have acted.
+    fn request_action(&mut self, what: &str, request: &Value) -> Result<Acted, String> {
+        let body = request.to_string();
+        if body.len() > act::MAX_REQUEST {
+            return Err(format!("`{what}` is {} bytes; the UI server reads requests of at most {}", body.len(), act::MAX_REQUEST));
+        }
+        let frame = wire::encode_frame(body.as_bytes())?;
+        self.stream.write_all(&frame).map_err(|e| format!("{NOT_SENT}: couldn't send `{what}` to the UI server: {e}"))?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.recv(deadline) {
+                Ok(Some(Message::Acted(a))) => return Ok(a),
+                Ok(Some(Message::Error { code, msg })) => return Err(format!("the UI server refused `{what}` ({code}): {msg}")),
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(format!("the UI server didn't answer `{what}` within {ANSWER_LIMIT:?}")),
+                // A kept connection whose server went away is closed before it reads anything.
+                Err(e) if e.contains("closed the connection") => return Err(format!("{NOT_SENT}: {e}")),
+                Err(e) => return Err(e),
             }
         }
     }

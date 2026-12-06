@@ -115,6 +115,42 @@ fn a_closed_connection_says_so() {
 }
 
 #[test]
+fn an_action_answers_whether_the_framework_accepted_it() {
+    use sim_core::a11y::act::{Act, Acted, Global};
+    let stream = fake_server(|_| vec![r#"{"t":"pong","up":1}"#.into(), r#"{"t":"acted","accepted":true,"offered":true}"#.into()]);
+    let mut client = UiClient::new(stream).expect("client");
+    let click = Act::new(3, "ffffffff0000002a", "click", &Value::Null).expect("click");
+    assert_eq!(client.act(&click), Ok(Acted { accepted: true, offered: Some(true) }), "a stray frame is skipped");
+    let stream = fake_server(|_| vec![r#"{"t":"acted","accepted":false}"#.into()]);
+    let mut client = UiClient::new(stream).expect("client");
+    let back = Global::new("back").expect("back");
+    assert_eq!(client.global(&back), Ok(Acted { accepted: false, offered: None }));
+}
+
+#[test]
+fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
+    use sim_core::a11y::act::Act;
+    let stream = fake_server(|_| vec![r#"{"t":"error","code":"stale","msg":"window 3 has no node `k` now"}"#.into()]);
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click");
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("stale");
+    assert!(err.contains("(stale)") && err.contains("no node `k`"), "{err}");
+    let stream = fake_server(|_| vec!["CLOSE".into()]);
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("closed");
+    assert!(err.starts_with(NOT_SENT), "{err}");
+}
+
+#[test]
+fn the_server_knows_every_action_the_client_sends() {
+    // The Rust table checks names; the server resolves them through its own `ACTIONS` table.
+    for (name, _) in sim_core::a11y::act::NODE_ACTIONS {
+        assert!(SOURCE.contains(&format!("\"{name}\")")), "SimeeUi.java has no action `{name}`");
+    }
+    for kind in ["\"chars\"", "\"string\"", "\"int\"", "\"float\"", "\"bool\""] {
+        assert!(SOURCE.contains(&format!("case {kind}:")), "SimeeUi.java puts no {kind} bundle entry");
+    }
+}
+
+#[test]
 fn watch_starts_from_a_frame_and_applies_each_diff() {
     let stream = fake_server(|op| match op {
         "watch" => vec![observe(1, "Off"), diff(1, 2, "Off", "On")],

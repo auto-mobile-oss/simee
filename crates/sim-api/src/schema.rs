@@ -67,6 +67,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
+        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
+        "window" if method == "act" => Int,
+        "args" if method == "act" => Obj,
+        "display" if method == "hit_test" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,

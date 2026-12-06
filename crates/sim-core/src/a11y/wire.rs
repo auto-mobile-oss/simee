@@ -6,7 +6,8 @@
 //!   ways ([`FrameReader`], [`encode_frame`]). Requests are `{"op": ...}` ([`Request`]).
 //! - What the reader answers ([`Message`]): v1 frames, told apart by `frame`: an observe frame
 //!   (the envelope, [`ObserveFrame`]) or a diff frame ([`DiffFrame`]); and the reader's own
-//!   replies, told apart by `t`: `error {code, msg}`, `pong {up}`, `unwatched`, `released`. The
+//!   replies, told apart by `t`: `error {code, msg}`, `pong {up}`, `unwatched`, `released`, and
+//!   `acted {accepted, offered?}` (the answer to `act` and `global`, [`super::act`]). The
 //!   reader fills every envelope field but the two only the host knows, `device` and
 //!   `captured_ns`, which the client stamps on receipt.
 //! - Hashing ([`window_hash`]): each window's structural hash, FNV-1a 64 over the byte stream
@@ -155,7 +156,8 @@ pub enum Message {
     Observe(Value),
     Diff(Box<DiffFrame>),
     /// `code`: `busy` (another UiAutomation client holds the connection), `extract`, `timeout`
-    /// (the watch thread didn't take a `watch`) or `bad_request`.
+    /// (the watch thread didn't take a `watch`), `bad_request`, or (to `act`) `stale`: the window
+    /// or the node key is gone.
     Error {
         code: String,
         msg: String,
@@ -165,6 +167,8 @@ pub enum Message {
     },
     Unwatched,
     Released,
+    /// The answer to an `act` or a `global` request ([`super::act`]).
+    Acted(super::act::Acted),
 }
 
 #[derive(Deserialize)]
@@ -174,6 +178,7 @@ enum Reply {
     Pong { up: u64 },
     Unwatched,
     Released,
+    Acted { accepted: bool, offered: Option<bool> },
 }
 
 impl Message {
@@ -196,6 +201,7 @@ impl Message {
             Reply::Pong { up } => Message::Pong { up },
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
+            Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
         })
     }
 }

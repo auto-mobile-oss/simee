@@ -54,6 +54,10 @@ pub const LONG_RUNNING: &[&str] = &[
     // Waits for the device's slot behind an in-flight cold `observe` (up to ~35 s), then stops the
     // reader: a probe, a release (up to 15 s) and up to 5 s for it to exit. Typically about 1 s.
     "observe_stop",
+    // The first call on a device may build and start the UI reader, as `observe`'s does (#2115).
+    "act",
+    "global_action",
+    "hit_test",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",

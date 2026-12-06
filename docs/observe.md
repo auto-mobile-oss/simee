@@ -29,10 +29,11 @@ method table (#2121).
   can connect). The device's watch feed ends: its cursor answers `ended: true`, with no `error`.
   It answers `{stopped, watch_ended}`, whether a reader and a feed were running; the next `observe`
   or `watch` starts the reader again. A set: repeating it stops nothing more.
-- Node actions are their own methods (#2115): `act {device, window, key, action, args}` runs an
-  accessibility action on the node `key` of window `window`, and `global_action {device, action}`
-  runs a global action (back, home, recents, notifications). They are specified for Android; what they
-  do on iOS is not decided yet.
+- Node actions are their own methods (#2115): `act {device, window, key, action, args?}` runs an
+  accessibility action on the node `key` of window `window`, `global_action {device, action}` runs a
+  global action (back, home, recents, notifications...), and `hit_test {device, x, y, display?}`
+  finds the node at a pixel. See [Actions](#actions). They are Android's; what `act` does on iOS is
+  not decided yet.
 
 ### Errors
 
@@ -46,8 +47,55 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 | `not_built` | The reader isn't built or can't be put on the device (on Android, its dex is missing or stale). |
 | `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
 | `extract` | The reader ran but the read failed. The message carries the reader's reason. |
+| `stale` | `act` only: the window or the node key it names is gone, and nothing was performed. Observe again. |
 
 Bad parameters are the API's usual refusal and carry no code.
+
+## Actions
+
+`act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection
+`observe` keeps, so UiAutomation's nodes act without an accessibility service.
+
+- `act {device, window, key, action, args?}`: `window` is a window's `id` and `key` a node's
+  [key](#keys), as an observe frame or a diff gives them. `action` is a name the node's `actions`
+  lists ([Android native fields](#android-native-fields)): `click`, `long_click`, `focus`,
+  `clear_focus`, `select`, `accessibility_focus`, `scroll_forward`, `scroll_backward`, `set_text`,
+  `set_selection`, `expand`, `collapse`, `dismiss`, `copy`, `paste`, `cut`, `show_on_screen`,
+  `scroll_up`/`down`/`left`/`right`, `page_up`/`down`/`left`/`right`, `ime_enter` and the rest;
+  `custom:<label>` or `custom:<id>` for a custom action (by its label first, then its numeric id);
+  or `clear_text`, which is `set_text` with an empty text. Arguments, checked before anything is
+  sent (`sim_core::a11y::act`): `set_text {text}`, `set_selection {start, end}`,
+  `scroll_to_position {row, column}`, `set_progress {value}`, `next_at_movement_granularity` and
+  `previous_at_movement_granularity {granularity: character|word|line|paragraph|page,
+  extend_selection?}`, `next_html_element` and `previous_html_element {element?}`,
+  `scroll_in_direction {direction: up|down|left|right|forward|backward}`, `press_and_hold
+  {duration_ms?}`, `move_window {x, y}`. Any other argument is refused.
+- The answer is `{accepted, offered, window, key, action}`: `accepted` is what
+  `AccessibilityNodeInfo.performAction` returned (the framework took the action), `offered` whether
+  the node listed it. A standard action the node doesn't list is still tried and usually answers
+  `accepted: false`; a custom action the node doesn't have answers `accepted: false, offered: false`.
+- Stale keys: the reader finds the node by walking the window's tree in the order an observe read
+  does and giving keys the same way, so the key names the node the caller saw. When the window is
+  gone, or the window has no node with that key, `act` fails with `stale: ...` and performs
+  nothing; it never acts on another node. A path key (`p0.1.2`, used when the source node id can't
+  be read) names a position, not an identity, so it can't tell a replaced node from the one seen.
+- `global_action {device, action}`: `back`, `home`, `recents`, `notifications`, `quick_settings`,
+  `power_dialog`, `toggle_split_screen`, `lock_screen` (API 28), `take_screenshot` (28),
+  `keycode_headsethook`, `accessibility_button`, `accessibility_button_chooser`,
+  `accessibility_shortcut`, `accessibility_all_apps`, `dismiss_notification_shade` (31), `dpad_up`,
+  `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center` (33), `menu`, `media_play_pause` (36),
+  through `UiAutomation.performGlobalAction`. It answers `{accepted, action}`; a device older than
+  the action answers `accepted: false`.
+- `hit_test {device, x, y, display?}`: one observe read, then the topmost window (highest `layer`)
+  on the display (0 unless given) whose bounds hold the pixel, then its deepest node holding it
+  whose `native.flags` has `visible_to_user`, the later of overlapping siblings on top. It answers
+  `{hit, window, key, node, seq}`, the node without its children, or `hit: false` with nulls.
+- An action is sent once. When the kept connection fails before the reader could have read the
+  request (the write failed, or the connection was already closed), it is sent again on a new
+  connection; any other failure is the call's, so a click is never performed twice.
+- The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON]`, `simee
+  global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing
+  the method's answer as one JSON line.
 
 ## The envelope
 
@@ -694,11 +742,16 @@ reader's own replies are internal.
 - Transport: the abstract socket `simee-ui`, reached by `adb forward tcp:0 localabstract:simee-ui`.
   A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, both ways; a client
   refuses a frame over 64 MiB.
-- Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`.
+- Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`, and the actions
+  (#2115): `{"op": "act", "window", "key", "action", "bundle": [{key, type, value}]}`, the
+  arguments as the `Bundle` entries the framework reads (`type` `chars`, `string`, `int`, `float`
+  or `bool`), and `{"op": "global", "action", "id"}` with `AccessibilityService`'s action id. A
+  request is at most 1 MiB.
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
-  apart by `t`: `pong {up}`, `unwatched`, `released`, and `error {code, msg}` with `code` `busy`
-  (another UiAutomation client holds the connection), `extract`, `timeout` (the watch thread didn't
-  take a `watch`) or `bad_request`.
+  apart by `t`: `pong {up}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
+  `global`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the
+  connection), `extract`, `timeout` (the watch thread didn't take a `watch`), `stale` (to `act`:
+  the window or key is gone) or `bad_request`.
 - The server fills every envelope field but the two only the host knows: the client stamps `device`
   (the emulator's serial) on each observe frame and `captured_ns` (`sim_hostclock::mono_ns()` when the
   frame arrived) on each observe and diff frame.
@@ -753,5 +806,6 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    trigger. Until then the watch keeps that process's last good windows
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
    going away and coming back. The failure is still listed in the observation's `errors`.
-7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
-   `global_action` are #2115's work.
+7. Actions are Android's only: iOS's `act` and `global_action` answer `unsupported`, and what
+   `act` does there is undecided. `hit_test` reads an observe frame, so it works wherever `observe`
+   does.

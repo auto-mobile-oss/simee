@@ -34,6 +34,10 @@ struct Fake {
     senders: Arc<Mutex<Vec<Sender<Step>>>>,
     /// What `observe` and `watch` refuse with, when set.
     refuse: Arc<Mutex<Option<String>>>,
+    /// What `observe` answers instead of `frame(7, "now")`, when set.
+    screen: Arc<Mutex<Option<Value>>>,
+    /// Each action asked: the request frame's JSON.
+    acted: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Fake {
@@ -57,8 +61,22 @@ impl Reader for Fake {
     fn observe(&mut self, _: &str) -> Result<Value, String> {
         match self.refuse.lock().expect("lock").clone() {
             Some(e) => Err(e),
-            None => Ok(frame(7, "now")),
+            None => Ok(self.screen.lock().expect("lock").clone().unwrap_or_else(|| frame(7, "now"))),
         }
+    }
+
+    fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        self.acted.lock().expect("lock").push(act.request());
+        // The real reader's refusal, as `sim_android::ui` words it.
+        if act.key == "gone" {
+            return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
+        }
+        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+    }
+
+    fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
+        self.acted.lock().expect("lock").push(global.request());
+        Ok(Acted { accepted: true, offered: None })
     }
 
     fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
@@ -562,8 +580,14 @@ fn avd_session(tag: &str) -> (methods::Session, std::path::PathBuf) {
 fn the_api_routes_each_method_to_the_devices_reader() {
     let (mut s, root) = avd_session("api");
     // The real Android reader: a device that isn't running says so, with its code.
+    let whole = |method: &str| match method {
+        "act" => json!({"device": "pixel", "window": 1, "key": "k", "action": "click"}),
+        "global_action" => json!({"device": "pixel", "action": "back"}),
+        "hit_test" => json!({"device": "pixel", "x": 1, "y": 1}),
+        _ => json!({"device": "pixel"}),
+    };
     for method in METHODS {
-        let e = methods::call(&mut s, method, &json!({"device": "pixel"})).expect_err(method);
+        let e = methods::call(&mut s, method, &whole(method)).expect_err(method);
         assert!(e.starts_with("not_booted: ") && e.contains("pixel"), "{method}: {e}");
     }
     let fake = Fake::default();
@@ -581,9 +605,103 @@ fn the_api_routes_each_method_to_the_devices_reader() {
 }
 
 #[test]
-fn every_method_is_listed_for_both_platforms() {
+fn every_method_is_listed_for_its_platforms() {
     for method in METHODS {
-        assert_eq!(crate::platforms(method), &Platform::ALL, "{method}");
+        // Node and global actions are Android's until iOS adds them (#2115).
+        let want: &[Platform] = if matches!(*method, "act" | "global_action") { &[Platform::Android] } else { &Platform::ALL };
+        assert_eq!(crate::platforms(method), want, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");
     }
+}
+
+#[test]
+fn act_checks_its_action_and_answers_whether_it_was_accepted() {
+    let fake = Fake::default();
+    let dev = device("act");
+    let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
+    let clicked = act(json!({"window": 3, "key": "ffffffff0000002a", "action": "click"})).expect("click");
+    assert_eq!(clicked, json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click"}));
+    let typed = act(json!({"window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}})).expect("set_text");
+    assert_eq!(typed["action"], "set_text");
+    assert_eq!(act(json!({"window": 3, "key": "k", "action": "dismiss"})).expect("dismiss")["accepted"], false);
+    let sent = fake.acted.lock().expect("lock").clone();
+    assert_eq!(sent[1]["bundle"][0]["value"], "wifi", "{sent:?}");
+    // Bad parameters never reach the reader, and carry no code.
+    let before = fake.acted.lock().expect("lock").len();
+    for (p, why) in [
+        (json!({"key": "k", "action": "click"}), "`window`"),
+        (json!({"window": "3", "key": "k", "action": "click"}), "`window`"),
+        (json!({"window": 3, "action": "click"}), "key"),
+        (json!({"window": 3, "key": "k", "action": "tap"}), "unknown action `tap`"),
+        (json!({"window": 3, "key": "k", "action": "set_text"}), "args.text"),
+    ] {
+        let e = act(p.clone()).expect_err("refused");
+        assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
+    }
+    assert_eq!(fake.acted.lock().expect("lock").len(), before);
+    // A key the window no longer holds is `stale`.
+    let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
+    assert!(e.starts_with("stale: ") && e.contains("no node `gone`"), "{e}");
+}
+
+#[test]
+fn global_action_sends_the_actions_id() {
+    let fake = Fake::default();
+    let dev = device("global");
+    let answer = call(&mut fake.clone(), Platform::Android, &dev, "global_action", &json!({"action": "recents"})).expect("recents");
+    assert_eq!(answer, json!({"accepted": true, "action": "recents"}));
+    assert_eq!(fake.acted.lock().expect("lock")[0], json!({"op": "global", "action": "recents", "id": 3}));
+    let e = call(&mut fake.clone(), Platform::Android, &dev, "global_action", &json!({"action": "explode"})).expect_err("unknown");
+    assert!(e.contains("unknown global action"), "{e}");
+}
+
+#[test]
+fn hit_test_answers_the_node_under_the_pixel() {
+    let fake = Fake::default();
+    let node = |key: &str, x: i32, y: i32, w: i32, h: i32, children: Value| {
+        json!({"key": key, "role": "button", "bounds": {"x": x, "y": y, "width": w, "height": h},
+               "native": {"flags": ["visible_to_user"]}, "children": children})
+    };
+    let screen = json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e1", "seq": 9, "captured_ns": 1,
+        "device_uptime_ms": 2, "source": "uiautomation", "read_ms": 3, "displays": [], "focus": null,
+        "windows": [{"id": 4, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, "display": 0, "layer": 1,
+                     "active": true, "focused": true, "pip": false, "hash": "h",
+                     "root": node("root", 0, 0, 100, 100, json!([node("ok", 10, 10, 20, 20, json!([]))]))}]
+    });
+    *fake.screen.lock().expect("lock") = Some(screen);
+    let dev = device("hit");
+    let hit = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 15.7, "y": 12})).expect("hit");
+    assert_eq!(
+        (hit["hit"].clone(), hit["window"].clone(), hit["key"].clone(), hit["seq"].clone()),
+        (json!(true), json!(4), json!("ok"), json!(9))
+    );
+    assert_eq!(hit["node"]["role"], "button");
+    assert!(hit["node"]["children"].as_array().is_none_or(Vec::is_empty), "no children: {hit}");
+    let miss = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 500, "y": 12})).expect("miss");
+    assert_eq!((miss["hit"].clone(), miss["key"].clone()), (json!(false), Value::Null));
+    let e = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 1})).expect_err("no y");
+    assert!(e.contains("`y`"), "{e}");
+}
+
+#[test]
+fn an_action_is_retried_on_a_new_connection_only_when_it_was_never_sent() {
+    let conns: Conns<Conn> = Conns::new(|| true);
+    let made = AtomicUsize::new(0);
+    let connect = || Ok(Conn { id: made.fetch_add(1, Ordering::SeqCst), fail: Arc::new(Mutex::new(false)) });
+    let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+    conns.with("a", connect, |c| Ok(c.id)).expect("kept");
+    // The kept connection may have acted: no second try, and it isn't kept.
+    let e = conns.with_retry("a", || panic!("no retry"), |_| Err::<usize, _>("didn't answer within 15s".to_owned()), not_sent);
+    assert_eq!(e, Err("didn't answer within 15s".to_owned()));
+    assert!(!conns.close("a"), "a failed connection isn't kept");
+    // One that never reached the reader is sent once more, on a new connection.
+    conns.with("a", connect, |c| Ok(c.id)).expect("kept again");
+    let sent = conns.with_retry(
+        "a",
+        connect,
+        |c| if c.id == 1 { Err(format!("{}: closed", sim_android::ui::NOT_SENT)) } else { Ok(c.id) },
+        not_sent,
+    );
+    assert_eq!(sent, Ok(2));
 }

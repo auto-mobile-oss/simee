@@ -28,6 +28,16 @@
 //! starts (or finds) the reader and connects anew, once. A one-shot CLI call keeps nothing: its
 //! connection and forward close when the call ends.
 //!
+//! - **`act {device, window, key, action, args?}`** and **`global_action {device, action}`** (#2115)
+//!   run an accessibility action on one node, addressed by the wire format's window id and node key,
+//!   or a global action (back, home, recents...), through the same reader and kept connection as
+//!   `observe`, checked first by `sim_core::a11y::act`. They answer whether the framework accepted
+//!   the action. A key the window no longer holds is refused with the code `stale`, and nothing is
+//!   performed. An action is sent once: it is sent again on a new connection only when it never
+//!   reached a running reader (`sim_android::ui::NOT_SENT`), never after a reader may have acted.
+//! - **`hit_test {device, x, y, display?}`** reads the screen as `observe` does and answers the
+//!   node at the pixel (`sim_core::a11y::act::hit_test`): its window, key and fields.
+//!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
 //! `extract`. A reader is a [`Reader`]; the tests drive the feed with a fake one.
@@ -40,13 +50,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::Android;
-use sim_core::a11y::wire::Frame;
+use sim_core::a11y::act::{Act, Acted, Global};
+use sim_core::a11y::wire::{Frame, ObserveFrame};
 use sim_core::platform::Platform;
 
-use crate::params::opt_bool;
+use crate::params::{need_str, opt_bool};
 
 /// The methods this module serves.
-pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop"];
+pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop", "act", "global_action", "hit_test"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -79,7 +90,9 @@ pub mod code {
     pub const NOT_BUILT: &str = "not_built";
     pub const UNSUPPORTED: &str = "unsupported";
     pub const EXTRACT: &str = "extract";
-    pub const ALL: [&str; 5] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT];
+    /// `act`: the node's window or key is gone (#2115).
+    pub const STALE: &str = "stale";
+    pub const ALL: [&str; 6] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT, STALE];
 }
 
 /// `why` as an error with `code`, unless it already starts with one.
@@ -96,6 +109,8 @@ pub fn coded(code: &str, why: impl Into<String>) -> String {
 pub fn reader_error(why: String) -> String {
     let code = if why.contains("another UiAutomation client holds") || why.contains("(busy)") {
         code::BUSY
+    } else if why.contains("(stale)") {
+        code::STALE
     } else if why.contains("the UI server needs API") {
         code::UNSUPPORTED
     } else {
@@ -126,6 +141,16 @@ pub trait Reader: Send {
     fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String>;
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
+    /// Runs an action on one node (#2115).
+    fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        let _ = (device, act);
+        Err(coded(code::UNSUPPORTED, "node actions aren't on this platform's devices yet"))
+    }
+    /// Runs a global action (#2115).
+    fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
+        let _ = (device, global);
+        Err(coded(code::UNSUPPORTED, "global actions aren't on this platform's devices yet"))
+    }
 }
 
 /// A running watch.
@@ -158,6 +183,14 @@ impl Reader for Unavailable {
     }
 
     fn stop(&mut self, _: &str) -> Result<bool, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
+    fn act(&mut self, _: &str, _: &Act) -> Result<Acted, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
+    fn global(&mut self, _: &str, _: &Global) -> Result<Acted, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 }
@@ -203,7 +236,20 @@ impl<C> Conns<C> {
         &self,
         device: &str,
         connect: impl FnOnce() -> Result<C, String>,
+        op: impl FnMut(&mut C) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_retry(device, connect, op, |_| true)
+    }
+
+    /// [`with`](Self::with), except that a failure on the kept connection is tried again on a new
+    /// one only when `retry` says so (an action that may have been performed is never sent twice);
+    /// otherwise the kept connection is dropped and the failure is the call's.
+    pub fn with_retry<T>(
+        &self,
+        device: &str,
+        connect: impl FnOnce() -> Result<C, String>,
         mut op: impl FnMut(&mut C) -> Result<T, String>,
+        retry: impl Fn(&str) -> bool,
     ) -> Result<T, String> {
         let slot = self.slot(device);
         let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -211,7 +257,12 @@ impl<C> Conns<C> {
             match op(conn) {
                 Ok(v) => return Ok(v),
                 // Dropped before connecting anew: its forward goes first.
-                Err(_) => *held = None,
+                Err(e) => {
+                    *held = None;
+                    if !retry(&e) {
+                        return Err(e);
+                    }
+                }
             }
         }
         let mut conn = connect()?;
@@ -320,15 +371,34 @@ pub fn after_start<T>(
     then().map_err(reader_error)
 }
 
+impl AndroidReader {
+    /// A new reader connection for `device`, starting the reader when it isn't running.
+    fn connect(&mut self, device: &str) -> Result<sim_android::ui::UiClient, String> {
+        let (adb, sdk) = self.ready(device)?;
+        after_start(|| adb.ui_start(sdk.as_deref()).map(drop), android_start_error(sdk.as_deref()), || adb.ui_connect())
+    }
+
+    /// An action through the kept connection, sent again on a new one only when it never reached
+    /// a running reader.
+    fn action(&mut self, device: &str, op: impl FnMut(&mut sim_android::ui::UiClient) -> Result<Acted, String>) -> Result<Acted, String> {
+        let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+        ANDROID_CONNS.with_retry(device, || self.connect(device), op, not_sent).map_err(reader_error)
+    }
+}
+
 impl Reader for AndroidReader {
     fn observe(&mut self, device: &str) -> Result<Value, String> {
         // A warm read is one round trip on the kept connection. Connecting anew checks the device
         // first, so a device that stopped answers `not_booted`, not the old connection's failure.
-        let connect = || {
-            let (adb, sdk) = self.ready(device)?;
-            after_start(|| adb.ui_start(sdk.as_deref()).map(drop), android_start_error(sdk.as_deref()), || adb.ui_connect())
-        };
-        ANDROID_CONNS.with(device, connect, |c| c.observe_value().map_err(reader_error))
+        ANDROID_CONNS.with(device, || self.connect(device), |c| c.observe_value().map_err(reader_error))
+    }
+
+    fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        self.action(device, |c| c.act(act))
+    }
+
+    fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
+        self.action(device, |c| c.global(global))
     }
 
     fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String> {
@@ -485,6 +555,48 @@ fn call_with(
             let watch_ended = with_feeds(feeds, |f| f.end_device(&key));
             let stopped = reader.stop(device)?;
             Ok(json!({"stopped": stopped, "watch_ended": watch_ended}))
+        }
+        "act" => {
+            reader.available()?;
+            let window = p.get("window").and_then(Value::as_i64).ok_or("`window` must be a window's `id` from observe or watch")?;
+            let key = need_str(p, "key")?;
+            let action = need_str(p, "action")?;
+            let act = Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?;
+            let acted = reader.act(device, &act)?;
+            Ok(json!({
+                "accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action
+            }))
+        }
+        "global_action" => {
+            reader.available()?;
+            let global = Global::new(need_str(p, "action")?)?;
+            let acted = reader.global(device, &global)?;
+            Ok(json!({"accepted": acted.accepted, "action": global.action}))
+        }
+        "hit_test" => {
+            reader.available()?;
+            let coord = |name: &str| {
+                p.get(name)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.floor() as i32)
+                    .ok_or_else(|| format!("`{name}` must be a number of screen pixels"))
+            };
+            let (x, y) = (coord("x")?, coord("y")?);
+            let display = match p.get("display") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v.as_i64().ok_or_else(|| format!("`display` must be a display's `id` from observe, not {v}"))?,
+            };
+            let observed = reader.observe(device)?;
+            let frame = ObserveFrame::from_value(&observed).map_err(|e| coded(code::EXTRACT, e))?;
+            Ok(match sim_core::a11y::act::hit_test(&frame, display, x, y) {
+                Some((window, node)) => {
+                    let mut node = node.clone();
+                    node.children.clear();
+                    json!({"hit": true, "window": window.id, "key": node.key, "node": node, "seq": frame.seq})
+                }
+                None => json!({"hit": false, "window": null, "key": null, "node": null, "seq": frame.seq}),
+            })
         }
         other => Err(format!("`{other}` isn't an observe method")),
     }
