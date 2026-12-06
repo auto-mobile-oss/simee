@@ -163,7 +163,7 @@ fn make_executable(path: &Path) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use sim_core::hostfs::PermissionsExt;
         let mode = meta.permissions().mode();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o755)).map_err(io)?;
     }
