@@ -8,7 +8,7 @@
 //!
 //! Each call takes seconds (the device's keyboard switch settles), so each device's calls run in
 //! order on a thread of its own, never on the UI thread, and devices run side by side. A shutdown
-//! or restart waits for the device's calls first ([`settle`], at most [`STOP_WAIT`]); quitting
+//! or restart restores the device first, even with a window still on it ([`restore_before_stop`], at most [`STOP_WAIT`]); quitting
 //! restores every device still followed at once, waiting at most [`QUIT_WAIT`] for all of them.
 //! `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout.
 
@@ -39,7 +39,10 @@ enum Job {
     Attach,
     Detach,
     /// Answers once every job before it ran.
+    #[cfg(test)]
     Settle(Sender<()>),
+    /// Restores what is owed now, while windows may still hold the device, then answers.
+    Release(Sender<()>),
     /// Restores what is owed, then answers with the device.
     Quit(Sender<String>),
 }
@@ -86,9 +89,18 @@ impl Follower {
 
     /// Waits at most `wait` for every call queued for `udid` (its restore, when it was let go);
     /// false when it ran out.
+    #[cfg(test)]
     pub fn settle(&self, udid: &str, wait: Duration) -> bool {
         let (done, rx) = channel();
         !self.send(udid, Job::Settle(done), false) || rx.recv_timeout(wait).is_ok()
+    }
+
+    /// The device is about to stop: restores what it is owed now, even with windows still holding
+    /// it (they restore nothing more), waiting at most `wait`; false when it ran out. A device not
+    /// followed returns at once; a restore that fails stays owed.
+    pub fn restore_before_stop(&self, udid: &str, wait: Duration) -> bool {
+        let (done, rx) = channel();
+        !self.send(udid, Job::Release(done), false) || rx.recv_timeout(wait).is_ok()
     }
 
     /// Restores every device still followed, all at once, waiting at most `wait` for all of them:
@@ -155,7 +167,17 @@ fn serve(udid: &str, rx: &Receiver<Job>, mut call: Call) {
                     follow.unrestored(udid, state);
                 }
             }
+            #[cfg(test)]
             Job::Settle(done) => {
+                done.send(()).ok();
+            }
+            Job::Release(done) => {
+                if let Some(state) = follow.release(udid)
+                    && let Err(e) = call(&json!({"device": udid, "layout": RESTORE, "restore_to": state}))
+                {
+                    say(RESTORE, &e);
+                    follow.unrestored(udid, state);
+                }
                 done.send(()).ok();
             }
             Job::Quit(done) => {
@@ -222,12 +244,13 @@ impl Drop for Hold {
     }
 }
 
-/// A shutdown or restart of `udid` is about to start (on its job's thread, after the window let
-/// it go): waits for the device's restore, at most [`STOP_WAIT`], so the device isn't stopped
-/// under it.
-pub fn settle(udid: &str) {
+/// A shutdown or restart of `udid` is about to start, with or without a window still on it (a
+/// pop-out or split pane that lets go only after the shutdown worked): restores its layout now,
+/// at most [`STOP_WAIT`], and owes nothing after, so the device isn't stopped under a restore
+/// that would fail. Returns at once for a device not followed.
+pub fn restore_before_stop(udid: &str) {
     if let Some(Some(f)) = FOLLOWER.get()
-        && !f.settle(udid, STOP_WAIT)
+        && !f.restore_before_stop(udid, STOP_WAIT)
     {
         eprintln!("keyboard layout: stopping {udid} before its layout was restored: it may keep the host's layout");
     }
@@ -392,6 +415,45 @@ mod tests {
         assert!(f.settle("A", Duration::from_secs(5)));
         assert_eq!(layout(&fake, "A"), "own");
         assert!(f.settle("never held", Duration::ZERO), "nothing queued, nothing to wait for");
+    }
+
+    #[test]
+    fn a_stop_restores_once_before_it_with_a_window_still_on_the_device() {
+        let (f, calls, fake) = follower(PLAIN);
+        fake.lock().unwrap().layout.insert("A".into(), "French".into());
+        let pane = Hold::on(Some(f), "A");
+        assert!(f.settle("A", Duration::from_secs(5)));
+        assert_eq!(layout(&fake, "A"), "host");
+        // The shutdown job: the restore first, the Hold still alive.
+        assert!(f.restore_before_stop("A", Duration::from_secs(5)));
+        assert_eq!(layout(&fake, "A"), "French", "restored before the stop");
+        calls.lock().unwrap().push(p("A", "STOP"));
+        // The pane lets go after the stop worked, and the quit follows: nothing more is asked.
+        drop(pane);
+        assert!(f.settle("A", Duration::from_secs(5)));
+        assert!(f.quit(Duration::from_secs(5)).is_empty());
+        assert_eq!(pairs(&calls), [p("A", "read"), p("A", "host"), p("A", "restore"), p("A", "STOP")]);
+    }
+
+    #[test]
+    fn a_stop_of_a_device_not_followed_returns_at_once() {
+        let (f, calls, _) = follower(PLAIN);
+        let t = Instant::now();
+        assert!(f.restore_before_stop("never held", Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(pairs(&calls).is_empty());
+    }
+
+    #[test]
+    fn a_stop_whose_restore_failed_leaves_it_owed_for_the_quit() {
+        let (f, calls, fake) = follower(Opts { flaky_restore: &["A"], ..PLAIN });
+        let pane = Hold::on(Some(f), "A");
+        assert!(f.restore_before_stop("A", Duration::from_secs(5)));
+        assert_eq!(layout(&fake, "A"), "host");
+        assert!(f.quit(Duration::from_secs(5)).is_empty());
+        assert_eq!(layout(&fake, "A"), "own");
+        assert_eq!(pairs(&calls), [p("A", "read"), p("A", "host"), p("A", "restore"), p("A", "restore")]);
+        drop(pane);
     }
 
     #[test]

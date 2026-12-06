@@ -512,6 +512,13 @@ impl<S> HostFollow<S> {
         self.owed.remove(udid)
     }
 
+    /// The device is about to stop while windows still drive it: the state to restore now, when
+    /// one is owed. Nothing is owed after it, so the windows' later let-go and the quit ask
+    /// nothing more; they stay counted, so a window still holding the device doesn't follow again.
+    pub fn release(&mut self, udid: &str) -> Option<S> {
+        self.owed.remove(udid)
+    }
+
     /// The restore [`detach`](Self::detach) answered failed: still owed, tried again on the
     /// next let-go or the quit.
     pub fn unrestored(&mut self, udid: &str, state: S) {
@@ -545,6 +552,21 @@ mod tests {
         // Driven again later, it follows again.
         assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
         assert_eq!(f.owed("A"), None, "a fresh follow reads the device again");
+    }
+
+    #[test]
+    fn a_released_device_is_restored_once_while_windows_still_hold_it() {
+        let mut f = HostFollow::default();
+        assert_eq!(f.attach("A"), Some(FOLLOW_HOST));
+        f.followed("A", Some("own"));
+        assert_eq!(f.attach("A"), None);
+        assert_eq!(f.release("A"), Some("own"));
+        assert_eq!(f.release("A"), None, "once");
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.attach("A"), None, "a window still holds it: no second follow");
+        assert_eq!(f.detach("A"), None);
+        assert_eq!(f.detach("A"), None, "nothing owed at the last let-go");
+        assert!(f.quit().is_empty());
     }
 
     #[test]
