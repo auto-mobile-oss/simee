@@ -374,7 +374,7 @@ fn is_keyboard(w: &RawNode) -> bool {
 
 /// The focus: an element being edited (and its window); else an alert window (it takes the
 /// touches); else the first window of the first app on screen; else none.
-fn focus(windows: &mut [Window]) -> Option<Focus> {
+pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
     let found = edited
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))

@@ -458,9 +458,12 @@ static BOOL answer(int fd, NSDictionary *msg);
 // The watching connections' fds; held while a trigger is written, so none closes under a write.
 static pthread_mutex_t gWatchersLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableArray<NSNumber *> *gWatchers;
-// The settle answers seen, counted on the observer's thread and waited for by `settle`.
+// The settle answers seen from the app `settle` is waiting on (gSettlePid), counted on the
+// observer's thread. Another app's answer, or one that comes after its settle gave up, isn't
+// counted: it would satisfy the wait for the next app.
 static pthread_mutex_t gSettleLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gSettleCond = PTHREAD_COND_INITIALIZER;
+static pid_t gSettlePid;
 static unsigned long gIdleAnswers, gAnimationAnswers;
 // The apps on screen at the last 1021 (the observer's thread only).
 static NSSet<NSNumber *> *gLastVisible;
@@ -488,9 +491,11 @@ static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef i
         NSString *event = text(d[@"event"]);
         if (n == NOTE_EVENT && ([event isEqual:EVENT_IDLE] || [event isEqual:EVENT_ANIMATIONS_DONE])) {
             pthread_mutex_lock(&gSettleLock);
-            if ([event isEqual:EVENT_IDLE]) gIdleAnswers++;
-            else gAnimationAnswers++;
-            pthread_cond_broadcast(&gSettleCond);
+            if (pid > 0 && pid == gSettlePid) {
+                if ([event isEqual:EVENT_IDLE]) gIdleAnswers++;
+                else gAnimationAnswers++;
+                pthread_cond_broadcast(&gSettleCond);
+            }
             pthread_mutex_unlock(&gSettleLock);
             return;
         }
@@ -586,17 +591,22 @@ static NSDictionary *settle(NSDictionary *req) {
     NSNumber *sb = number(req[@"springboard"]);
     if (!pids.count && sb.intValue > 0) [pids addObject:sb];
     unsigned idle = 0, done = 0;
+    // One settle at a time: gSettlePid names the app whose answers count.
+    static pthread_mutex_t settling = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&settling);
     for (NSNumber *pid in pids) {
         AXUIElementRef el = CreateAppElement(pid.intValue);
         if (!el) continue;
         pthread_mutex_lock(&gSettleLock);
+        gSettlePid = pid.intValue;
         unsigned long idle0 = gIdleAnswers, done0 = gAnimationAnswers;
         pthread_mutex_unlock(&gSettleLock);
-        BOOL ran = PerformAction(el, ACTION_RUN_LOOP_IDLE) == 0;
-        ran = (PerformAction(el, ACTION_ANIMATIONS_DONE) == 0) || ran;
+        // Waited for only the actions the app accepted: one it refused never answers.
+        BOOL idleRan = PerformAction(el, ACTION_RUN_LOOP_IDLE) == 0;
+        BOOL doneRan = PerformAction(el, ACTION_ANIMATIONS_DONE) == 0;
         CFRelease(el);
         pthread_mutex_lock(&gSettleLock);
-        while (ran && (gIdleAnswers == idle0 || gAnimationAnswers == done0)) {
+        while ((idleRan && gIdleAnswers == idle0) || (doneRan && gAnimationAnswers == done0)) {
             double left = deadline - now_ms();
             if (left <= 0) break;
             struct timespec ts = {.tv_sec = (time_t)(left / 1000), .tv_nsec = (long)(fmod(left, 1000) * 1e6)};
@@ -604,8 +614,10 @@ static NSDictionary *settle(NSDictionary *req) {
         }
         if (gIdleAnswers != idle0) idle++;
         if (gAnimationAnswers != done0) done++;
+        gSettlePid = 0;
         pthread_mutex_unlock(&gSettleLock);
     }
+    pthread_mutex_unlock(&settling);
     return @{@"t": @"settle", @"automation": @YES, @"apps": @(pids.count), @"idle": @(idle), @"animations_done": @(done),
              @"ms": @(now_ms() - t0)};
 }

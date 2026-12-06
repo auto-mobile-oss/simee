@@ -207,6 +207,66 @@ fn hashes_tell_moves_from_changes_and_ignore_ax_identity() {
     assert_ne!(f3, f);
 }
 
+/// SpringBoard's window, then the app's (focused), as the helper lists them.
+fn two_processes() -> Observation {
+    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let mut sb = window("Clock", b, "{pid=1} {uid=1}");
+    sb.pid = 1;
+    sb.bundle_id = Some("com.apple.springboard".into());
+    sb.kind = WindowKind::System;
+    sb.focused = false;
+    let mut o = obs(sb);
+    o.windows.push(window("OK", b, "{pid=9} {uid=2}"));
+    o.focus = crate::a11y::ios_ax::focus(&mut o.windows);
+    o
+}
+
+#[test]
+fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
+    let previous = two_processes();
+    assert_eq!(previous.focus.as_ref().map(|f| f.window), Some(1));
+    let (s, f) = observation_hashes(&previous);
+    let mut d = Debounce::default();
+    let t0 = Instant::now();
+    d.base(t0, s, f);
+
+    // The app's read failed: the helper lists SpringBoard's window only, and the app in `errors`.
+    let mut failed = previous.clone();
+    failed.windows.truncate(1);
+    failed.focus = None;
+    failed.windows[0].focused = false;
+    failed.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: Some("a.b".into()), error: "-25218".into() });
+    let (fs, ff) = observation_hashes(&failed);
+    assert_ne!((fs, ff), (s, f), "unkept, it looks like the window went");
+
+    keep_failed(&previous, &mut failed);
+    assert_eq!(failed.windows, previous.windows);
+    assert_eq!(failed.focus, previous.focus);
+    assert_eq!(failed.errors.len(), 1, "the failure is still said");
+    let (fs, ff) = observation_hashes(&failed);
+    d.trigger(t0 + ms(300), tap());
+    d.begin_read(t0 + ms(300));
+    assert_eq!(d.end_read(t0 + ms(400), fs, ff).0, Outcome::Same);
+
+    // The next good read is no change either.
+    let good = two_processes();
+    let (gs, gf) = observation_hashes(&good);
+    d.trigger(t0 + ms(700), tap());
+    d.begin_read(t0 + ms(700));
+    assert_eq!(d.end_read(t0 + ms(800), gs, gf).0, Outcome::Same);
+
+    // A process that is simply gone (no error) is a change: nothing is kept for it.
+    let mut gone = two_processes();
+    gone.windows.truncate(1);
+    keep_failed(&previous, &mut gone);
+    assert_eq!(gone.windows.len(), 1);
+    // Nor is anything kept for a failed process that still listed a window.
+    let mut partial = two_processes();
+    partial.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
+    keep_failed(&previous, &mut partial);
+    assert_eq!(partial.windows.len(), 2);
+}
+
 #[test]
 fn the_helpers_watch_frames_parse() {
     assert_eq!(
@@ -247,10 +307,15 @@ fn pokes_reach_only_the_devices_watchers_while_subscribed() {
     let sub = pokes::subscribe("watch-test-A", tx);
     let other = pokes::subscribe("watch-test-B", other_tx);
     assert!(pokes::any());
+    assert!(pokes::watched("watch-test-A") && pokes::watched("WATCH-TEST-a"), "an id's case doesn't matter");
+    assert!(!pokes::watched("watch-test-C"));
     pokes::poke("watch-test-A", tap());
     assert_eq!(rx.try_recv(), Ok(pokes::Event::Trigger(tap())));
     assert!(other_rx.try_recv().is_err());
+    pokes::poke("Watch-Test-A", tap());
+    assert_eq!(rx.try_recv(), Ok(pokes::Event::Trigger(tap())));
     drop(sub);
+    assert!(!pokes::watched("watch-test-A"));
     pokes::poke("watch-test-A", tap());
     assert!(rx.try_recv().is_err());
     drop(other);

@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::A11yNode;
-use super::ios_ax::Observation;
+use super::ios_ax::{Observation, Window};
 use super::wire;
 
 /// What made a watcher read.
@@ -284,10 +284,32 @@ impl Default for Debounce {
     }
 }
 
+/// Keeps `previous`'s windows for each process whose read failed in `next` (it is in
+/// `next.errors` and has no window there), in the places they had, and finds the focus again. A
+/// failed read is not a change: without this, the app's windows would seem to vanish and then come
+/// back at the next good read. `next.errors` still says the read failed.
+pub fn keep_failed(previous: &Observation, next: &mut Observation) {
+    let failed = |pid: i32| next.errors.iter().any(|e| e.pid == pid) && !next.windows.iter().any(|w| w.pid == pid);
+    let kept: Vec<(usize, Window)> =
+        previous.windows.iter().enumerate().filter(|(_, w)| failed(w.pid)).map(|(i, w)| (i, w.clone())).collect();
+    if kept.is_empty() {
+        return;
+    }
+    for (i, w) in kept {
+        let at = i.min(next.windows.len());
+        next.windows.insert(at, w);
+    }
+    for w in &mut next.windows {
+        w.focused = false;
+    }
+    next.focus = super::ios_ax::focus(&mut next.windows);
+}
+
 /// An iOS observation's two hashes, `(structural, full)`: every window (its pid, bundle, kind,
 /// class, focus and tree) and the focus, the structural one with every `bounds` left out. A node's
 /// AX identity (`native.ax_id`, which changes when an unchanged element is rebuilt), its path and
-/// its reading order aren't hashed; read errors aren't either.
+/// its reading order aren't hashed; read errors aren't either (a watcher keeps a failed process's
+/// last good windows, [`keep_failed`], so a failed read hashes as the screen it last saw).
 pub fn observation_hashes(o: &Observation) -> (u64, u64) {
     let hash = |bounds: bool| {
         let windows: Vec<Value> = o
@@ -415,7 +437,8 @@ pub fn parse_ios_watch(body: &[u8]) -> Result<IosWatchMessage, String> {
 
 // ---- simee's own input -----------------------------------------------------------------------
 
-/// The process's registry of watchers, by device: the dispatcher and front ends poke it after
+/// The process's registry of watchers, by device id (a simulator's UDID): the dispatcher and
+/// front ends in the same process poke it after
 /// simee's own input and app calls, and each watcher of that device gets the cause. A watcher
 /// subscribes with a channel; dropping its [`pokes::Subscription`] leaves.
 pub mod pokes {
@@ -464,6 +487,16 @@ pub mod pokes {
         COUNT.load(Ordering::Relaxed) > 0
     }
 
+    /// Whether anyone watches `device` (its id, as the watcher subscribed with it; a UDID's case
+    /// doesn't matter): one atomic load when nobody watches, else one lock and a scan.
+    pub fn watched(device: &str) -> bool {
+        if !any() {
+            return false;
+        }
+        let list = WATCHERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        list.iter().any(|(_, d, _)| d.eq_ignore_ascii_case(device))
+    }
+
     /// Tells `device`'s watchers that simee did `cause` on it. A no-op when nobody watches.
     pub fn poke(device: &str, cause: Cause) {
         if !any() {
@@ -471,7 +504,7 @@ pub mod pokes {
         }
         let list = WATCHERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (_, d, tx) in list.iter() {
-            if d == device {
+            if d.eq_ignore_ascii_case(device) {
                 // A watcher whose receiver is gone leaves when its subscription drops.
                 tx.send(Event::Trigger(cause.clone())).ok();
             }

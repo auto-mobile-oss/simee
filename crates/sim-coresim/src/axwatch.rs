@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::a11y::ios_ax::Observation;
 use sim_core::a11y::watch::pokes::{self, Event};
-use sim_core::a11y::watch::{Causes, Debounce, Outcome, Settle, Settled, Timings, observation_hashes};
+use sim_core::a11y::watch::{Causes, Debounce, Outcome, Settle, Settled, Timings, keep_failed, observation_hashes};
 
 use crate::axserver::{AxServer, Triggers};
 use crate::{Device, Error, Result};
@@ -93,7 +93,9 @@ impl Watch {
         self.settle
     }
 
-    /// The next change, or `None` when none came before `until`. An error ends the watch (the
+    /// The next change, or `None` when none came before `until`. `until` is checked before each
+    /// read starts, so a call returns at most one read's length after it (a read under way is let
+    /// finish; the triggers it didn't answer wait for the next call). An error ends the watch (the
     /// helper or its trigger stream is gone); start a new one.
     pub fn next(&mut self, until: Instant) -> Result<Option<Change>> {
         loop {
@@ -103,16 +105,19 @@ impl Watch {
             while let Ok(event) = self.rx.try_recv() {
                 self.take(event);
             }
+            // `until` first: a read that is due waits for the next call once it has passed, so a
+            // steady stream of triggers that change nothing (a playing video's 4002s), or reads
+            // slower than the debounce, can't hold the caller past it.
             let now = Instant::now();
+            if now >= until {
+                return Ok(None);
+            }
             let due = self.debounce.due(self.settle);
             if due.is_some_and(|at| at <= now) {
                 if let Some(change) = self.read()? {
                     return Ok(Some(change));
                 }
                 continue;
-            }
-            if now >= until {
-                return Ok(None);
             }
             let wake = due.map_or(until, |at| at.min(until));
             match self.rx.recv_timeout(wake.saturating_duration_since(now)) {
@@ -139,7 +144,9 @@ impl Watch {
         // whether it has been turned on (or off) since.
         let settled = self.server.settle(SETTLE_WITHIN)?;
         self.settle = if settled.automation { Settle::Actions } else { Settle::Quiet };
-        let observation = self.server.observe()?;
+        let mut observation = self.server.observe()?;
+        // A process whose read failed keeps its last good windows: a failed read isn't a change.
+        keep_failed(&self.current, &mut observation);
         self.reads += 1;
         let read_ended = Instant::now();
         let (structural, full) = observation_hashes(&observation);
@@ -162,7 +169,7 @@ impl Watch {
 mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use sim_core::a11y::ios_ax::{self, Screen};
@@ -178,6 +185,8 @@ mod tests {
         label: Mutex<String>,
         observes: AtomicUsize,
         settles: AtomicUsize,
+        /// How long each `observe` takes, in milliseconds.
+        delay_ms: AtomicU64,
     }
 
     fn read_frame(conn: &mut UnixStream) -> Option<serde_json::Value> {
@@ -229,6 +238,7 @@ mod tests {
                                 r#"{"t":"settle","automation":false,"apps":0,"idle":0,"animations_done":0,"ms":0}"#.to_string()
                             }
                             _ => {
+                                std::thread::sleep(Duration::from_millis(shown.delay_ms.load(Ordering::SeqCst)));
                                 shown.observes.fetch_add(1, Ordering::SeqCst);
                                 let label = shown.label.lock().expect("label").clone();
                                 format!(
@@ -323,6 +333,38 @@ mod tests {
             .collect();
         assert_eq!(causes, vec![("tap".to_string(), 2), ("4002".to_string(), 1)]);
         assert_eq!(device.observes.load(Ordering::SeqCst), 2, "one read for all three");
+    }
+
+    #[test]
+    fn steady_triggers_that_change_nothing_with_slow_reads_return_at_until() {
+        let (server, device, triggers) = stand_in("axwatch-test-until");
+        // No quick delay, quiet wait or animation window: the bound must not rest on the debounce
+        // pushing the next read a little past the moment the loop looks (a trigger is stamped
+        // when the loop takes it, after the read that it came during).
+        let zero = Timings { quick: Duration::ZERO, animation: Duration::ZERO, quiet: Duration::ZERO, ..fast() };
+        let mut watch = Watch::over(server, zero).expect("watch");
+        // Each read outlasts the interval, and triggers keep coming during it (a playing video's
+        // 4002s): every read ends with the next one already due, and none changes anything.
+        device.delay_ms.store(300, Ordering::SeqCst);
+        let stop = Instant::now() + Duration::from_secs(4);
+        let feeder = std::thread::spawn(move || {
+            while Instant::now() < stop {
+                if triggers.send(r#"{"t":"trigger","n":4002,"pid":9,"event":"ViewDidAppear"}"#.into()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let started = Instant::now();
+        let until = started + Duration::from_millis(500);
+        assert!(watch.next(until).expect("next").is_none(), "nothing changed");
+        let late = Instant::now().saturating_duration_since(until);
+        // At most one read (300 ms) under way at `until`, plus slack for a loaded host; unchecked,
+        // it returned only once the triggers stopped, 3.5 s later.
+        assert!(late < Duration::from_millis(700), "returned {late:?} after `until`");
+        assert!(watch.reads() > 1, "it read meanwhile");
+        drop(watch);
+        feeder.join().expect("feeder");
     }
 
     #[test]

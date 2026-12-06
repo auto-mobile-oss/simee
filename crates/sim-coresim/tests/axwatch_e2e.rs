@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::a11y::A11yNode;
 use sim_core::a11y::ios_ax::Observation;
-use sim_core::a11y::watch::{Cause, pokes};
+use sim_core::a11y::watch::{Cause, Settle, pokes};
 use sim_core::geometry::Point;
 use sim_core::gesture::Phase;
 use sim_core::hid::{Button, Direction};
@@ -209,4 +209,95 @@ fn a_tap_and_a_home_press_are_changes_and_a_static_screen_is_not() {
     hid.button(Button::Home, Direction::Up).expect("home up");
     let seen = until(&mut watch, "home", |c| !apps(&c.observation).iter().any(|a| a == "com.apple.Preferences"));
     assert!(device_only(&seen), "no simee cause");
+}
+
+/// The settle actions path (`Settle::Actions`), which runs only while the device's automation mode
+/// is already on. simee never turns it on: turn it on before the test (spike S4's `axspike ax
+/// automation 1`, `docs/research/a11y-tree.md`) and off after; the helper's exit turns it off too.
+/// Skipped when automation mode is off. Checks that the settle actions' answers don't keep the
+/// watch reading on a static screen, that each settle counts at most one answer of each kind per
+/// app it asked, and that a settle whose apps all answered didn't wait out its 1 s.
+#[test]
+#[ignore = "needs a booted iPhone simulator with automation mode on; run with --ignored"]
+fn with_automation_on_the_settle_actions_settle_reads_and_dont_loop() {
+    let Some(udid) = udid() else { return };
+    let idle = Duration::from_secs(std::env::var("SIMEE_E2E_IDLE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(20));
+    let set = std::env::var("SIMEE_IOS_DEVICE_SET").ok().filter(|s| !s.is_empty());
+    let device = Context::open(set.as_deref()).expect("service").device(&udid).expect("device");
+    eprintln!("{} {}", device.info().name, device.info().runtime_id);
+    let program = helper(&device);
+    let mut watch = Watch::start(&device, &program).expect("starts");
+    if watch.settle_mode() != Settle::Actions {
+        eprintln!("automation mode is off: skipped");
+        return;
+    }
+    let check = |c: &Change| {
+        assert_eq!(c.settle, Settle::Actions, "settled by the actions");
+        let s = c.settled.as_ref().expect("the settle's answer");
+        assert!(s.idle <= s.apps && s.animations_done <= s.apps, "at most one answer of each kind per app: {s:?}");
+        if s.apps > 0 && s.idle == s.apps && s.animations_done == s.apps {
+            assert!(s.ms < 900, "every app answered, yet it waited {} ms", s.ms);
+        }
+    };
+
+    // Whatever the device was doing when the watch started settles first.
+    while let Some(c) = watch.next(Instant::now() + Duration::from_secs(3)).expect("watches") {
+        eprintln!("settling: {}", describe(&c, Instant::now()));
+    }
+    // A static home screen: the settle actions' own answers must not keep the watch reading.
+    let reads = watch.reads();
+    let since = Instant::now();
+    let mut changes = 0;
+    while let Some(c) = watch.next(since + idle).expect("watches") {
+        changes += 1;
+        eprintln!("idle: {}", describe(&c, since));
+    }
+    let idle_reads = watch.reads() - reads;
+    eprintln!("static home screen {} s: {changes} changes, {idle_reads} reads", idle.as_secs());
+    assert!(idle_reads <= 2, "{idle_reads} reads on a static screen: the settle actions feed the watch");
+
+    device.launch_with("com.apple.Preferences", &[], &[], true).expect("launch Settings");
+    pokes::poke(&udid, Cause::simee("launch"));
+    let seen = until(&mut watch, "launch", |c| {
+        apps(&c.observation).iter().any(|a| a == "com.apple.Preferences")
+            && c.observation.windows.iter().flat_map(|w| all(&w.root)).any(|n| n.label.as_deref() == Some("General"))
+    });
+    seen.iter().for_each(check);
+    let reads = watch.reads();
+    while let Some(c) = watch.next(Instant::now() + Duration::from_secs(3)).expect("watches") {
+        eprintln!("launch settling: {}", describe(&c, Instant::now()));
+        check(&c);
+    }
+    eprintln!("launch settled: {} more reads", watch.reads() - reads);
+    let reads = watch.reads();
+    let since = Instant::now();
+    let quiet = watch.next(since + idle).expect("watches");
+    assert!(quiet.is_none(), "a static Settings screen changed: {}", describe(&quiet.expect("change"), since));
+    let idle_reads = watch.reads() - reads;
+    eprintln!("static Settings {} s: no change, {idle_reads} reads", idle.as_secs());
+    assert!(idle_reads <= 2, "{idle_reads} reads on a static screen: the settle actions feed the watch");
+
+    let general = watch
+        .current()
+        .windows
+        .iter()
+        .flat_map(|w| all(&w.root))
+        .find(|n| n.label.as_deref() == Some("General") && n.bounds.is_some())
+        .cloned()
+        .expect("General");
+    tap(&device, &general);
+    pokes::poke(&udid, Cause::simee("tap"));
+    let seen =
+        until(&mut watch, "tap", |c| c.observation.windows.iter().flat_map(|w| all(&w.root)).any(|n| n.label.as_deref() == Some("About")));
+    seen.iter().for_each(check);
+    assert!(named(&seen, &Cause::simee("tap")));
+    let reads = watch.reads();
+    while let Some(c) = watch.next(Instant::now() + Duration::from_secs(5)).expect("watches") {
+        eprintln!("tap settling: {}", describe(&c, Instant::now()));
+        check(&c);
+    }
+    let after = watch.reads() - reads;
+    eprintln!("tap settled: {after} more reads in 5 s");
+    assert!(after <= 3, "{after} reads after the tap settled: the settle actions feed the watch");
+    device.terminate("com.apple.Preferences").ok();
 }
