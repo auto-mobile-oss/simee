@@ -37,6 +37,25 @@ pub fn left_out(rel: &str) -> bool {
     matches!(parts.as_slice(), [.., "Library", "Caches"] | ["tmp"] | ["Containers", _, _, _, "tmp"])
 }
 
+/// Why a file (`rel`, relative to the data directory) stays out of a bundle and out of an
+/// import although it isn't a cache, if it does: LaunchServices' database
+/// (`var/db/lsd/com.apple.LaunchServices-<n>-v2.csstore` and its `SystemDataOnly-` twin) records
+/// every app's data and group containers as absolute host paths under the device it was built
+/// on. An import that keeps it has `simctl get_app_container` answer the source device's
+/// containers, and its apps read and write there, even after a launch; without it the device
+/// rebuilds it on its next boot from the containers it has, keeping their UUIDs.
+pub fn rebuilt_on_boot(rel: &str) -> Option<&'static str> {
+    let name = rel.strip_prefix("var/db/lsd/").or_else(|| rel.strip_prefix("private/var/db/lsd/"))?;
+    (!name.contains('/') && name.ends_with(".csstore"))
+        .then_some("LaunchServices' database, which names the exported device's containers by host path; the device rebuilds it on boot")
+}
+
+/// What an import says when it left out a bundle's [`rebuilt_on_boot`] files (bundles from
+/// before export left them out).
+pub const LAUNCH_SERVICES_REBUILT: &str = "left out the bundle's LaunchServices database, which named the exported device's \
+     containers by host path (`simctl get_app_container` would answer the source device's, and its apps would write there); \
+     the import rebuilds it on its first boot, keeping every container";
+
 /// A simulator as an export or import sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Simulator {
@@ -93,6 +112,8 @@ pub struct Imported {
     pub runtime: Runtime,
     pub extracted: Extracted,
     pub manifest: Manifest,
+    /// What the import changed about the bundle's data, for its result ([`LAUNCH_SERVICES_REBUILT`]).
+    pub notes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -430,6 +451,10 @@ pub(crate) fn walk_dir(root: &Path, dir: &Path, rel: &str, w: &mut Walk) -> Resu
                 walk_dir(root, &path, &r, w)?;
             }
         } else if kind.is_file() {
+            if let Some(why) = rebuilt_on_boot(&r) {
+                w.dropped.push(format!("{at} ({why})"));
+                continue;
+            }
             w.tree.push(Entry { path: at.clone(), kind: EntryKind::File, mode: mode(&meta), target: None });
             w.disks.push((at, path));
         } else {
@@ -601,10 +626,12 @@ pub fn import(svc: &dyn Service, reader: Reader, name: &str) -> Result<Imported>
     if svc.names().map_err(Error::Refused)?.iter().any(|n| n == name) {
         return Err(Error::Refused(format!("a device named `{name}` already exists in this set")));
     }
+    let (tree, stale) = without_rebuilt(&m.tree);
+    let notes = if stale.is_empty() { Vec::new() } else { vec![LAUNCH_SERVICES_REBUILT.to_owned()] };
     let made = svc.create(name, &id.device_type, &runtime).map_err(Error::Refused)?;
-    let placed = place(reader, &m.tree, &made.data_dir).and_then(|x| Ok((x, svc.device(&made.udid).map_err(Error::Refused)?)));
+    let placed = place(reader, &tree, &stale, &made.data_dir).and_then(|x| Ok((x, svc.device(&made.udid).map_err(Error::Refused)?)));
     match placed {
-        Ok((extracted, device)) => Ok(Imported { device, runtime, extracted, manifest: m }),
+        Ok((extracted, device)) => Ok(Imported { device, runtime, extracted, manifest: m, notes }),
         Err(e) => {
             let _ = svc.delete(&made.udid);
             Err(e)
@@ -612,9 +639,19 @@ pub fn import(svc: &dyn Service, reader: Reader, name: &str) -> Result<Imported>
     }
 }
 
+/// `tree` without its [`rebuilt_on_boot`] files, and their bundle paths: what an import leaves
+/// out of a bundle written before export did.
+pub(crate) fn without_rebuilt(tree: &[Entry]) -> (Vec<Entry>, Vec<String>) {
+    let (stale, kept): (Vec<Entry>, Vec<Entry>) =
+        tree.iter().cloned().partition(|e| e.kind == EntryKind::File && rebuilt_on_boot(under_data(&e.path)).is_some());
+    (kept, stale.into_iter().map(|e| e.path).collect())
+}
+
 /// Extracts the bundle into a staging directory beside `data_dir` (in the new device's own
-/// directory), applies `tree`, and swaps the result in for the data directory the service made.
-fn place(reader: Reader, tree: &[Entry], data_dir: &Path) -> Result<Extracted> {
+/// directory), removes the `stale` files ([`without_rebuilt`]: extraction makes only files and
+/// directories, so no link is followed), applies `tree`, and swaps the result in for the data
+/// directory the service made.
+fn place(reader: Reader, tree: &[Entry], stale: &[String], data_dir: &Path) -> Result<Extracted> {
     let device_dir = data_dir.parent().ok_or_else(|| Error::Refused(format!("{} has no parent", data_dir.display())))?;
     let staging = device_dir.join(".simee-import.partial");
     if staging.exists() {
@@ -623,6 +660,12 @@ fn place(reader: Reader, tree: &[Entry], data_dir: &Path) -> Result<Extracted> {
     fs::create_dir(&staging).map_err(io(&staging))?;
     let done = (|| {
         let extracted = reader.extract(&staging)?;
+        for p in stale {
+            let f = staging.join(p);
+            if fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) {
+                fs::remove_file(&f).map_err(io(&f))?;
+            }
+        }
         apply_tree(&staging, tree)?;
         if fs::symlink_metadata(data_dir).is_ok() {
             fs::remove_dir_all(data_dir).map_err(io(data_dir))?;

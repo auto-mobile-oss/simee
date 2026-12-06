@@ -79,3 +79,50 @@ fn unknown_device_fails_cleanly() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("no device matches"), "stderr: {stderr}");
 }
+
+/// The data container `simctl` resolves for `bundle_id` on `udid`.
+fn data_container(udid: &str, bundle_id: &str) -> String {
+    let out = Command::new("xcrun").args(["simctl", "get_app_container", udid, bundle_id, "data"]).output().expect("simctl");
+    assert!(out.status.success(), "get_app_container {bundle_id}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// An import made while its source still exists resolves its apps' containers under its own data
+/// directory, not the source's (#170: the bundle's LaunchServices database named the source's).
+/// Makes, boots and deletes two devices of `SIMEE_E2E_UDID`'s type and runtime, named with
+/// `SIMEE_E2E_PREFIX` (default `e2e`): minutes.
+#[test]
+#[ignore = "boots two new simulators; run with --ignored"]
+fn an_import_resolves_app_containers_under_its_own_data_directory() {
+    let Some(udid) = udid() else { return };
+    let list: serde_json::Value = serde_json::from_str(&ok(&["list", "--json"])).expect("json");
+    let me = list.as_array().expect("array").iter().find(|d| d["udid"] == udid.as_str()).expect("listed").clone();
+    let (ty, rt) = (me["device_type_id"].as_str().expect("type"), me["runtime_id"].as_str().expect("runtime"));
+    let prefix = std::env::var("SIMEE_E2E_PREFIX").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "e2e".into());
+    let tag = std::process::id();
+    let (src_name, imp_name) = (format!("{prefix}-src-{tag}"), format!("{prefix}-imp-{tag}"));
+    let dir = std::env::temp_dir().join(format!("simee-e2e-import-{tag}"));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let bundle = dir.join("source.tar");
+    let source = ok(&["create", &src_name, ty, rt]).trim().to_owned();
+    let result = std::panic::catch_unwind(|| {
+        ok(&["boot", &source]);
+        ok(&["launch", &source, "com.apple.mobilesafari"]);
+        ok(&["shutdown", &source]);
+        ok(&["export", &source, bundle.to_str().expect("utf8")]);
+        let import = ok(&["import", bundle.to_str().expect("utf8"), &imp_name]).trim().to_owned();
+        ok(&["boot", &import]);
+        ok(&["launch", &import, "com.apple.mobilesafari"]);
+        let path = data_container(&import, "com.apple.mobilesafari");
+        (import, path)
+    });
+    // By name: an import that failed part way has no UDID here. `delete` refuses a booted device.
+    for d in [&source, &imp_name] {
+        let _ = sim(&["shutdown", d]);
+        let _ = sim(&["delete", d]);
+    }
+    std::fs::remove_dir_all(dir).ok();
+    let (import, path) = result.unwrap_or_else(|e| std::panic::resume_unwind(e));
+    assert!(path.contains(&format!("/{import}/data/Containers/Data/Application/")), "{path} is not under the import's data");
+    assert!(!path.contains(&source), "{path} is under the source device");
+}

@@ -744,3 +744,81 @@ fn library_logs_counts_as_a_host_link() {
     let refused: Vec<&str> = refused_links(&tree).iter().map(|e| e.path.as_str()).collect();
     assert_eq!(refused, ["data/Library/x", "data/Library/y", "data/Library/z"]);
 }
+
+#[test]
+fn launch_services_databases_are_rebuilt_on_boot_and_nothing_else_is() {
+    for rel in [
+        "var/db/lsd/com.apple.LaunchServices-20971544-v2.csstore",
+        "var/db/lsd/SystemDataOnly-com.apple.LaunchServices-20971544-v2.csstore",
+        "private/var/db/lsd/com.apple.LaunchServices-1-v2.csstore",
+    ] {
+        assert!(rebuilt_on_boot(rel).is_some(), "{rel}");
+    }
+    for rel in [
+        "var/db/lsd/com.apple.LaunchServicesAppProtectionStore.plist",
+        "var/db/lsd/sub/x.csstore",
+        "Library/var/db/lsd/x.csstore",
+        "Containers/Data/Application/A1/var/db/lsd/x.csstore",
+        "var/db/lsd",
+    ] {
+        assert_eq!(rebuilt_on_boot(rel), None, "{rel}");
+    }
+}
+
+const CSSTORE: &str = "var/db/lsd/com.apple.LaunchServices-20971544-v2.csstore";
+
+/// A source whose LaunchServices database names its containers by host path, as a real one does.
+fn with_launch_services(data: &Path) -> Vec<u8> {
+    populate(data);
+    let store = format!("file://{}/Containers/Data/Application/A1/", data.display()).into_bytes();
+    fs::create_dir_all(data.join("var/db/lsd")).expect("lsd");
+    fs::write(data.join(CSSTORE), &store).expect("csstore");
+    fs::write(data.join("var/db/lsd/com.apple.LaunchServicesAppProtectionStore.plist"), b"kept").expect("plist");
+    store
+}
+
+#[test]
+fn an_export_leaves_launch_services_database_out_and_says_why() {
+    let root = scratch("lsd-export");
+    let fake = Fake::new(&root.join("set"), vec![runtime("23B80")]);
+    let src = fake.add(SOURCE, "golden", true);
+    with_launch_services(&src.data_dir);
+    let to = root.join("golden.tar");
+    let ex = export(&fake, SOURCE, &to, &Options::default()).expect("export");
+    let at = format!("{DATA}/{CSSTORE}");
+    assert!(!ex.manifest.tree.iter().any(|e| e.path == at), "the database stays out of the tree");
+    assert!(ex.manifest.tree.iter().any(|e| e.path == "data/var/db/lsd/com.apple.LaunchServicesAppProtectionStore.plist"));
+    assert!(ex.manifest.dropped.iter().any(|d| d.starts_with(&at) && d.contains("LaunchServices' database")), "{:?}", ex.manifest.dropped);
+    assert!(!contains(&bundle_bytes(&to), SOURCE), "no host path to the source's containers");
+    let im = import(&fake, Reader::open(&to).expect("open"), "copy").expect("import");
+    assert!(im.notes.is_empty(), "a bundle without the database needs no note: {:?}", im.notes);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn an_import_of_an_older_bundle_leaves_its_launch_services_database_out_with_a_note() {
+    let root = scratch("lsd-import");
+    let fake = Fake::new(&root.join("set"), vec![runtime("23B80")]);
+    let src = fake.add(SOURCE, "golden", true);
+    let store = with_launch_services(&src.data_dir);
+    // What export wrote before it left the database out: the same bundle with it stored.
+    let ex = export(&fake, SOURCE, &root.join("new.tar"), &Options::default()).expect("export");
+    let walked = walk(&src.data_dir).expect("walk");
+    let at = format!("{DATA}/{CSSTORE}");
+    let mut header = ex.manifest.clone();
+    header.tree.push(Entry { path: at.clone(), kind: EntryKind::File, mode: Some(0o660), target: None });
+    header.tree.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut disks = walked.disks.clone();
+    disks.push((at.clone(), src.data_dir.join(CSSTORE)));
+    let to = root.join("old.tar");
+    crate::export(header, &Contents { disks, files: Vec::new() }, &to, &Options::default()).expect("old bundle");
+    assert!(Reader::open(&to).expect("open").manifest().disks.iter().any(|d| d.path == at), "the old bundle stores it");
+    let im = import(&fake, Reader::open(&to).expect("open"), "copy").expect("import");
+    assert_eq!(im.notes, [LAUNCH_SERVICES_REBUILT]);
+    let new = &im.device.data_dir;
+    assert!(!new.join(CSSTORE).exists(), "the import rebuilds it on boot");
+    assert_eq!(fs::read(new.join("var/db/lsd/com.apple.LaunchServicesAppProtectionStore.plist")).expect("kept"), b"kept");
+    assert_eq!(fs::read(new.join("Containers/Data/Application/A1/Documents/notes.txt")).expect("data"), b"my notes");
+    assert_eq!(fs::read(src.data_dir.join(CSSTORE)).expect("source untouched"), store);
+    fs::remove_dir_all(root).ok();
+}

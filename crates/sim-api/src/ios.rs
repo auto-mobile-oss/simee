@@ -3924,6 +3924,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
         "exported_as": m.device.name,
         "guest_identity": m.guest_identity,
         "note": sim_bundle::ios::DUPLICATED_IDENTITY,
+        "notes": im.notes,
         "resume": m.resume,
         "relink_hints": m.links,
     }))
