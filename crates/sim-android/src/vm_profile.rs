@@ -20,14 +20,17 @@ use crate::{Device, console};
 /// end a shell run `exit`, which runs the trap. The lock (a directory under /data/local/tmp holding the shell's pid and the value to put back; `mkdir` is atomic) keeps a second read from saving the
 /// lowered 0 as the old value; a lock whose shell is gone is taken over, restoring the value it
 /// saved. A read that finds one running fails rather than waiting.
+///
+/// The trap's function isn't named `r`: mksh (Android's `sh`) predefines `r` as an alias for
+/// `fc -e -`, which the trap would run instead.
 pub(crate) const KALLSYMS_SCRIPT: &str = "l=/data/local/tmp/simee-kptr.lock; \
      if ! mkdir $l 2>/dev/null; then p=$(cat $l/pid 2>/dev/null); \
      if [ -n \"$p\" ] && kill -0 $p 2>/dev/null; then echo \"another kallsyms read is running\" >&2; exit 1; fi; \
      stale=$(cat $l/old 2>/dev/null); rm -rf $l; mkdir $l || exit 1; fi; \
      old=$(cat /proc/sys/kernel/kptr_restrict) || { rm -rf $l; exit 1; }; \
      if [ -n \"$stale\" ]; then old=$stale; fi; echo $$ > $l/pid; echo \"$old\" > $l/old; \
-     r() { echo \"$old\" > /proc/sys/kernel/kptr_restrict; rm -rf $l; }; \
-     trap r EXIT; trap \"exit 1\" HUP INT TERM PIPE; \
+     simee_restore() { echo \"$old\" > /proc/sys/kernel/kptr_restrict; rm -rf $l; }; \
+     trap simee_restore EXIT; trap \"exit 1\" HUP INT TERM PIPE; \
      echo 0 > /proc/sys/kernel/kptr_restrict; cat /proc/kallsyms; exit $?";
 
 /// How long a kallsyms read (a few MB of text) may take.
@@ -155,14 +158,14 @@ mod tests {
         let (lock, save, trap, kill_traps, lower, cat) = (
             at("mkdir $l"),
             at("old=$(cat /proc/sys/kernel/kptr_restrict) || {"),
-            at("trap r EXIT"),
+            at("trap simee_restore EXIT"),
             at("trap \"exit 1\" HUP INT TERM PIPE"),
             at("echo 0 > /proc/sys/kernel/kptr_restrict"),
             at("cat /proc/kallsyms"),
         );
         assert!(lock < save && save < trap && trap < lower && kill_traps < lower && lower < cat, "{s}");
         // The restore is the trap's function, and the lock goes with it; it isn't after the cat.
-        assert!(s.contains("r() { echo \"$old\" > /proc/sys/kernel/kptr_restrict; rm -rf $l; }"), "{s}");
+        assert!(s.contains("simee_restore() { echo \"$old\" > /proc/sys/kernel/kptr_restrict; rm -rf $l; }"), "{s}");
         assert!(!s[cat..].contains("kptr_restrict;"), "{s}");
         assert!(s.contains("exit $?") && s.contains("/data/local/tmp/simee-kptr.lock"), "{s}");
         // A single quote would end the `sh -c '...'` it is wrapped in.
