@@ -45,7 +45,7 @@ pub const LOUPE: f32 = 128.0;
 const LOUPE_GAP: f32 = 18.0;
 /// The magnifier's zooms: points per device pixel.
 pub const ZOOMS: [u32; 3] = [4, 8, 16];
-/// The readout's key, and its inset from the stage's top-right corner.
+/// The readout's key, and its inset from the stage's corner.
 pub const READOUT: &str = "overlay-readout";
 const INSET: f32 = 8.0;
 
@@ -649,7 +649,7 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
         .child(cell)
 }
 
-/// The readout over the stage's top-right corner: what is on, the ruler's reading, the picked
+/// The readout over the stage's bottom-right corner (top-right in the 3D view): what is on, the ruler's reading, the picked
 /// colors (a press copies one's hex) and their contrast.
 pub fn readout(s: &State) -> Option<El> {
     if !shown(s) {
@@ -657,9 +657,13 @@ pub fn readout(s: &State) -> Option<El> {
     }
     let o = &s.overlays;
     let line = |key: &str, t: String| text(t).key(key.to_owned()).font(type_::MONO_CAPTION).color(Color::WHITE);
+    // Over the top-right corner the readout covers the Dynamic Island once the stage is narrow or
+    // a pick is long (#190): flat, it sits in the bottom-right corner, where no cutout is. The 3D
+    // view's bottom-right is the look panel's.
+    let pin = if s.scene.view3d.on { (None, Some(INSET), Some(INSET), None) } else { (None, None, Some(INSET), Some(INSET)) };
     let mut panel = col()
         .key(READOUT)
-        .pin(None, Some(INSET), Some(INSET), None)
+        .pin(pin.0, pin.1, pin.2, pin.3)
         .px(8.0)
         .py(5.0)
         .gap(3.0)
@@ -723,6 +727,29 @@ pub fn scene_android(s: &mut State) {
     o.marks_of = s.selected.clone();
 }
 
+/// `--scene overlays-loupe`: the iPhone with the magnifier at 8x under the pointer and one picked
+/// color, the readout beside the island, never over it (#190).
+pub fn scene_loupe(s: &mut State) {
+    crate::demo(s);
+    let o = &mut s.overlays;
+    (o.safe_area, o.mode, o.zoom) = (true, Mode::Loupe, 8);
+    o.pointer = Some((200.0, 420.0));
+    o.picks = vec![[0, 136, 255]];
+    o.marks_of = s.selected.clone();
+}
+
+/// `--scene overlays-loupe-light`: [`scene_loupe`] in the light theme.
+pub fn scene_loupe_light(s: &mut State) {
+    scene_loupe(s);
+    s.dark = false;
+}
+
+/// `--scene overlays-android-light`: [`scene_android`] in the light theme.
+pub fn scene_android_light(s: &mut State) {
+    scene_android(s);
+    s.dark = false;
+}
+
 /// `--scene overlays-android-os`: the Pixel's safe area as its guest reported it (#190): the
 /// `safe_area` answer of a phone at the scene's 360x800 with a 48 px status bar holding a 20 px
 /// punch hole and a 24 px navigation bar, drawn instead of the model's.
@@ -748,7 +775,14 @@ fn scene_report(rotation: Rotation) -> sim_core::safe_area::SafeArea {
 }
 
 /// The dev overlays' headless scenes (#190).
-pub static SCENES: &[crate::Scene] = &[("overlays", scene), ("overlays-android", scene_android), ("overlays-android-os", scene_android_os)];
+pub static SCENES: &[crate::Scene] = &[
+    ("overlays", scene),
+    ("overlays-android", scene_android),
+    ("overlays-android-light", scene_android_light),
+    ("overlays-android-os", scene_android_os),
+    ("overlays-loupe", scene_loupe),
+    ("overlays-loupe-light", scene_loupe_light),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1222,6 +1256,58 @@ mod tests {
         run(&mut rt, Command::Ruler);
         drag(&mut rt, (0.1, 0.1), (0.9, 0.9));
         assert!(info(&rt, "overlay-ruler").is_some(), "the tablet measures");
+    }
+
+    #[test]
+    fn the_loupe_scenes_draw_the_loupe_in_both_themes_and_the_readout_clears_the_island() {
+        for (scene, dark) in
+            [(scene_loupe as fn(&mut State), true), (scene_loupe_light, false), (scene_android, true), (scene_android_light, false)]
+        {
+            let rt = window(scene);
+            assert_eq!(rt.state.dark, dark);
+            assert!(rt.state.overlays.pointer.is_some() && follows_pointer(&rt.state));
+            let loupe = info(&rt, "overlay-loupe").expect("the loupe is drawn under the pointer");
+            assert!((loupe.rect[2] - LOUPE).abs() < 0.5 && info(&rt, "overlay-loupe-pixel").is_some());
+            assert!(info(&rt, READOUT).is_some());
+        }
+        // The Dynamic Island: the readout never covers it (the GUI check found it did).
+        for width in [900.0, 1240.0, 1600.0] {
+            let rt = window_of(scene_loupe, (width, 870.0));
+            let island = info(&rt, "overlay-cutout").expect("the Dynamic Island").rect;
+            let readout = info(&rt, READOUT).expect("the readout").rect;
+            let apart = readout[0] >= island[0] + island[2]
+                || island[0] >= readout[0] + readout[2]
+                || readout[1] >= island[1] + island[3]
+                || island[1] >= readout[1] + readout[3];
+            assert!(apart, "{width}: the readout {readout:?} covers the island {island:?}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_over_the_screen_sets_the_loupe_only_in_magnifier_mode() {
+        let mut rt = window(crate::demo);
+        let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
+        let at = (x + w * 0.5, y + h * 0.5);
+        for c in [None, Some(Command::Ruler)] {
+            if let Some(c) = c {
+                run(&mut rt, c);
+            }
+            rt.pointer_move(at.0, at.1);
+            rt.frame(1.0 / 60.0);
+            assert!(!follows_pointer(&rt.state) && rt.state.overlays.pointer.is_none(), "{c:?}: no loupe, no redraw per move");
+            assert!(info(&rt, "overlay-loupe").is_none());
+        }
+        run(&mut rt, Command::Ruler);
+        run(&mut rt, Command::Loupe);
+        rt.pointer_move(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        let (pw, ph) = rt.state.screen_size();
+        let (px, py) = rt.state.overlays.pointer.expect("the pointer is set in magnifier mode");
+        assert!((px - pw as f32 * 0.5).abs() < 1.5 && (py - ph as f32 * 0.5).abs() < 1.5, "screen pixels: {px},{py}");
+        assert!(follows_pointer(&rt.state) && info(&rt, "overlay-loupe").is_some());
+        rt.pointer_leave();
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.overlays.pointer.is_none() && info(&rt, "overlay-loupe").is_none(), "the pointer leaving takes the loupe");
     }
 
     #[test]
