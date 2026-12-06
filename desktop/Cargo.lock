@@ -4224,7 +4224,6 @@ dependencies = [
  "simee-encode",
  "simee-hostclock",
  "simee-netshape",
- "wgpu",
  "winresource",
 ]
 

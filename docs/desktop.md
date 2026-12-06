@@ -1465,7 +1465,8 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 `toggled-panel` and `panel-empty` show them; `--size 800x870` with any of them shows a
 collapsed panel and the note. A headless `--snap` or `--tree` settles by default (`--settle`
 is added when missing): Rune learns the window's width only after its first layout, so an
-unsettled narrow snap would draw the uncollapsed first frame. The live window is always dark; `light` and `light-panes-hidden` draw the layout
+unsettled narrow snap would draw the uncollapsed first frame. `--settle` also holds every `--video`, `--frames`, `--out` and `--strip` frame until the app's
+`settle_ready` is true at that frame's virtual time (Rune `a047e57`), so a scripted render shows frame N's content in frame N; add it to a `--scene-script` video. The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
 traffic lights.
