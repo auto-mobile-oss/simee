@@ -301,8 +301,9 @@ pub struct Observed {
 
 /// What to save of a window's place: none while it is minimized or full screen with no frame to
 /// return to, or when its scale makes no sense. A maximized window saves the frame it restores to;
-/// a frame that fills a zone of its work area is saved as snapped there ([`snap_zone`]).
-pub fn capture(o: &Observed) -> Option<Saved> {
+/// where `snaps` (Windows' Snap, as in [`held`]) a frame that fills a zone of its work area is saved as
+/// snapped there ([`snap_zone`]); elsewhere nothing holds it in the zone, so it is saved plain.
+pub fn capture(o: &Observed, snaps: bool) -> Option<Saved> {
     let scale = sane_scale(o.scale)?;
     let points = |px: u32| (f64::from(px) / scale) as f32;
     let saved = |position: (i32, i32), size: (u32, u32), state| Saved {
@@ -320,7 +321,7 @@ pub fn capture(o: &Observed) -> Option<Saved> {
         let r = o.restore.unwrap_or(Rect { x: o.position.0, y: o.position.1, ..o.content });
         return Some(saved((r.x, r.y), (r.width, r.height), State::Maximized));
     }
-    let state = o.work.and_then(|w| snap_zone(o.content, w)).map_or(State::Normal, |zone| State::Snapped { zone });
+    let state = o.work.filter(|_| snaps).and_then(|w| snap_zone(o.content, w)).map_or(State::Normal, |zone| State::Snapped { zone });
     Some(saved(o.position, (o.content.width, o.content.height), state))
 }
 
@@ -582,22 +583,24 @@ mod tests {
             work: Some(l.work),
             ..Observed::default()
         };
-        let s = capture(&base).expect("a frame");
+        let s = capture(&base, true).expect("a frame");
         assert_eq!((s.position, s.size, s.scale, s.state), ((200, 300), (800.0, 600.0), Some(2.0), State::Normal));
         assert_eq!(s.monitor, Some(l.bounds));
         // Maximized: the frame it restores to.
         let max = Observed { maximized: true, restore: Some(Rect::new(10, 100, 1000, 800)), ..base };
-        let s = capture(&max).expect("maximized");
+        let s = capture(&max, true).expect("maximized");
         assert_eq!((s.position, s.size, s.state), ((10, 100), (500.0, 400.0), State::Maximized));
         // Snapped to the left half of the work area.
         let half = Observed { position: (0, 74), content: Rect::new(0, 74, 1512, 1890), ..base };
-        assert_eq!(capture(&half).expect("snapped").state, State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } });
+        assert_eq!(capture(&half, true).expect("snapped").state, State::Snapped { zone: Zone { x: 0.0, y: 0.0, width: 0.5, height: 1.0 } });
+        // Where nothing holds a window in a zone (macOS), the same frame is saved plain.
+        assert_eq!(capture(&half, false).expect("plain").state, State::Normal);
         // Minimized with a frame to return to keeps it; full screen and a broken scale save nothing.
         let min = Observed { minimized: true, restore: Some(Rect::new(10, 100, 1000, 800)), ..base };
-        assert_eq!(capture(&min).map(|s| s.position), Some((10, 100)));
-        assert_eq!(capture(&Observed { minimized: true, ..base }), None);
-        assert_eq!(capture(&Observed { full_screen: true, ..base }), None);
-        assert_eq!(capture(&Observed { scale: 0.0, ..base }), None);
+        assert_eq!(capture(&min, true).map(|s| s.position), Some((10, 100)));
+        assert_eq!(capture(&Observed { minimized: true, ..base }, true), None);
+        assert_eq!(capture(&Observed { full_screen: true, ..base }, true), None);
+        assert_eq!(capture(&Observed { scale: 0.0, ..base }, true), None);
     }
 
     #[test]

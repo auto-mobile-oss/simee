@@ -1140,10 +1140,11 @@ pub fn set_test_placement_in(points: Option<(f32, f32)>, display: (u32, u32), wo
 }
 
 /// The frame to save from where the window is (`sim_core::window_place::capture`): the display it
-/// is on and whether it is maximized or snapped, a maximized window as the frame it restores to.
+/// is on and whether it is maximized or, on Windows, snapped, a maximized window as the frame it restores to.
 /// None while minimized or full screen with no frame to return to.
 pub fn frame_of(p: &rune::WindowPlacement) -> Option<WindowFrame> {
-    window_place::capture(&crate::windows::observed(p)).map(WindowFrame::from_saved)
+    window_place::capture(&crate::windows::observed(p), crate::shortcut_label::host() == crate::host_terms::Host::Windows)
+        .map(WindowFrame::from_saved)
 }
 
 /// `App::on_close` and `App::on_quit`: notes the window's frame and writes the settings now.
@@ -1759,6 +1760,19 @@ mod tests {
         assert_eq!((f.x, f.y, f.width, f.height), (50, 60, 500.0, 350.0));
         assert_eq!(f.state, sim_core::window_place::State::Maximized);
         assert_eq!(f.display.map(|d| d.width), Some(3000));
+        // Filling the left half of its work area: snapped on Windows, which holds it there, plain
+        // elsewhere, where nothing would.
+        let half = rune::WindowPlacement {
+            position: (0, 0),
+            content_position: (0, 0),
+            content_size: (1500, 2000),
+            display: Some(screen),
+            work_area: Some(screen),
+            ..p
+        };
+        assert_eq!(frame_of(&half).unwrap().state, sim_core::window_place::State::Normal, "{:?}", crate::shortcut_label::host());
+        let _h = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        assert!(matches!(frame_of(&half).unwrap().state, sim_core::window_place::State::Snapped { .. }));
     }
 
     // ----- #607 and #601: the seamless window and where the toggles live ---------------------------

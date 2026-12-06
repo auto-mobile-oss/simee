@@ -1728,7 +1728,7 @@ popping the same device out again, in this run or the next, opens it where it wa
 on a display that's no longer connected opens on the nearest one that is, whole where it fits,
 as the main window's restore checks its own frame. A frame also records the display it was on
 (that display's bounds and scale) and whether the window was maximized or snapped to a zone
-(`sim_core::window_place`, #288): on relaunch it reopens on that display where it is still
+(`sim_core::window_place`, #288; snapped on Windows only, where Snap holds a window in its zone): on relaunch it reopens on that display where it is still
 connected (where it was), follows the display when the displays were rearranged, falls back to
 the work area of the display it overlaps most or the nearest when it is gone, keeps its size in
 points, reopens maximized when it was, and fills the same zone of the new work area when it was
