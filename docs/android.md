@@ -1476,6 +1476,18 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   SPIs off vCPU0 or suppressing more notifications would not pay yet: the MMIO handlers took
   0.15 s of vCPU0's 20.7 s over a boot and 15 s of use (`EMU_EXIT_PROFILE=1`), and blk requests
   arrive one at a time, so each is one QueueNotify and one interrupt with or without event-idx.
+  Checked again for #1650 (API 36 `google_apis`, 4 vCPUs, 2026-12-06; smoke on a host at load
+  36 to 124, not a benchmark). The guest leaves every SPI's mask at `f` and the GICv3 driver
+  picks the first CPU, so all of them land on CPU0; the stock emulator on the same AVD does the
+  same, MSI-X queues included, so spreading would exceed stock rather than match it. The
+  in-kernel GIC honors a changed route: as root, writing `/proc/irq/<n>/smp_affinity` for
+  gpu, vsock and blk moved their SPIs to CPUs 1 to 3. Interleaved, 2 runs per arm, 20 s of
+  Settings swipes and 15 s of `screenrecord`: CPU0's `/proc/stat` irq time was about 20 ticks
+  (USER_HZ) against 8 or 9 on the others, and spreading moved those extra ticks to CPU1 (gpu)
+  instead of removing them; `scripts/android-jank.sh` swung 5% to 51% janky with the host load,
+  not with the arm. No change: spreading from the VMM would mean rewriting `GICD_IROUTER`
+  behind the guest's back, so `effective_affinity` would lie and a CPU the guest takes offline
+  could keep receiving interrupts it believes are on CPU0; worth it only with a measured win.
 - **Where a boot's host time goes** (same phone, `sample <pid> 5` during boot and during
   `scripts/android-jank.sh`, 2026-11-26). Nearly all of emu's CPU is the guest running inside
   `hv_trap`; VMM code (MMIO handlers, `preadv`/`pwritev`, the wake bookkeeping) was under 2% of
