@@ -185,7 +185,8 @@ input is defined to the byte.
 - Only those fields: a field added later in v1 isn't hashed, so a receiver that doesn't know it still
   agrees. `native` is hashed whole, every member it holds.
 - A member whose value is null is left out, so null and absent hash the same. An empty string, array
-  or object is kept.
+  or object is kept. The exception is a node's `children`: absent or null, it hashes as `[]`, the
+  leaf a receiver rebuilds, so a sender may leave it off leaves.
 - Numbers are the value a JSON parser reads from the text sent (the nearest IEEE 754 binary64), so a
   sender hashes what it writes, not a more precise value it holds in memory.
 
@@ -287,8 +288,8 @@ Sending a window whole in `added` instead of as ops in `changed` is always allow
 A receiver holds a frame: its epoch and seq, `displays`, `focus`, the window order, and per window its
 own fields, its root key and its nodes by key, each with its fields and `child_keys`. It applies a diff
 to a copy and keeps the copy only if every step passes. Any failed step refuses the whole diff: the
-receiver keeps what it had and starts again from a fresh observe frame (`observe`, or `watch` without
-a cursor).
+receiver keeps what it had and starts again from a fresh observe frame: `watch` without a cursor (not
+`observe`, which does its own read, so its `seq` isn't the feed's).
 
 1. The diff's `epoch` must be the frame's epoch and its `base_seq` the frame's `seq`.
 2. The lists must not conflict: no id twice in `removed`, `added` or `changed`, and no id in more than
@@ -315,7 +316,9 @@ Applying a diff to its base gives exactly the target frame.
 
 ## Watching
 
-`watch` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?, ended?}`:
+`watch {device, cursor?, wait_ms?, stop?}` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?,
+ended?, error?}`. The feed lives in the process that serves the call (`simee serve`, `simee mcp`, or
+one CLI command), one per device, shared by every caller:
 
 - Without a cursor, it starts the device's feed (or joins it) and answers `{cursor, frames: [one
   observe frame]}`: the base to apply what follows to.
@@ -326,7 +329,21 @@ Applying a diff to its base gives exactly the target frame.
 - A cursor the feed no longer holds (the feed restarted, the reader restarted under a new epoch, or
   the diffs after it were dropped) answers `reset: true` and `frames: [one observe frame]`: the
   receiver replaces what it had with it.
-- `ended: true`: the feed has ended (the device stopped); a call without a cursor starts a new one.
+- `ended: true`: the feed has ended: the reader failed (`error` says why, with its
+  [code](#errors)), a `stop` ended it, or nobody read it for 5 minutes. A caller that comes back
+  with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
+  feeds), not a reset. A call without a cursor starts a new one.
+- `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
+  and answers `stopped: true` and `ended: true`. A cursor whose feed had already ended, or that
+  names no feed this process runs (another process's, or garbage), stops nothing: `stopped: false`
+  and a `note` saying which. On iOS `stop` answers `unsupported`, as `watch` does.
+  The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
+  reset.
+
+Ending a feed closes its connection to the reader; on Android the UiAutomation server itself keeps
+running, and holding the device's one UiAutomation connection, until it is stopped
+(`sim_android::ui`'s `ui_stop`), so `uiautomator dump` and instrumentation tests can't connect
+meanwhile.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.
@@ -601,8 +618,13 @@ reader's own replies are internal.
   read whole. `watch`, `unwatch` and a disconnect are handled on the server's watch thread, in order
   with its reads, so nothing follows `unwatched`. A client 16 diffs behind has them dropped and gets a
   whole frame once it reads again.
-- The client keeps a `wire::Frame` and checks every whole frame's hashes. `Watch::next` gives either
-  a diff, already applied, or a reset: a whole frame that replaced what it held. A diff the receiver
+- A window on a display the reader can't describe (gone, or its reflection threw) is left out with
+  that display; the other displays and their windows stay.
+- The client keeps a `wire::Frame` and checks every whole frame as a diff's result is checked: its
+  hashes, and that its focus and windows name what it holds and lists (steps 6 and 8). `Watch::next`
+  gives either a diff, already applied, or a reset: a whole frame of another read that replaced what
+  it held. The read it holds, resent (a resync on an unchanged screen, which carries the newer
+  read's `device_uptime_ms` and `read_ms`), isn't a change and isn't reported. A diff the receiver
   refuses ([Applying a diff](#applying-a-diff)) makes it send `watch` again and skip diffs until the
   whole frame, which comes back as a reset; so does a whole frame the server sends on its own. A
   refused diff right after a reset ends the watch with an error.
@@ -618,14 +640,17 @@ Where the code and this spec still differ, or the spec leaves a choice open.
 2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
 3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
    `accessibility_focused` in `native.flags`. Where it goes is undecided.
-4. The reader stops 256 levels deep, and the Rust receiver refuses a frame whose tree is deeper than
-   about 60 levels (serde_json's default nesting limit of 128).
-5. The cursor `watch {device, cursor, wait_ms}` isn't there: the reader pushes on a socket, and
-   `sim_android::ui::Watch::next` gives the next diff or a reset. The API layer (#2121) owns the
-   cursor and the [error codes](#errors) other than `busy` and `extract`.
+4. The reader stops 56 levels below a window's root and leaves deeper nodes out (a node there is
+   sent without its children): the Rust receiver parses with serde_json's nesting limit of 128,
+   which a tree about 60 levels deep reaches. A deeper WebView or Compose tree is truncated, not
+   refused, until a parser without that limit lands.
+5. The reader pushes on a socket and the API layer (`crates/sim-api/src/observe.rs`, #2121) turns
+   that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
+   message text, not a code it sends: the client reports the server's start failure as text.
+   There is no API method to stop the Android server and give UiAutomation back yet (#2173).
 6. iOS: the helper (#2118) and the watch loop (#2119) produce `ios_ax::Observation`s and changes
    with causes, not v1 frames yet; `source: "axserver"`, `native.traits` and the iOS key rule are
-   unimplemented, and nothing calls the watch from the API (#2121). A read whose process failed (an
+   unimplemented, and nothing calls the watch from the API yet (#2180). A read whose process failed (an
    app or SpringBoard whose accessibility server isn't loaded yet) is read again only at the next
    trigger. Until then the watch keeps that process's last good windows
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows

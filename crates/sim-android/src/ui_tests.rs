@@ -158,15 +158,46 @@ fn a_watch_survives_a_diff_from_a_frame_it_never_saw() {
     assert_eq!(seq_of(&next), (5, 6));
 }
 
+/// #2130 C: a resync on an unchanged screen resends the read the watch already holds. That isn't a
+/// change, so `next` keeps waiting (and says nothing changed), the frame taking the resent
+/// uptime; a long-poll built on it doesn't wake for it.
+#[test]
+fn a_resync_to_the_read_held_is_not_a_change() {
+    let stale = diff(8, 9, "Off", "On");
+    let mut resent = observe_value(1, "Off");
+    resent["device_uptime_ms"] = json!(5000);
+    let resent = resent.to_string();
+    let watches = std::sync::atomic::AtomicUsize::new(0);
+    let stream = fake_server(move |op| match op {
+        "watch" if watches.fetch_add(1, Ordering::SeqCst) == 0 => vec![observe(1, "Off"), stale.clone()],
+        "watch" => vec![resent.clone()],
+        _ => vec![],
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    assert_eq!(watch.next(Duration::from_millis(300)).expect("the miss resyncs"), None, "the same read: nothing changed");
+    let o = watch.frame().observe().expect("typed");
+    assert_eq!((o.seq, o.device_uptime_ms), (1, 5000), "the read held, as of the resend");
+}
+
 #[test]
 fn a_diff_that_misses_right_after_a_resync_fails_the_watch() {
     let stale = diff(8, 9, "Off", "On");
     let stream = fake_server(move |op| if op == "watch" { vec![observe(1, "Off"), stale.clone()] } else { vec![] });
     let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
-    let resynced = watch.next(Duration::from_secs(5)).expect("the first miss resyncs").expect("the whole frame");
-    assert_eq!(seq_of(&resynced), (0, 1), "a reset to the same screen: not a change dressed as a diff (#2130 C)");
-    let err = watch.next(Duration::from_secs(5)).expect_err("a second miss");
+    let err = watch.next(Duration::from_secs(5)).expect_err("a miss, a resync to the same read, and a second miss");
     assert!(err.contains("from read 8") && err.contains("right after a resync"), "{err}");
+}
+
+/// #2142 1: a whole frame with a window on a display it doesn't list can't be watched, and says
+/// why, instead of every diff after it being refused.
+#[test]
+fn a_whole_frame_with_a_window_on_no_listed_display_cannot_be_watched() {
+    let mut v = observe_value(1, "Off");
+    v["displays"][0]["id"] = json!(1);
+    let bad = v.to_string();
+    let stream = fake_server(move |op| if op == "watch" { vec![bad.clone()] } else { vec![] });
+    let err = UiClient::new(stream).expect("client").watch().expect_err("window 5 is on display 0");
+    assert!(err.contains("window 5 is on display Some(0), which isn't one of the displays"), "{err}");
 }
 
 /// A client that fell behind gets the whole screen from the server on its own (its queued diffs
@@ -208,6 +239,35 @@ fn a_frame_whose_hash_is_not_its_tree_cannot_be_watched() {
     assert!(err.contains("doesn't hash as sent") && err.contains("window 5"), "{err}");
 }
 
+/// #2142 2: the deepest tree the server reads (`MAX_DEPTH` levels below the root, each node with
+/// `native.range`, its deepest member) parses here, whole in an observe frame and as a window a
+/// diff adds, within serde_json's nesting limit.
+#[test]
+fn the_deepest_tree_the_server_reads_parses_here() {
+    let max: usize = SOURCE
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("static final int MAX_DEPTH = ")?.strip_suffix(';')?.parse().ok())
+        .expect("MAX_DEPTH in the source");
+    let mut tree = Value::Null;
+    for depth in (0..=max).rev() {
+        let kids = if tree.is_null() { vec![] } else { vec![tree] };
+        tree = json!({
+            "key": format!("k{depth}"), "role": "group", "bounds": { "x": 0, "y": 0, "width": 1, "height": 1 }, "actions": [],
+            "native": { "flags": ["enabled"], "range": { "type": 0, "min": 0.0, "max": 1.0, "current": 0.5 } },
+            "children": kids
+        });
+    }
+    let mut deep = observe_value(2, "Off");
+    deep["windows"][0]["root"] = tree;
+    deep["windows"][0]["hash"] = json!(wire::window_hash(&deep["windows"][0]));
+    let Message::Observe(v) = Message::parse(deep.to_string().as_bytes()).expect("the observe frame parses") else { panic!("observe") };
+    let frame = whole(&v).expect("and hashes as sent");
+    let mut empty = observe_value(1, "Off");
+    empty["windows"] = json!([]);
+    let added = serde_json::to_string(&Frame::new(&empty).expect("empty").diff(&frame)).expect("json");
+    assert!(matches!(Message::parse(added.as_bytes()).expect("the diff that adds it parses"), Message::Diff(_)));
+}
+
 /// The Java server's own values, JSON, hash and diff, run on this host's JVM (the classes under
 /// test touch no Android API, so the SDK's stub android.jar serves), read back by the Rust
 /// receiver: its observe frames hash as sent and its diff applies to give its next frame. Says
@@ -242,7 +302,7 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8(out.stdout).expect("utf-8");
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
     let frame = |line: &str| match Message::parse(line.as_bytes()).expect("parse") {
         Message::Observe(v) => whole(&v).expect("hashes as sent"),
         other => panic!("not an observe frame: {other:?}"),
@@ -262,6 +322,12 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     assert_eq!(bar.label.as_deref(), Some("é 😀 \u{FFFD}x"), "UTF-8, and a lone surrogate sent and hashed as U+FFFD");
     let range = &bar.native["range"];
     assert_eq!(range["current"], json!(0.3), "a float as the double its shortest text means");
+    let raw: Value = serde_json::from_str(lines[2]).expect("json");
+    assert_eq!(raw["windows"][0]["later"], json!("w"), "a later field is sent, and hashed in neither language");
+    let joined = frame(lines[3]).observe().expect("typed");
+    let first = frame(lines[0]).observe().expect("typed");
+    assert_eq!((joined.seq, joined.device_uptime_ms, joined.read_ms), (1, 7777, 9), "read 1, as of the later read");
+    assert_eq!(joined.windows, first.windows);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -310,6 +376,8 @@ public final class SimeeUiHarness {
         f.put("focused", kind.equals("app"));
         f.put("title", null);
         f.put("pip", false);
+        // A field v1 adds later: sent, not hashed (#2142 3).
+        f.put("later", "w");
         w.fields = f;
         w.json = SimeeUi.members(f);
         return w;
@@ -338,6 +406,7 @@ public final class SimeeUiHarness {
         range.put("current", SimeeUi.dbl(0.3f));
         nat.put("range", range);
         f.put("native", nat);
+        f.put("later", 1L);
         n.fields = f;
         n.json = SimeeUi.members(f);
         w.nodes.put(key, n);
@@ -395,18 +464,24 @@ public final class SimeeUiHarness {
         System.out.println(SimeeUi.full(one));
         System.out.println(SimeeUi.diff(one, two));
         System.out.println(SimeeUi.full(two));
+
+        // A joiner's frame on an unchanged screen: read 1's tree, as of a later read (#2130 D).
+        SimeeUi.Obs read = new SimeeUi.Obs();
+        read.up = 7777;
+        read.ms = 9;
+        System.out.println(SimeeUi.full(SimeeUi.Watch.asOf(one, read)));
     }
 }
 "#;
 
 #[test]
 fn the_probe_reads_api_pid_liveness_and_the_pushed_dex() {
-    let p = parse_probe("api 36\npid 4242 0123abcd\nalive\npushed\n");
-    assert_eq!(p, Probe { api: 36, running: Some((4242, "0123abcd".into(), true)), pushed: true });
+    let p = parse_probe("api 36\npid 4242 0123abcd\nalive\nstarting\npushed\n");
+    assert_eq!(p, Probe { api: 36, running: Some((4242, "0123abcd".into(), true)), starting: true, pushed: true });
     let stale = parse_probe("api 34\npid 99 old\n");
     assert_eq!(stale.running, Some((99, "old".into(), false)), "a pid file whose process is gone or someone else");
     assert!(!stale.pushed);
-    assert_eq!(parse_probe("api 29\n"), Probe { api: 29, running: None, pushed: false });
+    assert_eq!(parse_probe("api 29\n"), Probe { api: 29, running: None, starting: false, pushed: false });
     let script = probe_script();
     assert!(script.contains(&dex_name()) && script.contains(PID_FILE) && script.contains("/proc/$p/cmdline"), "{script}");
 }
@@ -497,7 +572,9 @@ case "$1" in
       "echo api "*)
         n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
-      "cat "*) cat "$D/log" 2>/dev/null ;;
+      "cat "*)
+        n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
+        if [ -f "$D/log.$n" ]; then cat "$D/log.$n"; else cat "$D/log" 2>/dev/null; fi ;;
     esac ;;
 esac
 exit 0
@@ -530,7 +607,10 @@ exit 0
         self.calls()
             .iter()
             .filter(|c| c.contains("app_process"))
-            .filter_map(|c| c.split_once(" >").map(|(_, rest)| rest.split_whitespace().next().unwrap_or_default().to_owned()))
+            .filter_map(|c| {
+                c.split_once(" >/data/local/tmp/simee-ui-start-")
+                    .map(|(_, rest)| format!("/data/local/tmp/simee-ui-start-{}", rest.split_whitespace().next().unwrap_or_default()))
+            })
             .collect()
     }
 }
@@ -558,10 +638,71 @@ fn a_start_that_loses_the_socket_reuses_the_winner() {
     d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken: another simee-ui server is running (Address in use)\n");
     assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 812, api: 36, reused: true }));
     let calls = d.calls();
-    assert!(!calls.iter().any(|c| c.starts_with("push") || c.contains("simee-ui-*.dex")), "the dex is left alone: {calls:?}");
+    assert!(!calls.iter().any(|c| c.starts_with("push") || c.contains("for f in simee-ui-*.dex")), "the dex is left alone: {calls:?}");
     let logs = d.start_logs();
     assert_eq!(logs.len(), 1, "{calls:?}");
     assert!(calls.contains(&format!("shell rm -f {}", logs[0])), "the losing start's log is removed: {calls:?}");
+}
+
+/// #2130 E: the winner's server exits without serving (another UiAutomation client holds the
+/// connection). The loser sees no server process left, starts again at once, and its own server
+/// says why, instead of waiting out the start limit and blaming the socket.
+#[cfg(unix)]
+#[test]
+fn a_winner_that_exits_without_serving_makes_the_loser_start_again() {
+    let d = FakeDevice::new("winner-gone");
+    d.set("probe.1", "api 36\npushed\n");
+    // The winner still starting, then gone.
+    d.set("probe.2", "api 36\npushed\nstarting\n");
+    d.set("probe", "api 36\npushed\n");
+    d.set("log.1", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    d.set("log", "simee-ui error busy: another UiAutomation client holds the device's accessibility connection\n");
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("busy");
+    assert!(started.elapsed() < START_LIMIT / 2, "no wait for the limit: {:?}", started.elapsed());
+    assert!(err.contains("another UiAutomation client") && !err.contains("socket"), "{err}");
+    let logs = d.start_logs();
+    assert_eq!(logs.len(), 2, "launched again: {:?}", d.calls());
+    let calls = d.calls();
+    assert!(logs.iter().all(|l| calls.contains(&format!("shell rm -f {l}"))), "neither start leaves its log: {calls:?}");
+}
+
+/// What a killed start left behind goes before the next start: start logs and pushed dexes over a
+/// minute old, on a real shell; this version's dex, the server's log and fresh files stay.
+#[cfg(unix)]
+#[test]
+fn a_start_removes_what_killed_starts_left() {
+    let dir = std::env::temp_dir().join(format!("simee-ui-cleanup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let leftovers: Vec<String> = vec!["simee-ui-start-1-0-5.log".into(), ".simee-ui-0123456789abcdef.dex.1-0-5".into()];
+    let kept: Vec<String> = vec![dex_name(), "simee-ui.log".into()];
+    // A dex another start just pushed: `adb push` gives it the host file's old mtime, but its ctime
+    // is now, so the real script must keep it.
+    let just_pushed = format!(".{}.2-0-5", dex_name());
+    for name in leftovers.iter().chain(&kept).chain(std::iter::once(&just_pushed)) {
+        std::fs::write(dir.join(name), b"x").expect("file");
+        let ok = Command::new("touch").args(["-t", "202001010000"]).arg(dir.join(name)).status().expect("touch").success();
+        assert!(ok);
+    }
+    let script = cleanup_script().replace(DEVICE_TMP, &dir.to_string_lossy());
+    assert!(script.contains("-cmin +1") && !script.contains("-mmin"), "{script}");
+    let run = |script: &str| {
+        Command::new("/bin/sh").arg("-c").arg(script).status().expect("sh");
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        left
+    };
+    // Every file's ctime is now: the real script removes nothing, the just-pushed dex included.
+    let mut all: Vec<String> = leftovers.iter().chain(&kept).cloned().chain(std::iter::once(just_pushed.clone())).collect();
+    all.sort();
+    assert_eq!(run(&script), all, "{script}");
+    // Without the age test, it removes exactly the start logs and pushed dexes, never the dex in place.
+    let mut want: Vec<String> = kept.clone();
+    want.sort();
+    assert_eq!(run(&script.replace("-cmin +1 ", "")), want, "{script}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]

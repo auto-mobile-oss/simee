@@ -495,13 +495,14 @@ fn node_hash_input(node: &Value) -> Value {
     let Some(n) = node.as_object() else { return node.clone() };
     let mut out = Map::new();
     for name in NODE_HASHED {
-        if let Some(v) = n.get(name) {
-            let v = match (name, v) {
-                ("children", Value::Array(kids)) => Value::Array(kids.iter().map(node_hash_input).collect()),
-                _ => v.clone(),
-            };
-            out.insert(name.to_owned(), v);
-        }
+        let v = match (name, n.get(name)) {
+            ("children", Some(Value::Array(kids))) => Value::Array(kids.iter().map(node_hash_input).collect()),
+            // A leaf may leave `children` out (or null): it hashes as `[]`, what a receiver rebuilds.
+            ("children", None | Some(Value::Null)) => Value::Array(Vec::new()),
+            (_, Some(v)) => v.clone(),
+            (_, None) => continue,
+        };
+        out.insert(name.to_owned(), v);
     }
     Value::Object(out)
 }
@@ -592,9 +593,58 @@ impl Held {
         Value::Object(out)
     }
 
-    /// The hash of what is held now.
+    /// The hash of what is held now: [`window_hash`] of [`Held::value`], written straight from the
+    /// held nodes without building that value (a diff rehashes every window it changes).
     fn computed_hash(&self) -> String {
-        window_hash(&self.value(0, false))
+        let mut out = Vec::new();
+        let mut parts: Vec<(&str, Part<'_>)> = WINDOW_HASHED
+            .iter()
+            .filter_map(|name| match *name {
+                "root" => self.root.as_deref().map(|r| ("root", Part::Node(r))),
+                _ => self.fields.get(*name).filter(|v| !v.is_null()).map(|v| (*name, Part::Value(v))),
+            })
+            .collect();
+        self.write_parts(&mut parts, &mut out);
+        format!("{:016x}", fnv1a64(&out))
+    }
+
+    /// An object of `parts` in canonical form: sorted by name, each written as its kind says.
+    fn write_parts(&self, parts: &mut [(&str, Part<'_>)], out: &mut Vec<u8>) {
+        parts.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        out.push(b'o');
+        write_len(parts.len(), out);
+        for (name, part) in parts.iter() {
+            write_str(name, out);
+            match part {
+                Part::Value(v) => write_canonical(v, out),
+                Part::Str(s) => write_str(s, out),
+                Part::Node(key) => self.write_node(key, out),
+                Part::Kids(keys) => {
+                    out.push(b'a');
+                    write_len(keys.len(), out);
+                    for k in *keys {
+                        self.write_node(k, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A node and its subtree as `node_hash_input` would give it, in canonical form.
+    fn write_node(&self, key: &str, out: &mut Vec<u8>) {
+        let Some(n) = self.nodes.get(key) else {
+            out.push(b'n');
+            return;
+        };
+        let mut parts: Vec<(&str, Part<'_>)> = NODE_HASHED
+            .iter()
+            .filter_map(|name| match *name {
+                "key" => Some(("key", Part::Str(key))),
+                "children" => Some(("children", Part::Kids(&n.child_keys))),
+                _ => n.fields.get(*name).filter(|v| !v.is_null()).map(|v| (*name, Part::Value(v))),
+            })
+            .collect();
+        self.write_parts(&mut parts, out);
     }
 
     /// Keys reached from the root along `child_keys`, pre-order; refused when a key isn't held or
@@ -617,6 +667,16 @@ impl Held {
     fn display(&self) -> Option<i64> {
         self.fields.get("display").and_then(Value::as_i64)
     }
+}
+
+/// A member of a hashed object as [`Held::computed_hash`] writes it.
+enum Part<'a> {
+    Value(&'a Value),
+    Str(&'a str),
+    /// A node, by key, and its subtree.
+    Node(&'a str),
+    /// `children`: the nodes these keys name.
+    Kids(&'a [String]),
 }
 
 /// Indexes a whole node tree; a key twice in one window is refused.
@@ -678,7 +738,10 @@ impl Frame {
         &self.order
     }
 
-    /// Every window's hash, recomputed from what is held, is the one its sender gave.
+    /// Every window's hash, recomputed from what is held, is the one its sender gave; the focus
+    /// names a window held and a node in it, and every window is on one of the displays (what a
+    /// diff's step 8 checks, so a whole frame that breaks it is refused here, not by every diff
+    /// after it).
     pub fn verify(&self) -> Result<(), String> {
         for id in &self.order {
             let w = &self.windows[id];
@@ -687,7 +750,7 @@ impl Frame {
                 return Err(format!("window {id}'s hash is {computed} here; the sender said {}", w.hash));
             }
         }
-        Ok(())
+        self.check_names()
     }
 
     /// The frame as an observe frame's JSON, with each node's `id` and `order`.
@@ -710,7 +773,7 @@ impl Frame {
             return Err(format!("a diff of epoch {} onto a frame of epoch {}", diff.epoch, self.epoch()));
         }
         if diff.base_seq != self.seq() {
-            return Err(format!("a diff from read {} onto read {}; this frame is read {}", diff.base_seq, diff.seq, self.seq()));
+            return Err(format!("a diff from read {} (to read {}) onto a frame of read {}", diff.base_seq, diff.seq, self.seq()));
         }
         // 2. No id twice across the lists; no key twice in one window's ops.
         let w = &diff.windows;
