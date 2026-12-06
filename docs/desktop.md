@@ -494,7 +494,7 @@ The toolbar follows the form factor:
 | Wear OS watch (round screen) | Back, Home, Power, Rotary up / down |
 | Android TV | Back, Home, Power, D-pad and Select |
 | Android Automotive | Back, Home |
-| Android XR | Back, Home, Power, Look left / Recenter / Look right |
+| Android XR | Back, Home, Power, Navigate, Look left / Recenter / Look right, Head speed |
 
 On a phone or a tablet, **hold Option** over the screen for two fingers, as Simulator.app does
 (#1176): two touch points show, the pointer and its mirror around the screen's center. An
@@ -528,6 +528,22 @@ the device is busy fold into one (`sim_core::headnav`). A pop-out window does al
 device it shows (#1536): its toolbar has Look around, the turns and Recenter, a click pinches and
 the pointer gazes, and its calls go out on a line of its own, so nothing one window sends reaches
 another window's device.
+
+An Android XR headset or pair of glasses starts in **Interact**: a click is the hand's pinch (above).
+The toolbar's eye, or ⌘G (Ctrl+G off macOS), switches to **Navigate** (#1135), where the pointer and
+keys move the head instead and a badge over the screen says so: a drag turns it (90° per screen
+width, never past 89° up or down), **hold** W A S D to walk, E or Space and Q to rise and sink, the
+arrows to turn, and scroll to move forward and back along the view. Held keys walk at 1.4 m/s and
+turn 60°/s at the normal speed, speeding up over 0.15 s from rest and stopping the moment the key is
+released (`sim_core::headnav::Held`); the toolbar's speed cycles slow (0.4x), normal and fast
+(2.5x). The window ticks them at its frame rate and sends `xr move` and `xr rotate` on the
+console, one call in flight at a time: steps made while it is busy fold into the next, never queue.
+**?** shows the bindings over the screen, and Esc, ⌘G or the eye again is Interact. Recenter
+levels the head. The key help overlay is the main window's: a pop-out shows the keys on its
+status line. A Vision Pro's Look around keeps its single steps per key press. Drag as `xr rotate`
+steps was chosen over `xr viewport rotate` for want of a booted XR guest to measure both: simee
+has no XR image booted yet (docs/form-factors.md), so it is unmeasured. Headless scenes:
+`android-xr-navigate`, `android-xr-help`.
 
 On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
 the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
