@@ -115,6 +115,15 @@ fn tap(out: &mut Vec<KeyEvent>, usage: u32) {
 /// person types far slower than this.
 pub const ANDROID_KEY_GAP: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// The pause before a `select` chord on an Android guest: the input method is still taking the
+/// text typed just before (it composes the last word), and a Shift or Alt chord that arrives
+/// first is applied to the composing text, not the field. Measured on API 29 (android-29
+/// google_apis, arm64), 2026-12-06, `type` then `select` in Contacts' name field and Settings'
+/// search: with no pause `select all` left nothing selected in 4 of 40 runs and `select left`
+/// x3 took 2 characters instead of 3 in 10 of 30; with a 0.7 s pause between the two calls, 20
+/// of 20 runs were right.
+pub const ANDROID_SELECT_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// The pause on each side of a paste `type` makes on an Android guest (#1120): after the guest
 /// has taken the text, before pressing Paste, and after Paste when more of the text follows.
 /// Neither step tells the host when the guest caught up. The clipboard agent reads the text and
