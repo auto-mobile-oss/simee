@@ -3,6 +3,7 @@
 //! lets the call go on, and whether a running device uses the target. `sim-api` reads the host and
 //! does the work; the rules are here, tested without one.
 
+use crate::apple_setup::quote;
 use crate::tooling_policy::Decision;
 
 /// Headroom left on the volume after a stage, beyond the estimate.
@@ -55,8 +56,19 @@ pub struct GoldenPlan {
 /// golden of the image's package, whatever its shape.
 pub const SHAPE_NOTE: &str = "covers the default shape only: a farm on another profile (a tablet, another screen or data size) adds its own `-create-avd` flags (`-lcd`, `-profile`, `-cores`, `-memory`) to the command, or its next `create` still pays a full first boot";
 
-/// The throwaway AVD's name.
+/// The throwaway AVD's name prefix: [`rebuild_name`] adds a suffix, so a leftover of an
+/// interrupted run never makes the next one fail with "already exists".
 pub const REBUILD_AVD: &str = "golden-rebuild";
+
+/// A throwaway AVD name no other call has: [`REBUILD_AVD`], a dash and random hex (clock
+/// nanoseconds when the OS gives no random bytes).
+pub fn rebuild_name() -> String {
+    let tail = crate::entropy::hex(4).unwrap_or_else(|_| {
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        format!("{:x}{:x}", d.as_secs(), d.subsec_nanos())
+    });
+    format!("{REBUILD_AVD}-{tail}")
+}
 
 impl GoldenPlan {
     /// `goldens`: `(id, revision)` of each golden built from `image`, the revision empty or `None`
@@ -79,10 +91,16 @@ impl GoldenPlan {
     }
 
     /// The command that builds the golden: `None` when one of the installed revision exists.
-    /// `emu -create-avd` makes a throwaway AVD and builds the golden (`simee create` only writes
-    /// the AVD's config), and `emu -delete-avd` removes the AVD at once.
-    pub fn command(&self) -> Option<String> {
-        (!self.current).then(|| format!("emu -create-avd {REBUILD_AVD} -sysdir {} && emu -delete-avd {REBUILD_AVD}", self.sysdir()))
+    /// `emu -create-avd` makes a throwaway AVD `name` and builds the golden (`simee create` only
+    /// writes the AVD's config), and `emu -delete-avd` removes the AVD at once. Both steps carry
+    /// the AVD home and SDK the plan was computed for, since goldens live under the AVD home,
+    /// and `-require-golden` makes the first exit non-zero when no golden comes of it.
+    pub fn command(&self, avd_home: &str, sdk_root: &str, name: &str) -> Option<String> {
+        let env = format!("ANDROID_AVD_HOME={} ANDROID_SDK_ROOT={}", quote(avd_home), quote(sdk_root));
+        let name = quote(name);
+        (!self.current).then(|| {
+            format!("{env} emu -create-avd {name} -sysdir {} -require-golden && {env} emu -delete-avd {name}", quote(&self.sysdir()))
+        })
     }
 }
 
@@ -226,15 +244,18 @@ mod tests {
         assert_eq!(GoldenPlan::new(IMG, "3", &[], 0), None);
         let p = GoldenPlan::new(IMG, "3", &[g("g2", Some("2")), g("g1", None), g("g2", Some("2"))], 1).expect("plan");
         assert_eq!(p.stale, ["g1", "g2"]);
-        let c = p.command().expect("rebuild");
+        let c = p.command("/avd", "/sdk", "golden-rebuild-ab12").expect("rebuild");
         // A new AVD is the only thing that builds a golden; the command names none of the farm's.
+        let env = "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk";
         assert_eq!(
             c,
-            "emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a && emu -delete-avd golden-rebuild"
+            format!(
+                "{env} emu -create-avd golden-rebuild-ab12 -sysdir system-images/android-36/google_apis/arm64-v8a -require-golden && {env} emu -delete-avd golden-rebuild-ab12"
+            )
         );
         assert!(!c.contains("boot") && !c.contains("shutdown"), "booting an existing AVD builds nothing: {c}");
         // No AVD on the image still rebuilds: the golden is the point, not the AVDs.
-        assert!(GoldenPlan::new(IMG, "3", &[g("g2", Some("2"))], 0).and_then(|p| p.command()).is_some());
+        assert!(GoldenPlan::new(IMG, "3", &[g("g2", Some("2"))], 0).and_then(|p| p.command("/a", "/s", "n")).is_some());
     }
 
     #[test]
@@ -243,9 +264,24 @@ mod tests {
         let g = |id: &str, r: &str| (id.to_owned(), Some(r.to_owned()));
         let p = GoldenPlan::new("img", "3", &[g("old", "2"), g("new", "3")], 2).expect("plan");
         assert_eq!(p.stale, ["old"]);
-        assert_eq!(p.command(), None);
+        assert_eq!(p.command("/a", "/s", "n"), None);
         let q = GoldenPlan::new("img", "3", &[g("new", "3")], 0).expect("plan");
-        assert!(q.stale.is_empty() && q.command().is_none());
+        assert!(q.stale.is_empty() && q.command("/a", "/s", "n").is_none());
+    }
+
+    #[test]
+    fn the_command_quotes_a_home_and_sdk_with_spaces() {
+        let p = GoldenPlan::new("system-images;android-36;google_apis;arm64-v8a", "3", &[("g".into(), None)], 0).expect("plan");
+        let c = p.command("/Users/a b/.android/avd", "/Users/it's/sdk", "n").expect("rebuild");
+        let env = r"ANDROID_AVD_HOME='/Users/a b/.android/avd' ANDROID_SDK_ROOT='/Users/it'\''s/sdk' emu";
+        assert_eq!(c.matches(env).count(), 2, "{c}");
+    }
+
+    #[test]
+    fn each_rebuild_gets_its_own_throwaway_name() {
+        let (a, b) = (rebuild_name(), rebuild_name());
+        assert_ne!(a, b);
+        assert!(a.starts_with("golden-rebuild-") && a.len() > REBUILD_AVD.len() + 1, "{a}");
     }
 
     #[test]

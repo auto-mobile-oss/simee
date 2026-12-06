@@ -206,6 +206,8 @@ impl Rules {
 /// What a call reads from the host, so tests give it fakes.
 pub struct HostView<'a> {
     pub sdk: &'a Sdk,
+    /// The AVD home the call computed for: goldens live under it, so a rebuild command names it.
+    pub avd_home: &'a Path,
     pub state: &'a Path,
     /// A fresh `tooling_inventory` (no sizes): called before each switch.
     pub inventory: Box<dyn Fn() -> Value + 'a>,
@@ -287,7 +289,7 @@ fn avds_of(inventory: &Value, id: &str) -> Vec<String> {
 
 /// The golden step of a system image's switch: which goldens are stale and how to rebuild.
 /// `installed` is the revision now in place.
-fn golden_step(inventory: &Value, id: &str, installed: &str) -> Value {
+fn golden_step(inventory: &Value, id: &str, installed: &str, avd_home: &Path, sdk_root: &Path) -> Value {
     if !id.starts_with("system-images;") {
         return Value::Null;
     }
@@ -301,8 +303,8 @@ fn golden_step(inventory: &Value, id: &str, installed: &str) -> Value {
         .collect();
     match tooling_apply::GoldenPlan::new(id, installed, &goldens, avds_of(inventory, id).len()) {
         Some(p) => {
-            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(), "shape": tooling_apply::SHAPE_NOTE,
-            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden) and deletes it; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"})
+            json!({"status": if p.current { "current" } else { "stale" }, "stale": p.stale, "rebuild": p.command(&avd_home.to_string_lossy(), &sdk_root.to_string_lossy(), &tooling_apply::rebuild_name()), "shape": tooling_apply::SHAPE_NOTE,
+            "note": "the rebuild creates a throwaway AVD on the image (the only step that builds a golden; `-require-golden` makes it fail when none is built) and deletes it, under the AVD home and SDK named in the command; apply doesn't run it, since it boots a device. The build removes the stale goldens when it publishes"})
         }
         None => json!({"status": "none", "note": "no golden or AVD uses this image"}),
     }
@@ -585,7 +587,7 @@ fn apply_one(h: &HostView, rules: &Rules, o: &ApplyOptions, inventory: &Value, i
             id,
             "applied",
             json!({"from": a.from, "to": a.to, "dir": a.dest, "rollback_copy": a.previous, "by": who, "notes": consequences(id, &avds),
-                   "golden": golden_step(inventory, id, to), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
+                   "golden": golden_step(inventory, id, to, h.avd_home, h.sdk.root()), "undo": format!("`tooling_rollback` with item \"{id}\"")}),
         ),
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": to})),
     }

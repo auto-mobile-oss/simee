@@ -199,6 +199,7 @@ impl Changing {
     fn with<'a>(&'a self, sdk: &'a emu_sdk::Sdk) -> change::HostView<'a> {
         change::HostView {
             sdk,
+            avd_home: &self.env.avd_home,
             state: &self.state,
             // Fresh each time: the processes are listed again, so a device that started or stopped
             // since the last look is seen.

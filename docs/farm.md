@@ -483,9 +483,16 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
    nothing, so the rebuild uses a throwaway AVD and leaves every farm device alone:
 
    ```bash
-   emu -create-avd golden-rebuild -sysdir system-images/android-36/google_apis/arm64-v8a \
-     && emu -delete-avd golden-rebuild   # one boot to the launcher builds the golden; the golden stays
+   ANDROID_AVD_HOME=~/.android/avd ANDROID_SDK_ROOT=~/Library/Android/sdk \
+     emu -create-avd golden-rebuild-3fa9c1d2 -sysdir system-images/android-36/google_apis/arm64-v8a -require-golden \
+     && ANDROID_AVD_HOME=~/.android/avd ANDROID_SDK_ROOT=~/Library/Android/sdk \
+     emu -delete-avd golden-rebuild-3fa9c1d2   # one boot to the launcher builds the golden; the golden stays
    ```
+
+   The command `apply` prints names the AVD home and SDK it was computed for (goldens live under the
+   AVD home), a fresh throwaway name each time (a leftover of an interrupted run never blocks a
+   rerun), and `-require-golden`: without it `-create-avd` only warns when it can't build a golden
+   (an x86_64 image on Apple silicon, a failed boot); with it the command exits non-zero and says why.
 
    Later `create`s on that image start from the golden, with no first boot.
 
