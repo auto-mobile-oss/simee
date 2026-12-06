@@ -16,43 +16,77 @@ specifies; [Gaps in the first cut](#gaps-in-the-first-cut) lists each difference
 The commands are `observe` and `watch`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device}`: one read of every window. When the reader can't run, `observe` fails and says
-  why (another UiAutomation client holds the connection, the reader isn't built, the device isn't
-  booted). There is no fallback reader in v1.
-- `watch {device, cursor, wait_ms}`: a long poll on a cursor, the way `prefs_watch` works. simee keeps
-  the reader's stream; `watch` answers the diffs after `cursor` at once if there are any, otherwise it
-  waits up to `wait_ms` for the next one. The answer carries the cursor to pass next. A cursor simee no
-  longer holds answers with a full `observe` frame instead of diffs. simee never pushes to a client
-  that didn't ask.
-- Android node actions are their own methods: `act {device, window, key, action, args}` runs an
+- `observe {device}`: one read of every window, answered as an observe frame ([The
+  envelope](#the-envelope)). There is no fallback reader in v1: when the reader can't run, `observe`
+  fails with one of the [error codes](#errors).
+- `watch {device, cursor?, wait_ms?}`: a long poll on a cursor, the way `prefs_watch` works (see
+  [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
+  once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
+  client that didn't ask.
+- Node actions are their own methods (#2115): `act {device, window, key, action, args}` runs an
   accessibility action on the node `key` of window `window`, and `global_action {device, action}`
-  runs a global action (back, home, recents, notifications) (#2115).
+  runs a global action (back, home, recents, notifications). They are specified for Android; what they
+  do on iOS is not decided yet.
+
+### Errors
+
+`observe` and `watch` fail the way every sim-api method does, with an error whose message starts with
+a code and a colon (`busy: ...`), so a client can tell the cases apart:
+
+| Code | Meaning |
+| --- | --- |
+| `busy` | Another client holds the platform's accessibility connection (on Android, another UiAutomation client such as uiautomator or an AutoMobile accessibility service). |
+| `not_booted` | The device isn't running, or hasn't finished booting. |
+| `not_built` | The reader isn't built or can't be put on the device (on Android, its dex is missing or stale). |
+| `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
+| `extract` | The reader ran but the read failed. The message carries the reader's reason. |
+
+Bad parameters are the API's usual refusal and carry no code.
 
 ## The envelope
 
-Every `observe` answer is one envelope:
+Every observe frame is one envelope:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `wire` | integer | The format version: `1` for this page. |
+| `frame` | string | `observe` (this envelope) or `diff` ([Diffs](#diffs)). |
 | `platform` | string | `android` or `ios`. |
-| `device` | string | The device as simee names it (the AVD's serial or the simulator's UDID). |
-| `seq` | integer | The reader's read counter. It grows by one per read; a diff's `base_seq` names one. |
+| `device` | string | The device as simee names it (the running emulator's serial, such as `emulator-5554`, or the simulator's UDID). |
+| `epoch` | string | The reader instance: a value the reader picks when it starts, different on every start. `seq` is only meaningful within one `epoch`. |
+| `seq` | integer | The reader's read counter. It grows by one per read within an epoch; a diff's `base_seq` names one. |
 | `captured_ns` | integer | When simee received the read, on the host's raw monotonic clock (`sim_hostclock::mono_ns()`). |
 | `device_uptime_ms` | integer | The device's uptime when the read ended (Android `SystemClock.uptimeMillis()`). |
 | `source` | string | The reader: `uiautomation` (Android) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
-| `display` | object | `{width, height, scale, rotation}` of the display the windows are on (see [Bounds and scale](#bounds-and-scale)). |
+| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
-| `windows` | array | Every window, topmost first (see [Windows](#windows)). |
+| `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
 
 ## Bounds and scale
 
-Every `bounds` is `{x, y, width, height}` in screen pixels, the same space `tap` takes and the same
-shape as `a11y_tree`'s bounds. `display.width` and `display.height` are the display's size in pixels
-as it is turned. `display.scale` is pixels per point: Android's density in dpi divided by 160, iOS's
-screen scale. Dividing a pixel box by `scale` gives points. `display.rotation` is the number of
-clockwise quarter turns from the natural orientation, 0 to 3 (Android's `Surface.ROTATION_*`).
+Every `bounds` is `{x, y, width, height}` in integer pixels of the window's display, the same space
+`tap` takes and the same shape as `a11y_tree`'s bounds. A display's `width` and `height` are its size
+in pixels as it is turned. `scale` is pixels per point.
+
+- Android: pixels are the display's pixels. `scale` is the display's density in dpi divided by 160.
+- iOS: pixels are the screen's framebuffer pixels. `scale` is `UIScreen.nativeScale`, which maps
+  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom. The helper reads
+  frames in points and converts each edge, not the size: `x = round(left * scale)`,
+  `width = round(right * scale) - x`, and the same for `y` and `height`, where `round` rounds half away
+  from zero. Neighboring boxes then stay touching after rounding.
+
+Dividing a pixel box by `scale` gives points, within half a pixel of what the helper read.
+
+`rotation` is how far the display's content is turned from the display's natural orientation, in
+clockwise quarter turns, 0 to 3. The content turns the opposite way to the device: turning a phone a
+quarter turn counterclockwise makes the content turn clockwise, which is `1`.
+
+- Android: `Display.getRotation()`, the `Surface.ROTATION_*` constant (`ROTATION_90` is `1`).
+- iOS: the interface orientation of the scene the windows are in (not the device orientation, which
+  can be face up or locked): `portrait` 0, `landscapeRight` 1, `portraitUpsideDown` 2, `landscapeLeft`
+  3 (`UIInterfaceOrientation.landscapeRight` is `UIDeviceOrientation.landscapeLeft`, the device turned
+  a quarter turn counterclockwise).
 
 ## Windows
 
@@ -62,8 +96,13 @@ clockwise quarter turns from the natural orientation, 0 to 3 (Android's `Surface
 | `kind` | string | `app`, `system`, `keyboard`, `alert`, `status_bar` or `overlay`. |
 | `pid` | integer or null | The owning process, when the platform says. |
 | `app` | string or null | The package (Android) or bundle id (iOS) of the window's content. |
-| `bounds` | object | The window's box, in pixels. |
+| `bounds` | object | The window's box, in pixels of its display. |
+| `display` | integer | The id of the display the window is on, one of the envelope's `displays`. |
+| `layer` | integer | The window's stacking layer, higher on top (Android `getLayer()`, iOS the window level). |
 | `active` | boolean | The window the user is interacting with. |
+| `focused` | boolean | The window has input focus. |
+| `title` | string or null | The window's title, when the platform gives one. |
+| `pip` | boolean | The window is in picture-in-picture. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
 | `root` | node or null | The window's tree; null when the window has no content to read (one being torn down). |
 
@@ -83,24 +122,36 @@ tree"), with two additions:
 - `native` (object): fields only one platform has. Android puts its flag names in `native.flags`; iOS
   puts its traits in `native.traits`.
 
-`id` stays the node's path in this read (`0.2.1`) and `order` its reading order; neither is an
-identity across reads. Bounds are pixels, as above.
+An observe frame's nodes also carry `id`, the node's path from its window's root (`0`, `0.2.1`), and
+`order`, its position in a depth-first, pre-order walk of its window, from 0. Neither is an identity
+across reads: inserting one row changes the path and order of every node after it. So neither is sent
+in a diff or hashed; a receiver derives both from the tree it holds. Bounds are pixels, as above.
 
 ### Keys
 
-- Android: the source node id, the view's accessibility id and virtual id as one 64-bit number in
-  lowercase hex (`AccessibilityNodeInfo.getSourceNodeId()`, reached by reflection). When it can't be
-  read, the key is `p` and the node's path (`p0.1.2`). A key already used in the window gets `#1`,
-  `#2`, ... appended.
+- Android: the source node id (`AccessibilityNodeInfo.getSourceNodeId()`, reached by reflection): the
+  virtual descendant id in the high 32 bits and the view's accessibility id in the low 32, as
+  unpadded lowercase hex (Java's `Long.toHexString`). An ordinary view has virtual id -1, so its key is
+  16 digits starting `ffffffff` (`ffffffff0000002a`); a virtual child's is shorter (`30000002a`). When
+  the id can't be read, the key is `p` and the node's path (`p0.1.2`). A key already used in the
+  window gets `#1`, `#2`, ... appended.
 - iOS: the accessibility element's identity if spike S3 (#2117) shows it stays stable across reads;
   otherwise the node's path, its role and its identifier together. This page is updated when S3 lands.
+
+### Android text and content description
+
+An Android node can have both text and a content description, and `A11yNode` has one `label`. `label`
+and `value` follow `a11y_tree`'s rules (a text field's text is its `value`), and the raw strings are
+also kept in `native`: `native.text` is `getText()` and `native.desc` is `getContentDescription()`,
+each when not empty. A client that needs both reads them there.
 
 ### Android native fields
 
 | `native` field | From |
 | --- | --- |
-| `key` | the node's key (the first cut puts it here; see the gaps) |
 | `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key` |
+| `text` | `getText()` |
+| `desc` | `getContentDescription()` |
 | `class` | `getClassName()` |
 | `resource-id` | `getViewIdResourceName()` |
 | `package` | the node's package, else its window's |
@@ -114,35 +165,89 @@ identity across reads. Bounds are pixels, as above.
 | `collection_item` | `{row, row_span, column, column_span, heading, selected}` |
 | `input_type`, `live_region`, `max_text_length`, `drawing-order` | the numbers Android gives, when not 0 |
 
-Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`); a custom action is
-`custom:<label>`.
+Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
+`custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
 
 ## Hashing
 
 Each window carries a hash so a receiver can check that the tree it built from diffs is the tree the
-reader saw. The rules:
+reader saw. A sender and a receiver written in different languages must get the same bytes, so the
+input is defined to the byte.
 
-- FNV-1a, 64 bits, from the fixed standard offset basis (`0xcbf29ce484222325`), never a per-process
-  seed. Written as 16 lowercase hex digits.
-- Over the window's own fields and then every node in tree order, with no depth limit. Each node
-  contributes its fields in their wire encoding, bounds included, then its child count.
-- The same tree gives the same hash on every host and in every process.
+**What is hashed.** A value built from the window:
+
+- The window's `kind`, `pid`, `app`, `bounds`, `display`, `layer`, `active`, `focused`, `title`,
+  `pip` and `root`. Not `id` (a window resent under its id hashes the same) and not `hash`.
+- For each node, its `key`, `role`, `label`, `value`, `hint`, `identifier`, `bounds`, `enabled`,
+  `focusable`, `focused`, `selected`, `checked`, `heading`, `actions`, `native` and `children` (the
+  child nodes, in order, built the same way). Not `id`, `order` or a diff's `child_keys`.
+- Only those fields: a field added later in v1 isn't hashed, so a receiver that doesn't know it still
+  agrees. `native` is hashed whole, every member it holds.
+- A member whose value is null is left out, so null and absent hash the same. An empty string, array
+  or object is kept.
+- Numbers are the value a JSON parser reads from the text sent (the nearest IEEE 754 binary64), so a
+  sender hashes what it writes, not a more precise value it holds in memory.
+
+**The bytes.** The value is written depth first, each part as a one-byte ASCII tag and its payload:
+
+| Value | Bytes |
+| --- | --- |
+| null (in an array) | `n` |
+| false, true | `f`, `t` |
+| number | `d`, then the binary64 value in 8 bytes, big-endian; `-0` is written as `0` |
+| string | `s`, then its UTF-8 length in bytes as a 4-byte big-endian integer, then the UTF-8 bytes |
+| array | `a`, then its element count as a 4-byte big-endian integer, then each element in order |
+| object | `o`, then its member count (after nulls are left out) as a 4-byte big-endian integer, then each member, sorted by the bytes of its name's UTF-8: the name as a string, then the value |
+
+There are no separators: every part's length is known from its tag, so the stream reads back one way.
+Integers are numbers too (`1080` is the binary64 `1080.0`).
+
+**The hash.** FNV-1a, 64 bits, over that byte stream, from the fixed standard offset basis
+`0xcbf29ce484222325` with the prime `0x100000001b3`, never a per-process seed: for each byte,
+`hash = (hash XOR byte) * prime` modulo 2^64. It is written as 16 lowercase hex digits, zero-padded.
+The same tree gives the same hash on every host and in every process. Over the empty stream it is
+`cbf29ce484222325`; over the one byte `a` (0x61), `af63dc4c8601ec8c`.
+
+**Test vector.** This window (its `id`, `hash`, the root's `id` and `order`, and the null `pid` and
+`value` are not hashed):
+
+```json
+{"id": 7, "kind": "app", "app": "é", "pid": null, "bounds": {"x": 0, "y": 0, "width": 2, "height": 1}, "active": true, "hash": "ignored",
+ "root": {"key": "k", "id": "0", "order": 0, "role": "button", "label": "OK", "value": null, "children": []}}
+```
+
+is these 217 bytes, in hex:
+
+```text
+6f0000000573000000066163746976657473000000036170707300000002c3a97300000006626f756e64736f00000004
+7300000006686569676874643ff000000000000073000000057769647468644000000000000000730000000178640000
+00000000000073000000017964000000000000000073000000046b696e6473000000036170707300000004726f6f746f
+0000000473000000086368696c6472656e610000000073000000036b657973000000016b73000000056c6162656c7300
+0000024f4b7300000004726f6c657300000006627574746f6e
+```
+
+and its hash is `3abc1fd4a24b6e4b`. The hashes in the examples below are computed the same way.
 
 AutoMobile's iOS hasher is the example of what not to do: it is seeded per process, stops at depth 15
 and leaves bounds out, so two processes disagree and a moved element hashes the same.
 
 The reader also keeps a second hash that leaves bounds out, to tell an animation (boxes move,
-structure doesn't) from a change. That one is internal and never sent.
+structure doesn't) from a change. That one is internal, never sent, and not bound by these rules.
 
 ## Diffs
 
-`watch` answers diffs. A diff frame:
+A diff frame:
 
 ```json
 {
   "wire": 1,
+  "frame": "diff",
+  "epoch": "9c41e07a5b2d3f18",
   "seq": 43,
   "base_seq": 42,
+  "captured_ns": 918273912007311,
+  "device_uptime_ms": 183669,
+  "read_ms": 11,
   "windows": {
     "added": [],
     "removed": [],
@@ -151,53 +256,120 @@ structure doesn't) from a change. That one is internal and never sent.
 }
 ```
 
-- `added`: whole windows, in the shape of the envelope's `windows`.
-- `removed`: ids of windows that closed.
-- `changed`: per window, its new `hash` and a list of operations, applied in order:
-  - `{op: "add", key, node}` and `{op: "update", key, node}`: the node's own fields, with `children`
-    replaced by `child_keys`, the keys of its children in order.
-  - `{op: "remove", key}`: the node is gone from this window.
-- A window that changed too much is sent whole, in `added`, under its existing id; the receiver
-  replaces it.
-- A diff also carries `focus`, `display`, and the windows' order (`order`: every id, topmost first)
-  whenever they changed.
+- `epoch`, `seq`, `captured_ns`, `device_uptime_ms` and `read_ms` describe the read the diff leads to,
+  as in the envelope; `base_seq` is the read it starts from, in the same epoch.
+- `windows.removed`: ids of windows that closed. Each window's nodes go with it.
+- `windows.added`: whole windows, in the shape of the envelope's `windows`. An id the receiver already
+  holds is a window sent whole again: it replaces the old one entirely.
+- `windows.changed`: one entry per window that stays, `{id, hash, window?, ops}`:
+  - `hash`: the window's hash after the change.
+  - `window` (present only when one of the window's own fields changed): every field of the window
+    except `id`, `hash` and `root`, plus `root`: the key of its root node, or null. It replaces all of
+    the window's own fields; a field it leaves out is absent afterwards.
+  - `ops`, applied in order:
+    - `{op: "add", key, node}`: a node the window didn't have.
+    - `{op: "update", key, node}`: a node the window has; `node` replaces every one of its fields, and
+      a field it leaves out is absent afterwards.
+    - `{op: "remove", key}`: the node is gone, and with it every node below it that nothing else
+      still reaches (step 5d below). A sender sends one `remove` for the top of each removed subtree.
+    - An op's `node` is the node's fields without `key` (the op's `key` is the node's key, given once),
+      `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
+- `order` (every window id, topmost first), `displays` and `focus`, as in the envelope, each present
+  only when it changed. Absent means unchanged. `focus: null` means no node has input focus now.
+  `order` must be present whenever a window is added or removed.
 
-A receiver applies a diff only to the frame whose `seq` is `base_seq`. It refuses, and keeps what it
-had, when it doesn't hold that frame, when an operation names a window or node it doesn't have, when a
-node's `child_keys` name a node that was never described, or when a window's recomputed hash doesn't
-match. After refusing it asks for an `observe` and starts again from that. Applying a diff to its base
-gives exactly the target frame.
+Sending a window whole in `added` instead of as ops in `changed` is always allowed: when to do it
+("changed too much") is the sender's choice, and a receiver accepts either form.
+
+### Applying a diff
+
+A receiver holds a frame: its epoch and seq, `displays`, `focus`, the window order, and per window its
+own fields, its root key and its nodes by key, each with its fields and `child_keys`. It applies a diff
+to a copy and keeps the copy only if every step passes. Any failed step refuses the whole diff: the
+receiver keeps what it had and starts again from a fresh observe frame (`observe`, or `watch` without
+a cursor).
+
+1. The diff's `epoch` must be the frame's epoch and its `base_seq` the frame's `seq`.
+2. The lists must not conflict: no id twice in `removed`, `added` or `changed`, and no id in more than
+   one of them; within one window's `ops`, no key in more than one op.
+3. Removed: each id must be a window the frame holds; it is dropped with its nodes.
+4. Added: each window is stored whole, replacing a window with the same id if there is one.
+5. Changed: each id must be a window the frame holds (one not removed or added in step 3 or 4). Then:
+   1. `window`, when present, replaces the window's own fields and root key.
+   2. Each op in order: `add` refuses a key the window has; `update` and `remove` refuse a key it
+      doesn't have.
+   3. After the window's last op (not after each op), walk the tree from the root key along
+      `child_keys`. Every key reached must be a node the window holds, and no node may be reached
+      twice (which refuses cycles and a node with two parents).
+   4. Nodes the walk didn't reach are dropped: that is how a removed node's subtree goes.
+6. Every added and changed window's hash, recomputed from what the receiver now holds, must equal the
+   one the diff sent.
+7. `order`, when present, must name every window held now exactly once. When absent, the windows held
+   must be the ones the old order named.
+8. `displays` and `focus` replace the frame's when present. A `focus` must name a window held and a
+   node in it; every window's `display` must be one of the `displays`.
+9. The frame takes the diff's `seq`, `captured_ns`, `device_uptime_ms` and `read_ms`.
+
+Applying a diff to its base gives exactly the target frame.
+
+## Watching
+
+`watch` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?, ended?}`:
+
+- Without a cursor, it starts the device's feed (or joins it) and answers `{cursor, frames: [one
+  observe frame]}`: the base to apply what follows to.
+- With a cursor this feed gave, it answers the frames after it, oldest first, waiting up to `wait_ms`
+  (at most 60000; 0 or absent answers at once) for one. Each is a diff frame whose `base_seq` is the
+  previous frame's `seq`. `frames: []` means nothing changed in the wait. The answer's `cursor` is the
+  one to pass next.
+- A cursor the feed no longer holds (the feed restarted, the reader restarted under a new epoch, or
+  the diffs after it were dropped) answers `reset: true` and `frames: [one observe frame]`: the
+  receiver replaces what it had with it.
+- `ended: true`: the feed has ended (the device stopped); a call without a cursor starts a new one.
+
+A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
+apart by `frame`.
 
 ## Debounce
 
-The reader's timings follow AutoMobile Android's `HierarchyDebouncer.kt`:
+The reader's timings follow AutoMobile Android's `HierarchyDebouncer.kt`. It reads only while someone
+watches, and only after an accessibility event:
 
-- After an accessibility event, it waits 5 ms for more before reading.
-- When a read's structural hash (bounds left out) is the same as the last one, the screen is taken to
-  be animating, and the next read waits until 100 ms after that read.
-- It reads on its own at most once every 250 ms.
-- A diff is produced only when something changed.
+1. An event marks a read pending. A pending read is scheduled after
+   `max(5 ms, 250 ms - time since the last read started)`, and, while the screen counts as animating,
+   no earlier than the end of the animation window. Events that come before it runs join it.
+2. After a read, if its structural hash (bounds left out) is the same as the previous read's, the
+   screen counts as animating, and the window ends 100 ms after that read; otherwise it doesn't count
+   as animating. A read in which nothing changed at all counts as animating too; that only delays the
+   next read.
+3. A diff is sent only when the read differs from the last one sent, bounds included.
+
+So the reader starts at most one event-driven read, and sends at most one unsolicited diff, every
+250 ms. The one read outside that limit is the one a new watcher causes: the newcomer gets it whole and
+the other watchers get a diff to it.
 
 ## Versioning
 
-The envelope and every diff carry `wire`. Within version 1, changes are additive only: a new field, a
-new window kind, a new `native` field, a new action name. A receiver ignores fields it doesn't know.
-Renaming, removing or changing the meaning of a field is version 2.
+Every frame carries `wire`. Within version 1, changes are additive only: a new field, a new window
+kind, a new `native` field, a new action name, a new error code. A receiver ignores fields it doesn't
+know (they aren't hashed). Renaming, removing or changing the meaning of a field is version 2.
 
 ## Example: an observe frame
 
 ```json
 {
   "wire": 1,
+  "frame": "observe",
   "platform": "android",
   "device": "emulator-5554",
+  "epoch": "9c41e07a5b2d3f18",
   "seq": 42,
   "captured_ns": 918273645501234,
   "device_uptime_ms": 183402,
   "source": "uiautomation",
   "read_ms": 18,
-  "display": { "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0 },
-  "focus": { "window": 12, "node": "200000003a" },
+  "displays": [{ "id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0 }],
+  "focus": { "window": 12, "node": "ffffffff0000002a" },
   "windows": [
     {
       "id": 12,
@@ -205,10 +377,15 @@ Renaming, removing or changing the meaning of a field is version 2.
       "pid": 4211,
       "app": "com.example.notes",
       "bounds": { "x": 0, "y": 0, "width": 1080, "height": 2400 },
+      "display": 0,
+      "layer": 1,
       "active": true,
-      "hash": "5f0c2a9e1b7d3c48",
+      "focused": true,
+      "title": "Notes",
+      "pip": false,
+      "hash": "d580262fb682175d",
       "root": {
-        "key": "7fffffff",
+        "key": "ffffffff00000011",
         "id": "0",
         "role": "group",
         "label": null, "value": null, "hint": null, "identifier": null,
@@ -220,7 +397,7 @@ Renaming, removing or changing the meaning of a field is version 2.
         "native": { "class": "android.widget.FrameLayout", "package": "com.example.notes", "flags": ["enabled", "visible_to_user"] },
         "children": [
           {
-            "key": "200000003a",
+            "key": "ffffffff0000002a",
             "id": "0.0",
             "role": "text_field",
             "label": null, "value": "Groceries", "hint": "Title", "identifier": "com.example.notes:id/title",
@@ -233,9 +410,11 @@ Renaming, removing or changing the meaning of a field is version 2.
               "class": "android.widget.EditText",
               "resource-id": "com.example.notes:id/title",
               "package": "com.example.notes",
+              "text": "Groceries",
               "flags": ["clickable", "focusable", "focused", "enabled", "editable", "visible_to_user"],
               "input_type": 16385
-            }
+            },
+            "children": []
           }
         ]
       }
@@ -244,50 +423,58 @@ Renaming, removing or changing the meaning of a field is version 2.
 }
 ```
 
-## Example: a watch diff
+## Example: a watch answer with one diff
 
 The user types one more letter into the title field above.
 
 ```json
 {
-  "wire": 1,
-  "seq": 43,
-  "base_seq": 42,
-  "windows": {
-    "added": [],
-    "removed": [],
-    "changed": [
-      {
-        "id": 12,
-        "hash": "a41d07c3e95b2f10",
-        "ops": [
+  "cursor": "3:43",
+  "frames": [
+    {
+      "wire": 1,
+      "frame": "diff",
+      "epoch": "9c41e07a5b2d3f18",
+      "seq": 43,
+      "base_seq": 42,
+      "captured_ns": 918273912007311,
+      "device_uptime_ms": 183669,
+      "read_ms": 11,
+      "windows": {
+        "added": [],
+        "removed": [],
+        "changed": [
           {
-            "op": "update",
-            "key": "200000003a",
-            "node": {
-              "key": "200000003a",
-              "id": "0.0",
-              "role": "text_field",
-              "label": null, "value": "Groceriess", "hint": "Title", "identifier": "com.example.notes:id/title",
-              "bounds": { "x": 42, "y": 210, "width": 996, "height": 147 },
-              "enabled": true, "focusable": true, "focused": true, "selected": false,
-              "checked": null, "heading": false,
-              "actions": ["focus", "click", "set_text"],
-              "order": 1,
-              "native": {
-                "class": "android.widget.EditText",
-                "resource-id": "com.example.notes:id/title",
-                "package": "com.example.notes",
-                "flags": ["clickable", "focusable", "focused", "enabled", "editable", "visible_to_user"],
-                "input_type": 16385
-              },
-              "child_keys": []
-            }
+            "id": 12,
+            "hash": "67a307dec644e67d",
+            "ops": [
+              {
+                "op": "update",
+                "key": "ffffffff0000002a",
+                "node": {
+                  "role": "text_field",
+                  "label": null, "value": "Groceriess", "hint": "Title", "identifier": "com.example.notes:id/title",
+                  "bounds": { "x": 42, "y": 210, "width": 996, "height": 147 },
+                  "enabled": true, "focusable": true, "focused": true, "selected": false,
+                  "checked": null, "heading": false,
+                  "actions": ["focus", "click", "set_text"],
+                  "native": {
+                    "class": "android.widget.EditText",
+                    "resource-id": "com.example.notes:id/title",
+                    "package": "com.example.notes",
+                    "text": "Groceriess",
+                    "flags": ["clickable", "focusable", "focused", "enabled", "editable", "visible_to_user"],
+                    "input_type": 16385
+                  },
+                  "child_keys": []
+                }
+              }
+            ]
           }
         ]
       }
-    ]
-  }
+    }
+  ]
 }
 ```
 
@@ -299,13 +486,13 @@ nests attributes under `$` from iOS CtrlProxy; its booleans arrive as the string
 
 | AutoMobile | From this format |
 | --- | --- |
-| `text` | `label`; for a `text_field`, `value` (Android puts a field's text in `value`) |
-| `content-desc` | Android `label` when it came from the content description (see the gaps) |
+| `text` | Android: `native.text`. iOS: `label`, or `value` for a `text_field` |
+| `content-desc` | Android: `native.desc` |
 | `value` | `value` |
 | `resource-id` | `identifier` |
 | `class` | `native.class` (Android), `role` (iOS) |
 | `hint-text` | `hint` |
-| `bounds` | `{left, top, right, bottom}` from `bounds`; on iOS divided by `display.scale` to give points, on Android left in pixels |
+| `bounds` | `{left, top, right, bottom}` from `bounds`; on iOS divided by the window's display's `scale` to give points, keeping the fraction; on Android left in pixels |
 | `clickable` | `"true"` when `actions` holds `click` or `native.flags` holds `clickable` |
 | `enabled`, `focusable`, `selected`, `checked` | the booleans, as `"true"`/`"false"`; null leaves the field out |
 | `checkable` | `"true"` when `checked` isn't null |
@@ -314,9 +501,11 @@ nests attributes under `$` from iOS CtrlProxy; its booleans arrive as the string
 | `pane-title` | `native.pane_title` |
 | `actions` | `actions` |
 | `node` | `children`, converted the same way |
-| `displayId` | the window's display (see the gaps) |
+| `displayId` | the window's `display` |
 
-AutoMobile's own bounds are pixels on Android and points on iOS, so only iOS divides by the scale.
+AutoMobile's window info (`ViewHierarchyWindowInfo`) takes `id`, `layer` (its `windowLayer`),
+`focused` (`isFocused`), `display` and the window's `kind` and `app`. AutoMobile's own bounds are
+pixels on Android and points on iOS, so only iOS divides by the scale.
 
 ## The Android reader protocol (first cut)
 
@@ -338,55 +527,69 @@ what simee answers.
 - A window: `id`, `type` (`application`, `input_method`, `system`, `accessibility_overlay`,
   `split_screen_divider`, `magnification_overlay`), `layer`, `b` (`[left, top, right, bottom]` in
   pixels), `active`, `focused`, `display`, `pkg`, `title`, `a11y_focused`, `pip`, and `root`.
-- A node, with short names because a tree is thousands of nodes: `k` (the key), `cls`, `text`,
-  `desc`, `hint`, `id` (resource id), `err`, `sd`, `pane`, `tip`, `uid`, `pkg` (only when it differs
-  from the window's), `b`, `f` (flag bits), `a` (actions), `range`, `coll`, `item`, `it`, `lr`,
-  `max`, `z`, and `c` (children). Empty text fields are left out. Reading stops 256 levels deep.
+- A node, with short names to keep frames small: `k` (the key), `cls`, `text`, `desc`, `hint`, `id`
+  (resource id), `err`, `sd`, `pane`, `tip`, `uid`, `pkg` (only when it differs from the window's),
+  `b`, `f` (flag bits), `a` (actions), `range`, `coll`, `item`, `it`, `lr`, `max`, `z`, and `c`
+  (children). Empty text fields are left out. Reading stops 256 levels deep.
 - A diff: the head, `base` (the `seq` it applies to), `order` (every window id after the change),
   `windows` (windows added or whose fields or root changed, with `r`, the root's key), `gone`
   (windows closed), `nodes` (each added or changed node with its window `w`, its own fields and
   `ck`, its children's keys) and `drop` (`{w, k}` of nodes removed from windows that remain).
 - `Screen` keeps windows and nodes by key while watching. `Screen::apply` refuses a diff whose `base`
-  isn't its `seq`, or that leaves a window reaching a node never described or reaching one twice,
-  and keeps what it had. `Screen::diff` gives the diff between two screens, and applying it gives the
-  second.
+  isn't its `seq`, that leaves a window reaching a node never described or reaching one twice, that
+  puts a node in a window that isn't on screen, or whose `order` names a window never described, and
+  keeps what it had. A `drop` for a window it doesn't hold is ignored. `Screen::diff` gives the diff
+  between two screens, and applying it gives the second.
 - The first `watch` answer is a whole `observe` frame; diffs follow. When a second client starts
   watching, the server reads again, sends the others a diff to that read, and sends the newcomer the
   read whole.
-- `to_a11y` turns a snapshot into one `A11yNode` tree: an `application` root, one `group` per window
-  (bottom first) with `native.window_id`, `window_type`, `layer`, `active`, `display-id`, `package`
-  and `ime`, and each window's nodes under it. The root's `native` has `rotation`, `package` (the
-  focused app), `seq` and `uptime_ms`.
-- Debounce: 5 ms, 100 ms and 250 ms as in [Debounce](#debounce). Its structural hash is FNV-1a 64
-  from the standard offset basis over the whole screen, bounds left out.
+- `to_a11y` turns a screen frame into one `A11yNode` tree: an `application` root, one `group` per
+  window (bottom first) with `native.window_id`, `window_type`, `layer`, `active`, `display-id`,
+  `package` and `ime`, and each window's nodes under it. The root's `native` has `rotation`,
+  `package` (the focused app), `seq` and `uptime_ms`.
+- Debounce: as in [Debounce](#debounce) (`QUICK_MS` 5, `ANIMATION_MS` 100, `INTERVAL_MS` 250). Its
+  structural hash is FNV-1a 64 from the standard offset basis over the whole screen, bounds left out.
 
 ## Gaps in the first cut
 
 Where #2124's code and this spec differ. Each needs a code change before the contract holds.
 
-1. There is no envelope type. Nothing in `wire.rs` produces `wire`, `platform`, `device`,
-   `captured_ns` or `source`; `to_a11y` folds windows into one `A11yNode` tree instead of a
+1. There is no envelope type. Nothing in `wire.rs` produces `wire`, `frame`, `platform`, `device`,
+   `epoch`, `captured_ns` or `source`; `to_a11y` folds windows into one `A11yNode` tree instead of a
    `windows` array. `read_ms` and `device_uptime_ms` exist only as the reader's `ms` and `up`.
 2. No `wire` version field anywhere. The server's `version` is its source hash, which only keeps a
    stale dex from running.
-3. `display` is a list of displays with `dpi` and no `scale`; the spec has one `display` with
-   `scale`. Multi-display reads need either a `display` per window or a list in the envelope.
+3. `displays` entries are `{id, w, h, rot, dpi, name?}`, with `dpi` and no `scale`; the spec's are
+   `{id, width, height, scale, rotation}`.
 4. Window `kind` is Android's type name (`application`, `input_method`, ...), not the shared kinds.
    `alert` and `status_bar` can't come from the type alone; the rule for them is undecided.
-5. Windows have no `pid` (AccessibilityWindowInfo doesn't give one) and no `hash`.
+5. Windows have no `pid` (AccessibilityWindowInfo doesn't give one) and no `hash`. They have
+   `a11y_focused`, and the head has `ime`, which the spec leaves out.
 6. `focus` is `{input, a11y}`, each `{w, k}`; the spec has one `{window, node}`. Where accessibility
    focus goes is undecided.
 7. The node's key is `native.key` after `to_a11y`, not a top-level `key`.
-8. The hash leaves bounds out, covers the whole screen rather than each window, stops with the tree
-   at 256 levels, and is never sent, so a receiver can't check a tree it built from diffs.
+8. The hash leaves bounds out, covers the whole screen rather than each window, mixes Java `char`s
+   (UTF-16 code units) with a `0xff` byte after each field instead of the byte stream in
+   [Hashing](#hashing), stops with the tree at 256 levels, and is never sent, so a receiver can't
+   check a tree it built from diffs.
 9. The diff shape differs: flat `nodes` upserts and `drop` refs across windows, `gone`, `order` and
-   `base`, instead of `windows {added, removed, changed: [{id, hash, ops}]}` and `base_seq`. There is
-   no add/update distinction and no whole-window resend for a window that changed too much.
+   `base`, instead of `windows {added, removed, changed: [{id, hash, window?, ops}]}` and `base_seq`.
+   There is no add/update distinction, no whole-window resend for a window that changed too much,
+   no timing fields, and a `drop` names each removed node rather than the top of its subtree.
 10. The cursor `watch {device, cursor, wait_ms}` isn't there: the reader pushes on a socket, and
-    `sim_android::ui::Watch::next` reads the next diff. The API layer (#2121) owns the cursor.
-11. `to_a11y` keeps `content-desc` or `text` in `label`, not both, so a node with both loses its
-    text; AutoMobile reads both fields.
+    `sim_android::ui::Watch::next` reads the next diff. The API layer (#2121) owns the cursor and the
+    [error codes](#errors) other than `busy` and `extract`.
+11. `to_a11y` keeps `content-desc` or `text` in `label`, not both, and has no `native.text` or
+    `native.desc`, so a node other than a text field that has both loses its text (a text field keeps
+    the description in `label` and the text in `value`); AutoMobile reads both fields.
 12. `rotation` is reported per display as a quarter-turn count and on the root as `native.rotation`;
     the envelope has none.
 13. iOS: nothing yet (#2117, #2118); `source: "axserver"`, `native.traits` and the iOS key rule are
     unimplemented.
+14. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
+    `global_action` are #2115's work.
+15. `seq` is a per-process counter (`SimeeUi.SEQ`) that starts at 1 again when the server restarts,
+    and nothing names the reader instance, so a stale `base` can match a different tree.
+16. `Screen::apply` refuses and accepts differently from [Applying a diff](#applying-a-diff): it also
+    refuses a node in a window that isn't on screen and an `order` naming a window never described,
+    and it ignores a `drop` for a window it doesn't hold, where the spec refuses.
