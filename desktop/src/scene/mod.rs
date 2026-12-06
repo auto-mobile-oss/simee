@@ -42,6 +42,7 @@ mod layout;
 mod motion;
 pub mod pane_env;
 mod pick;
+pub mod script;
 
 pub use sim_core::hinge;
 pub use sim_core::screen_hold;
@@ -267,6 +268,8 @@ pub struct Live {
     /// The second device standing beside the selected one in the 3D view (a head unit showing
     /// the iPhone's CarPlay screen), when there is one ([`Companion`]).
     pub companion: Option<Companion>,
+    /// A headless run's `--scene-script` while it plays ([`script`], #2153).
+    pub script: Option<script::Run>,
 }
 
 /// The 3D view's switch, and the view itself.

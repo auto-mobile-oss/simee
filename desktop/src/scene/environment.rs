@@ -126,6 +126,16 @@ impl Live {
         self.fixed = true;
         self.pinned_at = None;
     }
+
+    /// A scripted capture's moment (`--scene-script`, #2153): the motion drawn `seconds` into the
+    /// capture clock, and the quality pinned (the settings' own, else high) so the governor, which
+    /// follows frame times, never changes a frame.
+    pub fn pin(&mut self, seconds: f32) {
+        self.pinned_at = Some(seconds);
+        if let Some(r) = self.resolved.as_mut() {
+            r.quality.get_or_insert(Quality::High);
+        }
+    }
 }
 
 /// The frame times of the scene's draws and the governor choosing a quality from them.

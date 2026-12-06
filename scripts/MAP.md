@@ -8,6 +8,7 @@
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
 - `bench/ios-clone.sh` (iOS device creation: a clone of a golden against `simctl create`, time to a booted device and disk per device; `bench/run-all.sh` lists it as `ios-clone`)
+- `bench/ui-observe.sh` (`observe` and `watch` on an AVD: cold and warm time to a parsed tree, reply bytes, input to first diff, the reader's CPU; `ui-observe-call.py` makes the calls) (#2104)
 - `brand.sh` (redraws `assets/brand/` from `sim_core::mark`)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)

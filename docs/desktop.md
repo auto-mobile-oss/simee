@@ -429,7 +429,7 @@ it adds 1,338,496 B to the stripped binary (32,950,904 → 34,289,400 B, Linux x
 and no measurable startup time.
 
 **Headless runs keep their own state (#1566).** A headless run (`--snap`, `--tree`, `--script`,
-`--video`, `--list-scenes`) reads and writes a new private folder (`simee-state-desktop-headless-*`
+`--video`, `--scene-script`, `--list-scenes`) reads and writes a new private folder (`simee-state-desktop-headless-*`
 under the temp directory, 0700) instead of simee's state directory, unless `SIMEE_STATE_DIR`
 names one: the host's saved finishes and environments don't change a render, and a scripted
 click in the Look menu doesn't change them. It names the folder on stderr
@@ -439,6 +439,26 @@ process is gone. The desktop's tests never resolve the user's state directory ei
 process gives sim-api a private folder (`desktop/src/state_dir.rs`, #1565). Only a headless run
 or a test is ever made private; a desktop binary built by `cargo test` still uses the user's
 state directory when launched as a window.
+
+**Scene timelines headless (#2153).** `--scene-script FILE` plays a `scene_play` script (the
+same JSON as the API's `script`: `{name?, device?, steps: [...]}` or a bare array of steps, see
+docs/api.md `scene_play`) in a headless run on Rune's capture clock, so a timeline renders
+frame-exact into `--video`, `--out`/`--frames` or `--snap --at`:
+`SIMEE_VIEW=3d simee-desktop --scene foldable --scene-script tour.json --fps 30 --video tour.mp4`.
+Each call lands at its own time on that clock (the frames don't depend on `--fps`), steps with no
+`device` turn the scene's selected one, and a `hinge` step moves the selected foldable's drawn
+hinge on its own profile (as the slider does; the step's `duration_ms` doesn't time it). While it
+plays, the environment's motion is drawn at the script's time, its quality is pinned (the
+settings' own, else high) and its HUD holds one line, so the same script renders byte-identical
+frames twice. The script starts from the run's own view (its camera and the body's turn), so a
+flip-only script under `SIMEE_SCENE_CAMERA=front` keeps the front camera. Without `--frames` or
+`--duration`, or with `--duration auto`, the run lasts the script, its end frame included (the
+frame at the script's end or the first after it); a `--frames` or `--duration` the run gives is
+kept, and with Rune's own `--script` and no length Rune's rule holds (its `end` mark, else a second
+after its last event), so give that script an `end` mark at or after the scene script's end. It
+needs a capture flag; a missing or invalid script, or one the scene can't play (a `flip` with no
+device selected), ends the run with exit status 2 before Rune starts, leaving no capture behind. `scripts/media/loops.sh`
+renders its loops this way.
 
 **Scripted windows (#251).** A window started with `--window-script` is driven by its script
 and looks like any live window, so it shows a note under the stage ("Scripted run

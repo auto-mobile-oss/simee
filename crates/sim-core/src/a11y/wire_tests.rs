@@ -311,6 +311,88 @@ fn only_the_listed_fields_are_hashed_and_native_is_hashed_whole() {
     assert_ne!(window_hash(&moved), window_hash(&w), "bounds are hashed");
 }
 
+/// #2142 4: a sender may leave `children` off a leaf (or send null); it hashes as `[]`, the tree a
+/// receiver rebuilds, so the frame still verifies.
+#[test]
+fn a_leaf_without_children_hashes_as_an_empty_list() {
+    let w = window(1, "app", 1, Some(node("r", "R", 0, vec![node("a", "A", 10, vec![])])));
+    let mut bare = w.clone();
+    bare["root"]["children"][0].as_object_mut().expect("leaf").remove("children");
+    let mut null = w.clone();
+    null["root"]["children"][0]["children"] = Value::Null;
+    assert_eq!(window_hash(&bare), window_hash(&w));
+    assert_eq!(window_hash(&null), window_hash(&w));
+    bare["hash"] = json!(window_hash(&bare));
+    Frame::new(&frame_value(1, vec![bare], Value::Null)).expect("frame").verify().expect("a leaf without children verifies");
+}
+
+/// The receiver's hash, written straight from what it holds, is the hash of the window as JSON.
+#[test]
+fn a_held_windows_hash_is_its_values() {
+    for f in [base(), target()] {
+        for (id, held) in &f.windows {
+            assert_eq!(held.computed_hash(), window_hash(&held.value(*id, true)), "window {id}");
+        }
+    }
+}
+
+/// #2142 1: a whole frame whose window is on a display it doesn't list (or whose focus names a
+/// node it doesn't hold) is refused when it arrives, as a diff that led to it would be (step 8),
+/// not by every diff after it.
+#[test]
+fn a_whole_frame_is_checked_for_what_its_displays_and_focus_name() {
+    let mut v = frame_value(1, vec![window(12, "app", 1, Some(node("r", "R", 0, vec![])))], Value::Null);
+    v["displays"][0]["id"] = json!(1);
+    let err = Frame::new(&v).expect("frame").verify().expect_err("window 12 on display 0, which isn't listed");
+    assert!(err.contains("window 12 is on display Some(0)"), "{err}");
+    let mut v = frame_value(1, vec![window(12, "app", 1, Some(node("r", "R", 0, vec![])))], json!({"window": 12, "node": "x"}));
+    let err = Frame::new(&v).expect("frame").verify().expect_err("the focus names a node not held");
+    assert!(err.contains("focus names node x"), "{err}");
+    v["focus"] = json!({"window": 12, "node": "r"});
+    Frame::new(&v).expect("frame").verify().expect("a good frame verifies");
+}
+
+/// #2142 5: what applying one diff costs on a large screen (a window of `NODES` nodes, one label
+/// changed): the copy and the rehash of the changed window. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn applying_a_diff_to_a_large_screen() {
+    const NODES: usize = 5000;
+    let screen = |label: &str| {
+        let rows: Vec<Value> = (0..NODES).map(|i| node(&format!("n{i}"), if i == 0 { label } else { "row" }, i as i32, vec![])).collect();
+        Frame::new(&frame_value(1, vec![window(12, "app", 1, Some(node("r", "R", 0, rows)))], Value::Null)).expect("frame")
+    };
+    let (a, mut b) = (screen("Off"), screen("On"));
+    b.head.insert("seq".into(), json!(2));
+    let d = a.diff(&b);
+    let rounds = 50;
+    let mut times: Vec<std::time::Duration> = (0..rounds)
+        .map(|_| {
+            let mut f = a.clone();
+            let start = std::time::Instant::now();
+            f.apply(&d).expect("applies");
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    let per = times[rounds / 2];
+    let held = &b.windows[&12];
+    let median = |f: &dyn Fn() -> String| {
+        let mut t: Vec<std::time::Duration> = (0..rounds)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(f());
+                start.elapsed()
+            })
+            .collect();
+        t.sort();
+        t[rounds / 2]
+    };
+    let direct = median(&|| held.computed_hash());
+    let through_value = median(&|| window_hash(&held.value(0, false)));
+    eprintln!("apply on {NODES} nodes: {per:?} per diff; its rehash {direct:?} (through a Value: {through_value:?}); medians of {rounds}");
+}
+
 // ---- Diffs ------------------------------------------------------------------------------------
 
 #[test]
@@ -570,5 +652,5 @@ fn step_9_the_frame_takes_the_reads_fields() {
         "the envelope's other fields stay"
     );
     let again = f.apply(&d).expect_err("the same diff twice");
-    assert!(again.contains("from read 1 onto read 2"), "{again}");
+    assert!(again.contains("a diff from read 1 (to read 2) onto a frame of read 2"), "names the read it leads to as that: {again}");
 }
