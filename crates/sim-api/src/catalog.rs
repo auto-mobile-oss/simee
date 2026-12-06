@@ -290,6 +290,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "logs" && params.get("stop_stream").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return Some(Effect::Set);
     }
+    // `watch` reads; `stop: true` ends the device's feed, which every caller in the process shares
+    // (their next poll starts a new one and is reset), as `logs {stop_stream: true}` does.
+    if method == "watch" && params.get("stop").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Some(Effect::Set);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -531,6 +536,18 @@ mod tests {
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": false})), Some(Effect::Read));
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": null})), Some(Effect::Read));
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": true})), Some(Effect::Set));
+    }
+
+    /// `observe` and `watch` read, until `watch {stop: true}` ends the device's shared feed.
+    #[test]
+    fn watch_with_stop_sets() {
+        use serde_json::json;
+        assert_eq!(call_effect("observe", &json!({"device": "d"})), Some(Effect::Read));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "stop": true})), Some(Effect::Read));
+        assert_eq!(call_effect("watch", &json!({"device": "d"})), Some(Effect::Read));
+        assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": false})), Some(Effect::Read));
+        assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": null})), Some(Effect::Read));
+        assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": true})), Some(Effect::Set));
     }
 
     /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then

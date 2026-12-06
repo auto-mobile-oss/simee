@@ -329,9 +329,13 @@ one CLI command), one per device, shared by every caller:
   the diffs after it were dropped) answers `reset: true` and `frames: [one observe frame]`: the
   receiver replaces what it had with it.
 - `ended: true`: the feed has ended: the reader failed (`error` says why, with its
-  [code](#errors)), a `stop` ended it, or nobody read it for 5 minutes. A call without a cursor
-  starts a new one.
-- `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection.
+  [code](#errors)), a `stop` ended it, or nobody read it for 5 minutes. A caller that comes back
+  with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
+  feeds), not a reset. A call without a cursor starts a new one.
+- `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
+  and answers `stopped: true` and `ended: true`. A cursor whose feed had already ended, or that
+  names no feed this process runs (another process's, or garbage), stops nothing: `stopped: false`
+  and a `note` saying which. On iOS `stop` answers `unsupported`, as `watch` does.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
   reset.
 

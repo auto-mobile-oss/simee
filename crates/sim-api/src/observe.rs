@@ -12,8 +12,10 @@
 //!   holds (another feed's, or one from before a reset, or one whose diffs were dropped) answers
 //!   `reset: true` with the whole frame as of now. A feed's thread takes the reader's diffs into a
 //!   ring of at most 16 MiB; one nobody reads for 5 minutes ends on its own and lets go of the
-//!   reader's connection, and `stop: true` with a cursor ends it at once. `ended: true` says the
-//!   feed has ended, with `error` saying why when the reader failed.
+//!   reader's connection, and `stop: true` with a cursor ends it at once (`stopped` says whether it
+//!   did). `ended: true` says the feed has ended, with `error` saying why when the reader failed;
+//!   a caller that comes back with the cursor of a feed that ended reads that, from the last
+//!   [`TOMBSTONES`] ended feeds this process remembers.
 //!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
@@ -51,6 +53,10 @@ const FEED_BYTES: usize = 16 << 20;
 
 /// The most feeds one process runs at once (each has a thread and a reader connection).
 pub const MAX_FEEDS: usize = 64;
+
+/// How many ended feeds a process remembers, so a caller that returns with an ended feed's cursor
+/// reads `ended` (and why) instead of a reset.
+pub const TOMBSTONES: usize = 1024;
 
 /// How often a feed's thread wakes to see whether it has ended or gone idle.
 const TICK: Duration = Duration::from_millis(250);
@@ -98,6 +104,11 @@ pub enum Change {
 
 /// A device's reader.
 pub trait Reader: Send {
+    /// Whether this reader can run at all: a platform without one says why, for calls (`watch`'s
+    /// `stop`) that otherwise wouldn't reach it.
+    fn available(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// One observe frame of every window.
     fn observe(&mut self, device: &str) -> Result<Value, String>;
     /// A watch: the frame now, then each change.
@@ -121,6 +132,10 @@ pub struct Unavailable {
 pub const IOS_NOT_YET: &str = "observe and watch aren't on iOS devices yet: their reader, an in-device accessibility helper, is #2118";
 
 impl Reader for Unavailable {
+    fn available(&mut self) -> Result<(), String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
     fn observe(&mut self, _: &str) -> Result<Value, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
@@ -141,8 +156,9 @@ impl AndroidReader {
         AndroidReader { android: Some(android) }
     }
 
-    /// adb for a running `device` and the SDK, after the reader's dex is built: `not_booted` and
-    /// `not_built` say why not.
+    /// adb for a running `device` and the SDK: `not_booted` says why not. The reader's dex isn't
+    /// built here: `ui_start` builds it only when the device lacks the current server, so a host
+    /// with no JDK can read a device that already runs it.
     fn ready(&mut self, device: &str) -> Result<(sim_android::apps::Adb, Option<PathBuf>), String> {
         let android = self.android.get_or_insert_with(Android::from_env);
         let d = android.device(device)?;
@@ -150,22 +166,42 @@ impl AndroidReader {
             return Err(coded(code::NOT_BOOTED, format!("{} isn't running; boot it first", d.info.name)));
         }
         let adb = d.adb(android).map_err(|e| coded(code::NOT_BOOTED, e))?;
-        let sdk = android.env.sdk_root.clone();
-        sim_android::ui::dex(sdk.as_deref()).map_err(|e| coded(code::NOT_BUILT, format!("the UI server's dex can't be built: {e}")))?;
-        Ok((adb, sdk))
+        Ok((adb, android.env.sdk_root.clone()))
+    }
+}
+
+/// The coded error for the reader's failure to start: [`reader_error`]'s, except that an `extract`
+/// on a host that holds no built dex (`dex_cached` false) is `not_built` when `build` (the dex
+/// build `ui_start` ran when the device lacked the server) fails too, saying why.
+pub fn start_error(why: String, dex_cached: bool, build: impl FnOnce() -> Result<PathBuf, String>) -> String {
+    let coded_why = reader_error(why);
+    if dex_cached || !coded_why.starts_with("extract: ") {
+        return coded_why;
+    }
+    match build() {
+        Err(e) => coded(code::NOT_BUILT, format!("the UI server's dex can't be built: {e}")),
+        Ok(_) => coded_why,
+    }
+}
+
+/// [`start_error`] for this host's dex cache and `sdk`.
+fn android_start_error(sdk: Option<&std::path::Path>) -> impl FnOnce(String) -> String + '_ {
+    move |why| {
+        let cached = sim_android::ui::cache_dir().join(sim_android::ui::dex_name()).is_file();
+        start_error(why, cached, || sim_android::ui::dex(sdk))
     }
 }
 
 impl Reader for AndroidReader {
     fn observe(&mut self, device: &str) -> Result<Value, String> {
         let (adb, sdk) = self.ready(device)?;
-        adb.ui_start(sdk.as_deref()).map_err(reader_error)?;
+        adb.ui_start(sdk.as_deref()).map_err(android_start_error(sdk.as_deref()))?;
         adb.ui_connect().and_then(|mut c| c.observe_value()).map_err(reader_error)
     }
 
     fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
-        let watch = adb.watch(sdk.as_deref()).map_err(reader_error)?;
+        let watch = adb.watch(sdk.as_deref()).map_err(android_start_error(sdk.as_deref()))?;
         Ok(Box::new(AndroidStream(watch)))
     }
 }
@@ -244,18 +280,60 @@ pub fn watch_args(p: &Value) -> Result<WatchArgs, String> {
 
 /// Runs `observe` or `watch` on the `platform` device `device` (resolved by the dispatcher).
 pub(crate) fn call(reader: &mut dyn Reader, platform: Platform, device: &str, method: &str, p: &Value) -> Result<Value, String> {
+    call_with(&FEEDS, reader, platform, device, method, p)
+}
+
+/// [`call`] with the process's feeds in `feeds` (the tests give their own, with a short idle time).
+fn call_with(
+    feeds: &Mutex<Option<Feeds>>,
+    reader: &mut dyn Reader,
+    platform: Platform,
+    device: &str,
+    method: &str,
+    p: &Value,
+) -> Result<Value, String> {
     match method {
         "observe" => reader.observe(device),
         "watch" => {
+            reader.available()?;
             let args = watch_args(p)?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
             let key = FeedKey { platform, device: device.to_owned() };
+            let ended = |error: Option<String>| {
+                let mut out = json!({"cursor": args.cursor, "frames": [], "ended": true});
+                if let Some(e) = error {
+                    out["error"] = e.into();
+                }
+                out
+            };
             if args.stop {
-                with_feeds(&FEEDS, |f| f.stop(&key, feed_id));
-                return Ok(json!({"cursor": args.cursor, "frames": [], "ended": true}));
+                let mut out = json!({"cursor": args.cursor, "frames": []});
+                match with_feeds(feeds, |f| f.stop(&key, feed_id)) {
+                    Stop::Stopped => {
+                        out["stopped"] = true.into();
+                        out["ended"] = true.into();
+                    }
+                    Stop::Ended(error) => {
+                        out["stopped"] = false.into();
+                        let why = error.map_or_else(String::new, |e| format!(" ({e})"));
+                        out["note"] = format!("nothing was stopped: this cursor's feed had already ended{why}").into();
+                    }
+                    Stop::Unknown => {
+                        out["stopped"] = false.into();
+                        out["note"] = format!(
+                            "nothing was stopped: this cursor names no watch feed of {device} in this process (another process's \
+                             cursor, or one older than the last {TOMBSTONES} ended feeds)"
+                        )
+                        .into();
+                    }
+                }
+                return Ok(out);
             }
-            let feed = feed_for(&FEEDS, key, feed_id, || reader.watch(device))?;
-            Ok(feed.poll(args.cursor.as_deref(), args.wait))
+            match feed_for(feeds, key, feed_id, || reader.watch(device))? {
+                Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait)),
+                Found::Ended(error) => Ok(ended(error)),
+                Found::Start => Err("a watch feed was neither found nor started".into()),
+            }
         }
         other => Err(format!("`{other}` isn't an observe method")),
     }
@@ -280,20 +358,42 @@ fn with_feeds<T>(feeds: &Mutex<Option<Feeds>>, f: impl FnOnce(&mut Feeds) -> T) 
     f(guard.get_or_insert_with(|| Feeds::new(FEED_BYTES, FEED_IDLE, MAX_FEEDS)))
 }
 
-/// The feed for `key`, started with `start` when there is none. `start` (the reader's `watch`,
-/// which may start the reader on the device) runs without the lock; when two calls start the same
-/// feed at once, the first one in is kept and the other's stream is dropped.
+/// The feed for `key` (or that the cursor's feed ended), started with `start` when there is none.
+/// `start` (the reader's `watch`, which may start the reader on the device) runs without the lock;
+/// when two calls start the same feed at once, the first one in is kept and the other's stream is
+/// dropped.
 fn feed_for(
     feeds: &Mutex<Option<Feeds>>,
     key: FeedKey,
     id: Option<u64>,
     start: impl FnOnce() -> Result<Box<dyn Stream>, String>,
-) -> Result<Arc<Feed>, String> {
-    if let Some(feed) = with_feeds(feeds, |f| f.find(&key, id))? {
-        return Ok(feed);
+) -> Result<Found, String> {
+    match with_feeds(feeds, |f| f.find(&key, id))? {
+        Found::Start => {}
+        found => return Ok(found),
     }
     let stream = start()?;
     with_feeds(feeds, |f| f.insert(key, id, stream))
+}
+
+/// What [`Feeds::find`] found for a caller.
+enum Found {
+    /// The device's running feed.
+    Feed(Arc<Feed>),
+    /// The caller's cursor names a feed that ended, with why when the reader failed.
+    Ended(Option<String>),
+    /// No feed: start one.
+    Start,
+}
+
+/// What [`Feeds::stop`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    Stopped,
+    /// The cursor's feed had already ended, with why when the reader failed.
+    Ended(Option<String>),
+    /// The cursor names no feed of the device this process ran.
+    Unknown,
 }
 
 /// What a feed follows: one device.
@@ -303,9 +403,12 @@ struct FeedKey {
     device: String,
 }
 
-/// The feeds of this process, one per device.
+/// The feeds of this process: the running one of each device, and the last [`TOMBSTONES`] that
+/// ended.
 struct Feeds {
     feeds: HashMap<FeedKey, Arc<Feed>>,
+    /// Each ended feed's device, id and why it ended when the reader failed, oldest first.
+    ended: VecDeque<(FeedKey, u64, Option<String>)>,
     capacity: usize,
     idle: Duration,
     most: usize,
@@ -313,50 +416,86 @@ struct Feeds {
 
 impl Feeds {
     fn new(capacity: usize, idle: Duration, most: usize) -> Feeds {
-        Feeds { feeds: HashMap::new(), capacity, idle, most }
+        Feeds { feeds: HashMap::new(), ended: VecDeque::new(), capacity, idle, most }
     }
 
-    /// The feed for `key` a caller gets: a running one, or an ended one when the caller holds its
-    /// cursor (it reads that it ended, and why). `None`: start one, refused when `most` run.
-    fn find(&mut self, key: &FeedKey, id: Option<u64>) -> Result<Option<Arc<Feed>>, String> {
-        let idle = self.idle;
-        self.feeds.retain(|_, feed| {
+    /// Moves the feeds that ended (the reader failed or nobody read them) to the tombstones.
+    fn sweep(&mut self) {
+        let mut gone = Vec::new();
+        self.feeds.retain(|key, feed| {
             let state = feed.state();
-            !state.ended || state.used.elapsed() < idle
-        });
-        if let Some(feed) = self.feeds.get(key) {
-            let mut state = feed.state();
-            if !state.ended || id == Some(feed.id) {
-                state.used = Instant::now();
-                drop(state);
-                return Ok(Some(feed.clone()));
+            if state.ended {
+                gone.push((key.clone(), feed.id, state.error.clone()));
             }
+            !state.ended
+        });
+        for (key, id, error) in gone {
+            self.bury(key, id, error);
         }
-        let running = self.feeds.values().filter(|feed| !feed.state().ended).count();
+    }
+
+    fn bury(&mut self, key: FeedKey, id: u64, error: Option<String>) {
+        self.ended.push_back((key, id, error));
+        while self.ended.len() > TOMBSTONES {
+            self.ended.pop_front();
+        }
+    }
+
+    /// Why feed `id` of `key` ended, when it is one that did.
+    fn tombstone(&self, key: &FeedKey, id: Option<u64>) -> Option<Option<String>> {
+        let id = id?;
+        self.ended.iter().rev().find(|(k, i, _)| k == key && *i == id).map(|(.., error)| error.clone())
+    }
+
+    /// What a caller with feed `id`'s cursor (or none) gets for `key`: the running feed, or that
+    /// the cursor's feed ended (it reads that, and why), or [`Found::Start`]: start one, refused
+    /// when `most` run. A cursor of no feed this process knows gets the running feed, which
+    /// resets it.
+    fn find(&mut self, key: &FeedKey, id: Option<u64>) -> Result<Found, String> {
+        self.sweep();
+        if let Some(feed) = self.feeds.get(key)
+            && (id.is_none_or(|id| id == feed.id) || self.tombstone(key, id).is_none())
+        {
+            feed.state().used = Instant::now();
+            return Ok(Found::Feed(feed.clone()));
+        }
+        if let Some(error) = self.tombstone(key, id) {
+            return Ok(Found::Ended(error));
+        }
+        let running = self.feeds.len();
         if running >= self.most {
             return Err(format!(
                 "{running} watch feeds are running in this process, the most it runs: poll one with its cursor, stop one, or let \
                  one end (a feed nobody reads stops after 5 minutes)"
             ));
         }
-        Ok(None)
+        Ok(Found::Start)
     }
 
     /// Ends the feed for `key` if it is feed `id` (a stale cursor never stops a newer feed).
-    fn stop(&mut self, key: &FeedKey, id: Option<u64>) -> bool {
-        let Some(feed) = self.feeds.get(key).filter(|feed| Some(feed.id) == id) else { return false };
-        feed.end(None);
-        self.feeds.remove(key);
-        true
+    fn stop(&mut self, key: &FeedKey, id: Option<u64>) -> Stop {
+        self.sweep();
+        if let Some(feed) = self.feeds.get(key).filter(|feed| Some(feed.id) == id) {
+            feed.end(None);
+            let id = feed.id;
+            self.feeds.remove(key);
+            self.bury(key.clone(), id, None);
+            return Stop::Stopped;
+        }
+        match self.tombstone(key, id) {
+            Some(error) => Stop::Ended(error),
+            None => Stop::Unknown,
+        }
     }
 
-    fn insert(&mut self, key: FeedKey, id: Option<u64>, stream: Box<dyn Stream>) -> Result<Arc<Feed>, String> {
-        if let Some(feed) = self.find(&key, id)? {
-            return Ok(feed);
+    fn insert(&mut self, key: FeedKey, id: Option<u64>, stream: Box<dyn Stream>) -> Result<Found, String> {
+        match self.find(&key, id)? {
+            Found::Start => {}
+            found => return Ok(found),
         }
         let feed = Feed::start(stream, self.capacity, self.idle)?;
         self.feeds.insert(key, feed.clone());
-        Ok(feed)
+        Ok(Found::Feed(feed))
     }
 }
 

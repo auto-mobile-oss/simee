@@ -161,6 +161,26 @@ fn ios_says_not_yet_with_its_issue() {
         let e = call(s.reader(Platform::Ios), Platform::Ios, "booted", method, &json!({})).expect_err(method);
         assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{method}: {e}");
     }
+    // `stop` too: it says the platform has no reader, not that a feed ended.
+    let e =
+        call(s.reader(Platform::Ios), Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
+    assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{e}");
+}
+
+#[test]
+fn a_start_failure_is_not_built_only_when_the_dex_cant_be_built() {
+    let unbuildable = || Err("the UI server is compiled on this host and found no javac: install a JDK".to_owned());
+    let e = start_error("no javac".into(), false, unbuildable);
+    assert!(e.starts_with("not_built: ") && e.contains("found no javac"), "{e}");
+    // The host holds the dex, or it builds: the failure was something else, and says so.
+    let closed = "the UI server closed the connection";
+    assert_eq!(start_error(closed.into(), true, || panic!("a cached dex isn't built")), format!("extract: {closed}"));
+    assert_eq!(start_error(closed.into(), false, || Ok("x.dex".into())), format!("extract: {closed}"));
+    // A busy or too-old device keeps its code without building anything.
+    let busy = "another UiAutomation client holds the device's accessibility connection";
+    assert!(start_error(busy.into(), false, || panic!("not built for busy")).starts_with("busy: "));
+    let old = "the UI server needs API 29 or later; this device is API 28";
+    assert!(start_error(old.into(), false, || panic!("not built for an old device")).starts_with("unsupported: "));
 }
 
 #[test]
@@ -292,11 +312,21 @@ fn stop_ends_the_feed_now_and_a_stale_cursor_stops_nothing() {
     let dev = device("stop");
     let c0 = cursor(&watch(&mut fake, &dev, json!({})));
     let (feed, _) = parse_cursor(&c0).expect("cursor");
-    let not_it = watch(&mut fake, &dev, json!({"cursor": format!("{}:0", feed + 1), "stop": true}));
-    assert_eq!(not_it["ended"], true);
+    for stale in [format!("{}:0", feed + 1), "x".to_owned()] {
+        let not_it = watch(&mut fake, &dev, json!({"cursor": stale, "stop": true}));
+        assert!(not_it.get("ended").is_none(), "{stale}: {not_it}");
+        assert_eq!(not_it["stopped"], false, "{stale}: {not_it}");
+        assert!(not_it["note"].as_str().is_some_and(|n| n.contains("names no watch feed")), "{stale}: {not_it}");
+    }
     assert!(watch(&mut fake, &dev, json!({"cursor": c0})).get("ended").is_none(), "a stale cursor stopped the feed");
     let stopped = watch(&mut fake, &dev, json!({"cursor": c0, "stop": true}));
-    assert_eq!((stopped["ended"].clone(), stopped["frames"].clone()), (json!(true), json!([])));
+    assert_eq!((stopped["ended"].clone(), stopped["stopped"].clone(), stopped["frames"].clone()), (json!(true), json!(true), json!([])));
+    // Stopping it again stops nothing, and says the feed had ended.
+    let again = watch(&mut fake, &dev, json!({"cursor": c0, "stop": true}));
+    assert!(again.get("ended").is_none() && again["stopped"] == false, "{again}");
+    assert!(again["note"].as_str().is_some_and(|n| n.contains("already ended")), "{again}");
+    // Its cursor reads that it ended, without starting a feed.
+    assert_eq!(watch(&mut fake, &dev, json!({"cursor": c0}))["ended"], true);
     assert_eq!(fake.watches(), 1);
     watch(&mut fake, &dev, json!({}));
     assert_eq!(fake.watches(), 2, "a call without a cursor after a stop starts a new feed");
@@ -308,13 +338,13 @@ fn a_waiting_caller_wakes_when_the_feed_ends() {
     let dev = device("wake");
     let c0 = cursor(&watch(&mut fake, &dev, json!({})));
     let sender = fake.clone();
-    let failer = std::thread::spawn(move || {
+    let failing = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         sender.send(Step::Fail("extract: gone".into()));
     });
     let started = Instant::now();
     let a = watch(&mut fake, &dev, json!({"cursor": c0, "wait_ms": 10_000}));
-    failer.join().expect("the failer");
+    failing.join().expect("the failing thread");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(a["ended"], true, "{a}");
 }
@@ -329,6 +359,33 @@ fn a_feed_nobody_reads_ends_on_its_own() {
     }
     assert!(feed.state().ended);
     assert!(feed.state().error.is_none(), "idle isn't an error");
+}
+
+#[test]
+fn a_caller_back_after_its_feed_went_idle_reads_that_it_ended() {
+    // The process's feeds, with a 40 ms idle time instead of 5 minutes.
+    let feeds = Mutex::new(Some(Feeds::new(FEED_BYTES, Duration::from_millis(40), MAX_FEEDS)));
+    let fake = Fake::default();
+    let mut reader = fake.clone();
+    let dev = device("idle");
+    let mut call = |params: Value| {
+        call_with(&feeds, &mut reader, Platform::Android, &dev, "watch", &params).unwrap_or_else(|e| panic!("watch {params}: {e}"))
+    };
+    let c0 = cursor(&call(json!({})));
+    // Gone for many idle times: the feed ended on its own.
+    std::thread::sleep(Duration::from_millis(400));
+    let back = call(json!({"cursor": c0, "wait_ms": 1000}));
+    assert_eq!((back["ended"].clone(), back["frames"].clone()), (json!(true), json!([])), "{back}");
+    assert!(back.get("reset").is_none() && back.get("error").is_none(), "idle is no error, and no reset: {back}");
+    assert_eq!(cursor(&back), c0);
+    // Asking again still says so, and starts nothing.
+    assert_eq!(call(json!({"cursor": c0}))["ended"], true);
+    assert_eq!(fake.watches(), 1, "the ended feed's cursor started no reader watch");
+    // Without a cursor, a new feed; the old cursor still reads that its feed ended.
+    let fresh = call(json!({}));
+    assert!(fresh.get("ended").is_none() && cursor(&fresh) != c0, "{fresh}");
+    assert_eq!(fake.watches(), 2);
+    assert_eq!(call(json!({"cursor": c0}))["ended"], true);
 }
 
 /// A session with one Android AVD, `pixel`, not running.
@@ -361,7 +418,7 @@ fn the_api_routes_both_methods_to_the_devices_reader() {
     let e = methods::call(&mut s, "watch", &json!({"device": "pixel", "wait_ms": "soon"})).expect_err("bad wait");
     assert!(e.contains("wait_ms"), "{e}");
     let stopped = methods::call(&mut s, "watch", &json!({"device": "pixel", "cursor": cursor(&first), "stop": true})).expect("stop");
-    assert_eq!(stopped["ended"], true);
+    assert_eq!((stopped["ended"].clone(), stopped["stopped"].clone()), (json!(true), json!(true)));
     assert_eq!(fake.watches(), 1);
     let _ = std::fs::remove_dir_all(root);
 }

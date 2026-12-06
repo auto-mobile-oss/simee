@@ -1362,8 +1362,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
-         source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started on \
-         first use and left running; while it runs it holds the device's one UiAutomation connection. iOS: not yet (#2118). \
+         source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
+         first observe or watch and left running until sim_android::ui's ui_stop or a reboot ends it (no API method stops it \
+         yet); while it runs it holds the device's one UiAutomation connection. iOS: not yet (#2118). \
          No fallback: an error starts with its code, busy (another UiAutomation client holds the connection), not_booted, \
          not_built (the reader's dex can't be built), unsupported or extract",
     ),
@@ -1374,8 +1375,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
          cursor (reset: true with a whole observe frame when the cursor's diffs are gone: replace what you hold; ended: the \
-         feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes; a call without a cursor \
-         starts anew; stop: true with a cursor ends it now). Errors as observe's",
+         feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor \
+         from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
+         and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
+         runs). Errors as observe's",
     ),
     (
         "db_list",
