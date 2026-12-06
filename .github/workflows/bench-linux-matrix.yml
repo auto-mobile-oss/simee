@@ -1,3 +1,5 @@
+          # Niced: a 4-vCPU guest on a 4-vCPU runner otherwise starves the runner agent, which then
+          # loses its connection and fails the cell. Both arms run niced, so the comparison holds.
 name: Bench Linux matrix
 
 # emu against the stock emulator across a matrix of configurations on GitHub's x86_64 Ubuntu
@@ -221,7 +223,7 @@ jobs:
           gpu=()
           [ "$GPU" = auto ] || gpu=(--gpu "$GPU")
           ANDROID_HOME="$STOCK_SDK" ANDROID_SDK_ROOT="$STOCK_SDK" \
-            scripts/bench/linux-kvm.sh --api "$API" --tag "$TAG" --cores "$CORES" --ram "$RAM" "${gpu[@]}" \
+            nice -n 10 scripts/bench/linux-kvm.sh --api "$API" --tag "$TAG" --cores "$CORES" --ram "$RAM" "${gpu[@]}" \
             --arms "emu stock" --rounds "$ROUNDS" --settle 30 --window 30 --shots 20 --jank 3 \
             --port 5700 --no-quiet-gate --out bench/results
       - name: Cell summary
