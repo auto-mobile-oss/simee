@@ -297,9 +297,12 @@ fn start_log() -> String {
 
 /// Start logs and pushed dexes older than a minute: what a start whose host was killed left
 /// behind (a start takes at most [`START_LIMIT`], a push seconds). Removed before each start.
+///
+/// Age is the change time (`-cmin`), not the modification time: `adb push` stamps the pushed file
+/// with the host file's mtime, so another start's dex that just finished pushing would look stale.
 fn cleanup_script() -> String {
     format!(
-        "find {DEVICE_TMP} -maxdepth 1 \\( -name 'simee-ui-start-*.log' -o -name '.simee-ui-*.dex.*' \\) -mmin +1 -delete >/dev/null 2>&1; "
+        "find {DEVICE_TMP} -maxdepth 1 \\( -name 'simee-ui-start-*.log' -o -name '.simee-ui-*.dex.*' \\) -cmin +1 -delete >/dev/null 2>&1; "
     )
 }
 

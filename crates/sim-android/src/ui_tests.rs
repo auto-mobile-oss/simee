@@ -675,24 +675,33 @@ fn a_start_removes_what_killed_starts_left() {
     let dir = std::env::temp_dir().join(format!("simee-ui-cleanup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
-    let old: Vec<String> = vec!["simee-ui-start-1-0-5.log".into(), ".simee-ui-0123456789abcdef.dex.1-0-5".into()];
-    let fresh: Vec<String> = vec!["simee-ui-start-2-0-5.log".into(), format!(".{}.2-0-5", dex_name())];
+    let leftovers: Vec<String> = vec!["simee-ui-start-1-0-5.log".into(), ".simee-ui-0123456789abcdef.dex.1-0-5".into()];
     let kept: Vec<String> = vec![dex_name(), "simee-ui.log".into()];
-    for name in old.iter().chain(&fresh).chain(&kept) {
+    // A dex another start just pushed: `adb push` gives it the host file's old mtime, but its ctime
+    // is now, so the real script must keep it.
+    let just_pushed = format!(".{}.2-0-5", dex_name());
+    for name in leftovers.iter().chain(&kept).chain(std::iter::once(&just_pushed)) {
         std::fs::write(dir.join(name), b"x").expect("file");
-    }
-    for name in old.iter().chain(&kept) {
         let ok = Command::new("touch").args(["-t", "202001010000"]).arg(dir.join(name)).status().expect("touch").success();
         assert!(ok);
     }
     let script = cleanup_script().replace(DEVICE_TMP, &dir.to_string_lossy());
-    Command::new("/bin/sh").arg("-c").arg(&script).status().expect("sh");
-    let mut left: Vec<String> =
-        std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    left.sort();
-    let mut want: Vec<String> = fresh.iter().chain(&kept).cloned().collect();
+    assert!(script.contains("-cmin +1") && !script.contains("-mmin"), "{script}");
+    let run = |script: &str| {
+        Command::new("/bin/sh").arg("-c").arg(script).status().expect("sh");
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        left
+    };
+    // Every file's ctime is now: the real script removes nothing, the just-pushed dex included.
+    let mut all: Vec<String> = leftovers.iter().chain(&kept).cloned().chain(std::iter::once(just_pushed.clone())).collect();
+    all.sort();
+    assert_eq!(run(&script), all, "{script}");
+    // Without the age test, it removes exactly the start logs and pushed dexes, never the dex in place.
+    let mut want: Vec<String> = kept.clone();
     want.sort();
-    assert_eq!(left, want, "{script}");
+    assert_eq!(run(&script.replace("-cmin +1 ", "")), want, "{script}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
