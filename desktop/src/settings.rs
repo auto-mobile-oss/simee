@@ -321,12 +321,16 @@ fn migrate(value: serde_json::Value, from: u32) -> Result<Settings, Fallback> {
 }
 
 /// The settings file for this platform, from the environment `var` reads:
-/// `SIMEE_DESKTOP_SETTINGS`, else the app-support (macOS), roaming app-data (Windows) or XDG
+/// `SIMEE_DESKTOP_SETTINGS`, else `$SIMEE_STATE_DIR/desktop.json` (a run with its own state
+/// directory keeps its settings in it, #2109), else the app-support (macOS), roaming app-data (Windows) or XDG
 /// config (elsewhere) directory's `simee/desktop.json`. `None` without a home directory.
 pub fn default_path(os: &str, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     if let Some(p) = var("SIMEE_DESKTOP_SETTINGS") {
         return Some(PathBuf::from(p));
+    }
+    if let Some(dir) = var("SIMEE_STATE_DIR") {
+        return Some(PathBuf::from(dir).join(FILE));
     }
     let dir = match os {
         "macos" => PathBuf::from(var("HOME")?).join("Library/Application Support"),
@@ -773,6 +777,22 @@ mod tests {
         store.flush();
         assert!(!store.persistent());
         assert_eq!(store.take_warning(), None);
+    }
+
+    #[test]
+    fn a_state_dir_holds_the_settings_file_and_the_default_path_is_unchanged_without_one() {
+        fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+            move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+        }
+        let home = &[("HOME", "/Users/me")];
+        let default = default_path("macos", env(home));
+        assert_eq!(default, Some(PathBuf::from("/Users/me/Library/Application Support/simee/desktop.json")));
+        let with = [("HOME", "/Users/me"), ("SIMEE_STATE_DIR", "/run/state")];
+        assert_eq!(default_path("macos", env(&with)), Some(PathBuf::from("/run/state/desktop.json")));
+        let empty = [("HOME", "/Users/me"), ("SIMEE_STATE_DIR", "")];
+        assert_eq!(default_path("macos", env(&empty)), default, "an empty one is unset");
+        let both = [("SIMEE_STATE_DIR", "/run/state"), ("SIMEE_DESKTOP_SETTINGS", "/x.json")];
+        assert_eq!(default_path("macos", env(&both)), Some(PathBuf::from("/x.json")), "the settings override wins");
     }
 
     #[test]

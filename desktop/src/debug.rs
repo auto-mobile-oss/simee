@@ -2666,7 +2666,7 @@ mod tests {
         let calls = PAUSED_CALLS.lock().expect("calls").clone();
         let release = calls.iter().find(|(m, _)| m == "network_release").map(|(_, p)| p.clone()).expect("released");
         assert_eq!((release["id"].as_str(), release["edit"]["rewrite_response"]["status"].as_u64()), (Some("p1"), Some(502)));
-        assert_eq!(d.requests.paused.notice.as_deref(), Some("p1 let go, edited"));
+        assert_eq!(d.requests.paused.notice.as_deref(), Some("p1 let go, dropped"));
         d.due("A", 2001.0);
         wait_idle(&mut d);
         assert!(PAUSED_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "network_paused").count() >= 2, "listed again at once");
