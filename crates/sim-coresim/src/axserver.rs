@@ -1,0 +1,330 @@
+//! iOS observation (#2118): runs the in-device accessibility helper and asks it for the screen.
+//!
+//! The helper ([`AXSERVER_SOURCE`], built by the caller for the device's simulator SDK with
+//! [`AXSERVER_ENTITLEMENTS`] linked into `__TEXT,__entitlements`, as the hinge relay is) reads
+//! SpringBoard's tree and each on-screen app's the way XCTest does, and listens on a Unix socket at a
+//! short host path. [`AxServer::start`] spawns it with [`Device::exec_piped`] (the `spawnWithPath:`
+//! of [`Device::spawn`]) and connects; [`AxServer::observe`] sends one request and parses the
+//! answer with `sim_core::a11y::ios_ax`; dropping the server closes the helper's stdin, and it
+//! exits at EOF (it is killed if it hasn't within `END_WITHIN`). The framing and the parsing are
+//! sim-core's; this is only the transport.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use sim_core::a11y::ios_ax::{self, Observation, Reply, Screen};
+
+use crate::{Device, Error, Result};
+
+/// The in-device program's source and the entitlements it is linked with.
+pub const AXSERVER_SOURCE: &str = include_str!("../native/axserver.m");
+pub const AXSERVER_ENTITLEMENTS: &str = include_str!("../native/axserver.entitlements");
+
+/// How long the helper may take to load its frameworks and listen.
+const READY_WITHIN: Duration = Duration::from_secs(10);
+/// How long a request may take to go out.
+const WRITE_WITHIN: Duration = Duration::from_secs(5);
+/// How long an answer may take beyond the helper's own retry wait: a first read after an app
+/// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
+const ANSWER_SLACK: Duration = Duration::from_secs(30);
+/// How long dropping the server waits for the helper to exit at EOF before killing it.
+const END_WITHIN: Duration = Duration::from_secs(1);
+/// `sockaddr_un.sun_path`'s size on Darwin, its terminating NUL included.
+const SUN_PATH: usize = 104;
+
+/// A running accessibility helper on one device.
+pub struct AxServer {
+    /// The helper's pid; `None` for a test's stand-in, which nothing may signal.
+    pid: Option<i32>,
+    /// The helper's stdin: dropping it is how the helper is stopped.
+    stdin: Option<std::io::PipeWriter>,
+    stream: UnixStream,
+    socket: PathBuf,
+    /// Closed when the helper's stdout reaches EOF (it has exited).
+    exited: mpsc::Receiver<()>,
+    /// The device's UDID, to find its SpringBoard per request (it may restart).
+    udid: Option<String>,
+    screen: Screen,
+    wait_ms: u64,
+}
+
+impl AxServer {
+    /// Starts `program` (the built [`AXSERVER_SOURCE`]) on `device`, which must be booted, and
+    /// connects to it. A helper that says a framework, class or symbol is missing is
+    /// [`Error::Unavailable`].
+    pub fn start(device: &Device, program: &Path) -> Result<Self> {
+        let ty = device.device_type()?;
+        if !(ty.screen_scale > 0.0 && ty.screen_width >= 1.0 && ty.screen_height >= 1.0) {
+            return Err(Error::Unavailable(format!("{}: the device type gives no screen size and scale", ty.name)));
+        }
+        let screen =
+            Screen { scale: ty.screen_scale, width_px: ty.screen_width.round() as u32, height_px: ty.screen_height.round() as u32 };
+        let path = program.to_str().ok_or_else(|| Error::Invalid(format!("{}: not UTF-8", program.display())))?;
+        let socket = socket_path()?;
+        let arg = socket.to_str().ok_or_else(|| Error::Invalid(format!("{}: not UTF-8", socket.display())))?.to_string();
+        let (pid, input, output) = device.exec_piped(path, &[arg], &[])?;
+        Self::from_parts(Some(pid), input, output, socket, Some(device.udid()), screen)
+    }
+
+    /// The server around an already started helper: its pid, stdin and stdout, and the socket it
+    /// was told to listen on. The seam `start` goes through, so a test drives a stand-in.
+    fn from_parts(
+        pid: Option<i32>,
+        input: std::io::PipeWriter,
+        output: impl Read + Send + 'static,
+        socket: PathBuf,
+        udid: Option<String>,
+        screen: Screen,
+    ) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let (exited_tx, exited) = mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("axserver-out".into())
+            .spawn(move || {
+                // The first line says whether it listens; the rest is drained so the helper never
+                // blocks on a full pipe. `exited_tx` drops at EOF.
+                let mut reader = BufReader::new(output);
+                let mut first = String::new();
+                drop(tx.send(reader.read_line(&mut first).map(|_| first)));
+                for _ in reader.lines() {}
+                drop(exited_tx);
+            })
+            .map_err(|e| Error::Invalid(format!("thread: {e}")))?;
+        let unready = |message: String| {
+            if let Some(pid) = pid.filter(|&p| p > 0) {
+                crate::procs::signal(pid, libc::SIGKILL).ok();
+            }
+            std::fs::remove_file(&socket).ok();
+            Err(Error::Service { op: "accessibility helper", message })
+        };
+        match rx.recv_timeout(READY_WITHIN) {
+            Ok(Ok(line)) if line.trim() == "ready" => {}
+            Ok(Ok(line)) if line.trim_start().starts_with("unavailable:") => {
+                let what = line.trim().trim_start_matches("unavailable:").trim().to_string();
+                if let Some(pid) = pid.filter(|&p| p > 0) {
+                    crate::procs::signal(pid, libc::SIGKILL).ok();
+                }
+                return Err(Error::Unavailable(format!("accessibility helper: {what}")));
+            }
+            Ok(Ok(line)) if line.is_empty() => return unready("the helper exited before it listened".into()),
+            Ok(Ok(line)) => return unready(line.trim().to_string()),
+            Ok(Err(e)) => return unready(format!("reading the helper: {e}")),
+            Err(_) => return unready(format!("the helper wasn't listening in {}s", READY_WITHIN.as_secs())),
+        }
+        let stream = match UnixStream::connect(&socket) {
+            Ok(s) => s,
+            Err(e) => return unready(format!("connecting to {}: {e}", socket.display())),
+        };
+        stream.set_write_timeout(Some(WRITE_WITHIN)).ok();
+        Ok(Self { pid, stdin: Some(input), stream, socket, exited, udid, screen, wait_ms: ios_ax::DEFAULT_WAIT_MS })
+    }
+
+    /// How long the helper keeps retrying a process whose accessibility server is still loading
+    /// (default [`ios_ax::DEFAULT_WAIT_MS`]).
+    pub fn set_wait(&mut self, wait: Duration) {
+        self.wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    }
+
+    /// The helper's pid inside the device.
+    pub fn pid(&self) -> Option<i32> {
+        self.pid
+    }
+
+    /// Every window on screen with its tree: SpringBoard's (alerts included) and each on-screen
+    /// app's (its keyboard included), web content hung under its host.
+    pub fn observe(&mut self) -> Result<Observation> {
+        let springboard = self.udid.as_deref().and_then(springboard_pid);
+        match self.request(&ios_ax::observe_request(springboard, self.wait_ms))? {
+            Reply::Observation(o) => Ok(o),
+            Reply::Pong => Err(service("the helper answered pong to observe".into())),
+        }
+    }
+
+    /// Whether the helper answers.
+    pub fn ping(&mut self) -> Result<()> {
+        match self.request(&ios_ax::ping_request())? {
+            Reply::Pong => Ok(()),
+            Reply::Observation(_) => Err(service("the helper answered an observation to ping".into())),
+        }
+    }
+
+    fn request(&mut self, body: &[u8]) -> Result<Reply> {
+        let frame = ios_ax::encode_frame(body).map_err(Error::Invalid)?;
+        self.stream.write_all(&frame).map_err(|e| service(format!("sending to the helper: {e}")))?;
+        let within = Duration::from_millis(self.wait_ms) + ANSWER_SLACK;
+        self.stream.set_read_timeout(Some(within)).ok();
+        let mut header = [0u8; 4];
+        self.stream.read_exact(&mut header).map_err(|e| service(read_error(&e, within)))?;
+        let len = ios_ax::frame_len(header).map_err(service)?;
+        let mut answer = vec![0u8; len];
+        self.stream.read_exact(&mut answer).map_err(|e| service(read_error(&e, within)))?;
+        ios_ax::parse(&answer, self.screen).map_err(service)
+    }
+}
+
+impl Drop for AxServer {
+    /// Closes the helper's stdin (it exits at EOF), waits up to `END_WITHIN` for it to go, and
+    /// kills it if it hasn't; then removes its socket.
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        self.stream.shutdown(std::net::Shutdown::Both).ok();
+        let gone = matches!(self.exited.recv_timeout(END_WITHIN), Err(mpsc::RecvTimeoutError::Disconnected) | Ok(()));
+        if !gone && let Some(pid) = self.pid.filter(|&p| p > 0) {
+            crate::procs::signal(pid, libc::SIGKILL).ok();
+        }
+        std::fs::remove_file(&self.socket).ok();
+    }
+}
+
+/// Reads the screen once: starts the helper, observes, stops it. A caller that observes often
+/// keeps an [`AxServer`].
+pub fn observe(device: &Device, program: &Path) -> Result<Observation> {
+    AxServer::start(device, program)?.observe()
+}
+
+fn service(message: String) -> Error {
+    Error::Service { op: "observe", message }
+}
+
+fn read_error(e: &std::io::Error, within: Duration) -> String {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!("the helper didn't answer in {}s", within.as_secs()),
+        std::io::ErrorKind::UnexpectedEof => "the helper closed the connection (it exited)".into(),
+        _ => format!("reading the helper: {e}"),
+    }
+}
+
+/// A fresh socket path for one helper: in the temp directory when that fits `sun_path`, else `/tmp`.
+fn socket_path() -> Result<PathBuf> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!("simee-ax-{}-{}.sock", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let path = [std::env::temp_dir(), PathBuf::from("/tmp")]
+        .into_iter()
+        .map(|dir| dir.join(&name))
+        .find(|p| p.as_os_str().len() < SUN_PATH)
+        .ok_or_else(|| Error::Invalid(format!("no socket path for {name} fits {SUN_PATH} bytes")))?;
+    std::fs::remove_file(&path).ok();
+    Ok(path)
+}
+
+/// The device's running SpringBoard, from its process tree.
+fn springboard_pid(udid: &str) -> Option<i32> {
+    let root = crate::procs::launchd_sim(udid)?;
+    crate::procs::tree(root).into_iter().find(|&pid| crate::procs::proc(pid).is_some_and(|p| p.name() == "SpringBoard"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+
+    /// A stand-in helper: says `ready`, then answers each frame on `socket` with `answer(request)`;
+    /// exits (closing its stdout) once its stdin reaches EOF.
+    fn stand_in(answer: fn(&serde_json::Value) -> String) -> (AxServer, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        let socket = socket_path().expect("path");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (in_r, in_w) = std::io::pipe().expect("pipe");
+        let (out_r, mut out_w) = std::io::pipe().expect("pipe");
+        let helper = std::thread::spawn(move || {
+            out_w.write_all(b"ready\n").expect("ready");
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut seen = Vec::new();
+            let mut header = [0u8; 4];
+            while conn.read_exact(&mut header).is_ok() {
+                let mut body = vec![0; ios_ax::frame_len(header).expect("len")];
+                conn.read_exact(&mut body).expect("body");
+                let req: serde_json::Value = serde_json::from_slice(&body).expect("json");
+                let reply = answer(&req);
+                seen.push(req);
+                conn.write_all(&ios_ax::encode_frame(reply.as_bytes()).expect("frame")).expect("answer");
+            }
+            // The client hung up; wait for EOF on stdin, as the helper does, then exit.
+            let mut rest = Vec::new();
+            let mut in_r = in_r;
+            in_r.read_to_end(&mut rest).ok();
+            drop(out_w);
+            seen
+        });
+        let server = AxServer::from_parts(None, in_w, out_r, socket, None, IPHONE_17).expect("connects");
+        (server, helper)
+    }
+
+    #[test]
+    fn observe_sends_one_frame_and_parses_the_answer() {
+        let (mut server, helper) = stand_in(|req| match req["op"].as_str() {
+            Some("ping") => r#"{"t":"pong"}"#.into(),
+            _ => r#"{"t":"observe","v":1,"ms":3,"processes":[{"pid":9,"bundle":"a.b","role":"app","tree":
+                {"class":"App","type":1,"children":[{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":
+                [{"class":"B","type":9,"label":"OK","frame":[10,20,30,40]}]}]}}]}"#
+                .into(),
+        });
+        server.ping().expect("pong");
+        let o = server.observe().expect("observation");
+        assert_eq!(o.windows.len(), 1);
+        let ok = &o.windows[0].root.children[0];
+        assert_eq!((ok.label.as_deref(), ok.bounds.map(|b| (b.x, b.y, b.width, b.height))), (Some("OK"), Some((30, 60, 90, 120))));
+        let socket = server.socket.clone();
+        drop(server);
+        let seen = helper.join().expect("helper");
+        assert_eq!(seen[1]["op"], "observe");
+        assert_eq!(seen[1]["wait_ms"], ios_ax::DEFAULT_WAIT_MS);
+        assert!(!socket.exists(), "the socket is removed");
+    }
+
+    #[test]
+    fn a_refusal_is_an_error() {
+        let (mut server, helper) = stand_in(|_| r#"{"t":"error","code":"bad_request","message":"unknown op"}"#.into());
+        match server.observe() {
+            Err(Error::Service { op: "observe", message }) => assert!(message.contains("unknown op"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        drop(server);
+        helper.join().expect("helper");
+    }
+
+    #[test]
+    fn a_helper_missing_an_api_is_unavailable() {
+        let socket = socket_path().expect("path");
+        let (_in_r, in_w) = std::io::pipe().expect("pipe");
+        let out: &[u8] = b"unavailable: XCTAccessibilityFramework userTestingSnapshotForElement:options:error:\n";
+        match AxServer::from_parts(None, in_w, out, socket, None, IPHONE_17) {
+            Err(Error::Unavailable(what)) => assert!(what.contains("XCTAccessibilityFramework"), "{what}"),
+            other => panic!("{:?}", other.err()),
+        }
+    }
+
+    #[test]
+    fn socket_paths_fit_sun_path_and_differ() {
+        let (a, b) = (socket_path().expect("a"), socket_path().expect("b"));
+        assert_ne!(a, b);
+        assert!(a.as_os_str().len() < SUN_PATH);
+    }
+
+    #[test]
+    fn the_helper_looks_up_what_it_needs_and_reads_the_way_the_spikes_found() {
+        for symbol in ["_AXUIElementCreateAppElementWithPid", "AXUIElementGetPid", "_AXSApplicationAccessibilitySetEnabled"] {
+            assert!(AXSERVER_SOURCE.contains(&format!("dlsym(RTLD_DEFAULT, \"{symbol}\")")), "{symbol} is looked up by name");
+        }
+        for needed in [
+            "initForRemoteAccess",
+            "userTestingSnapshotForElement:options:error:",
+            "XCTElementSnapshotRequest",
+            "statesForPredicate:withDescriptor:error:",
+            "focusedApps",
+        ] {
+            assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
+        }
+        // Retried while a process's accessibility server loads.
+        assert!(AXSERVER_SOURCE.contains("c == -25215 || c == -25218"));
+        assert!(AXSERVER_ENTITLEMENTS.contains("com.apple.runningboard.process-state"));
+        // It must not create an AXObserver: one resets the accessibility switches when it exits.
+        assert!(!AXSERVER_SOURCE.contains("AXObserverCreate("));
+    }
+}

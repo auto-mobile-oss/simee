@@ -1,0 +1,231 @@
+use super::*;
+
+// Captured by the helper (crates/sim-coresim/native/axserver.m) on iPhone 17 simulators, 402 x 874
+// points at 3x: Settings with its search field being edited and the keyboard up (iOS 27.2), Maps
+// behind SpringBoard's location prompt (iOS 26.5), and Safari on example.com (iOS 27.2).
+const KEYBOARD: &str = include_str!("../../testdata/a11y-axserver-keyboard-ios27.2.json");
+const ALERT: &str = include_str!("../../testdata/a11y-axserver-alert-ios26.5.json");
+const WEB: &str = include_str!("../../testdata/a11y-axserver-web-ios27.2.json");
+
+const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+
+fn observe(json: &str) -> Observation {
+    match parse(json.as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => panic!("not an observation"),
+    }
+}
+
+fn all(n: &A11yNode) -> Vec<&A11yNode> {
+    let mut out = vec![n];
+    for c in &n.children {
+        out.extend(all(c));
+    }
+    out
+}
+
+fn labeled<'a>(w: &'a Window, label: &str) -> Option<&'a A11yNode> {
+    all(&w.root).into_iter().find(|n| n.label.as_deref() == Some(label))
+}
+
+fn key(n: &A11yNode) -> &str {
+    n.native["key"].as_str().expect("every node has a key")
+}
+
+#[test]
+fn frames_round_trip_and_oversized_ones_are_refused() {
+    let frame = encode_frame(b"{\"op\":\"ping\"}").expect("small");
+    assert_eq!(&frame[..4], &[0, 0, 0, 13]);
+    assert_eq!(frame_len([frame[0], frame[1], frame[2], frame[3]]), Ok(13));
+    assert!(frame_len(((MAX_FRAME + 1) as u32).to_be_bytes()).is_err());
+    assert!(encode_frame(&vec![0; MAX_FRAME + 1]).is_err());
+}
+
+#[test]
+fn the_observe_request_names_springboard_and_the_wait() {
+    let req: Value = serde_json::from_slice(&observe_request(Some(54830), 5000)).expect("json");
+    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "wait_ms": 5000}));
+    let req: Value = serde_json::from_slice(&observe_request(None, DEFAULT_WAIT_MS)).expect("json");
+    assert!(req.get("springboard").is_none());
+    let ping: Value = serde_json::from_slice(&ping_request()).expect("json");
+    assert_eq!(ping["op"], "ping");
+}
+
+#[test]
+fn the_keyboard_is_its_own_window_in_the_app_and_the_edited_field_has_the_focus() {
+    let o = observe(KEYBOARD);
+    let settings: Vec<&Window> = o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.Preferences")).collect();
+    let kinds: Vec<WindowKind> = settings.iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [WindowKind::Application, WindowKind::Application, WindowKind::Keyboard]);
+    let keyboard = settings[2];
+    assert_eq!(keyboard.class.as_deref(), Some("UIRemoteKeyboardWindow"));
+    let q = labeled(keyboard, "Q").expect("the Q key");
+    assert_eq!(q.role, Role::Button);
+    assert_eq!(q.actions, ["click"]);
+    // SpringBoard's windows are the system's.
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.springboard")).all(|w| w.kind == WindowKind::System));
+
+    let focus = o.focus.clone().expect("focus");
+    let window = &o.windows[focus.window];
+    assert!(window.focused);
+    assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
+    assert_eq!(window.bundle_id.as_deref(), Some("com.apple.Preferences"));
+    let field = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
+    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("Search")));
+    assert_eq!(field.native["placeholder"], "Search");
+    // [8, 500, 326, 28] points at 3x.
+    assert_eq!(field.bounds, Some(Bounds { x: 24, y: 1500, width: 978, height: 84 }));
+    assert!(o.errors.is_empty());
+}
+
+#[test]
+fn springboards_alert_window_is_tagged_and_takes_the_focus() {
+    let o = observe(ALERT);
+    let alerts: Vec<(usize, &Window)> = o.windows.iter().enumerate().filter(|(_, w)| w.kind == WindowKind::Alert).collect();
+    assert_eq!(alerts.len(), 1);
+    let (i, alert) = alerts[0];
+    assert_eq!((alert.class.as_deref(), alert.bundle_id.as_deref()), (Some("SBAlertItemWindow"), Some("com.apple.springboard")));
+    assert_eq!(alert.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+    assert!(labeled(alert, "Allow “Maps” to use your location?").is_some());
+    let allow = labeled(alert, "Allow Once").expect("the button");
+    assert_eq!((allow.role, allow.enabled), (Role::Button, Some(true)));
+    assert_eq!(o.focus, Some(Focus { window: i, key: None }));
+    // The app behind it is still read.
+    assert!(o.windows.iter().any(|w| w.bundle_id.as_deref() == Some("com.apple.Maps") && w.kind == WindowKind::Application));
+}
+
+#[test]
+fn a_web_views_content_hangs_under_its_host_with_the_web_content_pid() {
+    let o = observe(WEB);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    // Safari's own tab title says it too; the page's is the one from another process.
+    let page = all(&safari.root)
+        .into_iter()
+        .find(|n| n.label.as_deref() == Some("Example Domain") && n.native.contains_key("pid"))
+        .expect("the page");
+    let web_pid = page.native["pid"].as_i64().expect("a pid");
+    assert_ne!(web_pid, i64::from(safari.pid));
+    let link = labeled(safari, "Learn more").expect("the link");
+    assert_eq!((link.role, link.native["pid"].as_i64()), (Role::Link, Some(web_pid)));
+    let host =
+        all(&safari.root).into_iter().find(|n| n.native.get("class").and_then(Value::as_str) == Some("AXRemoteElement")).expect("host");
+    assert!(key(link).starts_with(key(host)), "{} under {}", key(link), key(host));
+    // The focus is Safari's window when nothing is being edited.
+    assert_eq!(o.focus.as_ref().map(|f| o.windows[f.window].class.as_deref()), Some(Some("MobileSafariWindow")));
+}
+
+#[test]
+fn a_window_that_reports_pixels_is_not_scaled_again() {
+    let o = observe(WEB);
+    let root = o.windows.iter().find(|w| w.class.as_deref() == Some("UIRootSceneWindow")).expect("root scene window");
+    assert_eq!(root.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+    let status = o.windows.iter().find(|w| w.class.as_deref() == Some("SBStatusBarWindow")).expect("status bar window");
+    assert_eq!(status.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+}
+
+#[test]
+fn edges_round_half_away_from_zero() {
+    let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+    "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0, 0, 402, 874], "children": [
+        {"class": "UIView", "frame": [-0.5, 0.5, 1.0, 1.0]},
+        {"class": "UIView", "frame": [1.5, -1.5, 1.0, 1.0]},
+    ]}]}}]});
+    let o = match parse(json.to_string().as_bytes(), Screen { scale: 1.0, width_px: 402, height_px: 874 }).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let kids: Vec<Option<Bounds>> = o.windows[0].root.children.iter().map(|n| n.bounds).collect();
+    // -0.5 -> -1, 0.5 -> 1, 1.5 -> 2, -1.5 -> -2, -0.5 -> -1 (right of the second: 2.5 -> 3).
+    assert_eq!(kids, [Some(Bounds::from_corners(-1, 1, 1, 2)), Some(Bounds::from_corners(2, -2, 3, -1))]);
+}
+
+#[test]
+fn keys_are_structural_and_ignore_ax_identity() {
+    let tree = |ids: [&str; 3]| {
+        json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+        "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "ax": ids[0], "children": [
+            {"class": "B", "type": 9, "identifier": "save", "ax": ids[1]},
+            {"class": "B", "type": 9, "identifier": "dup", "ax": ids[2]},
+            {"class": "B", "type": 9, "identifier": "dup"},
+            {"class": "T", "type": 48, "label": "a/b"},
+        ]}]}}]})
+        .to_string()
+    };
+    let keys = |json: String| -> Vec<String> {
+        let Reply::Observation(o) = parse(json.as_bytes(), IPHONE_17).expect("parses") else { unreachable!() };
+        all(&o.windows[0].root).into_iter().map(|n| key(n).to_string()).collect()
+    };
+    let first = keys(tree(["{pid=7} {uid=[ID:1 hash:0x1]}", "{pid=7} {uid=[ID:2 hash:0x2]}", "x"]));
+    assert_eq!(
+        first,
+        [
+            "a.b/UIWindow[0]",
+            "a.b/UIWindow[0]/button#save",
+            "a.b/UIWindow[0]/button[1]",
+            "a.b/UIWindow[0]/button[2]",
+            "a.b/UIWindow[0]/text[0]"
+        ]
+    );
+    // A rebuilt element (a new AX identity) keeps its key.
+    assert_eq!(keys(tree(["{pid=7} {uid=[ID:9 hash:0x9]}", "{pid=7} {uid=[ID:8 hash:0x8]}", "y"])), first);
+}
+
+#[test]
+fn every_node_of_a_capture_has_a_key_unique_in_its_window() {
+    for json in [KEYBOARD, ALERT, WEB] {
+        let o = observe(json);
+        let mut window_keys = std::collections::HashSet::new();
+        for w in &o.windows {
+            assert!(window_keys.insert(key(&w.root).to_string()), "window key {}", key(&w.root));
+            let mut seen = std::collections::HashSet::new();
+            for n in all(&w.root) {
+                assert!(seen.insert(key(n)), "duplicate key {}", key(n));
+                assert!(n.native.contains_key("ax_id"));
+            }
+        }
+    }
+}
+
+#[test]
+fn roles_follow_the_automation_type_then_the_traits() {
+    use trait_bit as t;
+    assert_eq!(role_for(Some(9), 0), Role::Button);
+    assert_eq!(role_for(Some(45), 0), Role::TextField);
+    assert_eq!(role_for(Some(58), 0), Role::Web);
+    assert_eq!(role_for(Some(44), 0), Role::Button);
+    assert_eq!(role_for(Some(0), t::BUTTON | t::STATIC_TEXT), Role::Button);
+    assert_eq!(role_for(Some(0), t::STATIC_TEXT | t::HEADER), Role::Heading);
+    assert_eq!(role_for(Some(48), t::HEADER), Role::Heading);
+    assert_eq!(role_for(None, t::ADJUSTABLE), Role::Slider);
+    assert_eq!(role_for(None, 1 << 33), Role::Group);
+}
+
+#[test]
+fn a_failed_process_is_an_error_beside_the_others() {
+    let json = json!({"t": "observe", "v": 1, "enabled_app_accessibility": true, "ms": 12.5, "processes": [
+        {"pid": 7, "bundle": "a.b", "role": "app", "error": "com.apple.dt.xctest.automation-support.error 5 (AX -25215)"},
+        {"pid": 8, "role": "springboard", "tree": {"class": "SpringBoard", "type": 1, "children": [{"class": "SBWindow", "type": 2}]}},
+    ]});
+    let Reply::Observation(o) = parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") else { unreachable!() };
+    assert_eq!(
+        o.errors,
+        [ProcessError {
+            pid: 7,
+            bundle_id: Some("a.b".into()),
+            error: "com.apple.dt.xctest.automation-support.error 5 (AX -25215)".into()
+        }]
+    );
+    assert_eq!((o.windows.len(), o.windows[0].kind, o.focus.clone()), (1, WindowKind::System, None));
+    assert_eq!(key(&o.windows[0].root), "pid8/SBWindow[0]");
+    assert!(o.enabled_app_accessibility);
+}
+
+#[test]
+fn pong_error_and_unknown_answers() {
+    assert_eq!(parse(br#"{"t":"pong"}"#, IPHONE_17), Ok(Reply::Pong));
+    let err = parse(br#"{"t":"error","code":"bad_request","message":"unknown op"}"#, IPHONE_17).expect_err("error");
+    assert!(err.contains("bad_request") && err.contains("unknown op"), "{err}");
+    assert!(parse(br#"{"t":"observe","v":2,"processes":[]}"#, IPHONE_17).expect_err("v2").contains("version 2"));
+    assert!(parse(br#"{"t":"later"}"#, IPHONE_17).is_err());
+    assert!(parse(b"not json", IPHONE_17).is_err());
+}

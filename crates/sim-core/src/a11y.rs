@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod ax;
+pub mod ios_ax;
 pub mod uiautomator;
 pub mod wire;
 
