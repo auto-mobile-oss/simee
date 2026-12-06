@@ -440,6 +440,10 @@ pub struct Renderer {
     /// buffers are Vulkan images only and every GL path (the exported readback, the post
     /// callback's readback) aborts in the renderer, so they're never taken.
     gl: AtomicBool,
+    /// GL composes the host frames (a GL backend without [`flags::VULKAN_NATIVE_SWAPCHAIN`], as
+    /// stock runs guests on the GLES encoder): a composed target's pixels are in its GL texture
+    /// and its Vulkan image is stale, so frames are read through GL alone.
+    gl_composed: AtomicBool,
     /// Iovec arrays the renderer may still point at.
     iovs: Mutex<IovStore>,
     /// The Metal present path ([`Renderer::last_posted_surface`]), set up on first use; `None`
@@ -563,6 +567,7 @@ impl Renderer {
             vk: std::sync::OnceLock::new(),
             vk_trust: AtomicU8::new(VkTrust::Unchecked as u8),
             gl: AtomicBool::new(true),
+            gl_composed: AtomicBool::new(false),
             iovs: Mutex::new(IovStore::default()),
             #[cfg(target_os = "macos")]
             metal: OnceLock::new(),
@@ -593,11 +598,40 @@ impl Renderer {
         let _ = FENCE_HANDLER.set(on_fence);
         let gl = renderer_flags & flags::USE_GLES != 0;
         self.gl.store(gl, Ordering::Relaxed);
+        self.gl_composed.store(gl && renderer_flags & flags::VULKAN_NATIVE_SWAPCHAIN == 0, Ordering::Relaxed);
         if !gl {
             // Nothing to check the direct readback against, and nothing else to read with.
             self.vk_trust.store(VkTrust::Trusted as u8, Ordering::Relaxed);
         }
+        if let Err(e) = self.run_ui_tasks_inline() {
+            eprintln!("emu: the renderer's UI-thread tasks keep its default ({e}); GL composition may stall");
+        }
         retry_without_vulkan_cap(features, |f| self.init_attempt(width, height, renderer_flags, f))
+    }
+
+    /// Makes the renderer's "UI thread" tasks run on the thread that hands them over. On macOS
+    /// its GL post worker (GL composition, `VULKAN_NATIVE_SWAPCHAIN` off) runs every post,
+    /// compose and screenshot through `run_on_ui_thread`, which stock gives its Qt UI thread.
+    /// The renderer's default (37.3.10) drops the task, so the first `rcCompose` waits forever
+    /// (#1542). Newer gfxstream's default runs the task inline, as this does: the post worker is
+    /// one thread, so its GL context still has one owner. The table's other entries are kept.
+    fn run_ui_tasks_inline(&self) -> Result<()> {
+        let h = self.handle;
+        let get: GetWindowOps = sym!(h, @GET_WINDOW_OPS);
+        let set: SetWindowOps = sym!(h, @SET_WINDOW_OPS);
+        // SAFETY: get_gfxstream_window_operations returns a reference to the renderer's static
+        // table (never null in practice; checked). Its layout is `WindowOps` (five function
+        // pointers, the order of gfxstream's `gfxstream_window_ops`, and the 40 bytes 37.3.10's
+        // setter copies). set_ copies the struct; our function stays valid for the process.
+        unsafe {
+            let cur = get();
+            if cur.is_null() {
+                return Err(Error::Call("get_gfxstream_window_operations", 0));
+            }
+            let ops = WindowOps { run_on_ui_thread: Some(run_ui_task_inline), ..*cur };
+            set(&ops);
+        }
+        Ok(())
     }
 
     fn init_attempt(&self, width: u32, height: u32, renderer_flags: u64, features: Option<&str>) -> Result<()> {
@@ -1286,6 +1320,12 @@ impl Renderer {
         self.can_read_last_posted() && (!cfg!(target_os = "macos") || VkRead::symbols(self.handle, &self.backend).is_some())
     }
 
+    /// GL composes the host frames ([`Renderer::read_last_posted_to`] reads them through GL, and
+    /// no color buffer's Vulkan image holds them): set at init.
+    pub fn gl_composed(&self) -> bool {
+        self.gl_composed.load(Ordering::Relaxed)
+    }
+
     /// The renderer has a GL backend: [`Renderer::set_post_callback`] works only then.
     pub fn has_gl(&self) -> bool {
         self.gl.load(Ordering::Relaxed)
@@ -1360,6 +1400,10 @@ impl Renderer {
         };
         if cb == 0 {
             return Err(Error::Call("FrameBuffer::getLastPostedColorBuffer", 0));
+        }
+        if self.gl_composed() {
+            // The GL texture is the frame: no flush from the (stale) Vulkan image first.
+            return Self::read_exported(&f, fb, cb, width, height, px);
         }
         let vk = self.vk.get_or_init(|| VkRead::resolve(self.handle, &self.backend, fb));
         match (vk, VkTrust::from(self.vk_trust.load(Ordering::Relaxed))) {
@@ -1769,6 +1813,30 @@ extern "C" fn dma_get_host_addr(gpa: u64) -> *mut c_void {
 
 extern "C" fn dma_unlock(_gpa: u64) {}
 
+/// gfxstream's `gfxstream_window_ops`: what the renderer asks of the host window.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WindowOps {
+    is_current_thread_ui_thread: Option<extern "C" fn() -> bool>,
+    run_on_ui_thread: Option<extern "C" fn(Option<extern "C" fn(*mut c_void)>, *mut c_void, bool)>,
+    paint_multi_display_window: Option<extern "C" fn(u32, u32) -> bool>,
+    is_folded: Option<extern "C" fn() -> bool>,
+    get_folded_area: Option<extern "C" fn(*mut c_int, *mut c_int, *mut c_int, *mut c_int) -> bool>,
+}
+
+type GetWindowOps = unsafe extern "C" fn() -> *const WindowOps;
+type SetWindowOps = unsafe extern "C" fn(*const WindowOps);
+const GET_WINDOW_OPS: &str = "_ZN9gfxstream4host31get_gfxstream_window_operationsEv";
+const SET_WINDOW_OPS: &str = "_ZN9gfxstream4host31set_gfxstream_window_operationsERK20gfxstream_window_ops";
+
+/// The renderer's `run_on_ui_thread`: runs the task now, on the calling thread (see
+/// [`Renderer::run_ui_tasks_inline`]). `wait` needs nothing more: the task is done on return.
+extern "C" fn run_ui_task_inline(task: Option<extern "C" fn(*mut c_void)>, data: *mut c_void, _wait: bool) {
+    if let Some(task) = task {
+        task(data);
+    }
+}
+
 type SetDmaGetHostAddr = unsafe extern "C" fn(Option<extern "C" fn(u64) -> *mut c_void>);
 type SetDmaUnlock = unsafe extern "C" fn(Option<extern "C" fn(u64)>);
 
@@ -1801,6 +1869,27 @@ pub fn page_range(host: HostRange, len: usize) -> HostRange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_ops_match_the_renderers_table() {
+        // 37.3.10's set_gfxstream_window_operations copies 40 bytes: five function pointers, the
+        // second of them run_on_ui_thread (its default table's relocations, in this order).
+        assert_eq!(std::mem::size_of::<WindowOps>(), 5 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::offset_of!(WindowOps, run_on_ui_thread), std::mem::size_of::<usize>());
+    }
+
+    #[test]
+    fn ui_tasks_run_on_the_calling_thread() {
+        extern "C" fn task(data: *mut c_void) {
+            // SAFETY: the test passes a pointer to its live `(ThreadId, bool)`.
+            let seen = unsafe { &mut *data.cast::<(std::thread::ThreadId, bool)>() };
+            seen.1 = seen.0 == std::thread::current().id();
+        }
+        let mut seen = (std::thread::current().id(), false);
+        run_ui_task_inline(Some(task), std::ptr::addr_of_mut!(seen).cast(), false);
+        assert!(seen.1, "ran, on this thread, before returning");
+        run_ui_task_inline(None, std::ptr::null_mut(), true);
+    }
+
     #[test]
     fn vulkan_cap_retry() {
         let list = "RefCountPipe:enabled,GuestVulkanMaxApiVersion:1.3.0,VulkanVirtualQueue:enabled,GuestVulkanMaxApiVersion:1.4.0";
