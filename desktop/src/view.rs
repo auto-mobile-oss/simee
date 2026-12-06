@@ -19,6 +19,9 @@ use crate::{Action, Input, State, icons};
 pub const TOOLTIP_DELAY: f64 = 0.32;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // The window's width, before anything lays out for it: this pass collapses the panes a narrow
+    // window has no room for, with no `on_layout` round trip (#1364, anomalyco/rune#3092).
+    crate::panes::size_to(s, cx.window_size().0);
     // Tooltips are drawn by Rune in the window (captures include them), after the ~320 ms a
     // pointer rests on an element (rune#1037), not by the host's own.
     let host = HostLook::of(s, cx);

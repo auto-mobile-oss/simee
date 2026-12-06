@@ -151,19 +151,30 @@ fn within(size: (f32, f32), min: (f32, f32), max: Option<(f32, f32)>) -> (f32, f
     max.map_or((w, h), |m| (w.min(m.0), h.min(m.1)))
 }
 
-/// `size` held to `room` (the usable area of the window's display, [`crate::room_on_display`]).
-/// Under a `shape` lock it scales down whole, so it opens on its shape rather than clamped one
-/// axis at a time (Rune clamps each axis to the usable area, and the lock snaps it back on the
-/// first drag); never below [`min_size_for`]. Without a lock each axis is held on its own.
-pub fn fit_in_room(size: (f32, f32), shape: Option<(f32, f32)>, room: Option<(f32, f32)>) -> (f32, f32) {
+/// `size` held to `room` (the usable area of the window's display, [`crate::room_on_display`]),
+/// each axis on its own, never below [`min_size_for`] an unlocked window: the split window's size
+/// and a sidebar-wide pop-out's. A window under a shape lock passes its size to Rune whole, which
+/// scales it down at the lock's ratio to fit (anomalyco/rune#3091).
+pub fn fit_in_room(size: (f32, f32), room: Option<(f32, f32)>) -> (f32, f32) {
     let Some(room) = room.filter(|r| r.0 > 0.0 && r.1 > 0.0) else { return size };
-    let min = min_size_for(shape);
-    if shape.is_some() && size.0 > 0.0 && size.1 > 0.0 {
-        let k = (room.0 / size.0).min(room.1 / size.1).min(1.0).max(min.1 / size.1);
-        (size.0 * k, size.1 * k)
-    } else {
-        (size.0.min(room.0).max(min.0), size.1.min(room.1).max(min.1))
-    }
+    let min = min_size_for(None);
+    (size.0.min(room.0).max(min.0), size.1.min(room.1).max(min.1))
+}
+
+/// Whether `size` is inside `room` (none to read: it is).
+fn fits_room(size: (f32, f32), room: Option<(f32, f32)>) -> bool {
+    room.filter(|r| r.0 > 0.0 && r.1 > 0.0).is_none_or(|r| size.0 <= r.0 && size.1 <= r.1)
+}
+
+/// Whether a window `now` this size is still at the size `asked` of the system: the same size, or
+/// under a shape lock, on `shape` and no larger (Rune scaled it down whole to fit its display,
+/// anomalyco/rune#3091).
+fn at_asked(now: (f32, f32), asked: (f32, f32), shape: Option<(f32, f32)>) -> bool {
+    let same = (asked.0 - now.0).abs() <= 1.0 && (asked.1 - now.1).abs() <= 1.0;
+    let scaled = shape
+        .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+        .is_some_and(|(w, h)| now.0 <= asked.0 + 1.0 && now.1 <= asked.1 + 1.0 && (now.1 * w / h - now.0).abs() <= 1.0);
+    same || scaled
 }
 
 /// `size` reshaped to `shape` at the same height, when it is more than a point off it: a frame
@@ -441,7 +452,7 @@ pub struct Popouts {
     /// Pop this device out once the main window has connected it (a list row's menu on a device
     /// that wasn't selected), unless that takes longer than [`PENDING_FOR`].
     pending: Option<Pending>,
-    /// Pop-outs made where no window can open (headless runs and tests), for the caller to drive.
+    /// Pop-outs made where no window can open (unit tests), for the caller to drive.
     pub unopened: Vec<Window>,
     /// The saved pop-outs have been reopened (or there were none), once the devices were listed.
     restored: bool,
@@ -601,7 +612,7 @@ pub struct Window {
     min_size: (f32, f32),
     /// The maximum content size ([`max_size_for`]: a watch's), as last asked of Rune.
     max_size: Option<(f32, f32)>,
-    /// The size the last fit asked for, held to the display ([`fit_in_room`]); none when it kept
+    /// The size the last fit asked for (unlocked, held to the display: [`fit_in_room`]); none when it kept
     /// the window's size.
     resized_to: Option<(f32, f32)>,
     /// The content size, in points, last asked of the system: the size the window opened at (its
@@ -766,7 +777,7 @@ impl Window {
     fn held(&self, placement: Option<&rune::WindowPlacement>) -> bool {
         placement.is_some_and(|p| {
             let now = p.logical_content_size();
-            let ours = !self.reopened_held && self.asked_size.is_some_and(|to| (to.0 - now.0).abs() <= 1.0 && (to.1 - now.1).abs() <= 1.0);
+            let ours = !self.reopened_held && self.asked_size.is_some_and(|to| at_asked(now, to, self.aspect));
             windows::held(p, crate::shortcut_label::host()) && (p.maximized || p.full_screen || !ours)
         })
     }
@@ -1175,7 +1186,7 @@ pub fn perform(s: &mut State, action: &Action, tx: &mut Tx) -> bool {
     }
 }
 
-/// A headless pop-out closes by handing its device straight back.
+/// A pop-out a unit test drives closes by handing its device straight back.
 fn return_unopened(s: &mut State, udid: &str) {
     if let Some(i) = s.popouts.unopened.iter().position(|w| w.udid() == Some(udid) || w.split.tree.shows(udid)) {
         let mut w = s.popouts.unopened.remove(i);
@@ -1360,18 +1371,25 @@ fn open_window(
     w.placed = reopened.map(|(position, _)| position).or(at.map(|at| windows::open_under(at, fitted, &displays)));
     let size = reopened.map_or(fitted, |(_, size)| within(size, w.min_size, w.max_size));
     w.asked_size = Some(size);
-    // Tests drive the window themselves: they can't open native ones.
-    if s.offline || cfg!(test) {
+    // Tests drive the window themselves: they can't open native ones. Headless runs host it
+    // (anomalyco/rune#3094): `--window popout-1-1` snaps a scene's first pop-out ([`native_key`]).
+    if cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        // Keyed by count too: the window's last native window may still be closing this turn.
-        let native_key = format!("{key}-{n}");
+        let native_key = native_key(&key, n);
         let position = w.placed;
         let window = rune::open_window(spec(native_key, w, size, position));
         if let Some(o) = s.popouts.hub.borrow_mut().entry_mut(&key) {
             o.window = Some(window);
         }
     }
+}
+
+/// The key Rune hosts pop-out `key`'s native window under, the `n`th this run opened: keyed by
+/// count too, as the window's last native window may still be closing this turn. Headless
+/// `--window` names it.
+pub fn native_key(key: &str, n: u64) -> String {
+    format!("{key}-{n}")
 }
 
 /// The displays a new window is placed on: none offline (tests name their own through
@@ -2051,9 +2069,9 @@ fn is_toggle(k: &KeyEvent) -> bool {
     crate::shortcut_label::POP_OUT.matches(k)
 }
 
-/// Headless scene: the demo with its iPhone out in a window of its own, still selected, so the
-/// stage says where it went and the list marks it. Headless runs open no native windows (Rune's
-/// `open_window`), so the pop-out itself renders in the tests, not in a snapshot.
+/// Headless scene `popped`: the demo with its iPhone out in a window of its own, still selected,
+/// so the stage says where it went and the list marks it. The pop-out is hosted headless too:
+/// `--scene popped --window popout-1-1 --snap x.png` captures it (`tests/popout_snaps.rs`).
 pub fn scene(s: &mut State) {
     crate::demo(s);
     move_out(s);
@@ -3133,7 +3151,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             let placement = w.placement();
             let room = placement.as_ref().and_then(crate::room_on_display);
             let now = placement.as_ref().map_or(SPLIT_SIZE, rune::WindowPlacement::logical_content_size);
-            let to = fit_in_room((now.0.max(SPLIT_SIZE.0), now.1.max(SPLIT_SIZE.1 * 0.8)), None, room);
+            let to = fit_in_room((now.0.max(SPLIT_SIZE.0), now.1.max(SPLIT_SIZE.1 * 0.8)), room);
             if !w.held(placement.as_ref()) && ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0) {
                 w.resized_to = Some(to);
                 w.asked_size = Some(to);
@@ -3177,10 +3195,11 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             // Opened at its saved frame: kept, unless it is off the device's shape or its display.
             placement.as_ref().map(rune::WindowPlacement::logical_content_size).and_then(|now| {
                 let to = on_shape(now, w.aspect);
-                ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 || fit_in_room(to, w.aspect, room) != to).then_some(to)
+                ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 || !fits_room(to, room)).then_some(to)
             })
         };
-        w.resized_to = to.map(|to| within(fit_in_room(to, w.aspect, room), w.min_size, w.max_size));
+        // Under the shape lock Rune scales an oversized request down whole (anomalyco/rune#3091).
+        w.resized_to = to.map(|to| within(if w.aspect.is_some() { to } else { fit_in_room(to, room) }, w.min_size, w.max_size));
         if let Some(to) = w.resized_to {
             w.asked_size = Some(to);
             tx.resize_window(to);
@@ -3858,31 +3877,28 @@ mod tests {
         assert!(min.0 > floor, "the minimum width {} is above macOS' band floor {floor}", min.0);
     }
 
-    /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
-    /// whole, so it opens on its shape and the lock has nothing to snap back on the first drag.
+    /// #850, #1361: a locked pop-out asks Rune for its fit whole (Rune scales it down at the lock's
+    /// ratio, anomalyco/rune#3091), and a window Rune scaled is still at the size asked, not
+    /// snapped. An unlocked one is held to the usable area an axis at a time.
     #[test]
     fn a_pop_out_fits_a_short_usable_area_on_its_shape() {
         let phone = (1080, 2400);
-        let shape = aspect_for(phone, false);
-        let fitted = fit(phone);
-        // A 1440 by 900 display with a bottom Dock: about 800 points usable.
-        let to = fit_in_room(fitted, shape, Some((1440.0, 800.0)));
-        assert!((to.1 - 800.0).abs() < 0.01, "as tall as the room: {to:?}");
-        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
-        assert!(to.0 >= min_size_for(shape).0);
-        // A landscape tablet on a display narrower than its fit.
-        let tablet = (2560, 1600);
-        let (shape, fitted) = (aspect_for(tablet, false), fit(tablet));
-        let to = fit_in_room(fitted, shape, Some((1280.0, 760.0)));
-        assert!(to.0 <= 1280.0 + 0.01 && to.1 <= 760.0 + 0.01, "{to:?}");
-        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
-        // A fit that fits is kept; no room to read keeps it too.
-        assert_eq!(fit_in_room(fitted, shape, Some((3000.0, 2000.0))), fitted);
-        assert_eq!(fit_in_room(fitted, shape, None), fitted);
-        // Never below the minimum height.
-        assert_eq!(fit_in_room(fit(phone), aspect_for(phone, false), Some((1440.0, 200.0))).1, MIN_H);
-        // Unlocked (the sidebar shows): each axis on its own.
-        assert_eq!(fit_in_room((1300.0, 1000.0), None, Some((1200.0, 800.0))), (1200.0, 800.0));
+        let (shape, fitted) = (aspect_for(phone, false), fit(phone));
+        // Rune's answer on a 1440 by 900 display with a bottom Dock: about 800 points usable.
+        let k = 800.0 / fitted.1;
+        let scaled = (fitted.0 * k, fitted.1 * k);
+        assert!(at_asked(scaled, fitted, shape), "scaled down on its shape: ours");
+        assert!(at_asked(fitted, fitted, shape) && at_asked(fitted, fitted, None));
+        assert!(!at_asked((scaled.0 + 40.0, scaled.1), fitted, shape), "off its shape: a zone's");
+        assert!(!at_asked(scaled, fitted, None), "unlocked, only the size asked");
+        assert!(!at_asked((fitted.0 * 1.1, fitted.1 * 1.1), fitted, shape), "larger than asked");
+        // Whether a saved frame is off its display.
+        assert!(fits_room(fitted, None) && fits_room(fitted, Some((3000.0, 2000.0))));
+        assert!(!fits_room(fitted, Some((1440.0, 800.0))));
+        // Unlocked (the sidebar shows): each axis on its own, never below the minimum.
+        assert_eq!(fit_in_room((1300.0, 1000.0), Some((1200.0, 800.0))), (1200.0, 800.0));
+        assert_eq!(fit_in_room((1300.0, 1000.0), Some((1200.0, 100.0))).1, MIN_H);
+        assert_eq!(fit_in_room((1300.0, 1000.0), None), (1300.0, 1000.0));
     }
 
     /// #849: a watch's pop-out is capped at its fit, on its shape, so it can't grow past a few
@@ -3939,8 +3955,8 @@ mod tests {
         assert_eq!(phone.state.max_size, None);
     }
 
-    /// #850, in the window: its first fit is held to the usable area on its shape, the minimum it
-    /// asks of Rune agrees with its lock, and a turn updates both.
+    /// #850, #1361, in the window: its first fit goes to Rune whole on its shape (Rune holds it to
+    /// the usable area), the minimum it asks of Rune agrees with its lock, and a turn updates both.
     #[test]
     fn a_pop_out_s_fit_and_minimum_follow_its_display_and_shape() {
         let mut main = main_window(two_running);
@@ -3953,7 +3969,7 @@ mod tests {
         let shape = win.state.aspect.expect("a shape");
         assert_eq!(win.state.min_size, min_size_for(Some(shape)));
         let to = win.state.resized_to.expect("fitted");
-        assert!(to.1 <= 800.0 + 0.01, "held to the usable area: {to:?}");
+        assert_eq!(to, within(fit(size), win.state.min_size, win.state.max_size), "asked whole, not scaled here");
         assert!((to.0 / to.1 - shape.0 / shape.1).abs() < 1e-4, "on its shape: {to:?}");
         // The device turns: a new shape, a new minimum.
         win.state.device.as_mut().expect("a device").size = (size.1, size.0);
