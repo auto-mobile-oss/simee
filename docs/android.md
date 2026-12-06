@@ -1905,7 +1905,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   default there. Whether vCPUs reach a higher tier when emu is started from Terminal or a
   launchd job, and whether that changes boot or settle time, is not yet measured.
   Since #1641 emu takes the foreground application role, so the classes hold (vCPUs 47, device
-  workers 37).
+  workers 37); `SIMEE_EMU_ROLE=0` leaves it off, and then every thread above utility runs at 31
+  (`ps -M`). Smoke A/B, not publishable (M3 Max, 2026-12-06; the host never passed the quiet
+  gate; `jank60-api36`, release emu, `-no-window -no-snapshot`, a fresh boot per round, arms
+  interleaved ABBA, 16 busy loops from the lane on top of other lanes' load 17-49): under load
+  `scripts/android-jank.sh` janky frames 54, 63, 59% with the role (p50 38-42 ms, host CPU
+  87-98%) vs 42, 41, 16% without (p50 10-22 ms, 70-82%). The role did not help frame pacing under
+  load in this smoke and may hurt it (vCPUs at 47 above the renderer at 37 is one candidate); it
+  needs the quiet-host run in research/frame-path-qos.md section 5 before the default changes.
 
 - **The renderer's threads (#1645).** gfxstream creates its own threads (the render thread per
   guest connection, the thread pool, the sync and post threads) and never calls back into emu on
