@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::window_place::{self, Monitor, Observed, Rect, Restored, Saved};
+use sim_core::window_place::{self, Monitor, Observed, Rect, Restored};
 
 use crate::settings::WindowFrame;
 use crate::split::{self, PaneId, Tree, Zone};
@@ -123,7 +123,7 @@ pub fn monitors(displays: &[rune::Display]) -> Vec<Monitor> {
 /// monitor's work area and the frame inside the work area. With no displays (headless), where it
 /// was.
 pub fn reopen(frame: WindowFrame, displays: &[rune::Display]) -> Restored {
-    window_place::restore(&Saved::frame((frame.x, frame.y), (frame.width, frame.height)), &monitors(displays))
+    window_place::restore(&frame.saved(), &monitors(displays))
 }
 
 /// Where a new window of `size` points opens for a drop at desktop point `at`: its title bar under
@@ -237,7 +237,7 @@ mod tests {
         let m = monitors(&[laptop.clone(), monitor.clone()]);
         assert_eq!(m[1].bounds, Rect::new(3024, 0, 3840, 2160));
         assert_eq!(m[1].work, m[1].bounds, "a headless display's work area is its bounds");
-        let frame = WindowFrame { x: 3500, y: 200, width: 800.0, height: 600.0 };
+        let frame = WindowFrame::at(3500, 200, 800.0, 600.0);
         let r = reopen(frame, &[laptop.clone(), monitor]);
         assert_eq!((r.position, r.scale), ((3500, 200), 1.5), "on the monitor, at its scale");
         // The monitor unplugged: on the laptop, whole, as large in points.
