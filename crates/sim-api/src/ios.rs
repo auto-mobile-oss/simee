@@ -2709,7 +2709,9 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         let screen = screen.ok_or("no screen size")?.facing(panel);
         let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
         strokes = plan.len();
-        play(hid, screen, &sim_core::scroll::samples(&plan), None)
+        // A scroll view follows the finger only past UIKit's pan threshold: lead past it.
+        let slop = sim_core::scroll::IOS_TOUCH_SLOP_PT * hid.scale();
+        play(hid, screen, &sim_core::scroll::samples(&plan, slop), None)
     })?;
     Ok(json!({"strokes": strokes, "via": "drag"}))
 }
