@@ -347,6 +347,10 @@ pub struct Inventory {
     /// The goldens the registry records (`crate::ios_golden`): their devices are listed as
     /// `ios_golden`, not `sim_device`.
     pub goldens: Vec<GoldenMark>,
+    /// Why the registry couldn't be read, when it couldn't: no device can then be told from a
+    /// golden, so every device is listed with `in_use: null` (unknown, which protection keeps)
+    /// and the inventory carries a note.
+    pub goldens_error: Option<String>,
 }
 
 /// A golden as the inventory lists it: its record, and whether a clone of it is in flight.
@@ -486,8 +490,8 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
             "device_type": d.device_type,
             "state": d.state,
             "referenced_by": [],
-            "in_use": d.booted(),
-            "in_use_by": if d.booted() { json!([d.udid]) } else { json!([]) },
+            "in_use": if inv.goldens_error.is_some() { Value::Null } else { json!(d.booted()) },
+            "in_use_by": if d.booted() && inv.goldens_error.is_none() { json!([d.udid]) } else { json!([]) },
             "managed": false,
         });
         if let Some(t) = d.last_used_unix {
@@ -530,6 +534,11 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
     }
     if !errors.is_empty() {
         out["errors"] = json!(errors);
+    }
+    if let Some(why) = &inv.goldens_error {
+        out["notes"] = json!([format!(
+            "the golden registry couldn't be read ({why}): a golden can't be told from another device, so no device's use is known and none is reclaimed or cleaned until it can"
+        )]);
     }
     out
 }
@@ -839,6 +848,7 @@ mod tests {
             ],
             sizes,
             goldens: Vec::new(),
+            goldens_error: None,
         }
     }
 
@@ -978,6 +988,21 @@ mod tests {
         let g = &v["items"][0];
         assert_eq!((g["golden"]["valid"].clone(), g["in_use"].clone()), (json!(false), json!(false)));
         assert!(g["golden"]["stale_reason"].as_str().is_some_and(|r| r.contains(&build)), "{g}");
+    }
+
+    #[test]
+    fn an_unreadable_registry_leaves_every_device_in_use_unknown() {
+        let mut inv = fixture_inventory(false);
+        inv.goldens_error = Some("ios-goldens.json doesn't parse".into());
+        let v = inventory(&inv, None);
+        let devices: Vec<&Value> = v["items"].as_array().expect("items").iter().filter(|i| i["kind"] == "sim_device").collect();
+        assert!(!devices.is_empty());
+        assert!(devices.iter().all(|d| d["in_use"].is_null() && d["in_use_by"] == json!([])), "unknown, so protected");
+        assert!(devices.iter().all(|d| crate::apple_cleanup::device_kept(d).is_some()), "no cache is offered");
+        assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("doesn't parse")), "{}", v["notes"]);
+        let readable = inventory(&fixture_inventory(false), None);
+        assert!(readable.get("notes").is_none());
+        assert!(readable["items"].as_array().expect("items").iter().any(|i| i["kind"] == "sim_device" && i["in_use"] == json!(false)));
     }
 
     #[test]

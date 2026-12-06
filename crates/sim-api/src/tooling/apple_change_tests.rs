@@ -35,7 +35,14 @@ fn fixture() -> Value {
         devices: at::parse_devices(DEVICES),
     }];
     at::inventory(
-        &Inventory { xcodes: vec![xcode], runtimes: at::parse_runtimes(RUNTIMES), sets, sizes: true, goldens: Vec::new() },
+        &Inventory {
+            xcodes: vec![xcode],
+            runtimes: at::parse_runtimes(RUNTIMES),
+            sets,
+            sizes: true,
+            goldens: Vec::new(),
+            goldens_error: None,
+        },
         Some("sim_runtime"),
     )
 }

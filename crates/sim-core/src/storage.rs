@@ -935,6 +935,17 @@ mod tests {
     }
 
     #[test]
+    fn an_iphone_whose_use_is_unknown_is_never_selected_by_unused_days() {
+        let mut items = items();
+        let rule = Rule { unused_days: Some(14), ..Rule::default() };
+        let udid = items.iter().position(|i| i.id == "UDID-1").expect("device");
+        assert!(select(&items, &rule, NOW).selected.contains(&udid), "a plain unused device is selected");
+        items[udid].in_use = None;
+        let s = select(&items, &rule, NOW);
+        assert!(!s.selected.contains(&udid) && s.kept.iter().any(|(i, _)| *i == udid), "unknown use keeps it");
+    }
+
+    #[test]
     fn actions_tokens_totals_and_suggestions() {
         let items = items();
         let by = |id: &str| items.iter().find(|i| i.id == id).expect(id);

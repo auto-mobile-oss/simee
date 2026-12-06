@@ -17,20 +17,37 @@ use crate::settle::round;
 /// How long a golden's shutdown may take before the build gives up.
 const SHUTDOWN: Duration = Duration::from_secs(120);
 
+/// How long a call waits for the build lock (another golden being built) or a golden's clones.
+const LOCK_WAIT: Duration = Duration::from_secs(600);
+
+fn lock_deadline() -> Instant {
+    Instant::now() + LOCK_WAIT
+}
+
 /// The state directory the registry lives in.
 fn state() -> Result<PathBuf, String> {
     crate::state_dir().ok_or_else(|| "no state directory for the golden registry: set HOME or SIMEE_STATE_DIR".into())
 }
 
 /// The registry as it is, or empty when there is no state directory or the file can't be read:
-/// for the checks that must never block a boot or a listing on it.
+/// for labeling a listing only. Never for a decision that protects a golden.
 pub(crate) fn registry_or_empty() -> reg::Registry {
     state().ok().and_then(|s| reg::read(&s).ok()).unwrap_or_default()
 }
 
-/// `boot_many`'s refusal of a golden among the devices it was given (exact UDIDs and names).
+/// `boot_many`'s refusal of a golden among the devices it was given (exact UDIDs and names). A
+/// registry that can't be read is an error naming the file: a golden can't be told from another
+/// device, and booting one changes what every clone starts from.
 pub(crate) fn refuse_goldens(devices: &[(String, String)]) -> Result<(), String> {
-    let r = registry_or_empty();
+    refuse_goldens_in(crate::state_dir().as_deref(), devices)
+}
+
+fn refuse_goldens_in(state: Option<&Path>, devices: &[(String, String)]) -> Result<(), String> {
+    // No state directory: no registry was ever written, so no golden exists.
+    let r = match state {
+        Some(dir) => reg::read(dir).map_err(|e| format!("boot_many can't tell whether a device is a golden: {e}"))?,
+        None => reg::Registry::default(),
+    };
     reg::refuse_goldens(&r, devices.iter().map(|(u, n)| (u.as_str(), n.as_str())))
 }
 
@@ -164,24 +181,20 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         .clone();
     let runtimes = ctx.runtimes().map_err(err)?;
     let rt = runtime(&runtimes, need_str(p, "runtime")?)?.clone();
-    let _building = reg::hold_build(&state)?;
+    let _building = reg::hold_build(&state, lock_deadline(), &crate::progress::call_canceled)?;
     let now = reg::read(&state)?;
-    let replaced = match reg::ensure(&now, set.as_deref(), &dt.identifier, &rt.identifier, rebuild, |g| judge(ctx, &runtimes, g)) {
+    // The golden this one replaces stays, record and device, until the new one has settled and
+    // shut down: a failed build leaves the old golden usable.
+    let stale = match reg::ensure(&now, set.as_deref(), &dt.identifier, &rt.identifier, rebuild, |g| judge(ctx, &runtimes, g)) {
         Ensure::Use(g) => return Ok(json!({"golden": golden_json(&g, &Validity::Valid), "built": false})),
-        Ensure::Build { stale: None } => None,
-        Ensure::Build { stale: Some((old, why)) } => {
-            // No clone of it may be in flight while it goes.
-            let _held = reg::hold_exclusive(&state, &old.udid)?;
-            if let Ok(d) = ctx.device(&old.udid) {
-                if d.state() != DeviceState::Shutdown {
-                    return Err(format!("the golden {} ({}) is running; shut it down before it is rebuilt", old.name, old.udid));
-                }
-                ctx.delete(&d).map_err(|e| format!("deleting the old golden {}: {e}", old.udid))?;
-            }
-            reg::update(&state, |r| r.remove(&old.udid))?;
-            Some(json!({"udid": old.udid, "runtime_build": old.runtime_build, "why": why.reason().unwrap_or_else(|| "rebuild".into())}))
-        }
+        Ensure::Build { stale } => stale,
     };
+    if let Some((old, _)) = &stale
+        && let Ok(d) = ctx.device(&old.udid)
+        && d.state() != DeviceState::Shutdown
+    {
+        return Err(format!("the golden {} ({}) is running; shut it down before it is rebuilt", old.name, old.udid));
+    }
     let name = str_param(p, "name").map_or_else(|| reg::default_name(&dt.name, &rt.name), str::to_owned);
     let start = Instant::now();
     let d = ctx.create(&name, &dt.identifier, &rt.identifier).map_err(err)?;
@@ -201,9 +214,33 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         created_unix,
         set: set.clone(),
     };
+    // No clone of the old golden may be in flight while it is swapped out.
+    let held_old = match &stale {
+        Some((old, _)) => match reg::hold_exclusive(&state, &old.udid, lock_deadline(), &crate::progress::call_canceled) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                return Err(format!(
+                    "built the golden {udid} but couldn't replace the old one: {e}; the old golden is kept; {}",
+                    discard(ctx, &d)
+                ));
+            }
+        },
+        None => None,
+    };
     if let Err(e) = reg::update(&state, |r| r.record(g.clone())) {
-        return Err(format!("built the golden {udid} but recording it failed: {e}; {}", discard(ctx, &d)));
+        return Err(format!("built the golden {udid} but recording it failed: {e}; the old golden is kept; {}", discard(ctx, &d)));
     }
+    let replaced = stale.map(|(old, why)| {
+        let mut r = json!({"udid": old.udid, "runtime_build": old.runtime_build, "why": why.reason().unwrap_or_else(|| "rebuild".into())});
+        // The record is already the new golden's: a device that can't be deleted is only left over.
+        if let Ok(od) = ctx.device(&old.udid)
+            && let Err(e) = ctx.delete(&od)
+        {
+            r["delete_error"] = json!(format!("deleting the old golden's device {} failed ({e}); delete it by hand", old.udid));
+        }
+        r
+    });
+    drop(held_old);
     let mut out = json!({"golden": golden_json(&g, &Validity::Valid), "built": true, "build_s": round(start.elapsed().as_secs_f64()),
         "boot": boot});
     if let Some(r) = replaced {
@@ -249,9 +286,12 @@ pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<Vec<V
     if golden_dev.state() != DeviceState::Shutdown {
         return Err(format!("the golden {} must be shut down to clone it", g.name));
     }
+    // Names are picked under the naming lock, which is kept while the clones are made: shared
+    // clone locks overlap, so two calls would otherwise both pick `clone 1`.
+    let _naming = reg::hold_names(&state, &g.udid, lock_deadline(), &crate::progress::call_canceled)?;
+    let _held = reg::hold_for_clone(&state, &g.udid)?;
     let taken: Vec<String> = ctx.devices().map_err(err)?.iter().map(|d| d.info().name).collect();
     let names = reg::clone_names(&g.name, n, taken.iter().map(String::as_str));
-    let _held = reg::hold_for_clone(&state, &g.udid)?;
     let mut made: Vec<(Device, Value)> = Vec::with_capacity(n);
     for name in names {
         let t = Instant::now();
@@ -293,6 +333,22 @@ pub(crate) fn discard_clones(s: &mut Session, clones: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_many_with_an_unreadable_registry_names_the_file() {
+        let dir = std::env::temp_dir().join(format!("simee-golden-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let devices = [("A-1".to_owned(), "farm".to_owned())];
+        assert!(refuse_goldens_in(Some(&dir), &devices).is_ok(), "no file: no goldens");
+        assert!(refuse_goldens_in(None, &devices).is_ok());
+        std::fs::write(reg::path(&dir), b"{torn").expect("write");
+        let e = refuse_goldens_in(Some(&dir), &devices).expect_err("unreadable");
+        assert!(e.contains(reg::FILE), "{e}");
+        std::fs::write(reg::path(&dir), br#"{"schema_version": 9, "goldens": []}"#).expect("write");
+        assert!(refuse_goldens_in(Some(&dir), &devices).expect_err("newer").contains(reg::FILE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_goldens_boot_takes_only_settle_and_timeout_options() {

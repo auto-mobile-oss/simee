@@ -6,7 +6,7 @@
 //! identifier and build, the Xcode that built it, when, its UDID and device set). `golden_ensure`
 //! returns the golden of a (set, device type, runtime) that is still valid or builds one; a
 //! runtime whose build changed since makes the golden stale ([`validity`]), and it is rebuilt.
-//! A golden is never booted by `boot_many` ([`refuse_goldens`], [`without_goldens`]), never
+//! A golden is never booted by `boot_many` ([`refuse_goldens`]), never
 //! offered by `tooling_cleanup`, and `devices` and `tooling_inventory` label it.
 //!
 //! The judging is pure; the file I/O at the end is the registry's own: every change is a
@@ -18,6 +18,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -224,11 +225,6 @@ pub fn refuse_goldens<'a>(reg: &Registry, devices: impl IntoIterator<Item = (&'a
     ))
 }
 
-/// The devices a default set (every device of a listing) takes, goldens left out.
-pub fn without_goldens<'a>(reg: &Registry, udids: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    udids.into_iter().filter(|u| !reg.is_golden(u)).collect()
-}
-
 /// The name a new golden gets: `simee golden <device type> <runtime>` from their display names.
 pub fn default_name(device_type_name: &str, runtime_name: &str) -> String {
     format!("simee golden {device_type_name} {runtime_name}")
@@ -311,18 +307,49 @@ pub fn cloning(state: &Path, udid: &str) -> bool {
     }
 }
 
+/// How often a lock wait looks again.
+const LOCK_POLL: Duration = Duration::from_millis(100);
+
+/// Takes `f` exclusively, trying until `deadline` (an `Instant`, not a count of tries) and
+/// stopping early when `canceled` says so. `what` names the lock in the errors.
+fn lock_until(f: &File, what: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<(), String> {
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{what}: {e}")),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        if canceled() {
+            return Err(format!("canceled while waiting for {what}"));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for {what}: another process holds it"));
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
 /// Holds the build lock: one golden is built at a time on the host, so two `golden_ensure`s of
-/// one key never build two. Released when dropped.
-pub fn hold_build(state: &Path) -> Result<File, String> {
+/// one key never build two. Waits until `deadline`; released when dropped.
+pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
     let f = open_lock(state, "build.lock")?;
-    f.lock().map_err(|e| format!("the golden build lock: {e}"))?;
+    lock_until(&f, "the golden build lock (another golden is being built)", deadline, canceled)?;
     Ok(f)
 }
 
 /// Holds the golden `udid` exclusively (no clone of it runs) while it is replaced or deleted.
-pub fn hold_exclusive(state: &Path, udid: &str) -> Result<File, String> {
+/// Waits until `deadline`.
+pub fn hold_exclusive(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
     let f = open_lock(state, &format!("{}.lock", lockable(udid)?))?;
-    f.lock().map_err(|e| format!("the clone lock of {udid}: {e}"))?;
+    lock_until(&f, &format!("the clone lock of {udid} (a clone of it is running)"), deadline, canceled)?;
+    Ok(f)
+}
+
+/// Holds the right to pick clone names for the golden `udid` and make those clones: shared clone
+/// locks overlap, so without this two calls would both pick `clone 1`. Waits until `deadline`.
+pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+    let f = open_lock(state, &format!("{}.names.lock", lockable(udid)?))?;
+    lock_until(&f, &format!("the clone naming lock of {udid} (another call is cloning it)"), deadline, canceled)?;
     Ok(f)
 }
 
@@ -456,11 +483,9 @@ mod tests {
     }
 
     #[test]
-    fn a_golden_is_never_in_boot_manys_default_set() {
+    fn boot_many_refuses_a_golden() {
         let mut r = Registry::default();
         r.record(golden("G-1", "1"));
-        let all = ["A-1", "G-1", "A-2"];
-        assert_eq!(without_goldens(&r, all), ["A-1", "A-2"]);
         assert!(refuse_goldens(&r, [("A-1", "farm 1"), ("A-2", "farm 2")]).is_ok());
         let e = refuse_goldens(&r, [("A-1", "farm 1"), ("G-1", "golden")]).unwrap_err();
         assert!(e.starts_with("golden (G-1) is a golden") && e.contains("clone_from"), "{e}");
@@ -487,8 +512,32 @@ mod tests {
         drop((held, second));
         assert!(!cloning(&tmp.0, "U-1"));
         assert!(hold_for_clone(&tmp.0, "../x").unwrap_err().contains("UDID"));
-        let _build = hold_build(&tmp.0).unwrap();
-        let _ex = hold_exclusive(&tmp.0, "U-1").unwrap();
+        let soon = || Instant::now() + Duration::from_secs(5);
+        let _build = hold_build(&tmp.0, soon(), &|| false).unwrap();
+        let _ex = hold_exclusive(&tmp.0, "U-1", soon(), &|| false).unwrap();
         assert!(cloning(&tmp.0, "U-1"), "an exclusive hold blocks too");
+    }
+
+    #[test]
+    fn the_build_lock_wait_has_a_deadline_and_honors_cancel() {
+        let tmp = Tmp::new("deadline");
+        let _build = hold_build(&tmp.0, Instant::now() + Duration::from_secs(5), &|| false).unwrap();
+        let start = Instant::now();
+        let e = hold_build(&tmp.0, Instant::now() + Duration::from_millis(250), &|| false).unwrap_err();
+        assert!(e.contains("timed out") && e.contains("build lock"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(4), "it gave up at the deadline");
+        let e = hold_build(&tmp.0, Instant::now() + Duration::from_secs(60), &|| true).unwrap_err();
+        assert!(e.contains("canceled"), "{e}");
+    }
+
+    #[test]
+    fn clone_naming_is_one_call_at_a_time_per_golden() {
+        let tmp = Tmp::new("names");
+        let soon = || Instant::now() + Duration::from_millis(250);
+        let first = hold_names(&tmp.0, "U-1", soon(), &|| false).unwrap();
+        assert!(hold_names(&tmp.0, "U-1", soon(), &|| false).unwrap_err().contains("timed out"));
+        assert!(hold_names(&tmp.0, "U-2", soon(), &|| false).is_ok(), "another golden isn't held up");
+        drop(first);
+        assert!(hold_names(&tmp.0, "U-1", soon(), &|| false).is_ok());
     }
 }

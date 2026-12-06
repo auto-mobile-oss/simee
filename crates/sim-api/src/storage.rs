@@ -229,6 +229,9 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         for e in half.get("errors").and_then(Value::as_array).into_iter().flatten() {
             notes.push(e.as_str().map_or_else(|| e.to_string(), str::to_owned));
         }
+        for n in half.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            notes.push(n.to_owned());
+        }
     }
     let mut facts = Facts::default();
     let raw: Vec<&Value> = [Some(&inv), inv.get("apple")]
