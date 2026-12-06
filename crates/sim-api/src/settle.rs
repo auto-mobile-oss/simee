@@ -116,7 +116,8 @@ pub(crate) enum Gate {
 /// Waits until a device is settled by `settler`'s rule, for at most `timeout` after `gate`
 /// opens: `sample` reads it once per [`Clock::pause`], as (seconds on its own clock, its process
 /// tree), or `None` when it couldn't be read this time (a probe that failed, a device whose tree
-/// doesn't exist yet; the wait goes on). `at` is the clock's time from the start. Every sample
+/// doesn't exist yet; the wait goes on). `at` is the clock's own time when it settled, so a clock that started before this call (a
+/// boot call's, read by a thread spawned later) counts from there. Every sample
 /// counts toward the window, those taken while the gate was [`Gate::Booting`] too, so a burst
 /// during the boot or just after it is still in the window when the wait may answer.
 pub(crate) fn wait(
@@ -126,7 +127,6 @@ pub(crate) fn wait(
     clock: &mut impl Clock,
     mut gate: impl FnMut() -> Gate,
 ) -> Settled {
-    let start = clock.now();
     let mut opened: Option<f64> = None;
     loop {
         let g = gate();
@@ -140,7 +140,7 @@ pub(crate) fn wait(
             && settler.push(t, tree)
             && opened.is_some()
         {
-            return Settled { at: Some(clock.now() - start), settler };
+            return Settled { at: Some(clock.now()), settler };
         }
         if opened.is_some_and(|o| clock.now() - o >= timeout.as_secs_f64()) {
             return Settled { at: None, settler };
@@ -161,7 +161,8 @@ pub(crate) fn settler(rule: Rule, since_boot: bool, traced: bool) -> Settler {
 const REPLAY_WINDOWS: [u64; 3] = [3, 5, 10];
 
 /// `settle_trace`'s result: the samples, as `[t, cpu_pct, background_cpu_pct]` over the interval
-/// each one ends (the first: `[t, null, null]`), the clock the wait's own `settle_s` uses, and
+/// each one ends (the first: `[t, null, null]`), on the sampler's clock (iOS: seconds from the boot
+/// call, like `settle_s`; Android `settle`: the guest's uptime, not `settle_s`'s clock), and
 /// the rule replayed at [`REPLAY_WINDOWS`] and its own window: where each would have settled,
 /// and when a whole window of that length read busy again after that (a false settle).
 pub(crate) fn put_trace(result: &mut Value, settler: &Settler, rule: Rule) {
@@ -335,6 +336,25 @@ mod tests {
             || if next.get() >= open { Gate::Open } else { Gate::Booting },
         );
         (settled, clock)
+    }
+
+    #[test]
+    fn a_wait_counts_from_its_clock_start_not_from_when_the_thread_began() {
+        // The clock started with the boot call; the sampler thread began 4 s later.
+        let mut clock = Ticks { t: 4.0, pauses: 0 };
+        let mut t = 4.0;
+        let settled = wait(
+            Settler::new(Rule::default()),
+            Duration::from_secs(60),
+            || {
+                t += 1.0;
+                Some((t, sample(0.0)))
+            },
+            &mut clock,
+            || Gate::Open,
+        );
+        let at = settled.at.expect("settles");
+        assert!(at >= 4.0, "settle_s {at} counts the 4 s before the thread started");
     }
 
     #[test]
