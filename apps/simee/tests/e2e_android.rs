@@ -292,6 +292,7 @@ fn settings_by_node_actions() {
     let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
     assert_eq!(home["accepted"], true);
     assert!(sim(&["observe-stop", &avd]).status.success());
+}
 
 /// #2130: a watch whose reader stalls while the screen changes in a burst. The server queues each
 /// watcher's diffs on its own writer thread; one 16 diffs behind has them dropped and gets the
