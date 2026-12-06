@@ -345,6 +345,109 @@ fn a_read_waits_for_a_stop_in_progress() {
     assert_eq!(reader.join().expect("join"), Ok((1, true)), "the read connected after the stop");
 }
 
+/// A fake iOS helper: one device-wide assert marker, and how many helpers run.
+#[derive(Default)]
+struct HelperHost {
+    running: AtomicUsize,
+    started: AtomicUsize,
+    /// The generation that holds the device's assert marker.
+    marker: Mutex<Option<usize>>,
+}
+
+/// One fake helper: its generation, whether its connection broke, whether it asserts.
+struct FakeHelper {
+    host: Arc<HelperHost>,
+    generation: usize,
+    broken: bool,
+    stopped: bool,
+}
+
+impl HelperHost {
+    /// Starts a helper; an assert claims the marker and is refused (`busy`) while one is held, by
+    /// any helper, as `sim_coresim`'s claim does.
+    fn start(self: &Arc<Self>, assert: bool) -> Result<FakeHelper, String> {
+        let generation = self.started.fetch_add(1, Ordering::SeqCst);
+        if assert {
+            let mut marker = self.marker.lock().expect("marker");
+            if let Some(held) = *marker {
+                return Err(format!("busy: another simee process holds the marker ({held})"));
+            }
+            *marker = Some(generation);
+        }
+        self.running.fetch_add(1, Ordering::SeqCst);
+        Ok(FakeHelper { host: self.clone(), generation, broken: false, stopped: false })
+    }
+}
+
+impl FakeHelper {
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.broken = true;
+        self.host.running.fetch_sub(1, Ordering::SeqCst);
+        let mut marker = self.host.marker.lock().expect("marker");
+        if *marker == Some(self.generation) {
+            *marker = None;
+        }
+    }
+}
+
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[test]
+fn a_failed_read_restarts_the_helper_the_feed_shares_in_place() {
+    // iOS's shape: the kept helper is shared (the watch feed holds it too); a read that fails on it
+    // stops it and starts the new one in the same slot, so the feed sees the replacement, one
+    // helper runs, and the new assert never meets this process's own marker.
+    type Shared = Arc<Mutex<FakeHelper>>;
+    let conns: Conns<Shared> = Conns::new(|| true);
+    let host = Arc::new(HelperHost::default());
+    let start = |assert: bool| host.start(assert);
+    let connect = || start(true).map(|h| Arc::new(Mutex::new(h)));
+    let renew = |assert: bool| {
+        move |h: &mut Shared| {
+            let mut helper = h.lock().expect("helper");
+            helper.stop();
+            *helper = start(assert)?;
+            Ok(())
+        }
+    };
+    let read = |h: &mut Shared| {
+        let helper = h.lock().expect("helper");
+        if helper.broken { Err("extract: the helper closed the connection".to_owned()) } else { Ok(helper.generation) }
+    };
+    // `watch {automation: "assert"}`: the feed holds the kept helper.
+    let feed: Shared = conns.with_renew("d", connect, renew(true), |h| Ok(h.clone())).expect("watch");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(0));
+    // One read fails; the next `observe {automation: "assert"}` restarts it in place.
+    feed.lock().expect("helper").broken = true;
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(true), read), Ok(1));
+    assert_eq!(host.running.load(Ordering::SeqCst), 1, "one helper per device");
+    assert_eq!(feed.lock().expect("helper").generation, 1, "the feed reads through the replacement");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(1), "the new helper asserts: no busy against itself");
+    // A restart that fails is the call's error; the stopped helper stays kept, and the next call
+    // restarts it.
+    feed.lock().expect("helper").broken = true;
+    let gone = |h: &mut Shared| {
+        h.lock().expect("helper").stop();
+        Err::<(), _>("not_booted: the device shut down".to_owned())
+    };
+    assert_eq!(conns.with_renew("d", || panic!("kept"), gone, read), Err("not_booted: the device shut down".to_owned()));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0);
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(false), read), Ok(2));
+    assert_eq!((host.running.load(Ordering::SeqCst), feed.lock().expect("helper").generation), (1, 2));
+    // With nothing kept it connects, as `with` does.
+    drop(feed);
+    assert!(conns.close("d"));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0, "the last holder let go");
+    assert_eq!(conns.with_renew("d", connect, renew(true), read), Ok(3));
+}
+
 #[test]
 fn observe_stop_ends_the_devices_feed_and_stops_the_reader() {
     let mut fake = Fake::default();

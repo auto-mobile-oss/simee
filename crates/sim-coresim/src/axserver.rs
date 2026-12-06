@@ -109,6 +109,8 @@ pub struct AxServer {
     /// Why the connection broke, once a request's answer didn't arrive whole.
     broken: Option<String>,
     automation: Automation,
+    /// Whether [`AxServer::stop`] ran.
+    stopped: bool,
 }
 
 impl AxServer {
@@ -212,6 +214,7 @@ impl AxServer {
             slack: ANSWER_SLACK,
             broken: None,
             automation: Automation::default(),
+            stopped: false,
         })
     }
 
@@ -481,9 +484,23 @@ fn read_frame(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
 }
 
 impl Drop for AxServer {
-    /// Closes the helper's stdin (it exits at EOF), waits up to `END_WITHIN` for it to go, and
-    /// kills it if it hasn't; then removes its socket.
     fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl AxServer {
+    /// Stops the helper, as dropping the server does: closes its stdin (it exits at EOF), waits up
+    /// to `END_WITHIN` for it to go, and kills it if it hasn't; then removes its socket and, after
+    /// an assert, puts the switches back and lets go of the marker. Every request after it fails.
+    /// For a caller that shares the server (`Arc<Mutex<AxServer>>`) and replaces it in place: the
+    /// old helper is gone, and its marker with it, before the new one starts. A second stop does
+    /// nothing.
+    pub fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
         // An assert asks first whether something turned automation mode off during it, and takes
         // the marker over from the helper. A reporter sends nothing and runs no setter.
         let turned_off = self.automation.mode == AutomationMode::Assert && {
@@ -507,6 +524,7 @@ impl Drop for AxServer {
         }
         std::fs::remove_file(&self.socket).ok();
         self.restore_automation(turned_off);
+        self.broken.get_or_insert_with(|| "the helper was stopped".into());
     }
 }
 
@@ -963,6 +981,41 @@ mod tests {
         assert_eq!(asserts, 1, "one assert request");
         assert_eq!(*asked.lock().expect("lock"), [OFF], "the switches as they were before the assert");
         assert!(!marker.0.exists(), "released");
+    }
+
+    #[test]
+    fn a_stopped_assert_lets_go_so_its_replacement_in_place_asserts_without_busy() {
+        let marker = TempMarker::new("replace");
+        let (old, first) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(old));
+        let mut server = shared.lock().expect("lock");
+        server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer).expect("asserts");
+        // A sibling helper of this same process can't assert while the first holds the marker: the
+        // refusal a restart that started a second helper beside the first ran into.
+        let (mut sibling, third) = stand_in(automation_device);
+        let refused = sibling.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), recording(true).0);
+        assert!(matches!(&refused, Err(Error::Service { message, .. }) if message.starts_with("busy: ")), "{refused:?}");
+        drop(sibling);
+        third.join().expect("sibling");
+        // Stopped in place: the switches go back and the marker goes, before anything new starts.
+        server.stop();
+        server.stop();
+        assert!(!marker.0.exists(), "let go");
+        assert_eq!(*asked.lock().expect("lock"), [OFF], "restored once");
+        assert!(server.ping().is_err(), "a stopped server answers nothing");
+        first.join().expect("first");
+        // Its replacement in the same slot asserts, and dropping the stopped one does nothing more.
+        let (new, second) = stand_in(automation_device);
+        *server = new;
+        assert_eq!(*asked.lock().expect("lock"), [OFF]);
+        let (restorer, _) = recording(true);
+        server.begin_automation(AutomationMode::Assert, Some(marker.0.clone()), restorer).expect("no busy against itself");
+        assert!(marker.0.exists());
+        drop(server);
+        drop(shared);
+        second.join().expect("second");
+        assert!(!marker.0.exists());
     }
 
     /// A stand-in helper on a device whose automation mode a runner's session had on when the

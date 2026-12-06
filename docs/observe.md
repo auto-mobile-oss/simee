@@ -395,7 +395,13 @@ On iOS the kept connection is the device's helper, and the device's watch feed r
 same helper (`sim_coresim::Watch::shared`): each settle and read takes the helper's lock, so an
 `observe` during a watch waits for the read under way. A diff frame is sent only when the frame on
 the wire changed: a read the watch counts as a change but that only moved what isn't sent (an AX
-identity) sends nothing, and the next diff's `base_seq` is the last frame sent. `observe_stop` ends
+identity) sends nothing, and the next diff's `base_seq` is the last frame sent. A read that finds
+only `automation` changed is a change: an `automation: "assert"` that joins a running feed pokes
+its watch, and the next diff carries `automation: true`. When a read on the kept helper fails, the
+call restarts it in place: the old helper stops (an assert's switches and marker go back) before
+the new one starts, so the device never runs two and an assert never meets this process's own
+marker. The feed then watches the new helper and answers `reset: true` with a whole frame under its
+new epoch; a restart that fails ends the feed (`ended: true` with the error). `observe_stop` ends
 the feed, waits for its thread to let go of the helper, then stops the helper.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame

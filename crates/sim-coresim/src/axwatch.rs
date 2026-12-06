@@ -175,7 +175,15 @@ impl Watch {
         let read_ended = Instant::now();
         let (structural, full) = observation_hashes(&observation);
         let (outcome, causes) = self.debounce.end_read(read_ended, structural, full);
-        let Outcome::Changed { structural } = outcome else { return Ok(None) };
+        // `automation` is outside the hashes (it isn't the screen), but a read that finds it moved
+        // is a change too: an assert (or a runner's session ending) shows on the next diff, not
+        // only once a tree changes.
+        let automation_moved = observation.automation.is_some() && observation.automation != self.current.automation;
+        let structural = match outcome {
+            Outcome::Changed { structural } => structural,
+            Outcome::Same if automation_moved => false,
+            Outcome::Same => return Ok(None),
+        };
         self.current = observation.clone();
         Ok(Some(Change {
             observation,
@@ -215,6 +223,8 @@ mod tests {
         settles: AtomicUsize,
         /// How long each `observe` takes, in milliseconds.
         delay_ms: AtomicU64,
+        /// The `automation` each `observe` answers, when it says.
+        automation: Mutex<Option<bool>>,
     }
 
     fn read_frame(conn: &mut UnixStream) -> Option<serde_json::Value> {
@@ -269,8 +279,12 @@ mod tests {
                                 std::thread::sleep(Duration::from_millis(shown.delay_ms.load(Ordering::SeqCst)));
                                 shown.observes.fetch_add(1, Ordering::SeqCst);
                                 let label = shown.label.lock().expect("label").clone();
+                                let automation = match *shown.automation.lock().expect("automation") {
+                                    Some(on) => format!(r#""automation":{on},"#),
+                                    None => String::new(),
+                                };
                                 format!(
-                                    r#"{{"t":"observe","v":1,"ms":1,"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
+                                    r#"{{"t":"observe","v":1,"ms":1,{automation}"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
                                     {{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":
                                     [{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}}}]}}"#
                                 )
@@ -414,6 +428,25 @@ mod tests {
         // Nothing is due now: it answers at once, reading nothing.
         assert!(watch.next(Instant::now()).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_read_that_finds_only_automation_moved_yields_a_change() {
+        let (server, device, _triggers) = stand_in("axwatch-test-automation");
+        *device.automation.lock().expect("automation") = Some(false);
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        assert_eq!(watch.current().automation, Some(false));
+        // An assert turns it on and pokes the watch; no tree changed.
+        *device.automation.lock().expect("automation") = Some(true);
+        pokes::poke("axwatch-test-automation", Cause::simee("watch"));
+        let change = watch.next(Instant::now() + Duration::from_secs(5)).expect("next").expect("a change");
+        assert_eq!(change.observation.automation, Some(true));
+        assert!(!change.structural, "no tree changed");
+        assert_eq!(watch.current().automation, Some(true));
+        // The same again is no change.
+        pokes::poke("axwatch-test-automation", Cause::simee("watch"));
+        assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
+        assert_eq!(device.observes.load(Ordering::SeqCst), 3);
     }
 
     #[test]

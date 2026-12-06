@@ -239,6 +239,35 @@ impl<C> Conns<C> {
         Ok(out)
     }
 
+    /// [`Conns::with`] for a connection others hold too (iOS's helper, which the device's watch
+    /// feed reads through): when `op` fails on the kept one, `renew` replaces what it holds in
+    /// place, and `op` runs again on it, so every holder sees the replacement and no second one
+    /// starts beside it. A `renew` that fails is the call's error, and the connection stays kept
+    /// for the next call to renew. With none kept, it is [`Conns::with`].
+    pub fn with_renew<T>(
+        &self,
+        device: &str,
+        connect: impl FnOnce() -> Result<C, String>,
+        renew: impl FnOnce(&mut C) -> Result<(), String>,
+        mut op: impl FnMut(&mut C) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let slot = self.slot(device);
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = held.as_mut() {
+            if let Ok(v) = op(conn) {
+                return Ok(v);
+            }
+            renew(conn)?;
+            return op(conn);
+        }
+        let mut conn = connect()?;
+        let out = op(&mut conn)?;
+        if (self.keep)() {
+            *held = Some(conn);
+        }
+        Ok(out)
+    }
+
     /// Closes `device`'s kept connection, then runs `then` still holding the device's slot, so a
     /// read that comes meanwhile waits for it instead of connecting to a reader `then` is stopping.
     /// Answers whether there was a connection, and `then`'s result.

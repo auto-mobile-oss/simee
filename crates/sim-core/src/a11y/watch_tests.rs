@@ -268,7 +268,7 @@ fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
 }
 
 #[test]
-fn a_kept_window_goes_back_at_its_own_processs_place() {
+fn a_kept_window_goes_back_at_its_own_process_place() {
     let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
     let of = |pid: i32, label: &str| {
         let mut w = window(label, b, "{pid=0} {uid=0}");

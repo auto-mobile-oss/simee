@@ -10,6 +10,12 @@
 //! ends. `observe_stop` lets the feed go first, then drops the kept helper: the helper stops, and an
 //! assert puts the switches back before the call answers.
 //!
+//! A read that fails on the kept helper restarts it in place ([`Helper::restart`]): the old helper
+//! stops (an assert's switches and marker go back) before the new one starts, in the same shared
+//! slot, so the feed reads through the replacement too and never a second helper beside it. The
+//! restart is a new reader instance (a new `epoch`); the feed sees it and answers a reset with the
+//! whole frame from the new helper ([`IosStream`]).
+//!
 //! A helper started (or turned) asserting (`automation: "assert"`) keeps asserting until it stops;
 //! a call that doesn't ask uses it as it is. The helper is built for the device's simulator SDK on
 //! first use and cached (`sim_netshape::objc_tool`).
@@ -22,6 +28,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_core::a11y::ios_ax::Observation;
 use sim_core::a11y::ios_wire::{self, Read};
+use sim_core::a11y::watch::Cause;
+use sim_core::a11y::watch::pokes;
 use sim_core::a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
@@ -29,27 +37,58 @@ use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServ
 use crate::observe::{Change, Conns, Reader, Stream, code, coded};
 
 /// One device's helper, its reader instance (`epoch`) and its read counter (`seq`), shared by the
-/// device's `observe` calls and its watch feed.
+/// device's `observe` calls and its watch feed. A restart replaces the helper in `server` and
+/// moves `epoch`, under `server`'s lock.
 #[derive(Clone)]
 pub(crate) struct Helper {
     server: Arc<Mutex<AxServer>>,
     udid: Arc<str>,
-    epoch: Arc<str>,
+    epoch: Arc<AtomicU64>,
     seq: Arc<AtomicU64>,
 }
 
 impl Helper {
+    fn new(server: AxServer, udid: &str) -> Helper {
+        Helper {
+            server: Arc::new(Mutex::new(server)),
+            udid: Arc::from(udid),
+            epoch: Arc::new(AtomicU64::new(new_epoch())),
+            seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, AxServer> {
         self.server.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `o` as an observe frame: the next read of this helper's epoch, captured now.
+    /// The helper's reader instance now.
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// `o` as an observe frame: the next read of this helper's epoch, captured now. `server` is
+    /// this helper's, locked.
     fn frame(&self, server: &AxServer, o: &Observation) -> Value {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = sim_hostclock::mono_ns();
+        let epoch = format!("{:016x}", self.epoch());
         // A simulator's uptime is the host's: its processes read the host's mach clock.
-        let read = Read { device: &self.udid, epoch: &self.epoch, seq, captured_ns: now, device_uptime_ms: now / 1_000_000 };
+        let read = Read { device: &self.udid, epoch: &epoch, seq, captured_ns: now, device_uptime_ms: now / 1_000_000 };
         ios_wire::observe_frame(o, server.screen(), &read)
+    }
+
+    /// Replaces the helper in place, for every holder: the old one stops first (an assert's
+    /// switches go back and its marker goes, so the new one's assert never meets this process's
+    /// own marker), then `start` starts the new one, a new reader instance. A `start` that fails
+    /// leaves the stopped helper, whose requests fail: the next call restarts it again, and the
+    /// feed ends.
+    fn restart(&self, start: impl FnOnce() -> Result<AxServer, String>) -> Result<(), String> {
+        let mut server = self.lock();
+        server.stop();
+        *server = start()?;
+        self.epoch.store(new_epoch(), Ordering::SeqCst);
+        self.seq.store(0, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -61,12 +100,12 @@ pub(crate) fn close_kept() {
     IOS_CONNS.close_all();
 }
 
-/// A new reader instance's epoch: 16 hex digits that differ on every start.
-fn new_epoch() -> String {
+/// A new reader instance's epoch (sent as 16 hex digits): it differs on every start.
+fn new_epoch() -> u64 {
     static STARTS: AtomicU64 = AtomicU64::new(0);
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let seed = format!("{}-{}-{wall}-{}", std::process::id(), sim_hostclock::mono_ns(), STARTS.fetch_add(1, Ordering::Relaxed));
-    format!("{:016x}", sim_core::a11y::wire::fnv1a64(seed.as_bytes()))
+    sim_core::a11y::wire::fnv1a64(seed.as_bytes())
 }
 
 /// A helper failure as a coded error: a missing API is `unsupported`, an assert another simee
@@ -110,7 +149,7 @@ pub struct IosReader {
 
 impl IosReader {
     /// Starts `udid`'s helper, asserting automation mode when `assert`.
-    fn start(&self, udid: &str, assert: bool) -> Result<Helper, String> {
+    fn start(&self, udid: &str, assert: bool) -> Result<AxServer, String> {
         let device =
             Context::open(self.set.as_deref()).and_then(|ctx| ctx.device(udid)).map_err(|e| coded(code::NOT_BOOTED, e.to_string()))?;
         if device.state() != DeviceState::Booted {
@@ -118,26 +157,22 @@ impl IosReader {
         }
         let program = program(&device)?;
         let mode = if assert { AutomationMode::Assert } else { AutomationMode::Report };
-        let server = AxServer::start_with(&device, &program, mode).map_err(ios_error)?;
-        Ok(Helper {
-            server: Arc::new(Mutex::new(server)),
-            udid: Arc::from(udid),
-            epoch: Arc::from(new_epoch()),
-            seq: Arc::new(AtomicU64::new(0)),
-        })
+        AxServer::start_with(&device, &program, mode).map_err(ios_error)
     }
 
-    /// `op` on `udid`'s helper, kept or started (asserting when `assert`): a helper that fails is
-    /// dropped and started anew, once; `op`'s own refusals ([`Kept`]) keep it.
+    /// `op` on `udid`'s helper, kept or started (asserting when `assert`): a kept helper that
+    /// fails is restarted in place ([`Helper::restart`], reporting unless `assert`), once; `op`'s
+    /// own refusals ([`Kept`]) keep it as it is.
     fn with<T>(
         &self,
         udid: &str,
         assert: bool,
         mut op: impl FnMut(&Helper, &mut AxServer) -> Result<Kept<T>, String>,
     ) -> Result<T, String> {
-        IOS_CONNS.with(
+        IOS_CONNS.with_renew(
             udid,
-            || self.start(udid, assert),
+            || self.start(udid, assert).map(|server| Helper::new(server, udid)),
+            |h| h.restart(|| self.start(udid, assert)),
             |h| {
                 let mut server = h.lock();
                 op(h, &mut server)
@@ -147,13 +182,21 @@ impl IosReader {
 }
 
 /// Asserts on `server` when `assert`. A helper that doesn't answer is the outer error (it is
-/// started anew); a refused assert is the call's, and keeps the helper.
-fn assert_on(server: &mut AxServer, assert: bool) -> Result<Kept<()>, String> {
-    if !assert {
+/// restarted); a refused assert is the call's, and keeps the helper. An assert that turned a
+/// reporting helper pokes the device's watch (`method` its cause), so the feed's next diff carries
+/// `automation: true` without waiting for the screen to change.
+fn assert_on(server: &mut AxServer, assert: bool, method: &str) -> Result<Kept<()>, String> {
+    if !assert || server.automation_mode() == AutomationMode::Assert {
         return Ok(Ok(()));
     }
     server.ping().map_err(ios_error)?;
-    Ok(server.assert_automation().map_err(ios_error))
+    let asserted = server.assert_automation().map_err(ios_error);
+    if asserted.is_ok()
+        && let Some(udid) = server.udid()
+    {
+        pokes::poke(udid, Cause::simee(method));
+    }
+    Ok(asserted)
 }
 
 impl Reader for IosReader {
@@ -163,7 +206,7 @@ impl Reader for IosReader {
 
     fn observe(&mut self, device: &str, assert: bool) -> Result<Value, String> {
         self.with(device, assert, |h, server| {
-            if let Err(e) = assert_on(server, assert)? {
+            if let Err(e) = assert_on(server, assert, "observe")? {
                 return Ok(Err(e));
             }
             let o = server.observe().map_err(ios_error)?;
@@ -173,24 +216,18 @@ impl Reader for IosReader {
 
     fn watch(&mut self, device: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
         let helper = self.with(device, assert, |h, server| {
-            if let Err(e) = assert_on(server, assert)? {
+            if let Err(e) = assert_on(server, assert, "watch")? {
                 return Ok(Err(e));
             }
-            // A kept helper that stopped answering is started anew.
+            // A kept helper that stopped answering is restarted.
             server.ping().map_err(ios_error)?;
             Ok(Ok(h.clone()))
         })?;
-        let watch = Watch::shared(helper.server.clone(), Default::default()).map_err(ios_error)?;
-        let frame = {
-            let server = helper.lock();
-            Frame::new(&helper.frame(&server, watch.current())).map_err(|e| coded(code::EXTRACT, e))?
-        };
-        let automation = watch.current().automation;
-        Ok(Box::new(IosStream { watch, helper, frame, automation }))
+        Ok(Box::new(IosStream::start(helper)?))
     }
 
     fn assert_automation(&mut self, device: &str) -> Result<(), String> {
-        self.with(device, true, |_, server| assert_on(server, true))
+        self.with(device, true, |_, server| assert_on(server, true, "watch"))
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
@@ -200,7 +237,8 @@ impl Reader for IosReader {
 }
 
 /// The device's watch as the feed's stream: each change the watch yields, as a diff from the frame
-/// before it.
+/// before it. When the helper was restarted in place (its epoch moved), the watch starts again on
+/// the new one and the stream answers [`Change::Reset`] with its whole frame.
 struct IosStream {
     // Dropped before `helper`: the trigger stream closes before the helper may stop.
     watch: Watch,
@@ -208,6 +246,37 @@ struct IosStream {
     frame: Frame,
     /// `frame`'s `automation`.
     automation: Option<bool>,
+    /// The helper's epoch the watch was started on.
+    epoch: u64,
+}
+
+impl IosStream {
+    /// A watch on `helper` as it is now, and its first frame.
+    fn start(helper: Helper) -> Result<IosStream, String> {
+        // Read before the watch starts: a restart after it moves the epoch, and the next call
+        // starts again.
+        let epoch = helper.epoch();
+        let watch = Watch::shared(helper.server.clone(), Default::default()).map_err(ios_error)?;
+        let frame = {
+            let server = helper.lock();
+            Frame::new(&helper.frame(&server, watch.current())).map_err(|e| coded(code::EXTRACT, e))?
+        };
+        let automation = watch.current().automation;
+        Ok(IosStream { watch, helper, frame, automation, epoch })
+    }
+
+    /// Whether the helper was restarted since the watch started.
+    fn restarted(&self) -> bool {
+        self.helper.epoch() != self.epoch
+    }
+
+    /// The watch started again on the restarted helper: the feed resets to its frame.
+    fn resync(&mut self) -> Result<Option<Change>, String> {
+        let fresh = IosStream::start(self.helper.clone())?;
+        // The old watch (its trigger stream on the old helper) goes as it is replaced.
+        *self = fresh;
+        Ok(Some(Change::Reset))
+    }
 }
 
 impl Stream for IosStream {
@@ -216,7 +285,20 @@ impl Stream for IosStream {
     }
 
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
-        let Some(change) = self.watch.next(Instant::now() + timeout).map_err(ios_error)? else { return Ok(None) };
+        if self.restarted() {
+            return self.resync();
+        }
+        let got = self.watch.next(Instant::now() + timeout);
+        if got.is_err() {
+            // The old helper's trigger stream ends as a restart stops it, before the new one is
+            // in place: wait out a restart under way (it holds the helper's lock) to tell a
+            // restart from a helper that is gone.
+            drop(self.helper.lock());
+        }
+        if self.restarted() {
+            return self.resync();
+        }
+        let Some(change) = got.map_err(ios_error)? else { return Ok(None) };
         let value = {
             let server = self.helper.lock();
             self.helper.frame(&server, &change.observation)
