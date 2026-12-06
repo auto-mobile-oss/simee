@@ -7,11 +7,12 @@ name: Bench Linux KVM
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
 # Runner results are never published (summarize.py check calls a run without the quiet gate not
-# publishable); they are the artifact, the history and research notes. On main, the history job
-# appends a run with at least 3 rounds that started on an unsaturated runner to
-# history/linux-kvm.jsonl on the bench-data branch, and opens, updates or closes one issue labeled
-# bench-regression: a measure worse than the median of the last non-regressed runs on the same CPU
-# model is a regression, and the baseline stays frozen while it lasts (scripts/bench/linux-history.py;
+# publishable); they are the artifact, the history and research notes. The job summary shows the
+# check's verdict on both results. On main, the history job appends a run whose only check reasons
+# are the quiet gate and noise, and that started on an unsaturated runner, to
+# history/linux-kvm.jsonl on the bench-data branch, with the stock arm's medians beside it, and
+# opens, updates or closes one issue labeled bench-regression: a measure worse than the median of
+# the last non-regressed runs on the same CPU model is a regression, and the baseline stays frozen while it lasts (scripts/bench/linux-history.py;
 # docs/research/linux-kvm-bench.md "History and regressions"). A run's load is held to 1 per CPU,
 # not quiet.sh's 0.5: after the settle step this runner reads about 0.5 per CPU, so 0.5 would
 # reject many nights, and one per CPU is a saturated runner.
@@ -147,6 +148,26 @@ jobs:
             echo
             cat bench-stock.md
           } >> "$GITHUB_STEP_SUMMARY"
+      # The protocol's verdict on each result (scripts/bench/summarize.py check). A hosted runner's
+      # run is never publishable (the quiet gate is off), so the verdict is shown, not enforced
+      # here: the history job admits a run only when the gate and noise are its sole reasons.
+      - name: Publishability
+        if: always()
+        run: |
+          shopt -s nullglob
+          files=()
+          for f in bench/results/linux-kvm-*.json bench/results-stock/android-boot-*.json; do
+            case "$f" in *.host.json) ;; *) files+=("$f") ;; esac
+          done
+          [ "${#files[@]}" -gt 0 ] || exit 0
+          {
+            echo
+            echo "### summarize.py check"
+            echo
+            echo '```'
+            python3 -I scripts/bench/summarize.py check "${files[@]}" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Runner profile in the summary
         if: always()
         run: |
@@ -212,6 +233,8 @@ jobs:
         run: |
           git checkout --orphan bench-data
           git rm -rfq .
+      # The history's own tests, on fixtures, before it touches the branch.
+      - run: bash src/scripts/bench/test-linux-history.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-linux-kvm
@@ -227,11 +250,19 @@ jobs:
             case "$f" in *.host.json) ;; *) result=$f ;; esac
           done
           [ -n "$result" ] || { echo "no linux-kvm result in the artifact"; exit 1; }
+          # The stock arm's result, when its step produced one: recorded as `stock arm: <arm>`
+          # (the pinned SDK emulator as a control that never regresses), or left out with a reason.
+          # With no file the record still says so (`stock_left_out`), never silence.
+          stock=(--stock-missing "no result file (the stock step failed or was skipped)")
+          for f in result/**/android-boot-*.json; do
+            case "$f" in *.host.json) ;; *) stock=(--stock "$f") ;; esac
+          done
           py=src/scripts/bench/linux-history.py
-          # Exit 4: the run may not enter the history (fewer than 3 rounds, or a runner that was
-          # loaded when measuring began); it stays in the artifact and changes nothing else.
+          # Exit 4: the run may not enter the history: summarize.py check gave a reason other than
+          # the quiet gate and noise (fewer than 3 rounds, --quick, thermal pressure), or the runner
+          # was loaded when measuring began. It stays in the artifact and changes nothing else.
           rstatus=0
-          python3 -I "$py" record "$result" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json 2> why.txt || rstatus=$?
+          python3 -I "$py" record "$result" "${stock[@]}" --run "$RUN_URL" --sha "$GITHUB_SHA" > record.json 2> why.txt || rstatus=$?
           if [ "$rstatus" = 4 ]; then
             { echo "Not entered in the Linux KVM history ([run]($RUN_URL)): $(cat why.txt)"; } | tee -a "$GITHUB_STEP_SUMMARY"
             echo "entered=false" >> "$GITHUB_OUTPUT"
@@ -247,6 +278,7 @@ jobs:
           python3 -I "$py" compare data/history/linux-kvm.jsonl record.json --append > report.md || status=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           cp "$result" "data/history/linux-kvm-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
+          [ "${stock[0]}" != --stock ] || cp "${stock[1]}" "data/history/linux-kvm-stock-$(date -u +%Y%m%d)-$GITHUB_RUN_ID.json"
           echo "status=$status" >> "$GITHUB_OUTPUT"
           [ "$status" = 0 ] || [ "$status" = 3 ] || [ "$status" = 5 ]
       - name: Commit the history
@@ -289,4 +321,16 @@ jobs:
           elif [ "$STATUS" = 0 ] && [ -n "$number" ] && grep -q "^No measure is worse" report.md; then
             { echo "Recovered: no measure is worse than its baseline in this run."; echo; cat report.md; } > issue.md
             gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "$(cat issue.md)"
+          fi
+          # A measure skipped as noisy for 5 runs in a row is never compared: say so on its own issue.
+          if grep -q '^Noise alert: ' report.md; then
+            ntitle="bench: Linux KVM measure too noisy to compare"
+            nnumber=$(gh issue list --repo "$GITHUB_REPOSITORY" --label bench-regression --state open \
+              --search "in:title $ntitle" --json number --jq '.[0].number // empty')
+            { echo "A Linux KVM benchmark measure is skipped as noisy on every run, so nothing is compared (docs/research/linux-kvm-bench.md)."; echo; grep '^Noise alert: ' report.md; } > noise.md
+            if [ -n "$nnumber" ]; then
+              gh issue comment "$nnumber" --repo "$GITHUB_REPOSITORY" --body-file noise.md
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$ntitle" --label bench-regression --body-file noise.md
+            fi
           fi
