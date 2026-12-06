@@ -63,6 +63,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -89,7 +90,13 @@ public final class SimeeUi {
     static final long INTERVAL_MS = 250;
     /** The largest request accepted; requests are a few bytes. */
     static final int MAX_REQUEST = 64 * 1024;
-    static final int MAX_DEPTH = 256;
+    /**
+     * How deep a tree is read (the root is 0): a deeper subtree is left out. The Rust receiver
+     * parses with serde_json's nesting limit of 128, which a node 56 levels down still fits with
+     * room to spare (each level is a node object and its `children` array; the envelope, a diff's
+     * lists and `native.range` add 7 more). docs/observe.md gap 4.
+     */
+    static final int MAX_DEPTH = 56;
     /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
     static final int MAX_QUEUED = 16;
     /** How many replies a client may leave unread before it is dropped. */
@@ -119,6 +126,14 @@ public final class SimeeUi {
     static final String EPOCH = epoch();
     static final AtomicLong SEQ = new AtomicLong();
     static final Map<Integer, String> ACTIONS = new HashMap<>();
+    /**
+     * The fields hashed (docs/observe.md "Hashing", `wire::NODE_HASHED` and `WINDOW_HASHED`), less
+     * the ones `H` writes itself (`key`, `children`, `root`): a field added later is sent, not hashed.
+     */
+    static final HashSet<String> NODE_HASHED = new HashSet<>(Arrays.asList("role", "label", "value", "hint",
+            "identifier", "bounds", "enabled", "focusable", "focused", "selected", "checked", "heading", "actions", "native"));
+    static final HashSet<String> WINDOW_HASHED = new HashSet<>(Arrays.asList("kind", "pid", "app", "bounds",
+            "display", "layer", "active", "focused", "title", "pip"));
     static Method sourceNodeId;
     static Handler work;
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
@@ -499,9 +514,14 @@ public final class SimeeUi {
         }
 
         int count(Map<String, Object> m) {
+            return count(m, null);
+        }
+
+        /** The members of `m` written: kept, and (with `hashed`) one of those names. */
+        int count(Map<String, Object> m, HashSet<String> hashed) {
             int n = 0;
             for (Map.Entry<String, Object> e : m.entrySet()) {
-                if (kept(e.getKey(), e.getValue())) {
+                if (kept(e.getKey(), e.getValue()) && (hashed == null || hashed.contains(e.getKey()))) {
                     n++;
                 }
             }
@@ -543,12 +563,12 @@ public final class SimeeUi {
         void node(Win w, String key) {
             Node n = w.nodes.get(key);
             b('o');
-            u32(count(n.fields) + 2);
+            u32(count(n.fields, NODE_HASHED) + 2);
             boolean children = false;
             boolean keyDone = false;
             for (Map.Entry<String, Object> e : n.fields.entrySet()) {
                 String name = e.getKey();
-                if (!kept(name, e.getValue())) {
+                if (!kept(name, e.getValue()) || !NODE_HASHED.contains(name)) {
                     continue;
                 }
                 if (!children && NAME_ORDER.compare("children", name) < 0) {
@@ -584,11 +604,11 @@ public final class SimeeUi {
         /** A window: its fields with `root` merged in (not `id`, not `hash`). */
         void window(Win w) {
             b('o');
-            u32(count(w.fields) + (w.root == null ? 0 : 1));
+            u32(count(w.fields, WINDOW_HASHED) + (w.root == null ? 0 : 1));
             boolean rootDone = w.root == null;
             for (Map.Entry<String, Object> e : w.fields.entrySet()) {
                 String name = e.getKey();
-                if (!kept(name, e.getValue())) {
+                if (!kept(name, e.getValue()) || !WINDOW_HASHED.contains(name)) {
                     continue;
                 }
                 if (!rootDone && NAME_ORDER.compare("root", name) < 0) {
@@ -670,9 +690,18 @@ public final class SimeeUi {
                     displayOf.add(Display.DEFAULT_DISPLAY);
                 }
             }
-            TreeSet<Integer> onDisplays = new TreeSet<>();
+            // A window on a display that can't be described is left out: every window must be on
+            // one of `displays` (docs/observe.md "Applying a diff" step 8), and a display that
+            // can't be read has just gone or soon will.
+            TreeMap<Integer, Object> described = displays(new TreeSet<>(displayOf));
+            if (described.isEmpty() && !windows.isEmpty()) {
+                throw new IllegalStateException("no display the windows are on could be read: " + displayOf);
+            }
             H structural = new H(true);
             for (int i = 0; i < windows.size(); i++) {
+                if (!described.containsKey(displayOf.get(i))) {
+                    continue;
+                }
                 AccessibilityWindowInfo w = windows.get(i);
                 Win win = new Win();
                 win.id = w.getId();
@@ -697,7 +726,6 @@ public final class SimeeUi {
                 f.put("pip", w.isInPictureInPictureMode());
                 win.fields = f;
                 win.json = members(f);
-                onDisplays.add(displayOf.get(i));
                 if (root != null) {
                     win.root = visit(root, win, obs, "0", 0, pkg);
                 }
@@ -711,7 +739,9 @@ public final class SimeeUi {
                 structural.num(win.structural);
                 obs.windows.add(win);
             }
-            obs.displays = displays(onDisplays);
+            StringBuilder ds = new StringBuilder();
+            json(ds, new ArrayList<>(described.values()));
+            obs.displays = ds.toString();
             obs.structural = structural.h;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
@@ -961,14 +991,23 @@ public final class SimeeUi {
         return f;
     }
 
-    /** Each display a window is on: id, real size, density over 160, rotation. */
-    static String displays(TreeSet<Integer> ids) {
-        List<Object> out = new ArrayList<>();
+    /**
+     * Each display a window is on that can be read, by id: id, real size, density over 160,
+     * rotation. Each is read on its own, so one that is gone (null) or throws leaves the others.
+     */
+    static TreeMap<Integer, Object> displays(TreeSet<Integer> ids) {
+        TreeMap<Integer, Object> out = new TreeMap<>();
+        Object dm;
+        Method real;
         try {
             Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object dm = global.getMethod("getInstance").invoke(null);
-            Method real = global.getMethod("getRealDisplay", int.class);
-            for (int id : ids) {
+            dm = global.getMethod("getInstance").invoke(null);
+            real = global.getMethod("getRealDisplay", int.class);
+        } catch (Throwable t) {
+            return out;
+        }
+        for (int id : ids) {
+            try {
                 Display d = (Display) real.invoke(dm, id);
                 if (d == null) {
                     continue;
@@ -983,15 +1022,12 @@ public final class SimeeUi {
                 j.put("height", (long) size.y);
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
-                out.add(j);
+                out.put(id, j);
+            } catch (Throwable t) {
+                // This display is left out, and so are its windows.
             }
-        } catch (Throwable t) {
-            // A display reflection can't reach is left out; a receiver refuses a frame whose window
-            // names one, and starts again.
         }
-        StringBuilder sb = new StringBuilder();
-        json(sb, out);
-        return sb.toString();
+        return out;
     }
 
     // ---- Frames ------------------------------------------------------------------------------
@@ -1248,6 +1284,7 @@ public final class SimeeUi {
                 c.send(error("extract", describe(e)));
                 return;
             }
+            Obs whole = s;
             if (base == null || watchers.isEmpty()) {
                 base = s;
             } else {
@@ -1255,12 +1292,30 @@ public final class SimeeUi {
                 if (d != null) {
                     base = s;
                     broadcast(d);
+                } else {
+                    whole = asOf(base, s);
                 }
             }
             lastStructural = s.structural;
-            if (c.send(full(base))) {
+            if (c.send(full(whole))) {
                 watchers.addIfAbsent(c);
             }
+        }
+
+        /**
+         * The base read, `read` having found the screen unchanged: the base's seq and tree (the frame
+         * the other watchers hold), with `read`'s time and duration, when the screen was last seen so.
+         */
+        static Obs asOf(Obs base, Obs read) {
+            Obs o = new Obs();
+            o.seq = base.seq;
+            o.up = read.up;
+            o.ms = read.ms;
+            o.displays = base.displays;
+            o.focus = base.focus;
+            o.structural = base.structural;
+            o.windows.addAll(base.windows);
+            return o;
         }
 
         /** A watcher leaves: `unwatch` (answered), or its connection ended. */

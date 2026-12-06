@@ -221,15 +221,20 @@ struct Probe {
     api: u32,
     /// From the pid file: the pid, the version, and whether that process is a `SimeeUi` server.
     running: Option<(u32, String, bool)>,
+    /// A server process runs, serving or still starting.
+    starting: bool,
     pushed: bool,
 }
 
-/// The probe's shell line: every answer on a line of its own, keyed.
+/// The probe's shell line: every answer on a line of its own, keyed. `starting`: a server process
+/// runs (serving or not yet), matched on its command line from the start, which no shell line
+/// (this one included) begins with.
 fn probe_script() -> String {
     format!(
         "echo api $(getprop ro.build.version.sdk); \
          if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; echo pid $p $v; \
          if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS}; then echo alive; fi; fi; \
+         ps -A -o ARGS 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} ' && echo starting; \
          [ -f {DEVICE_TMP}/{dex} ] && echo pushed; true",
         dex = dex_name()
     )
@@ -249,6 +254,7 @@ fn parse_probe(out: &str) -> Probe {
                 }
             }
             Some("alive") => alive = true,
+            Some("starting") => probe.starting = true,
             Some("pushed") => probe.pushed = true,
             _ => {}
         }
@@ -288,6 +294,21 @@ fn unique() -> String {
 fn start_log() -> String {
     format!("{DEVICE_TMP}/simee-ui-start-{}.log", unique())
 }
+
+/// Start logs and pushed dexes older than a minute: what a start whose host was killed left
+/// behind (a start takes at most [`START_LIMIT`], a push seconds). Removed before each start.
+///
+/// Age is the change time (`-cmin`), not the modification time: `adb push` stamps the pushed file
+/// with the host file's mtime, so another start's dex that just finished pushing would look stale.
+fn cleanup_script() -> String {
+    format!(
+        "find {DEVICE_TMP} -maxdepth 1 \\( -name 'simee-ui-start-*.log' -o -name '.simee-ui-*.dex.*' \\) -cmin +1 -delete >/dev/null 2>&1; "
+    )
+}
+
+/// How many times a start launches its server when each one loses the socket to a server that then
+/// exits without serving.
+const LAUNCHES: u32 = 3;
 
 /// Moves a pushed dex into place in one rename, so a server loading it never sees a partial file,
 /// then removes the dexes of other source versions (never this version's: another start may be
@@ -342,51 +363,73 @@ impl Adb {
             }
             self.shell(&install_dex_script(&pushed), query)?;
         }
-        // Detached: its own session, every stream to this start's log, so adb's shell returns at once.
-        let log = start_log();
-        let start = format!(
-            "CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{log} 2>&1 &",
-            dex = dex_name()
-        );
-        self.shell(&start, query)?;
         let deadline = Instant::now() + START_LIMIT;
-        loop {
-            let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
-            let outcome = match parse_start(&text) {
-                Some(Ok((pid, api))) => {
-                    let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
-                    return Ok(UiServer { pid, api, reused: false });
-                }
-                // Another start holds the socket: its server is the one to use.
-                Some(Err(why)) if why.starts_with("socket") => self.await_other_start(&version, deadline, &why),
-                Some(Err(why)) => Err(self.start_refusal(&why)),
-                None if Instant::now() >= deadline => {
-                    let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
-                    Err(format!(
-                        "the UI server didn't start within {START_LIMIT:?}; its log: {}",
-                        if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
-                    ))
-                }
-                None => {
-                    std::thread::sleep(POLL);
-                    continue;
-                }
-            };
-            let _ = self.shell(&format!("rm -f {log}"), query);
-            return outcome;
+        let mut launches = 0;
+        'launch: loop {
+            launches += 1;
+            // Detached: its own session, every stream to this start's log, so adb's shell returns
+            // at once. What killed starts left behind goes first.
+            let log = start_log();
+            let start = format!(
+                "{}CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{log} 2>&1 &",
+                cleanup_script(),
+                dex = dex_name()
+            );
+            self.shell(&start, query)?;
+            loop {
+                let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
+                let outcome = match parse_start(&text) {
+                    Some(Ok((pid, api))) => {
+                        let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
+                        return Ok(UiServer { pid, api, reused: false });
+                    }
+                    // Another start holds the socket: its server is the one to use, unless it
+                    // exits without serving (another UiAutomation client, say): then start again,
+                    // and this start's own server says why.
+                    Some(Err(why)) if why.starts_with("socket") => {
+                        let other = self.await_other_start(&version, deadline, &why);
+                        let _ = self.shell(&format!("rm -f {log}"), query);
+                        match other {
+                            Ok(None) if launches < LAUNCHES => continue 'launch,
+                            Ok(None) => Err(format!("the UI server couldn't start: {why}, and that server exited without serving")),
+                            Ok(Some(server)) => Ok(server),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Some(Err(why)) => {
+                        let _ = self.shell(&format!("rm -f {log}"), query);
+                        Err(self.start_refusal(&why))
+                    }
+                    None if Instant::now() >= deadline => {
+                        let _ = self.shell(&format!("rm -f {log}"), query);
+                        let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+                        Err(format!(
+                            "the UI server didn't start within {START_LIMIT:?}; its log: {}",
+                            if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
+                        ))
+                    }
+                    None => {
+                        std::thread::sleep(POLL);
+                        continue;
+                    }
+                };
+                return outcome;
+            }
         }
     }
 
     /// The server another caller started (it won the socket) once it serves: probed until its pid
-    /// file names a live server of this version, or `deadline`.
-    fn await_other_start(&self, version: &str, deadline: Instant, why: &str) -> Result<UiServer, String> {
+    /// file names a live server of this version (`Some`), no server process runs any more (`None`:
+    /// it exited without serving), or `deadline`.
+    fn await_other_start(&self, version: &str, deadline: Instant, why: &str) -> Result<Option<UiServer>, String> {
         loop {
             let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
             match probe.running {
-                Some((pid, v, true)) if v == version => return Ok(UiServer { pid, api: probe.api, reused: true }),
+                Some((pid, v, true)) if v == version => return Ok(Some(UiServer { pid, api: probe.api, reused: true })),
                 Some((pid, v, true)) => {
                     return Err(format!("the UI server couldn't start: a server of another version ({v}, pid {pid}) holds its socket"));
                 }
+                _ if !probe.starting => return Ok(None),
                 _ if Instant::now() >= deadline => return Err(format!("the UI server couldn't start: {why}")),
                 _ => std::thread::sleep(POLL),
             }
@@ -620,7 +663,8 @@ pub enum Update {
     /// A diff frame, applied to [`Watch::frame`].
     Diff(Box<DiffFrame>),
     /// A whole frame that replaced what the watch held (a resync, or the server's own after this
-    /// client fell behind): `watch`'s `reset: true`. Nothing need have changed on screen.
+    /// client fell behind): `watch`'s `reset: true`. It is another read than the one held; the
+    /// read held, resent (a resync on an unchanged screen), isn't reported.
     Reset(Box<ObserveFrame>),
 }
 
@@ -646,7 +690,8 @@ impl Watch {
     /// A diff that doesn't apply (`docs/observe.md` "Applying a diff" refused it) resyncs: `watch`
     /// again, diffs skipped until the server's whole frame, which comes back as a reset. A whole
     /// frame the server sends on its own (this client fell behind and its queued diffs were
-    /// dropped) is a reset too. A diff that doesn't apply right after a reset fails the watch.
+    /// dropped) is a reset too, unless it is the read already held: then nothing changed and the
+    /// wait goes on. A diff that doesn't apply right after a whole frame fails the watch.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Update>, String> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -666,11 +711,16 @@ impl Watch {
                 },
                 Some(Message::Observe(v)) => {
                     let frame = whole(&v)?;
-                    let typed = ObserveFrame::from_value(&v)?;
+                    // The read this watch holds, resent (a resync on an unchanged screen): nothing
+                    // changed, so nothing to report; the frame takes its newer uptime.
+                    let same = frame.epoch() == self.frame.epoch() && frame.seq() == self.frame.seq();
+                    let typed = if same { None } else { Some(ObserveFrame::from_value(&v)?) };
                     self.frame = frame;
                     self.resyncing = false;
                     self.after_resync = true;
-                    return Ok(Some(Update::Reset(Box::new(typed))));
+                    if let Some(typed) = typed {
+                        return Ok(Some(Update::Reset(Box::new(typed))));
+                    }
                 }
                 Some(Message::Error { code, msg }) => return Err(format!("the UI server's watch failed ({code}): {msg}")),
                 Some(_) => {}
