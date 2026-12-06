@@ -93,13 +93,13 @@ slim_shutdown() {
   local i
   sim shutdown "$1" >/dev/null 2>&1
   for i in $(seq 1 60); do
-    sim list --platform ios 2>/dev/null | grep -qF "($1) (Shutdown)" && return 0
+    grep -qF "($1) (Shutdown)" < <(sim list --platform ios 2>/dev/null) && return 0
     sleep 1
   done
   return 1
 }
 slim_delete() {
-  sim list --platform ios 2>/dev/null | grep -qF "($1)" || return 0
+  grep -qF "($1)" < <(sim list --platform ios 2>/dev/null) || return 0
   [ -n "${BENCH_KEEP_DEVICES:-}" ] && {
     bench_log "kept simulator $1 in $set_dir"
     return 0

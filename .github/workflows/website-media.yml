@@ -34,7 +34,7 @@ jobs:
       - run: |
           docker run -d --name media -e MTX_AUTHINTERNALUSERS_1_PASS=ci simee-media
           for _ in $(seq 20); do
-            docker logs media 2>&1 | grep -q '\[WebRTC\] started' && exit 0
+            grep -q '\[WebRTC\] started' <<<"$(docker logs media 2>&1)" && exit 0
             sleep 1
           done
           docker logs media
