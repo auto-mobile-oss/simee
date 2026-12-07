@@ -86,9 +86,12 @@ Host requirements:
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
   virtualization).
-- **No host GPU rendering yet.** Loading the Linux gfxstream renderer (`libgfxstream_backend.so`)
-  belongs to the no-KVM work ([#55](https://github.com/kaeawc/simee/issues/55)), so Linux boots
-  have no graphics until it lands.
+- **No host GPU rendering yet**, so Android doesn't finish booting. Google ships no arm64 Linux
+  gfxstream renderer ([#2239](https://github.com/kaeawc/simee/issues/2239)). Without one, the
+  guest gets through init, apexd and zygote, but its hwcomposer exits for want of the host
+  connection, and SurfaceFlinger and zygote restart in a loop
+  ([#2270](https://github.com/kaeawc/simee/issues/2270)). `emu` says so when it boots. Until a
+  renderer lands, a KVM boot checks the kernel, the board and early userspace.
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -230,7 +233,7 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 | `lavapipe`, `swangle`, `angle_indirect` | lavapipe, software Vulkan on the CPU | no GPU, CI, headless hosts |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader, software Vulkan on the CPU (Linux hosts only; see below) | comparing against lavapipe |
 | `software`, `guest` | lavapipe, with stock's notice that guest rendering isn't supported | an AVD configured that way keeps booting |
-| `off`, `none` | no renderer; the guest boots without graphics | boot-only checks (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
+| `off`, `none` | lavapipe, with stock's notice, as stock 37.2 does: no SDK image renders in the guest, and a guest with no renderer never finishes booting (its hwcomposer needs the host connection, #2270) | scripts written for stock (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
 | `metal` (flag only, experimental) | `host`, and posted frames also go to simee's encoder as IOSurfaces copied on the GPU instead of read back | measuring the Metal present path (#356, docs/research/metal-present.md) |
 
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
@@ -446,7 +449,7 @@ emu -list-images -tag google_apis                       # stable arm64 images fo
 emu -provision 36 -create-avd small36                   # platform-tools + google_apis image + renderer + AVD
 emu -provision 35 -tag google_apis_playstore -create-avd play35 -lcd 480x800@240 -cores 2 -memory 1536
 emu -provision 36 -dry-run                              # resolve only: URL, size, sha1, install dir
-emu -provision 36 -no-renderer                          # skip the renderer (boots without graphics)
+emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed)
 emu -provision 34 -tag android-automotive               # no plain 34 image: picks the newest, 34-ext9
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
@@ -2108,8 +2111,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     SwANGLE). That mode's 552 MB of heap is most of what stock uses beyond emu's default mode.
   - With no window, emu's host-GPU renderer holds 214 MB of Metal memory (stock with
     `-gpu host`: 73 MB). Software rendering costs more in heap (362 MB with lavapipe), so the
-    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` draws
-    nothing, so neither works for a device someone has to see. Not yet measured: what fills the
+    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` is
+    lavapipe, as it is in stock (#2270). Not yet measured: what fills the
     140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
     MoltenVK's heaps).
   - Not in the process: the frame ring (shared memory `/simee-<pid>-<n>`, or `<avd>/simee/frames-*.ring`) is mapped only while a

@@ -243,7 +243,7 @@ fi
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
   # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
-  # from Linux (#1557): its tests still run only on a Mac (CI's emu-desktop). clang assembles
+  # from Linux (#1557): its tests still run only on a Mac (CI's lint-test). clang assembles
   # psm's `.s` (Rune's stacker) for the target; nothing here needs an Apple SDK.
   if [[ $(uname -s) == Linux ]]; then
     mac=aarch64-apple-darwin
@@ -259,7 +259,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
-    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
+    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
 fi
 finish

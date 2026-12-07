@@ -61,7 +61,7 @@ and print a `skipped:` line saying what to install when the target or clang is m
 These lint the code but don't run it. The desktop builds the menu bar's items as data on every host
 (`panes::MenuEntry`, the pop-out's menu), and the watch bodies' pins hash their fields on the
 shared fingerprint's grid, so those tests run on Linux too (#1557). What still runs only on a Mac,
-in CI's `emu-desktop` job and on macOS hosts:
+in CI's `lint-test` job (for a change that reaches the desktop) and on macOS hosts:
 
 | Test | Why it needs macOS |
 | --- | --- |
@@ -483,7 +483,7 @@ one is):
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-(and the same in `desktop/`). CI's `linux`, `lint-test`, `emu-desktop` and `desktop-linux` jobs and `scripts/check.sh` run it,
+(and the same in `desktop/`). CI's `linux`, `lint-test` and `desktop-linux` jobs and `scripts/check.sh` run it,
 on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
@@ -677,7 +677,7 @@ dependencies (#1768). The rules:
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
-  build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop, and
+  build (769 MB, 13 min cold, 2 min warm) runs only in the nightly run, and
   `release.yml`'s desktop builds run every few days, at a version bump. Add an
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
@@ -698,7 +698,8 @@ dependencies (#1768). The rules:
 
 ## Self-hosted macOS runners
 
-CI's two macOS jobs, `lint-test` and `emu-desktop`, can run on the owner's Mac instead of GitHub's
+A pull request runs one macOS job, `lint-test` (a push to main runs none; the nightly run adds
+`lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
 simee-mac`), installed in `~/actions-runner-simee-{1,2}` as LaunchAgents. The same Mac runs other
@@ -713,24 +714,21 @@ all of these hold; otherwise it runs hosted:
 - the run is a pull request from a branch of this repository opened by `kaeawc`, and `kaeawc` is
   both the run's actor (who pushed) and its triggering actor (who started or re-ran it). A fork's
   pull request, another author's, a run started by someone else's push or re-run onto an owner's
-  branch, a push to main and a manual run always run hosted. Main never waits
-  on the Mac, and its hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
+  branch, the nightly run and a manual run always run hosted. Main never waits on the Mac, and
+  the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
   `rustup-*` cache entries every hosted job restores;
-- the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have one free for the
-  job: each idle, online `simee-mac` runner takes one job, `lint-test` first. Two free runners
-  take both jobs; one takes `lint-test` (or `emu-desktop`, when `lint-test` doesn't run); none
-  sends both hosted. No secret, a failed or slow API call or an unreadable answer sends both
-  hosted, so a Mac that is asleep or off never holds a run.
+- the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
+  `simee-mac` runner. None sends the job hosted, and so do no secret, a failed or slow API call or
+  an unreadable answer, so a Mac that is asleep or off never holds a run.
 
 The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it holds, the
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
 and it is the only step that gets the token. That job runs none of the pull request's code: it
 checks out only that script, from the base commit. The pull request's scope script
 (`scripts/ci-scope.py`) runs in the `changes` job, on another runner that never sees the token,
-so it can't read the token from the runner's memory either. `mac-route`'s `mac_*` outputs, which
-the jobs' `runs-on` read, apply the expression again and read only the `route` step; `changes`'
-`lint` output only picks between two of its answers, so the pull request can narrow the route,
-never widen it. A change to the routing script takes effect once it is on main.
+so it can't read the token from the runner's memory either. `mac-route`'s `mac_lint_test`
+output, which `lint-test`'s `runs-on` reads, applies the expression again and reads only the
+`route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
 `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
 
 Runner status is read once, when the run starts: two runs routed at the same moment can both
@@ -825,7 +823,7 @@ and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled 
 listener logs `Received Ctrl-C signal` and `Runner will be shutdown for UserCancelled`, the step's
 process gets SIGINT and then SIGTERM (exit 143), no step is marked failed, and the job log is
 never uploaded (`gh api repos/kaeawc/simee/actions/jobs/<id>/logs` answers 404 BlobNotFound). Two
-runners stopped in the same second took down `lint-test` and `emu-desktop` that way (#1662). So
+runners stopped in the same second took down `lint-test` and the job then beside it that way (#1662). So
 before `./svc.sh stop`, `launchctl bootout`, a runner update, a logout, a reboot or closing the
 laptop:
 

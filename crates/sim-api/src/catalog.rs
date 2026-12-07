@@ -128,6 +128,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "scene_tap" => Act,
         // Plays steps of `scene_set`; one that folds a device folds the guest.
         "scene_play" => Set,
+        // Reads the scene and the device, writes the video and frames where `output` says.
+        "scene_record" => Act,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -419,9 +421,9 @@ pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
-        | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "tooling_inventory" | "tooling_check" | "tooling_policy"
-        | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan"
-        | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory" | "tooling_check"
+        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup"
+        | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,

@@ -103,7 +103,7 @@ fn describe(plan: &Plan, state: &str, played: usize) -> Value {
 
 /// The call's plan: `demo` by name, or `script`; `device` is the default one, and the row demo
 /// takes `devices` in turn.
-fn plan_of(p: &Value) -> Result<Plan, String> {
+pub(crate) fn plan_of(p: &Value) -> Result<Plan, String> {
     let device = str_param(p, "device");
     let script: Script = match (p.get("script").filter(|v| !v.is_null()), str_param(p, "demo")) {
         (Some(_), Some(_)) => return Err("give `script` or `demo`, not both".into()),

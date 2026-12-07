@@ -35,7 +35,7 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
-  -no-renderer      with -provision: skip the renderer (emu then boots without graphics)
+  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed)
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an

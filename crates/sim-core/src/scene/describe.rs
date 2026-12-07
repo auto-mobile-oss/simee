@@ -88,6 +88,12 @@ pub fn turn_of(t: Turn) -> camera::Turn {
 
 /// Places, frames and solves `a`.
 pub fn solve(a: &Ask) -> Result<Solved, String> {
+    solve_with(a, camera_of(a.pose), a.angles.unwrap_or_else(|| turn_of(a.turn)))
+}
+
+/// [`solve`] with the camera and the turn given as the renderer takes them, mid-motion if need be
+/// (`a.pose` and `a.turn` are what a still scene says): a frame of a recorded take.
+pub fn solve_with(a: &Ask, camera: Camera, turn: camera::Turn) -> Result<Solved, String> {
     let b = &a.body;
     let shown = match a.shown {
         Some(s) => s,
@@ -100,7 +106,7 @@ pub fn solve(a: &Ask) -> Result<Solved, String> {
     let size = (a.size.0 as f32, a.size.1 as f32);
     let aspect = shown.0 as f32 / shown.1.max(1) as f32;
     let flat = frame::stage(&s, size, aspect);
-    let shot = frame::solve_staged(&s, &camera_of(a.pose), a.angles.unwrap_or_else(|| turn_of(a.turn)), size, aspect);
+    let shot = frame::solve_staged(&s, &camera, turn, size, aspect);
     Ok(Solved { mesh: mesh.clone(), placement, hinge, flat, shot })
 }
 

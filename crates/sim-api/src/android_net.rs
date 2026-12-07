@@ -1038,8 +1038,10 @@ mod tests {
     }
 
     /// The system image an AVD of [`session_with`] has: a placeholder (x86_64, software mode,
-    /// which takes no patch), or an arm64 image whose `system` is ext4 or EROFS.
+    /// which takes no patch), or an arm64 image whose `system` is ext4 or EROFS. Only the
+    /// `inspect` tests build the arm64 variants.
     #[derive(Clone, Copy)]
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     enum Sys {
         Ext4,
         Erofs,

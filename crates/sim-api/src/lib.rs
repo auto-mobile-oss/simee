@@ -95,6 +95,7 @@ mod record;
 mod route;
 pub mod scene;
 mod scene_play;
+mod scene_record;
 mod scene_view;
 mod schema;
 pub mod settle;

@@ -246,7 +246,7 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
 /// What a desktop check off macOS says about the tests only a Mac runs (#1557).
-const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's emu-desktop runs them";
+const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's lint-test runs them";
 /// The macOS cross-lint from Linux, which has no Apple SDK (#1523): `--cfg simee_no_apple_sdk` swaps
 /// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
 /// CryptoKit shim for no DTLS backend). Nothing shipped sets it.
@@ -834,9 +834,7 @@ mod tests {
         let order = labels(&steps);
         let at = |l: &str| order.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}"));
         assert!(at("desktop clippy") < at(mac_lint) && at(mac_lint) < at("desktop tests"), "{order:?}");
-        assert!(
-            steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("emu-desktop")))
-        );
+        assert!(steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("lint-test"))));
         let skipped = |have: &Tools| {
             desktop(&linux(), have).into_iter().find_map(|s| match s {
                 Planned::Skip { label, why } if label == mac_lint => Some(why),

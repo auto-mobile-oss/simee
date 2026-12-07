@@ -99,6 +99,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "repair" => Bool,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
+        // scene_record: where the video and frames go, and what the screen shows (a name or a recording)
+        "output" | "source" if method == "scene_record" => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -136,9 +138,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ease" if method == "scene_set" => Str,
         "at_ms" if method == "scene_render" => Int,
         // scene_play (#254): a script inline, by name a demo, the row's devices
-        "script" if method == "scene_play" => Doc,
+        "script" if method == "scene_play" || method == "scene_record" => Doc,
         "demo" => Str,
-        "dry_run" | "stop" | "status" if method == "scene_play" => Bool,
+        "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)
