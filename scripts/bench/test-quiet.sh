@@ -541,6 +541,14 @@ assert r["publishable"] is False and r["noisy"] and "noisy" in r["not_publishabl
 print("ok")' "$rec")"
 check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
 
+FAKE_VALUES="exited exited exited" fake
+check "a run where every round failed is not publishable, and says why" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["publishable"] is False and any("no number: boot, s (a) every round exited" in w for w in r["not_publishable"]), r
+print("ok")' "$rec")"
+check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
+
 fake --quick
 check "a --quick run is not publishable" "$(has 'smoke test' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
 
