@@ -1611,7 +1611,7 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             view_frames: u64::from(l.shared.frames.load(std::sync::atomic::Ordering::Relaxed)),
         },
         Some(Popped { screen: Some(sc), backend, .. }) => {
-            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read() }
+            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read(), lost: sc.frames_lost() }
         }
         Some(Popped { scene_frames: Some(r), .. }) => crate::hud::Source::Fixed(*r),
         _ => crate::hud::Source::Nothing,
