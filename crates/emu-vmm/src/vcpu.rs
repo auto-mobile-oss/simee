@@ -1,5 +1,5 @@
 //! What every hypervisor backend's vCPU threads share: the stop protocol, exit counters and
-//! profile, MMIO dispatch onto the [`Bus`], and decoding the trapped accesses (backend-free, so
+//! profile, MMIO dispatch onto the [`Bus`] (and, on x86, port I/O onto the [`PioBus`]), and decoding the trapped accesses (backend-free, so
 //! it builds and tests on any host). The run loops themselves are in `crate::hv` (built where a
 //! backend is: Apple silicon and arm64 Linux).
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::bus::{Bus, ExitProfile, le_value};
+use crate::x86::pio::PioBus;
 
 /// Why the machine stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,10 +38,13 @@ pub struct ExitStats {
     pub sysreg: AtomicU64,
     pub canceled: AtomicU64,
     pub vtimer: AtomicU64,
+    /// x86 port I/O (`in`/`out`, each access of a string instruction).
+    pub pio_read: AtomicU64,
+    pub pio_write: AtomicU64,
 }
 
 impl ExitStats {
-    pub fn snapshot(&self) -> [(&'static str, u64); 7] {
+    pub fn snapshot(&self) -> [(&'static str, u64); 9] {
         let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
         [
             ("mmio_read", l(&self.mmio_read)),
@@ -50,12 +54,16 @@ impl ExitStats {
             ("sysreg", l(&self.sysreg)),
             ("canceled", l(&self.canceled)),
             ("vtimer", l(&self.vtimer)),
+            ("pio_read", l(&self.pio_read)),
+            ("pio_write", l(&self.pio_write)),
         ]
     }
 }
 
 pub struct Cpus {
     pub bus: Bus,
+    /// The x86 board's port bus ([`Cpus::with_pio`]); empty on arm64.
+    pub pio: PioBus,
     count: usize,
     force: Arc<dyn ForceExit>,
     pub stats: Arc<[ExitStats]>,
@@ -113,6 +121,7 @@ impl Cpus {
             profile,
             profile_file,
             bus,
+            pio: PioBus::new(),
             count,
             force,
             stats: (0..count).map(|_| ExitStats::default()).collect(),
@@ -122,6 +131,12 @@ impl Cpus {
             unmapped_logged: AtomicU64::new(0),
             sysreg_logged: SeenOnce::new(),
         }
+    }
+
+    /// The same vCPUs, with `pio` serving their port I/O (the x86 board).
+    pub fn with_pio(mut self, pio: PioBus) -> Cpus {
+        self.pio = pio;
+        self
     }
 
     pub fn count(&self) -> usize {
@@ -211,6 +226,29 @@ impl Cpus {
         if hit.is_none() {
             data.fill(0);
             self.log_unmapped(ipa, false);
+        }
+    }
+
+    /// A guest `out` of `data` (little-endian, 1, 2 or 4 bytes) to `port` by vCPU `idx`.
+    pub fn pio_write(&self, idx: usize, port: u16, data: &[u8]) {
+        self.stats[idx].pio_write.fetch_add(1, Ordering::Relaxed);
+        if !self.pio.write(port, data) {
+            self.log_unmapped_port(port, true);
+        }
+    }
+
+    /// A guest `in` of `data.len()` bytes from `port` by vCPU `idx`; a port nothing decodes
+    /// reads as all ones, as an undriven ISA bus does.
+    pub fn pio_read(&self, idx: usize, port: u16, data: &mut [u8]) {
+        self.stats[idx].pio_read.fetch_add(1, Ordering::Relaxed);
+        if !self.pio.read(port, data) {
+            self.log_unmapped_port(port, false);
+        }
+    }
+
+    fn log_unmapped_port(&self, port: u16, write: bool) {
+        if self.unmapped_logged.fetch_add(1, Ordering::Relaxed) < 16 {
+            eprintln!("emu: guest {} unmapped port {port:#x}", if write { "wrote" } else { "read" });
         }
     }
 
@@ -445,6 +483,40 @@ mod tests {
         assert_eq!(*reg.0.lock().expect("lock"), [(0x10, vec![1, 2, 3, 4])]);
         let counts = |i: usize| (c.stats[i].mmio_read.load(Ordering::Relaxed), c.stats[i].mmio_write.load(Ordering::Relaxed));
         assert_eq!((counts(0), counts(1)), ((1, 1), (1, 1)));
+    }
+
+    /// A port that remembers the last write and reads back its port number's low byte.
+    #[derive(Default)]
+    struct Port(Mutex<Vec<(u16, Vec<u8>)>>);
+
+    impl crate::x86::pio::PioDevice for Port {
+        fn read(&self, port: u16, data: &mut [u8]) {
+            data.fill(port as u8);
+        }
+        fn write(&self, port: u16, data: &[u8]) {
+            self.0.lock().expect("lock").push((port, data.to_vec()));
+        }
+    }
+
+    #[test]
+    fn port_io_goes_to_the_port_bus_and_is_counted_per_vcpu() {
+        let port = Arc::new(Port::default());
+        let mut pio = PioBus::new();
+        pio.insert(0x3f8, 8, port.clone());
+        let c = Cpus::new(Bus::new(), 2, Arc::new(NoVcpus)).with_pio(pio);
+        c.pio_write(1, 0x3f8, b"A");
+        let mut buf = [0u8; 2];
+        c.pio_read(1, 0x3fd, &mut buf);
+        assert_eq!(buf, [0xfd, 0xfd]);
+        // Nothing at 0x80: reads as all ones, writes go nowhere; both still count.
+        let mut buf = [0u8; 1];
+        c.pio_read(0, 0x80, &mut buf);
+        assert_eq!(buf, [0xff]);
+        c.pio_write(0, 0x80, &[1]);
+        assert_eq!(*port.0.lock().expect("lock"), [(0x3f8, vec![b'A'])]);
+        let counts = |i: usize| (c.stats[i].pio_read.load(Ordering::Relaxed), c.stats[i].pio_write.load(Ordering::Relaxed));
+        assert_eq!((counts(0), counts(1)), ((1, 1), (1, 1)));
+        assert_eq!(c.stats[1].mmio_read.load(Ordering::Relaxed), 0, "port I/O isn't MMIO");
     }
 
     #[derive(Default)]

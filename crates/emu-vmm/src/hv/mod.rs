@@ -16,6 +16,13 @@
 //!   renderer's host-visible blobs) mapped into the guest from any thread.
 //! - `Error` and `HostRange`.
 //!
+//! The x86 backend (`hv_whpx`, the Windows Hypervisor Platform) exports the x86 shape of the
+//! same contract (`docs/design/x86-machine-model.md` "The hypervisor seam"): `Hypervisor` with
+//! `new(cpus)`, `map_ram(&Arc<GuestRam>)`, `interrupt_controller() -> ApicInfo`, `injector()`
+//! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]) and
+//! `start_vcpus(&Arc<Self>, &Arc<Cpus>, &LongModeState, eoi)`, also implementing `ForceExit`; the
+//! x86 machine (`crate::x86::machine`) is its consumer.
+//!
 //! The seam sits above the vCPU run loop, not at the raw vCPU calls: hypervisors differ in what
 //! they handle in the kernel (Hypervisor.framework leaves WFI wakeups and PSCI to the VMM and
 //! reports MMIO as a raw syndrome), so each backend owns its loop and shares the device
@@ -28,6 +35,10 @@ pub use hvf::*;
 mod kvm;
 #[cfg(hv_kvm)]
 pub use kvm::*;
+#[cfg(hv_whpx)]
+mod whpx;
+#[cfg(hv_whpx)]
+pub use whpx::*;
 
 use std::sync::Arc;
 
@@ -52,4 +63,12 @@ pub struct GicInfo {
     /// First valid SPI INTID and how many follow it.
     pub spi_base: u32,
     pub spi_count: u32,
+}
+
+/// The x86 interrupt controller a backend provides: where the local APIC is and whether the
+/// hypervisor emulates it (WHPX does; VMX on Intel Macs will need the VMM's own, #242).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicInfo {
+    pub lapic_base: u64,
+    pub in_hypervisor: bool,
 }
