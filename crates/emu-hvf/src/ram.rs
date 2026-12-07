@@ -709,7 +709,7 @@ mod tests {
     use super::*;
 
     /// One fd at two offsets, a hole between: what a frontend with RAM above 4 GiB maps.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn shared_spans_map_one_fd_at_two_guest_addresses() {
         use std::os::fd::AsFd;

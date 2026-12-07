@@ -392,7 +392,13 @@ impl Session {
         match &mut self.mem {
             Some(mem) if mem.file == file => {
                 let span = (region.gpa, region.size, offset);
-                if !mem.spans.contains(&span) {
+                // A region already inside a mapped span at the same guest-to-file offset is the
+                // same memory re-sliced (the firmware's PAM changes while it boots).
+                let covered = mem
+                    .spans
+                    .iter()
+                    .any(|&(g, n, o)| region.gpa >= g && region.gpa - g + region.size <= n && offset.wrapping_sub(o) == region.gpa - g);
+                if !covered && !mem.spans.contains(&span) {
                     if self.active.is_some() {
                         return Err(protocol("guest RAM grew while the device runs"));
                     }
@@ -1171,6 +1177,34 @@ mod tests {
         assert_eq!(fe.reply(req::SET_MEM_TABLE), 1u64.to_le_bytes(), "a nack before the connection ends");
         let err = t.join().expect("join").expect_err("refused");
         assert!(err.to_string().contains("past the fd"), "{err}");
+    }
+
+    /// The same RAM re-sliced while the device runs (the firmware's PAM changes) is accepted.
+    #[test]
+    fn a_reslice_of_mapped_ram_while_running_is_accepted() {
+        let (mut fe, be) = Frontend::new();
+        let t = rng_backend(be);
+        fe.u64_req(req::SET_PROTOCOL_FEATURES, proto::REPLY_ACK);
+        fe.send(req::SET_OWNER, 0, &[], &[]);
+        fe.u64_req(req::SET_FEATURES, F_VERSION_1);
+        let mut p = 1u32.to_le_bytes().to_vec();
+        p.extend_from_slice(&[0; 4]);
+        for v in [0, RAM, UADDR, 0] {
+            p.extend_from_slice(&u64::to_le_bytes(v));
+        }
+        let fd = fe.memfd.try_clone().expect("dup");
+        fe.send(req::SET_MEM_TABLE, FLAG_NEED_REPLY, &p, &[&fd]);
+        assert_eq!(fe.reply(req::SET_MEM_TABLE), 0u64.to_le_bytes(), "acked");
+        let mut d = Driver::at(0x10_0000, 8);
+        let (kick, call) = (eventfd(0, EventfdFlags::CLOEXEC).expect("kick"), eventfd(0, EventfdFlags::CLOEXEC).expect("call"));
+        fe.ring(&d, &kick, &call);
+        fe.state(req::SET_VRING_ENABLE, 0, 1);
+        fe.mem_table();
+        d.push(&fe.ram, &[(0x20_0000, 64, true)]);
+        rustix::io::write(&kick, &1u64.to_ne_bytes()).expect("kick");
+        assert!(wait_readable(&call), "the device still works");
+        drop(fe);
+        t.join().expect("join").expect("clean end");
     }
 
     #[test]
