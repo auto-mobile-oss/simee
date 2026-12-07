@@ -490,7 +490,8 @@ other text (accents, other scripts, emoji).
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
   replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
-  emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, `clear` is that then
+  emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with Alt and Shift each pressed once
+  and held (a modifier released and pressed again can lock instead, and then nothing is selected, #2213), `clear` is that then
   Backspace, a line end (a screen line: wrapped text has several) is Shift+Alt+Left or Right, and word steps are
   refused. A field with a dropdown (AutoCompleteTextView) keeps Up and Down while its popup shows, so the Left and
   Right steps are what select a one-line field's text there; a multi-line field whose popup shows gets only the
