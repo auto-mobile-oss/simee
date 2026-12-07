@@ -885,7 +885,7 @@ mod tests {
         for (i, (title, _)) in MENUS.iter().enumerate() {
             let k = title_key(i);
             let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k.as_str())).unwrap_or_else(|| panic!("{title}")).rect;
-            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::TITLE_H, "{title} is in the title band: {r:?}");
+            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::title_h(), "{title} is in the title band: {r:?}");
             assert!(r[0] + r[2] <= WIDE.0 - crate::window_frame::trailing_on(Host::Windows), "{title}: clear of the caption buttons");
         }
         alt_tap(&mut rt);
