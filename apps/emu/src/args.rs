@@ -413,7 +413,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
 
 impl Opts {
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
-    /// from config.ini (`config`), else none. A config value that isn't a source is reported and
+    /// from config.ini (`config`), else stock's defaults (`emulated` back, `none` front). A config value that isn't a source is reported and
     /// skipped; flags were checked when parsed.
     #[cfg_attr(not(boots), allow(dead_code))]
     pub fn camera_links(&self, config: impl Fn(&str) -> Option<String>) -> Vec<(Facing, Option<SourceSpec>)> {
@@ -424,7 +424,10 @@ impl Opts {
                 let parsed = match flag {
                     Some(value) => (value.clone(), emu_vmm::pipe::camera::parse_link(value)),
                     None => {
-                        let value = config(&key).unwrap_or_default();
+                        // A missing key takes stock's default (emulator/lib/hardware-properties.ini):
+                        // `emulated` for the back camera, `none` for the front.
+                        let default = if facing == Facing::Back { "emulated" } else { "none" };
+                        let value = config(&key).unwrap_or_else(|| default.to_string());
                         let link = config_link(&key, &value);
                         (value, link)
                     }
@@ -709,7 +712,12 @@ mod tests {
         let config = |k: &str| Some(if k == "hw.camera.back" { "virtualscene" } else { "bogus:x" }.to_string());
         let links = p("-avd pixel").camera_links(config);
         assert!(links[0].1.is_some() && links[1].1.is_none());
-        assert_eq!(p("-avd pixel").camera_links(|_| None), vec![(Facing::Back, None), (Facing::Front, None)]);
+        // No keys at all (what `-create-avd` writes): stock's defaults, a back test card and no front.
+        let card = Some(SourceSpec::parse("pattern:testcard").expect("card"));
+        assert_eq!(p("-avd pixel").camera_links(|_| None), vec![(Facing::Back, card), (Facing::Front, None)]);
+        // An explicit `none` still turns a camera off, whichever key is missing.
+        let off = |k: &str| (k == "hw.camera.back").then(|| "none".to_string());
+        assert_eq!(p("-avd pixel").camera_links(off), vec![(Facing::Back, None), (Facing::Front, None)]);
         assert!(p("-camera-back webcam0").camera_back.is_some(), "a host camera, resolved when the guest opens it");
         assert!(parse(["-camera-back".to_string(), "bogus:x".to_string()]).is_err());
     }
