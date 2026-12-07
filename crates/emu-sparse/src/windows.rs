@@ -1,0 +1,41 @@
+//! Windows's hole punch: `FSCTL_SET_SPARSE` then `FSCTL_SET_ZERO_DATA` through `DeviceIoControl`.
+//! This file's two `unsafe` calls are the crate's only ones on Windows.
+use std::fs::File;
+use std::io;
+use std::os::windows::io::AsRawHandle;
+
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA};
+
+/// `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`: what FAT, exFAT and network shares answer
+/// to a sparse control code.
+pub(crate) const NO_HOLES: [i32; 2] = [1, 50];
+
+/// Marks `file` sparse (idempotent: a sparse file stays sparse), then zeroes `len` bytes at
+/// `offset`: whole clusters in the range are deallocated, the partial ends are written as zeroes.
+/// The file's length is unchanged.
+pub(crate) fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "punch range exceeds LONGLONG");
+    let start = i64::try_from(offset).map_err(|_| too_big())?;
+    let end = i64::try_from(offset.saturating_add(len)).map_err(|_| too_big())?;
+    if len == 0 {
+        return Ok(());
+    }
+    let handle = file.as_raw_handle() as HANDLE;
+    control(handle, FSCTL_SET_SPARSE, std::ptr::null(), 0)?;
+    let info = FILE_ZERO_DATA_INFORMATION { FileOffset: start, BeyondFinalZero: end };
+    let size = std::mem::size_of::<FILE_ZERO_DATA_INFORMATION>() as u32;
+    control(handle, FSCTL_SET_ZERO_DATA, (&raw const info).cast(), size)
+}
+
+#[allow(unsafe_code)]
+fn control(handle: HANDLE, code: u32, input: *const std::ffi::c_void, input_len: u32) -> io::Result<()> {
+    let mut returned = 0u32;
+    // SAFETY: `handle` is the live handle `AsRawHandle` returned for a `File` the caller borrows
+    // for the whole call; `input` is null with length 0 or points at a live local of `input_len`
+    // bytes; there is no output buffer and the call is synchronous (no overlapped I/O), so
+    // `returned` is written before it returns.
+    let ok = unsafe { DeviceIoControl(handle, code, input, input_len, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) };
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
