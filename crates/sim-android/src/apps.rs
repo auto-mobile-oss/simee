@@ -976,9 +976,14 @@ mod tests {
         let mut bare = Android::new(emu_avd::Env { sdk_root: Some(f.root.join("empty-sdk")), avd_home: f.root.join("avd") });
         bare.running_dir = Some(f.root.join("running"));
         let d = bare.device("phone").expect("device");
-        // With no adb in this SDK the PATH's is used; a host without one says so.
+        // With no adb in this SDK the PATH's is used. A host without one still reaches a device
+        // simee runs through the native client, and calls that need the binary say adb is missing;
+        // with the native client off, the device itself says so.
         if bare.adb().is_none() {
-            assert!(d.adb(&bare).expect_err("no adb").starts_with("adb not found"));
+            match d.adb(&bare) {
+                Ok(adb) => assert_eq!(adb.binary(), Err(NO_ADB.to_string())),
+                Err(e) => assert!(e.starts_with("adb not found"), "{e}"),
+            }
         }
         let idle = Android { running_dir: Some(f.root.join("nothing-running")), ..bare };
         assert_eq!(idle.device("phone").expect("device").adb(&idle).expect_err("not running"), "phone isn't running; boot it first");
