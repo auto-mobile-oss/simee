@@ -1,0 +1,1050 @@
+//! virtio-pci transport, modern only (virtio 1.x, section 4.1): what x86 guests find at stock's
+//! slots (`layout::x86`), serving the same [`VirtioDevice`]s the MMIO transport does.
+//!
+//! The function presents QEMU's layout for a modern virtio-pci device: vendor 1af4, device
+//! `0x1040 + id`, revision 1, subsystem `1af4:id`; BAR1 (32-bit, 4 KiB) holds the MSI-X table at 0
+//! and its pending bits at 0x800; BAR4 (64-bit prefetchable, 16 KiB) holds the common config at 0,
+//! the ISR at 0x1000, the device config at 0x2000 and the notify area at 0x3000 (one 4-byte
+//! doorbell per queue). The capability list is MSI-X, then the vendor capabilities for those four
+//! and the PCI config access window. The VMM places both BARs; [`VirtioPci::regions`] says where
+//! to put them on the MMIO bus. A guest that moves a BAR isn't followed.
+//!
+//! Interrupts: with MSI-X enabled, a used-ring interrupt sends each vector the driver gave a queue
+//! and a config change the config vector, through an [`MsiSink`]; masked vectors set their pending
+//! bit and send on unmask. With MSI-X off, the ISR and INTA (an [`IrqLine`], level, held until the
+//! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set).
+//!
+//! The device's interrupt carries no queue number, so the table has [`MSIX_VECTORS`] entries: one
+//! for config changes and one every queue shares. Linux asks first for a vector per queue, which
+//! a one-queue device (blk, rng) gets; a device with more queues falls back to the shared vector.
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use emu_hvf::GuestRam;
+
+use super::transport::Core;
+use super::{ID_BLOCK, ID_NET, INT_CONFIG, INT_USED_RING, Interrupt, InterruptMessage, VirtioDevice};
+use crate::bus::{MmioDevice, le_value, set_le};
+use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciConfig, PciFunction};
+use crate::irq::{IrqLine, MsiSink};
+
+/// virtio's PCI vendor ID (Red Hat / Qumranet).
+pub const VENDOR_VIRTIO: u16 = 0x1af4;
+/// A modern device's PCI device ID is this plus its virtio device ID.
+pub const DEVICE_MODERN_BASE: u16 = 0x1040;
+
+/// The MSI-X BAR and its size.
+pub const MSIX_BAR: usize = 1;
+pub const MSIX_BAR_SIZE: u64 = 0x1000;
+/// The BAR with the virtio structures, and its size.
+pub const CFG_BAR: usize = 4;
+pub const CFG_BAR_SIZE: u64 = 0x4000;
+
+const COMMON: u64 = 0x0000;
+const ISR: u64 = 0x1000;
+const DEVICE: u64 = 0x2000;
+const NOTIFY: u64 = 0x3000;
+/// Each structure's length in the BAR.
+const REGION: u64 = 0x1000;
+/// The common config's registers (virtio 1.0's layout, through `queue_device`).
+const COMMON_LEN: usize = 0x38;
+/// Queue `n`'s doorbell is at `NOTIFY + n * NOTIFY_MULTIPLIER` (its notify offset is `n`).
+const NOTIFY_MULTIPLIER: u32 = 4;
+/// The pending bits, after the table in the MSI-X BAR.
+const PBA: u64 = 0x800;
+
+/// MSI-X table entries: the config vector and one vector the queues share.
+pub const MSIX_VECTORS: u16 = 2;
+/// VIRTIO_MSI_NO_VECTOR: no interrupt for this source.
+pub const NO_VECTOR: u16 = 0xffff;
+
+const CAP_MSIX: u8 = 0x11;
+const CAP_VENDOR: u8 = 0x09;
+const CFG_COMMON: u8 = 1;
+const CFG_NOTIFY: u8 = 2;
+const CFG_ISR: u8 = 3;
+const CFG_DEVICE: u8 = 4;
+const CFG_PCI: u8 = 5;
+
+/// MSI-X message control: enable and function mask.
+const MSIX_ENABLE: u8 = 0x80;
+const MSIX_MASKALL: u8 = 0x40;
+/// Command register: INTx disable.
+const COMMAND_INTX_DISABLE: u16 = 1 << 10;
+
+/// Where the VMM put the function's BARs (guest-physical).
+#[derive(Clone, Copy, Debug)]
+pub struct VirtioPciBars {
+    /// BAR1: the MSI-X table and pending bits, [`MSIX_BAR_SIZE`] bytes.
+    pub msix: u64,
+    /// BAR4: the virtio structures, [`CFG_BAR_SIZE`] bytes.
+    pub cfg: u64,
+}
+
+/// The PCI class stock gives each device (QEMU's choice: storage, network, other).
+fn class_of(id: u32) -> u32 {
+    match id {
+        ID_BLOCK => 0x01_00_00,
+        ID_NET => 0x02_00_00,
+        _ => 0xff_00_00,
+    }
+}
+
+struct State {
+    core: Core,
+    device_features_sel: u32,
+    driver_features_sel: u32,
+    queue_sel: u16,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    addr: u64,
+    data: u32,
+    masked: bool,
+}
+
+/// MSI-X and the vectors the driver assigned, under their own lock: a device raises from its
+/// worker, or from a vCPU holding the transport's lock (a device served inline), so raising
+/// never takes the transport's lock.
+struct Msix {
+    enabled: bool,
+    function_masked: bool,
+    table: [Entry; MSIX_VECTORS as usize],
+    pending: u64,
+    config_vector: u16,
+    queue_vectors: Vec<u16>,
+}
+
+impl Msix {
+    /// Vector `v`'s message if it can go now; otherwise marks it pending.
+    fn fire(&mut self, v: u16) -> Option<(u64, u32)> {
+        let e = self.table.get(usize::from(v))?;
+        if self.function_masked || e.masked {
+            self.pending |= 1 << v;
+            return None;
+        }
+        Some((e.addr, e.data))
+    }
+
+    /// The pending vectors that can go now, cleared.
+    fn release(&mut self) -> Vec<(u64, u32)> {
+        if !self.enabled || self.function_masked {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (v, e) in self.table.iter().enumerate() {
+            if self.pending & (1 << v) != 0 && !e.masked {
+                self.pending &= !(1 << v);
+                out.push((e.addr, e.data));
+            }
+        }
+        out
+    }
+}
+
+/// INTA, gated by the command register's interrupt-disable bit.
+struct IntxGate {
+    line: Arc<dyn IrqLine>,
+    /// (level the ISR asks for, disabled, level driven)
+    state: Mutex<(bool, bool, bool)>,
+}
+
+impl IntxGate {
+    fn drive(&self, s: &mut (bool, bool, bool)) {
+        let want = s.0 && !s.1;
+        if want != s.2 {
+            s.2 = want;
+            self.line.set(want);
+        }
+    }
+
+    fn set_disabled(&self, disabled: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.1 = disabled;
+        self.drive(&mut s);
+    }
+}
+
+impl IrqLine for IntxGate {
+    fn set(&self, level: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.0 = level;
+        self.drive(&mut s);
+    }
+}
+
+/// Where the device's interrupts go: MSI-X vectors when enabled, else the ISR and INTA.
+struct Router {
+    msix: Mutex<Msix>,
+    /// The ISR and the level INTA follows.
+    isr: Interrupt,
+    gate: Arc<IntxGate>,
+    sink: Arc<dyn MsiSink>,
+}
+
+impl Router {
+    fn lock(&self) -> MutexGuard<'_, Msix> {
+        self.msix.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn send(&self, msgs: Vec<(u64, u32)>) {
+        for (addr, data) in msgs {
+            self.sink.msi(addr, data);
+        }
+    }
+}
+
+impl InterruptMessage for Router {
+    fn signal(&self, bits: u32) {
+        let mut m = self.lock();
+        if !m.enabled {
+            drop(m);
+            self.isr.raise(bits);
+            return;
+        }
+        let mut vectors: Vec<u16> = Vec::new();
+        if bits & INT_USED_RING != 0 {
+            vectors.extend(m.queue_vectors.iter().copied().filter(|&v| v != NO_VECTOR));
+        }
+        if bits & INT_CONFIG != 0 && m.config_vector != NO_VECTOR {
+            vectors.push(m.config_vector);
+        }
+        vectors.sort_unstable();
+        vectors.dedup();
+        let msgs: Vec<_> = vectors.into_iter().filter_map(|v| m.fire(v)).collect();
+        drop(m);
+        self.send(msgs);
+    }
+}
+
+/// One virtio-pci function: its config space (for the host bridge), its two BARs (for the MMIO
+/// bus) and the device behind them.
+pub struct VirtioPci {
+    config: Mutex<ConfigSpace>,
+    state: Mutex<State>,
+    router: Arc<Router>,
+    /// The interrupt the device raises: every raise goes to the router.
+    irq: Arc<Interrupt>,
+    mem: Arc<GuestRam>,
+    bars: VirtioPciBars,
+    msix_cap: usize,
+    pci_cfg_cap: usize,
+}
+
+impl VirtioPci {
+    /// `dev` behind a modern virtio-pci function whose BARs the VMM placed at `bars`; INTA drives
+    /// `intx`, MSI-X messages go to `msi`.
+    pub fn new(
+        dev: Box<dyn VirtioDevice>,
+        mem: Arc<GuestRam>,
+        intx: Arc<dyn IrqLine>,
+        msi: Arc<dyn MsiSink>,
+        bars: VirtioPciBars,
+    ) -> Arc<VirtioPci> {
+        let id = dev.device_id();
+        let nq = dev.num_queues();
+        let mut config = ConfigSpace::with_interrupt_pin(
+            PciFunction {
+                vendor: VENDOR_VIRTIO,
+                device: DEVICE_MODERN_BASE + id as u16,
+                class: class_of(id),
+                bars: vec![
+                    (MSIX_BAR, Bar { kind: BarKind::Mem32, addr: bars.msix, size: MSIX_BAR_SIZE }),
+                    (CFG_BAR, Bar { kind: BarKind::Mem64Prefetch, addr: bars.cfg, size: CFG_BAR_SIZE }),
+                ],
+            },
+            1,
+        )
+        .with_revision(1)
+        .with_subsystem(VENDOR_VIRTIO, id as u16);
+
+        // MSI-X: message control (table size - 1; enable and mask writable), table and PBA.
+        let mut body = Vec::new();
+        body.extend_from_slice(&(MSIX_VECTORS - 1).to_le_bytes());
+        body.extend_from_slice(&(MSIX_BAR as u32).to_le_bytes());
+        body.extend_from_slice(&(PBA as u32 | MSIX_BAR as u32).to_le_bytes());
+        let mut wmask = vec![0u8; body.len()];
+        wmask[1] = MSIX_ENABLE | MSIX_MASKALL;
+        let msix_cap = config.add_capability(CAP_MSIX, &body, &wmask);
+
+        for (cfg_type, offset, extra) in
+            [(CFG_COMMON, COMMON, None), (CFG_ISR, ISR, None), (CFG_DEVICE, DEVICE, None), (CFG_NOTIFY, NOTIFY, Some(NOTIFY_MULTIPLIER))]
+        {
+            let body = vendor_cap(cfg_type, CFG_BAR as u8, offset as u32, REGION as u32, extra);
+            config.add_capability(CAP_VENDOR, &body, &vec![0; body.len()]);
+        }
+        // The PCI config access window: bar, offset and length are the driver's, then the data.
+        let body = vendor_cap(CFG_PCI, 0, 0, 0, Some(0));
+        let mut wmask = vec![0u8; body.len()];
+        wmask[2] = 0xff;
+        wmask[6..18].fill(0xff);
+        let pci_cfg_cap = config.add_capability(CAP_VENDOR, &body, &wmask);
+
+        let gate = Arc::new(IntxGate { line: intx, state: Mutex::new((false, false, false)) });
+        let router = Arc::new(Router {
+            msix: Mutex::new(Msix {
+                enabled: false,
+                function_masked: false,
+                table: [Entry { addr: 0, data: 0, masked: true }; MSIX_VECTORS as usize],
+                pending: 0,
+                config_vector: NO_VECTOR,
+                queue_vectors: vec![NO_VECTOR; nq],
+            }),
+            isr: Interrupt::new(gate.clone()),
+            gate,
+            sink: msi,
+        });
+        let irq = Arc::new(Interrupt::message(router.clone()));
+        Arc::new(VirtioPci {
+            config: Mutex::new(config),
+            state: Mutex::new(State { core: Core::new(Some(dev)), device_features_sel: 0, driver_features_sel: 0, queue_sel: 0 }),
+            router,
+            irq,
+            mem,
+            bars,
+            msix_cap,
+            pci_cfg_cap,
+        })
+    }
+
+    /// The function's BARs as (guest-physical base, length, device) for the MMIO bus.
+    pub fn regions(self: &Arc<Self>) -> [(u64, u64, Arc<dyn MmioDevice>); 2] {
+        [
+            (self.bars.msix, MSIX_BAR_SIZE, Arc::new(BarRegion { f: self.clone(), bar: MSIX_BAR })),
+            (self.bars.cfg, CFG_BAR_SIZE, Arc::new(BarRegion { f: self.clone(), bar: CFG_BAR })),
+        ]
+    }
+
+    /// How many queues the device has.
+    pub fn queue_count(&self) -> usize {
+        self.lock().core.queues.len()
+    }
+
+    /// Queue `queue`'s doorbell (guest-physical), for an ioeventfd.
+    pub fn notify_address(&self, queue: u16) -> u64 {
+        self.bars.cfg + NOTIFY + u64::from(queue) * u64::from(NOTIFY_MULTIPLIER)
+    }
+
+    /// The driver's notification of `queue`, arriving some other way than a store to its
+    /// doorbell (an ioeventfd): the same as the store.
+    pub fn queue_notify(&self, queue: u32) {
+        self.lock().core.notify(queue);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn config_lock(&self) -> MutexGuard<'_, ConfigSpace> {
+        self.config.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A read of `data.len()` bytes at `offset` in BAR `bar`.
+    fn bar_read(&self, bar: usize, offset: u64, data: &mut [u8]) {
+        match (bar, offset) {
+            (MSIX_BAR, _) => self.msix_read(offset, data),
+            (CFG_BAR, COMMON..ISR) => self.common_read(offset - COMMON, data),
+            (CFG_BAR, ISR..DEVICE) => {
+                // Reading the ISR acknowledges it (and drops INTA).
+                let isr = &self.router.isr;
+                let v = if offset == ISR { isr.status() } else { 0 };
+                isr.ack(v);
+                set_le(data, u64::from(v));
+            }
+            (CFG_BAR, DEVICE..NOTIFY) => match self.lock().core.dev.as_ref() {
+                Some(d) => d.read_config(offset - DEVICE, data),
+                None => data.fill(0),
+            },
+            _ => data.fill(0),
+        }
+    }
+
+    /// A write of `data` at `offset` in BAR `bar`.
+    fn bar_write(&self, bar: usize, offset: u64, data: &[u8]) {
+        match (bar, offset) {
+            (MSIX_BAR, _) => self.msix_write(offset, data),
+            (CFG_BAR, COMMON..ISR) => self.common_write(offset - COMMON, data),
+            (CFG_BAR, DEVICE..NOTIFY) => {
+                if let Some(d) = self.lock().core.dev.as_mut() {
+                    d.write_config(offset - DEVICE, data);
+                }
+            }
+            (CFG_BAR, NOTIFY..CFG_BAR_SIZE) => {
+                let off = offset - NOTIFY;
+                if off.is_multiple_of(u64::from(NOTIFY_MULTIPLIER)) {
+                    self.lock().core.notify((off / u64::from(NOTIFY_MULTIPLIER)) as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn common_read(&self, offset: u64, data: &mut [u8]) {
+        let s = self.lock();
+        let m = self.router.lock();
+        let sel = usize::from(s.queue_sel);
+        let q = s.core.queues.get(sel).copied();
+        let max = s.core.queue_max_size();
+        let mut r = [0u8; COMMON_LEN];
+        let mut put = |at: usize, bytes: &[u8]| r[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x00, &s.device_features_sel.to_le_bytes());
+        put(0x04, &s.core.offered_word(s.device_features_sel).to_le_bytes());
+        put(0x08, &s.driver_features_sel.to_le_bytes());
+        let drv = match s.driver_features_sel {
+            0 => s.core.driver_features as u32,
+            1 => (s.core.driver_features >> 32) as u32,
+            _ => 0,
+        };
+        put(0x0c, &drv.to_le_bytes());
+        put(0x10, &m.config_vector.to_le_bytes());
+        put(0x12, &(s.core.queues.len() as u16).to_le_bytes());
+        put(0x14, &[s.core.status as u8, 0]);
+        put(0x16, &s.queue_sel.to_le_bytes());
+        if let Some(q) = q {
+            let size = if q.num == 0 { max } else { q.num as u16 };
+            put(0x18, &size.to_le_bytes());
+            put(0x1a, &m.queue_vectors[sel].to_le_bytes());
+            put(0x1c, &u16::from(q.ready).to_le_bytes());
+            put(0x1e, &s.queue_sel.to_le_bytes());
+            put(0x20, &q.desc.to_le_bytes());
+            put(0x28, &q.driver.to_le_bytes());
+            put(0x30, &q.device.to_le_bytes());
+        }
+        drop((m, s));
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = r.get(offset as usize + i).copied().unwrap_or(0);
+        }
+    }
+
+    fn common_write(&self, offset: u64, data: &[u8]) {
+        if data.len() == 8 {
+            // A 64-bit store to a queue address: its two halves.
+            self.common_write(offset, &data[..4]);
+            self.common_write(offset + 4, &data[4..]);
+            return;
+        }
+        let v = le_value(data) as u32;
+        let mut s = self.lock();
+        let sel = usize::from(s.queue_sel);
+        match (offset, data.len()) {
+            (0x00, 4) => s.device_features_sel = v,
+            (0x08, 4) => s.driver_features_sel = v,
+            (0x0c, 4) => {
+                let sel = s.driver_features_sel;
+                s.core.write_driver_features(sel, v);
+            }
+            (0x10, 2) => self.router.lock().config_vector = valid_vector(v),
+            (0x14, 1) => {
+                if v == 0 {
+                    s.core.reset();
+                    let mut m = self.router.lock();
+                    m.config_vector = NO_VECTOR;
+                    m.queue_vectors.fill(NO_VECTOR);
+                    drop(m);
+                    self.router.isr.ack(u32::MAX);
+                } else {
+                    s.core.write_status(v, &self.mem, &self.irq);
+                }
+            }
+            (0x16, 2) => s.queue_sel = v as u16,
+            (0x18, 2) => {
+                let max = u32::from(s.core.queue_max_size());
+                if let Some(q) = s.core.queues.get_mut(sel)
+                    && !q.ready
+                    && v.is_power_of_two()
+                    && v <= max
+                {
+                    q.num = v;
+                }
+            }
+            (0x1a, 2) => {
+                if let Some(qv) = self.router.lock().queue_vectors.get_mut(sel) {
+                    *qv = valid_vector(v);
+                }
+            }
+            (0x1c, 2) => {
+                let max = u32::from(s.core.queue_max_size());
+                if let Some(q) = s.core.queues.get_mut(sel)
+                    && v == 1
+                {
+                    if q.num == 0 {
+                        q.num = max;
+                    }
+                    q.ready = true;
+                }
+            }
+            (0x20..=0x37, 4) => {
+                if let Some(q) = s.core.queues.get_mut(sel) {
+                    let field = match offset {
+                        0x20 | 0x24 => &mut q.desc,
+                        0x28 | 0x2c => &mut q.driver,
+                        _ => &mut q.device,
+                    };
+                    if offset & 4 == 0 {
+                        *field = (*field & !0xffff_ffff) | u64::from(v);
+                    } else {
+                        *field = (*field & 0xffff_ffff) | (u64::from(v) << 32);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The MSI-X table (16 bytes per entry: address low, high, data, vector control) and the
+    /// pending bits.
+    fn msix_read(&self, offset: u64, data: &mut [u8]) {
+        let m = self.router.lock();
+        if offset >= PBA {
+            let v = if offset == PBA { m.pending } else { 0 };
+            set_le(data, v);
+            return;
+        }
+        let mut t = [0u8; 16 * MSIX_VECTORS as usize];
+        for (i, e) in m.table.iter().enumerate() {
+            t[16 * i..16 * i + 8].copy_from_slice(&e.addr.to_le_bytes());
+            t[16 * i + 8..16 * i + 12].copy_from_slice(&e.data.to_le_bytes());
+            t[16 * i + 12] = u8::from(e.masked);
+        }
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = t.get(offset as usize + i).copied().unwrap_or(0);
+        }
+    }
+
+    fn msix_write(&self, offset: u64, data: &[u8]) {
+        let mut m = self.router.lock();
+        let i = (offset / 16) as usize;
+        if offset >= PBA || i >= m.table.len() {
+            return;
+        }
+        let e = &mut m.table[i];
+        let mut raw = [0u8; 16];
+        raw[..8].copy_from_slice(&e.addr.to_le_bytes());
+        raw[8..12].copy_from_slice(&e.data.to_le_bytes());
+        raw[12] = u8::from(e.masked);
+        let at = (offset % 16) as usize;
+        for (j, &b) in data.iter().enumerate() {
+            if let Some(r) = raw.get_mut(at + j) {
+                *r = b;
+            }
+        }
+        e.addr = u64::from_le_bytes(raw[..8].try_into().unwrap_or_default());
+        e.data = u32::from_le_bytes(raw[8..12].try_into().unwrap_or_default());
+        e.masked = raw[12] & 1 != 0;
+        let msgs = m.release();
+        drop(m);
+        self.router.send(msgs);
+    }
+
+    /// Does a config access of `len` bytes at `offset` touch the PCI config access window's data?
+    fn touches_window(&self, offset: usize, len: usize) -> bool {
+        let data = self.pci_cfg_cap + 16;
+        offset < data + 4 && data < offset + len
+    }
+
+    /// The window's BAR, offset and length, as the driver set them, if they name an access.
+    fn window(c: &ConfigSpace, cap: usize) -> Option<(usize, u64, usize)> {
+        let mut b = [0u8; 12];
+        c.read(cap + 4, &mut b);
+        let bar = usize::from(b[0]);
+        let offset = u64::from(u32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+        let len = u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize;
+        matches!(len, 1 | 2 | 4).then_some((bar, offset, len))
+    }
+}
+
+/// A vector the driver may give: one in the table, else none.
+fn valid_vector(v: u32) -> u16 {
+    if v < u32::from(MSIX_VECTORS) { v as u16 } else { NO_VECTOR }
+}
+
+/// A virtio vendor capability's body (after its ID and next pointer): length, type, BAR,
+/// padding, offset, length, and `extra` (the notify multiplier, or the window's data).
+fn vendor_cap(cfg_type: u8, bar: u8, offset: u32, length: u32, extra: Option<u32>) -> Vec<u8> {
+    let cap_len = if extra.is_some() { 20 } else { 16 };
+    let mut b = vec![cap_len, cfg_type, bar, 0, 0, 0];
+    b.extend_from_slice(&offset.to_le_bytes());
+    b.extend_from_slice(&length.to_le_bytes());
+    if let Some(x) = extra {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    b
+}
+
+impl PciConfig for VirtioPci {
+    fn config_read(&self, offset: usize, data: &mut [u8]) {
+        if self.touches_window(offset, data.len()) {
+            // The window reads the BAR it names into its data field first.
+            let w = Self::window(&self.config_lock(), self.pci_cfg_cap);
+            if let Some((bar, off, len)) = w {
+                let mut buf = [0u8; 4];
+                self.bar_read(bar, off, &mut buf[..len]);
+                self.config_lock().write(self.pci_cfg_cap + 16, &buf);
+            }
+        }
+        self.config_lock().read(offset, data);
+    }
+
+    fn config_write(&self, offset: usize, data: &[u8]) {
+        let mut c = self.config_lock();
+        c.write(offset, data);
+        let mut ctl = [0u8; 1];
+        c.read(self.msix_cap + 3, &mut ctl);
+        let command = c.command();
+        let window = if self.touches_window(offset, data.len()) {
+            Self::window(&c, self.pci_cfg_cap).map(|(bar, off, len)| {
+                let mut buf = [0u8; 4];
+                c.read(self.pci_cfg_cap + 16, &mut buf);
+                (bar, off, buf, len)
+            })
+        } else {
+            None
+        };
+        drop(c);
+        self.router.gate.set_disabled(command & COMMAND_INTX_DISABLE != 0);
+        let mut m = self.router.lock();
+        m.enabled = ctl[0] & MSIX_ENABLE != 0;
+        m.function_masked = ctl[0] & MSIX_MASKALL != 0;
+        let msgs = m.release();
+        drop(m);
+        self.router.send(msgs);
+        if let Some((bar, off, buf, len)) = window {
+            self.bar_write(bar, off, &buf[..len]);
+        }
+    }
+}
+
+/// One of a function's BARs on the MMIO bus.
+struct BarRegion {
+    f: Arc<VirtioPci>,
+    bar: usize,
+}
+
+impl MmioDevice for BarRegion {
+    fn read(&self, offset: u64, data: &mut [u8]) {
+        self.f.bar_read(self.bar, offset, data);
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) {
+        self.f.bar_write(self.bar, offset, data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::devices::pci::PciBus;
+    use crate::disk::Disk;
+    use crate::irq::{TestLine, TestMsi};
+    use crate::layout::x86::{RNG_SLOT, disk_slot};
+    use crate::virtio::blk::Blk;
+    use crate::virtio::queue::tests::{Driver, RAM_BASE};
+    use crate::virtio::rng::Rng;
+    use crate::virtio::transport::{F_VERSION_1, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK};
+
+    const APIC_MSG: u64 = 0xfee0_0000;
+
+    struct Board {
+        bus: PciBus,
+        fns: Vec<(u8, Arc<VirtioPci>)>,
+        intx: Arc<TestLine>,
+        msi: Arc<TestMsi>,
+        mem: Arc<GuestRam>,
+    }
+
+    /// Stock's bus: the bridges, a disk at 00:03.0 and virtio-rng at 00:08.0, BARs in the hole.
+    fn board(disk: Option<Blk>) -> Board {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let intx = Arc::new(TestLine::default());
+        let msi = Arc::new(TestMsi::default());
+        let mut bus = PciBus::pc();
+        let mut fns = Vec::new();
+        let mut devs: Vec<(u8, Box<dyn VirtioDevice>)> = vec![(RNG_SLOT, Box::new(Rng::new()))];
+        if let Some(b) = disk {
+            devs.insert(0, (disk_slot("system").expect("slot"), Box::new(b)));
+        }
+        for (slot, dev) in devs {
+            let base = 0xc000_0000 + u64::from(slot) * 0x10_0000;
+            let f = VirtioPci::new(dev, mem.clone(), intx.clone(), msi.clone(), VirtioPciBars { msix: base, cfg: base + 0x8_0000 });
+            bus.add(slot, 0, f.clone());
+            fns.push((slot, f));
+        }
+        Board { bus, fns, intx, msi, mem }
+    }
+
+    impl Board {
+        fn addr(dev: u8, reg: usize) -> u32 {
+            0x8000_0000 | (u32::from(dev) << 11) | reg as u32
+        }
+        /// `outl(addr, 0xcf8); inl(0xcfc)`, as Linux's `pci_conf1_read`.
+        fn cfg32(&self, dev: u8, reg: usize) -> u32 {
+            self.bus.config_address_write(Self::addr(dev, reg & !3));
+            let mut b = [0u8; 4];
+            self.bus.config_data_read((reg & 3) as u8, &mut b);
+            u32::from_le_bytes(b)
+        }
+        fn cfg8(&self, dev: u8, reg: usize) -> u8 {
+            self.bus.config_address_write(Self::addr(dev, reg & !3));
+            let mut b = [0u8; 1];
+            self.bus.config_data_read((reg & 3) as u8, &mut b);
+            b[0]
+        }
+        fn set32(&self, dev: u8, reg: usize, v: u32) {
+            self.bus.config_address_write(Self::addr(dev, reg));
+            self.bus.config_data_write(0, &v.to_le_bytes());
+        }
+        fn set16(&self, dev: u8, reg: usize, v: u16) {
+            self.bus.config_address_write(Self::addr(dev, reg & !3));
+            self.bus.config_data_write((reg & 3) as u8, &v.to_le_bytes());
+        }
+        fn f(&self, slot: u8) -> &Arc<VirtioPci> {
+            &self.fns.iter().find(|(s, _)| *s == slot).expect("function").1
+        }
+    }
+
+    /// The capability list as Linux walks it: (offset, ID, virtio cfg_type or 0).
+    fn caps(b: &Board, dev: u8) -> Vec<(usize, u8, u8)> {
+        assert_ne!((b.cfg32(dev, 0x04) >> 16) & 0x10, 0, "status says there's a capability list");
+        let mut out = Vec::new();
+        let mut at = usize::from(b.cfg8(dev, 0x34) & !3);
+        while at != 0 {
+            let id = b.cfg8(dev, at);
+            let ty = if id == CAP_VENDOR { b.cfg8(dev, at + 3) } else { 0 };
+            out.push((at, id, ty));
+            at = usize::from(b.cfg8(dev, at + 1) & !3);
+            assert!(out.len() < 48, "capability loop");
+        }
+        out
+    }
+
+    /// Linux's bus scan: every slot's vendor and device, header type and functions, class, the
+    /// BARs sized by writing all ones, and the capability list.
+    #[test]
+    fn the_bus_enumerates_as_linux_scans_it() {
+        let b = board(Some(Blk::new(test_disk("enum", 4096), "system")));
+        // `pci_check_type1`: the address register reads back as written.
+        b.bus.config_address_write(0x8000_0000);
+        assert_eq!(b.bus.config_address_read(), 0x8000_0000);
+        let mut found = Vec::new();
+        for dev in 0..32u8 {
+            let id = b.cfg32(dev, 0);
+            if id == u32::MAX {
+                continue;
+            }
+            let multi = b.cfg8(dev, 0x0e) & 0x80 != 0;
+            found.push((dev, 0, id, b.cfg32(dev, 0x08) >> 8));
+            if multi {
+                for func in 1..8u8 {
+                    b.bus.config_address_write(0x8000_0000 | (u32::from(dev) << 11) | (u32::from(func) << 8));
+                    let mut v = [0u8; 4];
+                    b.bus.config_data_read(0, &mut v);
+                    assert_eq!(u32::from_le_bytes(v), u32::MAX, "00:{dev:02x}.{func} is empty");
+                }
+            }
+        }
+        assert_eq!(
+            found,
+            [
+                (0, 0, 0x1237_8086, 0x06_00_00),
+                (1, 0, 0x7000_8086, 0x06_01_00),
+                (3, 0, 0x1042_1af4, 0x01_00_00),
+                (8, 0, 0x1044_1af4, 0xff_00_00),
+            ]
+        );
+        assert_eq!(b.cfg8(0, 0x08), 2, "i440FX revision");
+        assert_eq!(b.cfg8(1, 0x0e), 0x80, "PIIX3 is multi-function");
+        assert_eq!(b.cfg32(1, 0x60), 0x8080_8080, "PIRQ routes power on disabled");
+        b.set32(1, 0x60, 0x0b0b_0a0a);
+        assert_eq!(b.cfg32(1, 0x60), 0x0b0b_0a0a, "and the VMM or firmware routes them");
+        assert_eq!(b.cfg32(3, 0x2c), 0x0002_1af4, "subsystem: virtio vendor, device ID");
+        assert_eq!(b.cfg8(3, 0x08), 1, "modern devices are revision 1");
+        assert_eq!(b.cfg8(3, 0x3d), 1, "INTA");
+        // Another bus, or the enable bit clear: nothing answers.
+        b.bus.config_address_write(0x8001_0000);
+        let mut v = [0u8; 4];
+        b.bus.config_data_read(0, &mut v);
+        assert_eq!(v, [0xff; 4]);
+        b.bus.config_address_write(0x0000_1800);
+        b.bus.config_data_read(0, &mut v);
+        assert_eq!(v, [0xff; 4]);
+
+        // BAR sizing, as `__pci_read_base`: save, write all ones, read the mask, restore.
+        let base = 0xc030_0000u32;
+        let sizes: Vec<_> = (0..6)
+            .map(|i| {
+                let reg = 0x10 + 4 * i;
+                let saved = b.cfg32(3, reg);
+                b.set32(3, reg, u32::MAX);
+                let mask = b.cfg32(3, reg);
+                b.set32(3, reg, saved);
+                (saved, mask)
+            })
+            .collect();
+        assert_eq!(sizes[0], (0, 0), "BAR0 unused");
+        assert_eq!(sizes[1], (base, 0xffff_f000), "BAR1: 32-bit, 4 KiB");
+        assert_eq!(sizes[4], ((base + 0x8_0000) | 0xc, 0xffff_c00c), "BAR4: 64-bit prefetchable, 16 KiB");
+        assert_eq!(sizes[5], (0, u32::MAX), "BAR4's high half");
+        assert_eq!(b.cfg32(3, 0x14), base, "restored");
+
+        // The capability list: MSI-X, then common, ISR, device, notify and the access window.
+        let list = caps(&b, 3);
+        let kinds: Vec<_> = list.iter().map(|&(_, id, ty)| (id, ty)).collect();
+        assert_eq!(kinds, [(CAP_MSIX, 0), (9, 1), (9, 3), (9, 4), (9, 2), (9, 5)]);
+        let (msix, ..) = list[0];
+        assert_eq!((b.cfg32(3, msix) >> 16) & 0x7ff, u32::from(MSIX_VECTORS - 1), "table size");
+        assert_eq!([b.cfg32(3, msix + 4), b.cfg32(3, msix + 8)], [1, 0x801], "table at BAR1+0, PBA at BAR1+0x800");
+        let at = |ty: u8| list.iter().find(|c| c.2 == ty).expect("cap").0;
+        for (ty, off) in [(1, COMMON), (3, ISR), (4, DEVICE), (2, NOTIFY)] {
+            let c = at(ty);
+            assert_eq!(b.cfg8(3, c + 4), CFG_BAR as u8);
+            assert_eq!([b.cfg32(3, c + 8), b.cfg32(3, c + 12)], [off as u32, REGION as u32]);
+        }
+        assert_eq!(b.cfg8(3, at(2) + 2), 20, "notify cap length");
+        assert_eq!(b.cfg32(3, at(2) + 16), NOTIFY_MULTIPLIER);
+        // The capabilities themselves are read-only.
+        b.set32(3, at(1) + 8, 0x1234);
+        assert_eq!(b.cfg32(3, at(1) + 8), COMMON as u32);
+    }
+
+    fn test_disk(name: &str, len: usize) -> Disk {
+        let path = std::env::temp_dir().join(format!("emu-virtio-pci-{name}-{}", std::process::id()));
+        let data: Vec<u8> = (0..len).map(|i| (i / 512) as u8 ^ 0x5a).collect();
+        std::fs::write(&path, data).expect("image");
+        let disk = Disk::ephemeral(&path).expect("disk");
+        let _ = std::fs::remove_file(&path);
+        disk
+    }
+
+    /// The driver's side of the common config, as Linux's `virtio_pci_modern` reaches it.
+    struct Common<'a>(&'a Arc<VirtioPci>);
+
+    impl Common<'_> {
+        fn r(&self, off: u64, len: usize) -> u64 {
+            let mut b = [0u8; 8];
+            self.0.bar_read(CFG_BAR, COMMON + off, &mut b[..len]);
+            u64::from_le_bytes(b)
+        }
+        fn w(&self, off: u64, len: usize, v: u64) {
+            self.0.bar_write(CFG_BAR, COMMON + off, &v.to_le_bytes()[..len]);
+        }
+        fn status(&self) -> u32 {
+            self.r(0x14, 1) as u32
+        }
+        fn set_status(&self, v: u32) {
+            self.w(0x14, 1, u64::from(v));
+        }
+    }
+
+    /// Programs MSI-X entry `i` and unmasks it, through BAR1.
+    fn msix_entry(f: &VirtioPci, i: u64, data: u32) {
+        f.bar_write(MSIX_BAR, 16 * i, &(APIC_MSG as u32).to_le_bytes());
+        f.bar_write(MSIX_BAR, 16 * i + 4, &0u32.to_le_bytes());
+        f.bar_write(MSIX_BAR, 16 * i + 8, &data.to_le_bytes());
+        f.bar_write(MSIX_BAR, 16 * i + 12, &0u32.to_le_bytes());
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// virtio-blk over virtio-pci, as Linux brings it up: MSI-X on, reset, feature negotiation,
+    /// the config vector, queue 0 (size, vector, rings, enable), DRIVER_OK; then one read
+    /// request through the doorbell, completed with the queue's MSI-X message. The device is
+    /// the same `Blk` the MMIO transport serves.
+    #[test]
+    fn a_disk_reads_over_virtio_pci_with_msix() {
+        let slot = disk_slot("system").expect("slot");
+        let b = board(Some(Blk::new(test_disk("read", 8 * 512), "system")));
+        let f = b.f(slot).clone();
+        let msix = caps(&b, slot)[0].0;
+        // `pci_alloc_irq_vectors`: enable MSI-X with the function masked, program, unmask; INTx
+        // off.
+        b.set16(slot, msix + 2, u16::from(MSIX_ENABLE | MSIX_MASKALL) << 8 | (MSIX_VECTORS - 1));
+        msix_entry(&f, 0, 0x41);
+        msix_entry(&f, 1, 0x42);
+        b.set16(slot, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        b.set16(slot, 0x04, 0x0406);
+
+        let c = Common(&f);
+        c.set_status(0);
+        c.set_status(STATUS_ACKNOWLEDGE);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+        c.w(0x00, 4, 0);
+        let lo = c.r(0x04, 4);
+        c.w(0x00, 4, 1);
+        let hi = c.r(0x04, 4);
+        let offered = lo | hi << 32;
+        assert_ne!(offered & F_VERSION_1, 0);
+        let want = F_VERSION_1 | (1 << 2) | (1 << 40); // VERSION_1, SEG_MAX, one never offered
+        for sel in 0..2u64 {
+            c.w(0x08, 4, sel);
+            c.w(0x0c, 4, (want >> (32 * sel)) & 0xffff_ffff);
+        }
+        c.w(0x08, 4, 1);
+        assert_eq!(c.r(0x0c, 4), 1, "the unoffered feature is dropped");
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        assert_ne!(c.status() & STATUS_FEATURES_OK, 0, "features accepted");
+
+        c.w(0x10, 2, 0);
+        assert_eq!(c.r(0x10, 2), 0, "config vector 0");
+        c.w(0x10, 2, 7);
+        assert_eq!(c.r(0x10, 2), u64::from(NO_VECTOR), "a vector past the table reads back as none");
+        c.w(0x10, 2, 0);
+        assert_eq!(c.r(0x12, 2), 1, "one queue");
+        c.w(0x16, 2, 0);
+        assert_eq!(c.r(0x18, 2), 256, "queue 0's maximum size");
+        let mut drv = Driver::at(RAM_BASE + 0x1000, 16);
+        c.w(0x18, 2, 16);
+        c.w(0x1a, 2, 1);
+        assert_eq!(c.r(0x1a, 2), 1, "queue vector 1");
+        c.w(0x20, 8, drv.cfg.desc);
+        c.w(0x28, 4, drv.cfg.avail);
+        c.w(0x2c, 4, 0);
+        c.w(0x30, 8, drv.cfg.used);
+        assert_eq!([c.r(0x20, 8), c.r(0x28, 8), c.r(0x30, 8)], [drv.cfg.desc, drv.cfg.avail, drv.cfg.used]);
+        let notify_off = c.r(0x1e, 2);
+        c.w(0x1c, 2, 1);
+        assert_eq!(c.r(0x1c, 2), 1);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        assert_eq!(c.status(), 0xf);
+
+        // The device config: capacity in sectors.
+        let mut cap = [0u8; 8];
+        f.bar_read(CFG_BAR, DEVICE, &mut cap);
+        assert_eq!(u64::from_le_bytes(cap), 8);
+
+        // One read: header (type IN, sector 2), a 1 KiB buffer, the status byte.
+        let (hdr, buf) = (RAM_BASE + 0x8000, RAM_BASE + 0x9000);
+        let mut h = [0u8; 16];
+        h[8..].copy_from_slice(&2u64.to_le_bytes());
+        b.mem.write(hdr, &h).expect("header");
+        b.mem.write(hdr + 16, &[0xff]).expect("status");
+        drv.push(&b.mem, &[(hdr, 16, false), (buf, 1024, true), (hdr + 16, 1, true)]);
+        // `vp_notify`: the queue index to its doorbell.
+        f.bar_write(CFG_BAR, NOTIFY + notify_off * u64::from(NOTIFY_MULTIPLIER), &0u16.to_le_bytes());
+        assert_eq!(f.notify_address(0), 0xc030_0000 + 0x8_0000 + NOTIFY);
+        until("the request completes", || drv.used_idx(&b.mem) == 1);
+        let mut got = vec![0u8; 1024];
+        b.mem.read(buf, &mut got).expect("buffer");
+        assert!(got[..512].iter().all(|&x| x == 2 ^ 0x5a) && got[512..].iter().all(|&x| x == 3 ^ 0x5a), "sectors 2 and 3");
+        let mut st = [0u8; 1];
+        b.mem.read(hdr + 16, &mut st).expect("status");
+        assert_eq!(st, [0], "S_OK");
+        until("the queue's vector fires", || !b.msi.0.lock().expect("msi").is_empty());
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x42)], "the queue's vector, not the config one");
+        assert!(!b.intx.level(), "no INTx with MSI-X on");
+
+        // A reset drops the vectors with the rest.
+        c.set_status(0);
+        assert_eq!([c.r(0x10, 2), c.r(0x1a, 2), c.r(0x1c, 2)], [u64::from(NO_VECTOR), u64::from(NO_VECTOR), 0]);
+        assert_eq!(c.r(0x18, 2), 256, "the size is back to the maximum");
+    }
+
+    /// Brings virtio-rng up with queue 0 on `vector` and returns its driver; requests are served
+    /// on the notifying thread, so interrupts arrive before the doorbell write returns.
+    fn rng_up(b: &Board, vector: u16) -> Driver {
+        let f = b.f(RNG_SLOT);
+        let c = Common(f);
+        c.set_status(0);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+        c.w(0x08, 4, 1);
+        c.w(0x0c, 4, 1);
+        c.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        let drv = Driver::at(RAM_BASE + 0x1000, 8);
+        c.w(0x16, 2, 0);
+        c.w(0x18, 2, 8);
+        c.w(0x1a, 2, u64::from(vector));
+        c.w(0x20, 8, drv.cfg.desc);
+        c.w(0x28, 8, drv.cfg.avail);
+        c.w(0x30, 8, drv.cfg.used);
+        c.w(0x1c, 2, 1);
+        c.set_status(0xf);
+        drv
+    }
+
+    fn rng_request(b: &Board, drv: &mut Driver) {
+        drv.push(&b.mem, &[(RAM_BASE + 0x8000, 16, true)]);
+        b.f(RNG_SLOT).bar_write(CFG_BAR, NOTIFY, &0u16.to_le_bytes());
+    }
+
+    /// A masked entry, or the whole function masked, holds its message as a pending bit and sends
+    /// it on unmask, once.
+    #[test]
+    fn msix_masking_holds_messages_until_unmasked() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT).clone();
+        let msix = caps(&b, RNG_SLOT)[0].0;
+        b.set16(RNG_SLOT, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        f.bar_write(MSIX_BAR, 16, &(APIC_MSG as u32).to_le_bytes());
+        f.bar_write(MSIX_BAR, 24, &0x51u32.to_le_bytes());
+        let mut ctl = [0u8; 4];
+        f.bar_read(MSIX_BAR, 28, &mut ctl);
+        assert_eq!(ctl, [1, 0, 0, 0], "entries power on masked");
+        let mut drv = rng_up(&b, 1);
+
+        rng_request(&b, &mut drv);
+        assert_eq!(drv.used_idx(&b.mem), 1);
+        assert!(b.msi.take().is_empty(), "masked: nothing sent");
+        let mut pba = [0u8; 8];
+        f.bar_read(MSIX_BAR, PBA, &mut pba);
+        assert_eq!(u64::from_le_bytes(pba), 0b10, "vector 1 pending");
+        f.bar_write(MSIX_BAR, 28, &0u32.to_le_bytes());
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x51)], "sent on unmask");
+        f.bar_read(MSIX_BAR, PBA, &mut pba);
+        assert_eq!(u64::from_le_bytes(pba), 0, "and no longer pending");
+
+        // The function mask in the capability holds every vector the same way.
+        b.set16(RNG_SLOT, msix + 2, u16::from(MSIX_ENABLE | MSIX_MASKALL) << 8);
+        rng_request(&b, &mut drv);
+        assert!(b.msi.take().is_empty());
+        b.set16(RNG_SLOT, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x51)]);
+        rng_request(&b, &mut drv);
+        assert_eq!(b.msi.take(), [(APIC_MSG, 0x51)], "unmasked: sent at once");
+        assert!(!b.intx.level());
+    }
+
+    /// Without MSI-X: the ISR and INTA, held until the ISR read (which clears it), and dropped
+    /// while the command register disables INTx.
+    #[test]
+    fn without_msix_interrupts_are_intx_and_the_isr() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT).clone();
+        let mut drv = rng_up(&b, NO_VECTOR);
+        rng_request(&b, &mut drv);
+        assert!(b.intx.level(), "INTA asserted");
+        assert!(b.msi.take().is_empty());
+        b.set16(RNG_SLOT, 0x04, COMMAND_INTX_DISABLE | 6);
+        assert!(!b.intx.level(), "INTx disabled");
+        b.set16(RNG_SLOT, 0x04, 6);
+        assert!(b.intx.level(), "re-enabled while still pending");
+        let mut isr = [0u8; 1];
+        f.bar_read(CFG_BAR, ISR, &mut isr);
+        assert_eq!(isr, [1], "a queue interrupt");
+        assert!(!b.intx.level(), "the read acknowledged it");
+        f.bar_read(CFG_BAR, ISR, &mut isr);
+        assert_eq!(isr, [0]);
+    }
+
+    /// The PCI config access window: the driver names a BAR, offset and length, and the data
+    /// field reads and writes through to it.
+    #[test]
+    fn the_config_access_window_reaches_the_bars() {
+        let b = board(None);
+        let cap = caps(&b, RNG_SLOT).iter().find(|c| c.2 == CFG_PCI).expect("window").0;
+        b.set32(RNG_SLOT, cap + 4, CFG_BAR as u32);
+        b.set32(RNG_SLOT, cap + 8, (COMMON + 0x12) as u32);
+        b.set32(RNG_SLOT, cap + 12, 2);
+        assert_eq!(b.cfg32(RNG_SLOT, cap + 16) & 0xffff, 1, "num_queues through the window");
+        b.set32(RNG_SLOT, cap + 8, (COMMON + 0x14) as u32);
+        b.set32(RNG_SLOT, cap + 12, 1);
+        b.set32(RNG_SLOT, cap + 16, STATUS_ACKNOWLEDGE);
+        assert_eq!(Common(b.f(RNG_SLOT)).status(), STATUS_ACKNOWLEDGE, "a status write through the window");
+    }
+}

@@ -151,6 +151,10 @@ claim about that backend.
    unit-tested on Linux, as `devices/` are.
 3. IOAPIC and HPET as pure models over an injection trait (done: `x86/inject.rs`, `x86/ioapic.rs`,
    `x86/hpet.rs`); the PCI host bridge and virtio-pci transport over the existing virtio queues.
+   PCI half done (#2247): `devices/pci.rs`'s `PciBus` (type 1 config access, i440FX at 00:00.0,
+   PIIX3 at 00:01.0) and `virtio/pci.rs` (modern virtio-pci, QEMU's BAR layout, MSI-X through
+   `irq::MsiSink`, INTx as fallback), unit-tested; wiring them to the port bus and the IOAPIC is the
+   machine's job.
 4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy; the x86 machine and `hv_whpx`.
 5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
    host or CI runner (GitHub's `windows-latest` has no nested virtualization, so likely a documented

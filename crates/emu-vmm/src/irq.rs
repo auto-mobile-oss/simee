@@ -4,6 +4,33 @@ pub trait IrqLine: Send + Sync {
     fn set(&self, level: bool);
 }
 
+/// Where a message-signaled interrupt goes: a PCI function's MSI-X entry writes `data` to `addr`
+/// (on x86, `addr` in the local APIC's `0xfee0_0000` window names the destination and `data` the
+/// vector and delivery mode). The interrupt controller model implements it; a device only calls
+/// it, never with a lock of the controller's held.
+pub trait MsiSink: Send + Sync {
+    fn msi(&self, addr: u64, data: u32);
+}
+
+/// Test double that records every message.
+#[cfg(test)]
+#[derive(Default)]
+pub struct TestMsi(pub std::sync::Mutex<Vec<(u64, u32)>>);
+
+#[cfg(test)]
+impl MsiSink for TestMsi {
+    fn msi(&self, addr: u64, data: u32) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push((addr, data));
+    }
+}
+
+#[cfg(test)]
+impl TestMsi {
+    pub fn take(&self) -> Vec<(u64, u32)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
+
 /// Test double that records the line level.
 #[cfg(test)]
 #[derive(Default)]
