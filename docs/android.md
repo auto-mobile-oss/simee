@@ -894,9 +894,9 @@ doesn't use it.
 - Once Glasses Core started streaming, the phone's surfaceflinger aborted in RenderEngine
   ("Failed to create a valid texture ... [24,24] ... format:5") and system_server restarted,
   about every 15 s (the bond and the associations survived). Worked around (#1476): RenderEngine
-  now stays on Skia GL, and one run streamed 2.5 minutes without an abort; the root cause isn't
-  confirmed. See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance
-  notes.
+  now stays on Skia GL, and one run streamed 2.5 minutes without an abort. The cause is in that
+  image's guest Vulkan driver, fixed in later images (confirmed 2026-12-06): see "Glasses Core's
+  BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
 - The glasses' display stayed black because their video decoder (`media.swcodec`) aborted on
   every frame: the ranchu mapper reads a decoded YUV buffer back only through the host's YUV
   cache ("Assertion failed: !rcEnc->hasYUVCache()"), and emu's renderer didn't offer it. Stock
@@ -1739,6 +1739,29 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `ASurfaceTransaction`) composited on the same API 37 phone under `skiavkthreaded`, client
   composition forced, with no abort (2026-12-01), so what sets Glasses Core's buffer apart is
   not yet known. SurfaceFlinger's frame cost on GL versus Vulkan is not yet measured.
+
+  Confirmed in the image, not emu (2026-12-06, release emu and stock 37.2.13, this Mac). The
+  phone above was android-37.0 `google_apis` **r6**, the last 37.0 revision tagged
+  `ai_glasses_compatible`; the repository now publishes r8, which carries neither the tag nor the
+  Glasses apps, and the only phone images tagged `ai_glasses_compatible` are the
+  `android-canary-*` `google_apis_ps16k` ones. A guest probe doing Skia's import of a 24×24
+  `AHardwareBuffer` (`vkGetAndroidHardwareBufferPropertiesANDROID`, then `vkCreateImage` with
+  `VK_FORMAT_UNDEFINED` and `VkExternalFormatANDROID`): format 5 reports `format 44, externalFormat
+  AR24` on every image, but `vkCreateImage` by external format gives
+  `VK_ERROR_VALIDATION_FAILED_EXT` on r6 (fingerprint `CE2A.260420.019`) under emu and under stock
+  with `-feature GuestAngle` alike, and succeeds on r8 (`CE2A.260420.051.A3`) and on
+  `canary-20261104` r18 under emu; RGBA (format 1, `AB24`) imports on all three. API 36
+  `google_apis` reports no external format for BGRA at all (`vkCreateImage` gives
+  `VK_ERROR_INITIALIZATION_FAILED`). The abort itself, with SurfaceFlinger restarted on
+  `skiavkthreaded` (`setprop debug.renderengine.backend skiavkthreaded; stop; start`) and the
+  glasses woken every 15 s: r6 on emu aborted 12 times in 2.5 minutes (tombstone: `abort` from
+  `GaneshBackendTexture::GaneshBackendTexture` ← `SkiaRenderEngine::mapExternalTextureBuffer`,
+  "Failed to create a valid texture. ... [24,24] ... format:5"), and ran 3 minutes with no abort on
+  `skiaglthreaded`; `canary-20261104` on emu streamed 2.5 minutes on `skiavkthreaded` with one
+  SurfaceFlinger PID and the glasses showing the phone's clock. Stock with `-feature GuestAngle`
+  gives r6 `skiavkthreaded` by itself, but in that run (headless, its host Vulkan llvmpipe) the
+  Glasses app bonded and then failed "WORKER_GLASSES_CORE_CONNECTION_FAILED" (ERR_PAIRING P1001),
+  so Glasses Core never streamed there; the probe, which needs no glasses, fails the same way on it.
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is
