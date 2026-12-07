@@ -6,16 +6,18 @@
 //!
 //! The hardware the FADT names is the stock `pc` board's: PM1a event, control and timer ports,
 //! SCI on IRQ 9, a reset register on port 0xcf9, legacy devices present, no VGA. The DSDT carries
-//! only the `\_S5` object that lets the guest power off through PM1a control. A PCI root bridge
+//! the `\_S5` object that lets the guest power off through PM1a control and COM1 (`PNP0501`, I/O
+//! 0x3f8, IRQ 4) under `\_SB`, which the kernel's 8250 driver needs to register `ttyS0`. A PCI root bridge
 //! (`PNP0A03` with `_CRS` and `_PRT`) is not described here yet; see the design document.
 //!
 //! The byte encoders are `crate::acpi`'s; the table layouts are ACPI 6.5 (chapters 5 and 20),
 //! the HPET table is IA-PC HPET Specification 1.0a.
-use crate::acpi::{NAME, ROOT, ZERO, byte, name_seg, pkg, table};
+use crate::acpi::{DEVICE, EXT, NAME, ROOT, SCOPE, ZERO, buffer, byte, name, name_seg, pkg, table};
 use crate::x86::layout::{
     ACPI_ADDR, HPET_BASE, HPET_TIMERS, IOAPIC_BASE, IOAPIC_ID, LAPIC_BASE, PM_TMR, PM1A_CNT, PM1A_EVT, RESET_PORT, RESET_VALUE, SCI_IRQ,
     SLP_TYP_S5,
 };
+use crate::x86::uart::{COM1, COM1_IRQ};
 
 /// The most CPUs: APIC IDs are one byte in the MADT's local APIC entries and 0xff is broadcast.
 pub const MAX_CPUS: u32 = 254;
@@ -79,7 +81,40 @@ fn facs() -> Vec<u8> {
     t
 }
 
-/// A DSDT holding `Name (\_S5, Package () { SLP_TYP_S5, 0, 0, 0 })`.
+/// The COM1 device, as stock QEMU's `pc` DSDT writes it (`hw/i386/acpi-build.c`, `build_isa_devices_aml`):
+///
+/// ```text
+/// Device (COM1) {
+///     Name (_HID, EisaId ("PNP0501"))
+///     Name (_UID, 1)
+///     Name (_CRS, ResourceTemplate () {
+///         IO (Decode16, 0x03F8, 0x03F8, 0x00, 0x08)
+///         IRQNoFlags () { 4 }
+///     })
+/// }
+/// ```
+///
+/// Without it the kernel's 8250 driver finds no ACPI/PNP serial port and registers no `ttyS0`
+/// (the legacy probe is off in this config), so `/dev/console` stays the `ttynull` fallback.
+fn com1() -> Vec<u8> {
+    let mut rbuf = vec![0x47, 0x01]; // IO descriptor, Decode16
+    rbuf.extend(COM1.to_le_bytes()); // minimum
+    rbuf.extend(COM1.to_le_bytes()); // maximum
+    rbuf.extend([0x00, 0x08]); // alignment, length
+    rbuf.extend([0x22]); // IRQ descriptor, no flags byte
+    rbuf.extend((1u16 << COM1_IRQ).to_le_bytes());
+    rbuf.extend([0x79, 0x00]); // end tag, checksum 0 (read as always valid)
+    let mut dev = name_seg("COM1");
+    // EisaId("PNP0501"): a DWordConst of the compressed ID, 0x0105d041.
+    dev.extend(name("_HID", [&[0x0c][..], &[0x41, 0xd0, 0x05, 0x01]].concat()));
+    dev.extend(name("_UID", byte(1)));
+    dev.extend(name("_CRS", buffer(&rbuf)));
+    let mut out = vec![EXT, DEVICE];
+    out.extend(pkg(dev));
+    out
+}
+
+/// A DSDT holding `Name (\_S5, Package () { SLP_TYP_S5, 0, 0, 0 })` and `Scope (\_SB) { COM1 }`.
 fn dsdt() -> Vec<u8> {
     let elem = |v: u8| if v == 0 { vec![ZERO] } else { byte(v) };
     let mut items = vec![4u8]; // NumElements
@@ -91,6 +126,11 @@ fn dsdt() -> Vec<u8> {
     let mut body = vec![NAME, ROOT];
     body.extend(name_seg("_S5_"));
     body.extend(package);
+    let mut scope = vec![ROOT];
+    scope.extend(name_seg("_SB_"));
+    scope.extend(com1());
+    body.push(SCOPE);
+    body.extend(pkg(scope));
     table(*b"DSDT", 2, *b"SIMEEX86", &body)
 }
 
@@ -361,8 +401,57 @@ mod tests {
         let img = image(1, vec![]);
         let (_, a) = listed(&img)[0];
         let d = at(&img, le64(at(&img, a), 140));
-        // Name(\_S5_, Package(4) {5, 0, 0, 0}) after the header.
-        assert_eq!(&d[36..], [&[NAME, ROOT][..], b"_S5_", &[0x12, 7, 4, BYTE_PREFIX, 5, 0, 0, 0]].concat());
+        // Name(\_S5_, Package(4) {5, 0, 0, 0}) first, then Scope(\_SB_) holding COM1.
+        let s5 = [&[NAME, ROOT][..], b"_S5_", &[0x12, 7, 4, BYTE_PREFIX, 5, 0, 0, 0]].concat();
+        assert_eq!(&d[36..36 + s5.len()], s5);
+    }
+
+    /// Decodes a `PkgLength` at the start of `b`: (value, bytes it takes).
+    fn pkg_len(b: &[u8]) -> (usize, usize) {
+        let extra = (b[0] >> 6) as usize;
+        if extra == 0 {
+            return ((b[0] & 0x3f) as usize, 1);
+        }
+        let v = b[1..=extra].iter().enumerate().fold((b[0] & 0x0f) as usize, |v, (i, &x)| v | (x as usize) << (4 + 8 * i));
+        (v, extra + 1)
+    }
+
+    #[test]
+    fn the_dsdt_describes_com1_like_stock() {
+        let img = image(1, vec![]);
+        let (_, a) = listed(&img)[0];
+        let d = at(&img, le64(at(&img, a), 140));
+        assert_eq!(d.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
+        // The scope after \_S5_ spans the rest of the table and names \_SB_.
+        let scope = 36 + 2 + 4 + 8;
+        assert_eq!(d[scope], SCOPE);
+        let (len, w) = pkg_len(&d[scope + 1..]);
+        assert_eq!(scope + 1 + len, d.len());
+        assert_eq!(&d[scope + 1 + w..scope + 1 + w + 5], b"\\_SB_");
+        // Device (COM1): ExtOp DeviceOp, PkgLength, "COM1", then the three objects.
+        let dev = scope + 1 + w + 5;
+        assert_eq!(&d[dev..dev + 2], [0x5b, 0x82]);
+        let (dlen, dw) = pkg_len(&d[dev + 2..]);
+        assert_eq!(dev + 2 + dlen, d.len());
+        let body = &d[dev + 2 + dw..];
+        // Name(_HID, EisaId("PNP0501")), Name(_UID, 1), Name(_CRS, Buffer(13) {...}); the
+        // buffer is IO(Decode16, 0x3f8, 0x3f8, 0, 8), IRQNoFlags {4} and the end tag, the
+        // bytes QEMU's DSDT carries for its COM1.
+        let want = [
+            &b"COM1"[..],
+            &[0x08],
+            b"_HID",
+            &[0x0c, 0x41, 0xd0, 0x05, 0x01],
+            &[0x08],
+            b"_UID",
+            &[0x0a, 0x01],
+            &[0x08],
+            b"_CRS",
+            &[0x11, 0x10, 0x0a, 0x0d],
+            &[0x47, 0x01, 0xf8, 0x03, 0xf8, 0x03, 0x00, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00],
+        ]
+        .concat();
+        assert_eq!(body, want);
     }
 
     #[test]

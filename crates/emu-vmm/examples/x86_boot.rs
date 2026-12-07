@@ -1,13 +1,16 @@
 //! Boots an x86_64 kernel (a bzImage, such as an Android system image's `kernel-ranchu`) on the
 //! x86 machine under the Windows Hypervisor Platform, with the probe initramfs (`x86::probe`:
 //! an `/init` that prints one line) unless another initrd is given, and waits for a line on the
-//! serial console: the first-boot check of #2249, which the `Windows x86 boot` workflow runs.
+//! serial console, along with the kernel's `serial8250: ttyS0 at I/O 0x3f8` line (the DSDT's
+//! COM1 reached the 8250 driver, #2277): the first-boot check of #2249, which the
+//! `Windows x86 boot` workflow runs.
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
-//!         [--expect LINE] [--timeout SECS] [--mem MIB] [-- cmdline...]
+//!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]
 //!
-//! The guest console (COM1) goes to stdout as it arrives. Exits 0 when the expected line (by
-//! default the probe's) appears, printing the time from launch to it; 1 when the machine stops
+//! The guest console (COM1) goes to stdout as it arrives. Exits 0 when every expected text (each
+//! `--expect`; by default the probe's line and the `ttyS0` line) has appeared, printing the time
+//! from launch to the last; 1 when the machine stops
 //! first or the timeout passes, with how it stopped and its exit counters.
 #[cfg(hv_whpx)]
 fn main() -> std::process::ExitCode {
@@ -16,14 +19,14 @@ fn main() -> std::process::ExitCode {
 
     use simee_emu_vmm::vcpu::StopReason;
     use simee_emu_vmm::x86::machine::{X86Config, start};
-    use simee_emu_vmm::x86::probe::{PROBE_LINE, initramfs};
+    use simee_emu_vmm::x86::probe::{PROBE_LINE, SERIAL_LINE, initramfs};
 
     let launched = Instant::now();
     let args = match parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect LINE] [--timeout SECS] [--mem MIB] [-- cmdline...]"
+                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]"
             );
             return ExitCode::from(2);
         }
@@ -36,7 +39,8 @@ fn main() -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
-    let expect = args.expect.unwrap_or_else(|| PROBE_LINE.into());
+    let expect = if args.expect.is_empty() { vec![PROBE_LINE.to_string(), SERIAL_LINE.to_string()] } else { args.expect };
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(expect.iter().map(|e| e.clone().into_bytes()).collect::<Vec<_>>()));
     let cmdline = args.cmdline.unwrap_or_else(|| {
         // The 16550 from the first instruction (earlycon), then as ttyS0; no_timer_check skips
         // the IO-APIC timer probe stock's x86 command line skips too; panic=-1 resets at once,
@@ -51,7 +55,7 @@ fn main() -> std::process::ExitCode {
         args.mem_mib
     );
     let (found_tx, found_rx) = std::sync::mpsc::channel();
-    let console = Watch { line: Vec::new(), expect: expect.clone().into_bytes(), launched, first: None, found: Some(found_tx) };
+    let console = Watch { line: Vec::new(), pending: pending.clone(), launched, first: None, found: Some(found_tx) };
     let cfg = X86Config { kernel, initrd: Some(initrd), cmdline, ram: args.mem_mib << 20, cpus: 1, console: Box::new(console) };
     let running = match start(cfg) {
         Ok(r) => r,
@@ -66,11 +70,17 @@ fn main() -> std::process::ExitCode {
         if let Ok(at) = found_rx.recv_timeout(Duration::from_millis(50)) {
             break Ok(at);
         }
+        let missing = || {
+            pending
+                .lock()
+                .map(|p| p.iter().map(|m| format!("\"{}\"", String::from_utf8_lossy(m))).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default()
+        };
         if let Some(reason) = running.wait_stop(Duration::ZERO) {
-            break Err(format!("the machine stopped before \"{expect}\": {reason:?}"));
+            break Err(format!("the machine stopped before {}: {reason:?}", missing()));
         }
         if Instant::now() >= deadline {
-            break Err(format!("no \"{expect}\" within {} s", args.timeout_secs));
+            break Err(format!("no {} within {} s", missing(), args.timeout_secs));
         }
     };
     let exits = running.exits();
@@ -81,7 +91,11 @@ fn main() -> std::process::ExitCode {
     }
     match outcome {
         Ok(at) => {
-            eprintln!("x86_boot: \"{expect}\" on the console {} ms after launch (stopped: {reason:?})", at.as_millis());
+            eprintln!(
+                "x86_boot: {} on the console {} ms after launch (stopped: {reason:?})",
+                expect.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(" and "),
+                at.as_millis()
+            );
             ExitCode::SUCCESS
         }
         Err(why) => {
@@ -95,7 +109,7 @@ fn main() -> std::process::ExitCode {
 struct Args {
     kernel: String,
     initrd: Option<String>,
-    expect: Option<String>,
+    expect: Vec<String>,
     timeout_secs: u64,
     mem_mib: u64,
     cmdline: Option<String>,
@@ -103,12 +117,12 @@ struct Args {
 
 #[cfg(hv_whpx)]
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { kernel: String::new(), initrd: None, expect: None, timeout_secs: 120, mem_mib: 1024, cmdline: None };
+    let mut a = Args { kernel: String::new(), initrd: None, expect: Vec::new(), timeout_secs: 120, mem_mib: 1024, cmdline: None };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--initrd" => a.initrd = Some(value()?),
-            "--expect" => a.expect = Some(value()?),
+            "--expect" => a.expect.push(value()?),
             "--timeout" => a.timeout_secs = value()?.parse().map_err(|e| format!("--timeout: {e}"))?,
             "--mem" => a.mem_mib = value()?.parse().map_err(|e| format!("--mem: {e}"))?,
             "--" => {
@@ -125,11 +139,12 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
-/// The guest console: copied to stdout as it comes, each line checked for the expected text.
+/// The guest console: copied to stdout as it comes, each line checked for the expected texts;
+/// `found` fires when the last of `pending` has appeared.
 #[cfg(hv_whpx)]
 struct Watch {
     line: Vec<u8>,
-    expect: Vec<u8>,
+    pending: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     launched: std::time::Instant,
     first: Option<std::time::Duration>,
     found: Option<std::sync::mpsc::Sender<std::time::Duration>>,
@@ -152,11 +167,12 @@ impl std::io::Write for Watch {
                 continue;
             }
             self.line.push(b);
-            if self.found.is_some()
-                && self.line.windows(self.expect.len()).any(|w| w == self.expect.as_slice())
-                && let Some(tx) = self.found.take()
-            {
+            let Some(tx) = self.found.as_ref() else { continue };
+            let Ok(mut pending) = self.pending.lock() else { continue };
+            pending.retain(|e| !e.is_empty() && !self.line.windows(e.len()).any(|w| w == e.as_slice()));
+            if pending.is_empty() {
                 let _ = tx.send(self.launched.elapsed());
+                self.found = None;
             }
         }
         Ok(buf.len())
