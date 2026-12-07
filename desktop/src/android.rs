@@ -1007,6 +1007,7 @@ mod tests {
     }
 
     /// A display socket that accepts one client and keeps the lines it sends.
+    #[cfg(unix)]
     fn listening_display(name: &str) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
         crate::state_dir::tests::isolate();
         let dir = tmp_root().join(format!("rs-{name}-{}", std::process::id()));
