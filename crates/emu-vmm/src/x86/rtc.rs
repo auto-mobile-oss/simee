@@ -403,6 +403,9 @@ impl Rtc {
             WDAY if !s.set() => {}
             SEC | MIN | HOUR | WDAY | MDAY | MONTH | YEAR | CENTURY if s.set() => s.ram[usize::from(reg)] = v,
             SEC | MIN | HOUR | MDAY | MONTH | YEAR | CENTURY => {
+                // A boundary passed since the last poll still counts: move_to skips it.
+                s.catch_up(wall);
+                self.update(s);
                 let secs = wall.div_euclid(NS);
                 let c = Civil::from_unix(i64::try_from(secs).unwrap_or(0));
                 s.store_time(&c);
@@ -412,6 +415,9 @@ impl Rtc {
             }
             REG_A => s.ram[usize::from(REG_A)] = v & !A_UIP,
             REG_B => {
+                // SET stops the update cycle, so the update interrupt cannot stay enabled (the
+                // MC146818 datasheet; QEMU clears UIE the same way).
+                let v = if v & B_SET != 0 { v & !B_UIE } else { v };
                 // Interrupts enabled from here on count from now, not from boot.
                 s.catch_up(wall);
                 let was_set = s.set();
@@ -726,5 +732,32 @@ mod tests {
         cmos_write(&b, REG_B, B_24H);
         assert_eq!(woke(), 4, "all off");
         assert_eq!(b.rtc.poll(), None);
+    }
+
+    #[test]
+    fn a_field_written_with_set_off_keeps_the_second_that_just_ended() {
+        let b = board();
+        cmos_write(&b, REG_B, B_24H | B_UIE);
+        // 23:59:58.5 -> 23:59:59.1 with no poll in between.
+        b.time.advance(600_000_000);
+        cmos_write(&b, MIN, 0x59);
+        assert!(b.irq.level(), "IRQ 8 for the second that ended");
+        assert_eq!(cmos_read(&b, REG_C) & C_UF, C_UF);
+        assert_eq!(linux_read(&b), (2026, 12, 6, 23, 59, 59));
+    }
+
+    #[test]
+    fn set_going_high_clears_uie() {
+        let b = board();
+        cmos_write(&b, REG_B, B_24H | B_UIE);
+        assert!(b.rtc.poll().is_some());
+        cmos_write(&b, REG_B, B_24H | B_UIE | B_SET);
+        assert_eq!(cmos_read(&b, REG_B), B_24H | B_SET, "UIE reads back clear");
+        cmos_write(&b, REG_A, 0x20); // no periodic rate
+        assert_eq!(b.rtc.poll(), None, "nothing to call back for while SET is on");
+        // The normal set-time path still sets the clock.
+        cmos_write(&b, REG_B, B_24H);
+        linux_set(&b, (2030, 1, 2, 3, 4, 5));
+        assert_eq!(linux_read(&b), (2030, 1, 2, 3, 4, 5));
     }
 }
