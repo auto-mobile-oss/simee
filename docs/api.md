@@ -2758,9 +2758,10 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
   `power_dialog`, `lock_screen` and the rest of Android's global actions and answers `{accepted,
   action}`. `hit_test {device, x, y, display?}` answers the node at a screen pixel from one read,
   `{hit, window, key, node, seq}`. An action is sent once: it goes again on a new connection only
-  when it never reached a running reader. The CLI: `simee act <device> <window> <key> <action>
-  [--text T] [--args JSON]`, `simee global-action <device> <action>`, `simee hit-test <device> <x>
-  <y>` ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
+  when it never reached a running reader. The CLI:
+  `simee act <device> <window> <key> <action> [--text T] [--args JSON]`,
+  `simee global-action <device> <action>` and `simee hit-test <device> <x> <y>`
+  ([observe.md "Actions"](observe.md#actions)). `tap`, `swipe` and `type` keep working on
   coordinates.
 
 ## Accessibility tree (`a11y_tree`, `a11y_element`)
