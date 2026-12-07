@@ -21,7 +21,8 @@ workspace = true
 
 [features]
 # TLS and HTTPS inspection are on by default (#714): one crypto stack, rustls on aws-lc-rs, which
-# builds C (cmake or NASM on some targets). `--no-default-features` builds without both; the
+# builds C with the C compiler (on Windows the MSVC build tools alone: no NASM, CMake or clang;
+# root Cargo.toml says why). `--no-default-features` builds without both; the
 # Linux cross-clippy from macOS does, having no cross C compiler (`scripts/check.sh`).
 default = ["tls", "inspect"]
 # `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`); see docs/mcp.md.

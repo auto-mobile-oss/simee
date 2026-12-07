@@ -257,10 +257,7 @@ fn read_element(element: &AnyObject, token: &AnyObject, depth: usize, budget: &m
 pub(crate) fn read_tree(device: &Obj, udid: &str, display: u32) -> Result<AxElement> {
     rt::Library::open(FRAMEWORK)?;
     let translator_class = rt::class(c"AXPTranslator")?;
-    let translator_sel = sel!(sharedInstance);
-    if !translator_class.responds_to(translator_sel) {
-        return Err(Error::Unavailable("method sharedInstance".into()));
-    }
+    rt::require_class_method(translator_class, sel!(sharedInstance))?;
     // SAFETY: `+sharedInstance` takes no arguments and returns the singleton.
     let translator: Obj = unsafe { msg_send![translator_class, sharedInstance] };
     for (sel, name) in [

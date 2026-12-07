@@ -515,6 +515,10 @@ Scripts, docs and workflows have their own linters, each configured by a file at
 `scripts/lint.sh` runs them: CI's `docs-scripts` job does, and so does `scripts/check.sh`, first,
 before its docs-only exit. A linter that isn't installed prints a skip line (`--require` makes it
 fail, as in CI). Name tools to run just those: `scripts/lint.sh shfmt shellcheck`.
+`scripts/check.sh` and `cargo xtask check` run every step even after one fails and list the failed
+steps at the end. When the local shfmt isn't the version CI pins (a newer Homebrew one formats a
+few constructs differently, #2322), `lint.sh` says so and checks only the scripts changed since
+the merge base; CI still checks them all. Never reformat the tree to a newer shfmt than CI's pin.
 
 | Tool | Checks | Config |
 | --- | --- | --- |

@@ -4,14 +4,16 @@ Each [release](https://github.com/kaeawc/simee/releases) carries the command-lin
 desktop window for every host it supports. Every file has a `.sha256` beside it
 (`shasum -a 256 -c <file>.sha256` checks it).
 
-Homebrew and Scoop install the desktop window with the command line, and `simee ui` opens it:
+`simee ui` opens the desktop window. If the install didn't include it, `simee ui` asks, then
+downloads the release's desktop archive (`simee ui --yes` skips the question). Scoop's zip carries
+the desktop, so it also gets a "simee" Start menu entry:
 
 ```sh
 brew install kaeawc/tap/simee && simee ui     # macOS (Apple silicon), Linux x86_64
 scoop install simee && simee ui               # Windows
 ```
 
-| Host | Command line (`simee`, `emu`) and desktop | Other downloads |
+| Host | Install (command line `simee`, `emu`; the desktop where the package has it) | Other downloads |
 | --- | --- | --- |
 | macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop), or `brew install --cask kaeawc/tap/simee-desktop` for the app in `/Applications` |
 | macOS, Intel | `simee-v<version>-x86_64-apple-darwin.tar.gz` | `simee-v<version>-x86_64-apple-darwin.dmg` (desktop) |
@@ -19,10 +21,26 @@ scoop install simee && simee ui               # Windows
 | Linux arm64 | `brew install kaeawc/tap/simee` (no desktop yet) | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | Windows x86_64 (Android only) | `scoop install simee` (and a "simee" Start menu entry) | `simee-v<version>-x86_64-pc-windows-msvc.zip`, or `simee-v<version>-x86_64-pc-windows-msvc.msi` |
 
-`simee ui` looks for the desktop beside the CLI first (where Homebrew and Scoop put it), then in
+`simee ui` looks for the desktop beside the CLI first (where a package that includes it puts it), then in
 `/Applications` and `~/Applications` on macOS. The `simee-desktop-v<version>-<target>` archives
 (`.tar.gz`, `.zip` on Windows) hold the desktop alone, at the archive's root: `simee.app` on
 macOS, `simee-desktop` on Linux, `simee-desktop.exe` on Windows; you rarely need them by hand.
+
+## From source
+
+```sh
+rustup update stable          # cargo install ignores rust-toolchain.toml; the workspace needs Rust 1.99 or newer
+cargo install --locked simee simee-emu                                    # from crates.io
+cargo install --locked --git https://github.com/kaeawc/simee simee simee-emu   # or from main
+```
+
+This installs the command line (`simee`, `emu`); `simee ui` then offers to download the desktop.
+Each host needs a C toolchain first:
+
+- macOS: the Xcode command line tools (`xcode-select --install`).
+- Linux: a C and C++ compiler (Debian and Ubuntu: `build-essential`).
+- Windows: the MSVC build tools (Visual Studio Build Tools, "Desktop development with C++").
+  aws-lc's assembly comes prebuilt, so NASM, CMake, clang and Perl aren't needed.
 
 ## macOS: the disk image
 
