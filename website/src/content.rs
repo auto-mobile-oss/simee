@@ -187,6 +187,9 @@ fn first_paragraph(md: &str) -> String {
 pub fn resolve_links(md: &str, dir: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let mut fence = false;
+    // A code span may run over a line ending, so whether one is open carries to the next line of
+    // the paragraph.
+    let mut in_span = false;
     for line in md.split_inclusive('\n') {
         if line.trim_start().starts_with("```") {
             fence = !fence;
@@ -194,17 +197,21 @@ pub fn resolve_links(md: &str, dir: &str) -> String {
         if fence {
             out.push_str(line);
         } else {
-            let line = if line.contains("](") { resolve_line(line, dir) } else { line.to_owned() };
-            out.push_str(&link_code_paths(&line, dir));
+            if line.trim().is_empty() {
+                in_span = false;
+            }
+            let resolved = if line.contains("](") { resolve_line(line, dir, in_span) } else { line.to_owned() };
+            out.push_str(&link_code_paths(&resolved, dir, in_span));
+            in_span ^= line.matches('`').count() % 2 == 1;
         }
     }
     out
 }
 
-fn resolve_line(line: &str, dir: &str) -> String {
+fn resolve_line(line: &str, dir: &str, in_span: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    let mut ticks = 0usize;
+    let mut ticks = usize::from(in_span);
     while let Some(at) = rest.find("](") {
         let (before, after) = rest.split_at(at + 2);
         ticks += before.matches('`').count();
@@ -240,9 +247,15 @@ include!(concat!(env!("OUT_DIR"), "/missing_paths.rs"));
 /// to it: on GitHub, or its page here for a published doc. A span already inside a link's text
 /// stays as it is, and so does one naming a path that isn't there (`MISSING_PATHS`, from
 /// `build.rs`): a removed script, or a path relative to a crate (`tests/publish.rs`).
-fn link_code_paths(line: &str, dir: &str) -> String {
+fn link_code_paths(line: &str, dir: &str, in_span: bool) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
+    if in_span {
+        // The line starts inside a span from an earlier one: its first backtick closes it.
+        let Some(close) = rest.find('`') else { return line.to_owned() };
+        out.push_str(&rest[..=close]);
+        rest = &rest[close + 1..];
+    }
     while let Some(open) = rest.find('`') {
         let Some(len) = rest[open + 1..].find('`') else { break };
         let code = &rest[open + 1..open + 1 + len];
