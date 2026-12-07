@@ -786,7 +786,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), vm.granule_kib() * 1024, &mut slots)?;
     #[cfg(not(target_os = "macos"))]
     if cfg.gpu.is_some() {
-        bail!("host GPU rendering isn't available on this host yet (the Linux gfxstream renderer is #55); boot with -gpu off");
+        bail!("host GPU rendering isn't available on this host yet (the Linux gfxstream renderer is #2239)");
     }
     if let Some((w, h)) = cfg.input {
         use virtio::input::{Input, Kind};

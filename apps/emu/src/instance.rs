@@ -281,17 +281,13 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far: there the boot has no
-        // host graphics.
-        let gpu_lib64 = if cfg!(boots) { renderer(avd, opts) } else { None };
-        if cfg!(hv_kvm) && !gpu_off(opts) {
-            eprintln!("emu: no host GPU renderer on this host yet; booting without graphics");
-        }
-        if cfg!(boots) && gpu_lib64.is_none() && !gpu_off(opts) {
-            eprintln!(
-                "emu: no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without graphics \
-                 (install it with emu -provision-renderer)"
-            );
+        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
+        // has no host graphics, and Android doesn't finish booting without them (#2270).
+        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
+        if cfg!(hv_kvm) {
+            eprintln!("emu: {NO_RENDERER_KVM}");
+        } else if cfg!(boots) && gpu_lib64.is_none() {
+            eprintln!("emu: {NO_RENDERER_SDK}");
         }
         if opts.verbose
             && let Some(lib64) = &gpu_lib64
@@ -846,13 +842,19 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-fn gpu_off(opts: &Opts) -> bool {
-    matches!(opts.gpu.as_deref(), Some("off" | "none"))
-}
+/// Why a KVM boot has no graphics, and what that means for the guest.
+const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics, so Android \
+     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
-/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off`.
-pub fn renderer(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
-    if gpu_off(opts) { None } else { avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64) }
+/// Why a boot with no renderer installed has no graphics, and the fix.
+const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
+     graphics, so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
+     emu -provision-renderer";
+
+/// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
+/// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
+pub fn renderer(avd: &Avd) -> Option<PathBuf> {
+    avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
 fn is_xr(avd: &Avd) -> bool {
@@ -1125,7 +1127,7 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
-            None => writeln!(f, "graphics  none: no renderer (-gpu off, or none installed: emu -provision-renderer)")?,
+            None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
