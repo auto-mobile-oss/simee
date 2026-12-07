@@ -7,6 +7,23 @@
 pub const LAPIC_BASE: u64 = 0xfee0_0000;
 /// The IOAPIC's register window (`IOREGSEL` at +0, `IOWIN` at +0x10).
 pub const IOAPIC_BASE: u64 = 0xfec0_0000;
+/// The PCI memory window the root bridge's `_CRS` hands the kernel for BARs: the device hole from
+/// the end of low RAM up to the IOAPIC window (inclusive end), 32-bit BARs only.
+pub const PCI_MEM_START: u64 = LOW_RAM_END;
+pub const PCI_MEM_END: u64 = IOAPIC_BASE - 1;
+/// PCI INTx wires go to IOAPIC inputs `PCI_GSI_BASE..PCI_GSI_BASE + PCI_INTX_LINES`, as the
+/// DSDT's `_PRT` says (emu's choice: stock's PIIX3 PIRQ routes need link devices and a guest
+/// that programs them; a static `_PRT` of GSIs is what a PCIe board such as `q35` publishes).
+pub const PCI_GSI_BASE: u32 = 16;
+pub const PCI_INTX_LINES: u32 = 4;
+
+/// The GSI a PCI function's INTx pin reaches: `slot` is the device number, `pin` 0 for INTA to 3
+/// for INTD. The swizzle is the i440FX one (`pc_pci_slot_get_pirq`: `(pin + slot - 1) & 3`), so
+/// consecutive slots' INTA land on different lines.
+pub const fn pci_intx_gsi(slot: u8, pin: u8) -> u32 {
+    PCI_GSI_BASE + ((pin as u32 + slot as u32).wrapping_sub(1) & (PCI_INTX_LINES - 1))
+}
+
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;
 /// The IOAPIC's ID, and how many global system interrupts it routes.
@@ -89,10 +106,25 @@ mod tests {
     }
 
     #[test]
+    fn intx_lines_swizzle_by_slot_and_stay_on_the_ioapic() {
+        assert_eq!(pci_intx_gsi(1, 0), 16);
+        assert_eq!(pci_intx_gsi(3, 0), 18);
+        assert_eq!(pci_intx_gsi(5, 0), 16, "four lines, so slot 5 wraps to slot 1's");
+        assert_eq!(pci_intx_gsi(3, 1), pci_intx_gsi(4, 0), "INTB of one slot is INTA of the next");
+        for slot in 0..32u8 {
+            for pin in 0..4 {
+                assert!((PCI_GSI_BASE..PCI_GSI_BASE + PCI_INTX_LINES).contains(&pci_intx_gsi(slot, pin)));
+            }
+        }
+        const { assert!(PCI_GSI_BASE + PCI_INTX_LINES <= IOAPIC_GSIS) };
+    }
+
+    #[test]
     fn the_device_windows_sit_in_the_hole() {
         for base in [LAPIC_BASE, IOAPIC_BASE, HPET_BASE] {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
+        const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };
         const { assert!(ACPI_ADDR >= LEGACY_HOLE && ACPI_ADDR.is_multiple_of(16)) };
     }
 }

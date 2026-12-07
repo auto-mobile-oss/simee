@@ -13,6 +13,11 @@ name: Windows x86 boot
 # unpacked the initramfs and ran pid 1 in userspace; it says nothing about Android's own
 # userspace, which needs the virtio-pci disks (step 6).
 #
+# The summary also lists the boot stages the console log shows (`scripts/x86-boot-stage.sh`: kernel,
+# ACPI, PCI root bridge, ttyS0, pid 1, the probe's line, then the virtio disk, Android's first and
+# second stage init and `sys.boot_completed`) and the furthest one reached, so a step toward #2250
+# shows up in the run without reading the console. It reports; only `--expect` fails the job.
+#
 # The log has the serial console as it arrived and `x86_boot:` lines with the times from launch
 # (first console output, the line itself) and the vCPU's exit counts. A hosted-runner time: not a
 # docs/benchmarks.md number until a run meets the quiet-host rules (docs/research/bench-protocol.md).
@@ -30,6 +35,8 @@ on:
       - "crates/emu-vmm/build.rs"
       - "crates/emu-whpx/**"
       - "crates/emu-hvf/**"
+      - "scripts/x86-boot-stage.sh"
+      - "scripts/test-x86-boot-stage.sh"
       - ".github/workflows/windows-x86-boot.yml"
   push:
     branches: [main]
@@ -43,6 +50,8 @@ on:
       - "crates/emu-vmm/build.rs"
       - "crates/emu-whpx/**"
       - "crates/emu-hvf/**"
+      - "scripts/x86-boot-stage.sh"
+      - "scripts/test-x86-boot-stage.sh"
       - ".github/workflows/windows-x86-boot.yml"
 
 concurrency:
@@ -107,6 +116,9 @@ jobs:
           ls -l "$kernel"
           target/release/examples/x86_boot.exe "$kernel" --timeout 120 --mem 1024 \
             --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' 2>&1 | tee x86-boot.log
+      - name: Boot stage script test
+        shell: bash
+        run: bash scripts/test-x86-boot-stage.sh
       - name: Summary
         if: ${{ !cancelled() }}
         shell: bash
@@ -115,6 +127,12 @@ jobs:
             echo "## x86 first boot (WHPX, windows-latest)"
             echo
             if [ -f x86-boot.log ]; then
+              echo "### Furthest boot stage"
+              echo
+              echo '```'
+              bash scripts/x86-boot-stage.sh x86-boot.log
+              echo '```'
+              echo
               echo '```'
               grep '^x86_boot:' x86-boot.log || echo "(no x86_boot lines)"
               echo '```'
