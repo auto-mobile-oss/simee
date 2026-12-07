@@ -10,10 +10,11 @@
 //! interrupt is an [`Interrupt::edge`] over the call eventfds.
 //!
 //! What this backend supports, and refuses otherwise:
-//! - Guest RAM in one memory fd mapped at a fixed guest-physical delta (QEMU's
-//!   `memory-backend-memfd,share=on` below 4 GiB, i.e. `pc` machines up to 3 GiB of RAM). The
-//!   whole fd is mapped once, so later memory tables over the same fd (the firmware's PAM changes
-//!   while it boots) only update the address translation.
+//! - Guest RAM in one memory fd (QEMU's `memory-backend-memfd,share=on`), the fd whose region
+//!   maps guest-physical 0. Each of its regions is mapped at its guest address, so the split
+//!   `pc` board makes at 3.5 GiB and up (RAM below 4 GiB, the rest above, two offsets of the one
+//!   fd) works. Later memory tables over the same regions (the firmware's PAM changes while it
+//!   boots) only update the address translation; new RAM once the device runs is refused.
 //! - Split rings starting at index 0 (a fresh start or after a reset, what QEMU sends; resuming a
 //!   stopped ring mid-stream would need the device's own ring state).
 //! - Kick and call eventfds (no polling mode), protocol features negotiated.
@@ -197,9 +198,11 @@ struct Region {
 /// addresses.
 struct Memory {
     ram: Arc<GuestRam>,
-    /// (device, inode) of the fd mapped, and its guest-physical address minus file offset.
+    /// (device, inode) of the fd mapped, and the pieces of it that are RAM: guest
+    /// address, size and file offset of each (QEMU's `pc` board splits RAM around the 32-bit
+    /// hole from 3.5 GiB of it: one fd at two offsets).
     file: (u64, u64),
-    delta: u64,
+    spans: Vec<(u64, u64, u64)>,
     /// The regions of that fd: the ones ring addresses translate through.
     regions: Vec<Region>,
 }
@@ -208,7 +211,7 @@ struct Memory {
 /// guest-physical 0): kept in case it is.
 struct Pending {
     file: (u64, u64),
-    delta: u64,
+    offset: u64,
     region: Region,
 }
 
@@ -217,6 +220,17 @@ impl Memory {
     fn gpa(&self, uaddr: u64) -> Option<u64> {
         self.regions.iter().find(|r| uaddr >= r.uaddr && uaddr - r.uaddr < r.size).map(|r| r.gpa + (uaddr - r.uaddr))
     }
+}
+
+/// Guest RAM from the pieces of `fd` that are RAM, from guest address 0 to the end of the last.
+fn map_ram(fd: &OwnedFd, spans: &[(u64, u64, u64)], file_size: u64) -> Result<GuestRam> {
+    let page = u64::from(host_page());
+    let end = spans.iter().map(|&(gpa, size, _)| gpa.saturating_add(size)).max().unwrap_or(0);
+    if let Some(&(_, size, offset)) = spans.iter().find(|&&(_, size, offset)| offset.saturating_add(size) > file_size) {
+        return Err(protocol(format!("guest RAM region of {size:#x} bytes at fd offset {offset:#x} is past the fd's {file_size:#x}")));
+    }
+    let spans: Vec<(u64, u64, u64)> = spans.iter().map(|&(gpa, size, offset)| (gpa, size.next_multiple_of(page), offset)).collect();
+    GuestRam::map_shared_spans(0, end.next_multiple_of(page), fd.as_fd(), &spans).map_err(|e| protocol(format!("mapping guest RAM: {e}")))
 }
 
 #[derive(Default)]
@@ -368,16 +382,24 @@ impl Session {
     }
 
     /// One region of guest memory, from `fd` at `offset`. Guest RAM is the fd whose region maps
-    /// guest-physical 0, mapped once in whole; regions of other fds are other memory the frontend
-    /// maps into the guest (GPU blobs, the goldfish address space), where no ring or buffer of
-    /// these devices lives, and are left alone.
+    /// guest-physical 0, its regions mapped at their guest addresses (the hole between them is
+    /// plain memory); regions of other fds are other memory the frontend maps into the guest (GPU
+    /// blobs, the goldfish address space), where no ring or buffer of these devices lives, and
+    /// are left alone.
     fn add_region(&mut self, region: Region, offset: u64, fd: &OwnedFd) -> Result<()> {
         let st = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
-        let (file, delta) = ((st.st_dev, st.st_ino), region.gpa.wrapping_sub(offset));
+        let file = (st.st_dev, st.st_ino);
         match &mut self.mem {
             Some(mem) if mem.file == file => {
-                if mem.delta != delta {
-                    return Err(protocol("guest RAM at more than one offset in its fd (QEMU: one memory-backend-memfd below 4 GiB)"));
+                let span = (region.gpa, region.size, offset);
+                if !mem.spans.contains(&span) {
+                    if self.active.is_some() {
+                        return Err(protocol("guest RAM grew while the device runs"));
+                    }
+                    let mut spans = mem.spans.clone();
+                    spans.push(span);
+                    mem.ram = Arc::new(map_ram(fd, &spans, st.st_size as u64)?);
+                    mem.spans = spans;
                 }
                 if !mem.regions.contains(&region) {
                     mem.regions.push(region);
@@ -388,17 +410,18 @@ impl Session {
                 if self.active.is_some() {
                     return Err(protocol("the guest RAM moved to another fd while the device runs"));
                 }
-                let ram = GuestRam::map_shared(delta, st.st_size as u64, fd.as_fd(), 0)
-                    .map_err(|e| protocol(format!("mapping guest RAM: {e}")))?;
                 let mut regions = vec![region];
+                let mut spans = vec![(region.gpa, region.size, offset)];
                 for p in std::mem::take(&mut self.pending) {
-                    if p.file == file && p.delta == delta {
+                    if p.file == file {
                         regions.push(p.region);
+                        spans.push((p.region.gpa, p.region.size, p.offset));
                     }
                 }
-                self.mem = Some(Memory { ram: Arc::new(ram), file, delta, regions });
+                let ram = map_ram(fd, &spans, st.st_size as u64)?;
+                self.mem = Some(Memory { ram: Arc::new(ram), file, spans, regions });
             }
-            None => self.pending.push(Pending { file, delta, region }),
+            None => self.pending.push(Pending { file, offset, region }),
         }
         Ok(())
     }
@@ -1095,12 +1118,67 @@ mod tests {
         t.join().expect("join").expect("clean end");
     }
 
+    /// QEMU's `pc` board at 3.5 GiB of RAM and up (scaled down): RAM below the 32-bit hole, then
+    /// the rest above it from the next offset of the same fd. #2266 closed the connection.
+    #[test]
+    fn ram_split_around_a_hole_at_two_offsets_of_one_fd_is_mapped_at_its_guest_addresses() {
+        let (mut fe, be) = Frontend::new();
+        let t = rng_backend(be);
+        fe.u64_req(req::SET_PROTOCOL_FEATURES, proto::REPLY_ACK);
+        fe.send(req::SET_OWNER, 0, &[], &[]);
+        fe.u64_req(req::SET_FEATURES, F_VERSION_1);
+        // fd 0..0x30_0000 at guest 0; fd 0x30_0000.. at guest 0x100_0000.
+        let (low, high) = (0x30_0000u64, 0x100_0000u64);
+        let mut p = 2u32.to_le_bytes().to_vec();
+        p.extend_from_slice(&[0; 4]);
+        for (gpa, size, uaddr, off) in [(0, low, UADDR, 0), (high, RAM - low, UADDR + low, low)] {
+            for v in [gpa, size, uaddr, off] {
+                p.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let (a, b) = (fe.memfd.try_clone().expect("dup"), fe.memfd.try_clone().expect("dup"));
+        fe.send(req::SET_MEM_TABLE, FLAG_NEED_REPLY, &p, &[&a, &b]);
+        assert_eq!(fe.reply(req::SET_MEM_TABLE), 0u64.to_le_bytes(), "acked");
+        // The ring and its buffer sit in the upper region: fd offsets 0x30_1000.., guest 0x100_1000...
+        let mut d = Driver::at(0x30_1000, 8);
+        let (kick, call) = (eventfd(0, EventfdFlags::CLOEXEC).expect("kick"), eventfd(0, EventfdFlags::CLOEXEC).expect("call"));
+        fe.ring(&d, &kick, &call);
+        fe.state(req::SET_VRING_ENABLE, 0, 1);
+        d.push(&fe.ram, &[(high + 0x2000, 64, true)]);
+        rustix::io::write(&kick, &1u64.to_ne_bytes()).expect("kick");
+        assert!(wait_readable(&call), "the device called");
+        assert_eq!(d.used(&fe.ram, 0), (0, 64), "head 0 filled with 64 bytes");
+        let mut got = [0u8; 64];
+        fe.ram.read(low + 0x2000, &mut got).expect("r");
+        assert!(got.iter().any(|&b| b != 0), "the bytes landed at the buffer's offset in the fd");
+        drop(fe);
+        t.join().expect("join").expect("clean end");
+    }
+
+    /// A region of the RAM fd that doesn't fit in it is refused, not mapped past its end.
+    #[test]
+    fn ram_past_the_end_of_its_fd_is_refused() {
+        let (mut fe, be) = Frontend::new();
+        let t = rng_backend(be);
+        fe.u64_req(req::SET_PROTOCOL_FEATURES, proto::REPLY_ACK);
+        let mut p = 1u32.to_le_bytes().to_vec();
+        p.extend_from_slice(&[0; 4]);
+        for v in [0, RAM * 2, UADDR, 0] {
+            p.extend_from_slice(&u64::to_le_bytes(v));
+        }
+        let fd = fe.memfd.try_clone().expect("dup");
+        fe.send(req::SET_MEM_TABLE, FLAG_NEED_REPLY, &p, &[&fd]);
+        assert_eq!(fe.reply(req::SET_MEM_TABLE), 1u64.to_le_bytes(), "a nack before the connection ends");
+        let err = t.join().expect("join").expect_err("refused");
+        assert!(err.to_string().contains("past the fd"), "{err}");
+    }
+
     #[test]
     fn ring_addresses_translate_through_the_memory_table() {
         let mem = Memory {
             ram: Arc::new(GuestRam::new(0, 0x10_0000).expect("ram")),
             file: (0, 0),
-            delta: 0,
+            spans: Vec::new(),
             regions: vec![
                 Region { gpa: 0, size: 0xa_0000, uaddr: UADDR },
                 Region { gpa: 0xc_0000, size: 0x4_0000, uaddr: UADDR + 0xc_0000 },

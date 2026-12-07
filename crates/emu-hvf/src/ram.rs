@@ -115,6 +115,57 @@ impl GuestRam {
         Ok(GuestRam { ptr: ptr.cast(), len, base, hv_flags: AtomicU64::new(0), shared: true })
     }
 
+    /// Guest RAM at `base` that is `fd` in pieces: each `(gpa, len, offset)` span maps `len` bytes of
+    /// `fd` from `offset` at guest address `gpa` (shared, as [`GuestRam::map_shared`]). The
+    /// span `base..base + len` is one mapping; what no span covers (the hole a board leaves
+    /// below 4 GiB) reads as zeroes, committed only if touched. A frontend that splits its RAM
+    /// around the hole (QEMU's `pc` board at 3.5 GiB and up) hands out one fd at two offsets.
+    #[cfg(unix)]
+    pub fn map_shared_spans(base: u64, len: u64, fd: std::os::fd::BorrowedFd<'_>, spans: &[(u64, u64, u64)]) -> Result<GuestRam> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: sysconf has no preconditions.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+        if len == 0 || !len.is_multiple_of(page) {
+            return Err(Error::Invalid("shared guest RAM must be a non-zero whole number of pages"));
+        }
+        let mut ram = GuestRam::new_anon(base, len, page)?;
+        for &(gpa, n, offset) in spans {
+            let rel = gpa.wrapping_sub(base);
+            let inside = gpa >= base && rel.checked_add(n).is_some_and(|e| e <= len);
+            if !inside || n == 0 || ![rel, n, offset].iter().all(|v| v.is_multiple_of(page)) {
+                return Err(Error::Invalid("a shared guest RAM span must be page aligned, non-empty and inside the RAM"));
+            }
+            let off = libc::off_t::try_from(offset).map_err(|_| Error::Invalid("shared guest RAM offset out of range"))?;
+            // SAFETY: MAP_FIXED over `rel..rel + n` of our own anonymous reservation (checked to lie
+            // inside it above), so no other mapping is replaced; the result is checked and the
+            // descriptor is borrowed only for the call.
+            let ptr = unsafe {
+                libc::mmap(
+                    ram.ptr.add(rel as usize).cast(),
+                    n as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_FIXED,
+                    fd.as_raw_fd(),
+                    off,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(Error::Mmap(n as usize));
+            }
+        }
+        ram.shared = true;
+        Ok(ram)
+    }
+
+    #[cfg(unix)]
+    fn new_anon(base: u64, len: u64, page: u64) -> Result<GuestRam> {
+        if !base.is_multiple_of(page) {
+            return Err(Error::Invalid("shared guest RAM base must be page aligned"));
+        }
+        let ptr = sys::alloc(len as usize).ok_or(Error::Mmap(len as usize))?;
+        Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false })
+    }
+
     pub fn base(&self) -> u64 {
         self.base
     }
@@ -656,6 +707,31 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One fd at two offsets, a hole between: what a frontend with RAM above 4 GiB maps.
+    #[cfg(unix)]
+    #[test]
+    fn shared_spans_map_one_fd_at_two_guest_addresses() {
+        use std::os::fd::AsFd;
+        let page = 0x4000u64;
+        let fd = rustix::fs::memfd_create("ram", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        rustix::fs::ftruncate(&fd, 4 * page).expect("size");
+        let backing = GuestRam::map_shared(0, 4 * page, fd.as_fd(), 0).expect("map");
+        backing.write(0, b"low").expect("low");
+        backing.write(3 * page, b"high").expect("high");
+        // Offsets 0..2 at guest 0, offset 3 at guest 6: pages 2..6 are a hole.
+        let ram = GuestRam::map_shared_spans(0, 7 * page, fd.as_fd(), &[(0, 3 * page, 0), (6 * page, page, 3 * page)]).expect("spans");
+        let mut b = [0u8; 4];
+        ram.read(0, &mut b[..3]).expect("read");
+        assert_eq!(&b[..3], b"low");
+        ram.read(6 * page, &mut b).expect("read");
+        assert_eq!(&b, b"high");
+        ram.write(6 * page + 8, b"x").expect("write through");
+        backing.read(3 * page + 8, &mut b[..1]).expect("read back");
+        assert_eq!(b[0], b'x', "shared with the fd");
+        ram.write(4 * page, b"hole").expect("the hole is plain memory");
+        assert!(GuestRam::map_shared_spans(0, 4 * page, fd.as_fd(), &[(3 * page, 2 * page, 0)]).is_err(), "past the end");
+    }
 
     #[test]
     fn read_append_extends_without_touching_what_is_there() {
