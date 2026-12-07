@@ -290,7 +290,10 @@ impl Safety {
             return Verdict::Refuse(refusal);
         }
         let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
-        let asks = CONFIRM.contains(&tool) || policy.confirm_also.contains(tool) || sometimes.is_some();
+        // `perf_retention` with no limit named reads the settings; only a change can delete history.
+        let reads_only =
+            tool == "perf_retention" && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null));
+        let asks = (CONFIRM.contains(&tool) && !reads_only) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
             if let Some(fields) = stripped.as_object_mut() {
@@ -330,6 +333,14 @@ impl Safety {
         let known: Vec<Resolved> = resolved.iter().filter_map(|(_, r)| r.as_ref().ok().cloned()).collect();
         let mut prepared = Prepared { args: changed, resolved: known };
         if !asks {
+            return Verdict::Go(prepared);
+        }
+        // A device that doesn't exist can't be hurt: don't ask whether to shut down, delete or erase
+        // it, let the method say there is no such device.
+        if sometimes.is_none()
+            && !resolved.is_empty()
+            && resolved.iter().all(|(_, r)| r.as_ref().is_err_and(|e| e.starts_with("no device matches")))
+        {
             return Verdict::Go(prepared);
         }
         // A shutdown of what this client started is its own to end; anything else it asks about.

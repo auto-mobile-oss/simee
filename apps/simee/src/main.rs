@@ -521,8 +521,8 @@ enum Cmd {
         json: bool,
     },
     /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
-    /// side), and print how old it is. A device that is off answers with the frame kept before it
-    /// shut down.
+    /// side), and print how old it is. A running device with none kept yet is captured now. A
+    /// device that is off answers with the frame kept before it shut down.
     Thumbnail {
         device: String,
         /// Where to write the PNG.
@@ -1327,8 +1327,18 @@ fn mcp_http_config(
     Ok(config)
 }
 
+/// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
+/// its own so that `simee exec <device> <program> --help` reaches the program.
+fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    if args.get(1).is_some_and(|a| a == "exec") && args.get(2).is_some_and(|a| a == "--help" || a == "-h") {
+        args.splice(1..3, ["help".into(), "exec".into()]);
+    }
+    args
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
@@ -2178,7 +2188,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not refreshed: {e}")?;
             }
             if r["captured_ms"].is_null() {
-                anyhow::bail!("{} has no frame yet", r["device"].as_str().unwrap_or("the device"));
+                anyhow::bail!("{}", no_thumbnail(&r));
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
@@ -3071,6 +3081,17 @@ fn form_factors_text(rows: &Value) -> String {
 }
 
 /// `safe-area`'s lines: the source and turn, the insets in pixels and points, each cutout.
+/// Why `thumbnail` has no frame to write: a device that is off and had none kept, or a running
+/// device whose capture failed (its reason already printed as "not refreshed").
+fn no_thumbnail(r: &Value) -> String {
+    let device = r["device"].as_str().unwrap_or("the device");
+    if r["running"] == true {
+        format!("{device} has no frame: its screen couldn't be captured")
+    } else {
+        format!("{device} is off and has no kept frame: one is kept when simee shuts it down, or by `simee thumbnail` while it runs")
+    }
+}
+
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
@@ -3368,6 +3389,30 @@ fn drag_path_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_help_before_the_program_is_help_after_it_is_the_programs() {
+        let parse = |a: &[&str]| Cli::try_parse_from(help_for_exec(a.iter().map(std::ffi::OsString::from)));
+        for flag in ["--help", "-h"] {
+            let e = parse(&["simee", "exec", flag]).err().expect("help");
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
+        }
+        match parse(&["simee", "exec", "dev", "ls", "--help"]).expect("the program's flag").command {
+            Cmd::Exec { device, program, args, .. } => {
+                assert_eq!((device.as_str(), program.as_str()), ("dev", "ls"));
+                assert_eq!(args, ["--help"]);
+            }
+            _ => panic!("not exec"),
+        }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_says_whether_the_device_is_off() {
+        let off = no_thumbnail(&json!({"device": "pixel", "running": false, "captured_ms": null}));
+        assert!(off.starts_with("pixel is off and has no kept frame"), "{off}");
+        let failed = no_thumbnail(&json!({"device": "pixel", "running": true, "captured_ms": null}));
+        assert_eq!(failed, "pixel has no frame: its screen couldn't be captured");
+    }
 
     #[test]
     fn safe_area_prints_the_source_insets_and_cutouts() {

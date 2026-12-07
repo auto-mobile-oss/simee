@@ -181,7 +181,7 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup`, `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
@@ -466,6 +466,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `scene_get`
   - `scene_set`
   - `scene_play`
+  - `scene_record`
   - `scene_describe`
   - `scene_render`
   - `scene_locate`
@@ -529,7 +530,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
@@ -572,7 +573,7 @@ reverse):
 | `add_media` | Android, iOS (photos and videos from absolute host paths into the device's library, each checked on the host first: iOS through `simctl addmedia`; Android through `adb push` to `/sdcard/DCIM/<album>` under names that replace nothing, a media scan, and the media store read until it lists each file; a task; see [api.md](api.md)) |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
 | `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`, the group admitted as one with refuse or wait (all or none); the result's `companions` lists each with `booted` or its `error`, and a client limited to some devices is refused unless every linked device is allowed; and a companion that fails doesn't fail the call; it is the same task as `boot`) |
-| `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` and `perf_retention` always confirm, as `perf_retention` deletes what a shorter retention drops; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` always confirms, and `perf_retention` confirms a change (a shorter retention deletes what it drops) but not a read with no limit named; see [research/perf-store.md](research/perf-store.md)) |
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` folds a window into an unexpired baseline of the same name at `weight`, and refuses one otherwise unless `replace: true` starts it over; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
@@ -824,6 +825,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `method_trace`
 - `stream_start`
 - `scene_play`
+- `scene_record`
 - `record_start`
 - `record_ring`
 - `rotate`

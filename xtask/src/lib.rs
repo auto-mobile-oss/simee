@@ -246,7 +246,7 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
 /// What a desktop check off macOS says about the tests only a Mac runs (#1557).
-const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's emu-desktop runs them";
+const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's lint-test runs them";
 /// The macOS cross-lint from Linux, which has no Apple SDK (#1523): `--cfg simee_no_apple_sdk` swaps
 /// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
 /// CryptoKit shim for no DTLS backend). Nothing shipped sets it.
@@ -519,6 +519,8 @@ pub fn labels(steps: &[Planned]) -> Vec<&str> {
 
 fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
+    // A failed step doesn't stop the rest (scripts/check.sh does the same): the list is the end of the run.
+    let mut failed: Vec<&str> = Vec::new();
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
@@ -538,11 +540,11 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         Ok(_) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
                             print_fix(step);
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                         Err(e) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                     }
                     continue;
@@ -556,15 +558,19 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
                         println!("\n  rerun: {}", rerun(step));
                         print_fix(step);
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                     Err(e) => {
                         println!("FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.program, rerun(step));
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                 }
             }
         }
+    }
+    if !failed.is_empty() {
+        println!("check: FAILED: {} step(s): {}", failed.len(), failed.join(", "));
+        return Err(Failure::Check);
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
@@ -828,9 +834,7 @@ mod tests {
         let order = labels(&steps);
         let at = |l: &str| order.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}"));
         assert!(at("desktop clippy") < at(mac_lint) && at(mac_lint) < at("desktop tests"), "{order:?}");
-        assert!(
-            steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("emu-desktop")))
-        );
+        assert!(steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("lint-test"))));
         let skipped = |have: &Tools| {
             desktop(&linux(), have).into_iter().find_map(|s| match s {
                 Planned::Skip { label, why } if label == mac_lint => Some(why),

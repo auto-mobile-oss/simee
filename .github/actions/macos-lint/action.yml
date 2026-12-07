@@ -1,10 +1,8 @@
 name: macOS lint and feature builds
 description: >-
   The macOS clippy runs, rustdoc and the off-by-default feature builds with their tests (simee-mcp's `tls`,
-  simee-api's `inspect`), on the `ci` profile and the `macos` rust-cache entry. One definition for
-  the two macOS jobs: on a pull request the first of them to finish its own work runs it (the
-  `macos-lint-claim` action); a push to main runs it in `lint-test`, the job that saves the
-  `macos` entry, so the entry holds what these steps build. The clippy runs are always the whole
+  simee-api's `inspect`), on the `ci` profile and the `macos` rust-cache entry. `lint-test` runs
+  it, and its nightly run saves the `macos` entry, so the entry holds what these steps build. The clippy runs are always the whole
   workspace's; the feature tests run for a change that can reach their crates.
 inputs:
   tests:

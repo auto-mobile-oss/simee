@@ -281,17 +281,13 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far: there the boot has no
-        // host graphics.
-        let gpu_lib64 = if cfg!(boots) { renderer(avd, opts) } else { None };
-        if cfg!(hv_kvm) && !gpu_off(opts) {
-            eprintln!("emu: no host GPU renderer on this host yet; booting without graphics");
-        }
-        if cfg!(boots) && gpu_lib64.is_none() && !gpu_off(opts) {
-            eprintln!(
-                "emu: no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without graphics \
-                 (install it with emu -provision-renderer)"
-            );
+        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
+        // has no host graphics, and Android doesn't finish booting without them (#2270).
+        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
+        if cfg!(hv_kvm) {
+            eprintln!("emu: {NO_RENDERER_KVM}");
+        } else if cfg!(boots) && gpu_lib64.is_none() {
+            eprintln!("emu: {NO_RENDERER_SDK}");
         }
         if opts.verbose
             && let Some(lib64) = &gpu_lib64
@@ -846,13 +842,21 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-fn gpu_off(opts: &Opts) -> bool {
-    matches!(opts.gpu.as_deref(), Some("off" | "none"))
-}
+/// Why a KVM boot has no graphics, and what that means for the guest.
+#[cfg(boots)]
+const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics, so Android \
+     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
-/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off`.
-pub fn renderer(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
-    if gpu_off(opts) { None } else { avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64) }
+/// Why a boot with no renderer installed has no graphics, and the fix.
+#[cfg(boots)]
+const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
+     graphics, so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
+     emu -provision-renderer";
+
+/// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
+/// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
+pub fn renderer(avd: &Avd) -> Option<PathBuf> {
+    avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
 fn is_xr(avd: &Avd) -> bool {
@@ -1125,7 +1129,7 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
-            None => writeln!(f, "graphics  none: no renderer (-gpu off, or none installed: emu -provision-renderer)")?,
+            None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
@@ -2196,8 +2200,33 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         }
     }
 
+    /// Runs `body` as test `name` of this module in a process of its own: this binary again,
+    /// with only that test. A claim's lock is shared with every child spawned while it is open
+    /// (spawning copies the file table before the exec closes it), so in the harness, where
+    /// other tests spawn children at any moment, a dropped claim can stay held for as long as
+    /// such a child takes to exec. Alone, a test sees a dropped claim freed at once.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const ALONE: &str = "SIMEE_EMU_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|v| v == name) {
+            return body();
+        }
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, m)| m);
+        let exe = std::env::current_exe().expect("test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture", "--test-threads=1"])
+            .env(ALONE, name)
+            .output()
+            .expect("running the test alone");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{name} alone: {}\n{text}", out.status);
+    }
+
     #[test]
     fn parallel_launches_claim_distinct_ports() {
+        in_own_process("parallel_launches_claim_distinct_ports", parallel_launches_claim_distinct_ports_alone);
+    }
+
+    fn parallel_launches_claim_distinct_ports_alone() {
         let dir = std::env::temp_dir().join(format!("emu-ports-{}", std::process::id()));
         // Sixteen launches at once, every pair probing free: each gets its own pair.
         let picked: Vec<(u16, std::fs::File)> = std::thread::scope(|s| {
@@ -2221,6 +2250,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[test]
     fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        in_own_process("a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses", a_configured_range_alone);
+    }
+
+    fn a_configured_range_alone() {
         let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
         let range = emu_avd::parse_ports("5700-5704").expect("range");
         // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.

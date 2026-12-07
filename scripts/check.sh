@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What CI checks, fastest first, stopping at the first failure; each step prints its time.
+# What CI checks, fastest first; each step prints its time. A failed step doesn't stop the rest: every failure is
+# listed at the end and the exit status is 1.
 #
 #   scripts/check.sh            # everything the change needs (the pre-push hook runs this)
 #   scripts/check.sh --quick    # linters, fmt, host clippy and tests only
@@ -42,6 +43,7 @@ changed=$( (
 touches() { [[ $mode == all ]] || command grep -qE "$1" <<<"$changed"; }
 
 total=$(date +%s)
+failed_steps=()
 # What to do when a step fails, where its own output doesn't say (xtask's `fix_hint`, kept equal by a test).
 fix_hint() {
   case $1 in
@@ -65,8 +67,19 @@ step() {
     local fix
     fix=$(fix_hint "$name")
     [[ -z $fix ]] || printf '  fix: %s\n' "$fix"
+    failed_steps+=("$name")
+  fi
+}
+# The end of the run: the failed steps, if any, else the all-passed line.
+finish() {
+  if [[ ${#failed_steps[@]} -gt 0 ]]; then
+    printf 'check: FAILED: %d step(s): %s\n' "${#failed_steps[@]}" "$(printf '%s, ' "${failed_steps[@]}" | sed 's/, $//')" >&2
+    missing_linters
     exit 1
   fi
+  echo "check: all passed in $(($(date +%s) - total))s"
+  missing_linters
+  exit 0
 }
 
 # How to install each linter CI runs (its docs-scripts job).
@@ -133,8 +146,7 @@ fi
 
 if [[ $mode == changed && -n $changed ]] && ! command grep -qvE '\.md$|^docs/|\.png$' <<<"$changed"; then
   echo "check: only docs changed; nothing to build"
-  missing_linters
-  exit 0
+  finish
 fi
 
 # Without zip and unzip, the tests that install or provision from an archive (emu-sdk's installer
@@ -231,7 +243,7 @@ fi
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
   # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
-  # from Linux (#1557): its tests still run only on a Mac (CI's emu-desktop). clang assembles
+  # from Linux (#1557): its tests still run only on a Mac (CI's lint-test). clang assembles
   # psm's `.s` (Rune's stacker) for the target; nothing here needs an Apple SDK.
   if [[ $(uname -s) == Linux ]]; then
     mac=aarch64-apple-darwin
@@ -247,8 +259,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
-    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
+    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
 fi
-echo "check: all passed in $(($(date +%s) - total))s"
-missing_linters
+finish

@@ -241,7 +241,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
 fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "audio_volume" => {
-            let level = opt_u64(p, "level").ok_or("missing number parameter `level`")?.min(100) as u8;
+            let level = crate::params::volume_level(p)?;
             d.adb(android)?.set_media_volume(level).map(|_| Value::Null)
         }
         "audio_mute" => {
@@ -1528,6 +1528,10 @@ mod tests {
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();
         assert_eq!(run(&mut s, "audio_volume", json!({})), Err("missing number parameter `level`".into()));
+        assert_eq!(
+            run(&mut s, "audio_volume", json!({"level": "loud"})),
+            Err("invalid `level`: \"loud\" is not a whole number; it takes 0 to 100".into())
+        );
         assert_eq!(adb.calls().len(), before, "refused before adb");
         std::fs::remove_dir_all(root).ok();
     }

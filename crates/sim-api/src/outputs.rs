@@ -385,6 +385,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             devices?: [string], timeline?: [{at_ms: number, step: number, set: object}], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
+    (
+        "scene_record",
+        r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
+            stopping?: boolean, stopped?: boolean}"#,
+    ),
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load}"),
@@ -482,7 +489,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "thumbnail",
-        "{device: string, platform: string, refreshed: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
+        "{device: string, platform: string, refreshed: boolean, running: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
          height?: number, png?: string, path?: string, refresh_error?: string}",
     ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),

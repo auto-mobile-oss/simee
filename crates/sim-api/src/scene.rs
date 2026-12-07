@@ -126,7 +126,7 @@ fn whole(p: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-fn edit(p: &Value) -> Result<Edit, String> {
+pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
     let view = match str_param(p, "view") {
         None => None,
         Some(v) => Some(View::parse(v).ok_or_else(|| {
