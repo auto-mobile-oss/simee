@@ -75,7 +75,7 @@ impl Adb {
         let what = format!("adb -s {} exec-out cat", self.serial);
         let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
         let ran = capture(
-            Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &format!("cat {}", shell_quote(file))]),
+            Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &format!("cat {}", shell_quote(file))]),
             None,
             limit,
             [MAX_TRACE, 1 << 16],

@@ -70,6 +70,9 @@ impl Default for Deadlines {
 }
 
 pub use sim_core::startup::Kind as StartKind;
+
+/// What a call that needs the adb binary says when the host has none.
+pub const NO_ADB: &str = "adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH";
 use sim_core::startup::{AmStart, parse_am_start};
 
 /// The keys that leave an app: Back finishes its activity, Home sends its task to the background.
@@ -111,16 +114,21 @@ impl Device {
             (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
             // Nothing to fall back to: the native client's own error is the one to report. Calls
             // phase 1 doesn't move yet fail as `adb` not found.
-            (None, Some(native)) => Ok(Adb {
-                native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }),
-                ..Adb::bound(PathBuf::from("adb"), serial)
-            }),
-            (None, None) => Err("adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH".into()),
+            (None, Some(native)) => {
+                Ok(Adb { native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }), ..Adb::bound(PathBuf::new(), serial) })
+            }
+            (None, None) => Err(NO_ADB.into()),
         }
     }
 }
 
 impl Adb {
+    /// The adb binary, or the "adb not found" error when this device has only simee's own client
+    /// (`adb` is empty): what every call that still runs the binary starts with.
+    pub fn binary(&self) -> Result<&Path, String> {
+        if self.adb.as_os_str().is_empty() { Err(NO_ADB.into()) } else { Ok(&self.adb) }
+    }
+
     /// adb at `adb` bound to the device `serial`, with the default waits and deadlines.
     pub(crate) fn bound(adb: PathBuf, serial: String) -> Adb {
         Adb { adb, serial, bundletool: on_path("bundletool"), pid_wait: PID_WAIT, deadlines: Deadlines::default(), native: None }
@@ -158,7 +166,7 @@ impl Adb {
                 done => return done.map_err(crate::adb::OpError::message),
             }
         }
-        op(&crate::adb::Binary { adb: &self.adb, serial: &self.serial }).map_err(crate::adb::OpError::message)
+        op(&crate::adb::Binary { adb: self.binary()?, serial: &self.serial }).map_err(crate::adb::OpError::message)
     }
 
     /// `adb push`, for at most `limit`: an error says what failed.
@@ -178,7 +186,7 @@ impl Adb {
     /// Runs the adb binary on the device with `args` after `-s <serial>`, for at most `limit`.
     fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
         let what = format!("adb -s {} {}", self.serial, args.join(" "));
-        let (ok, mut text, stderr) = output_within(Command::new(&self.adb).args(["-s", &self.serial]).args(args), limit, &what)?;
+        let (ok, mut text, stderr) = output_within(Command::new(self.binary()?).args(["-s", &self.serial]).args(args), limit, &what)?;
         text.push_str(&stderr);
         Ok((ok, text))
     }
@@ -225,7 +233,7 @@ impl Adb {
                 (false, stdout, stderr) => Err(failure("bundletool", &format!("{stderr}{stdout}"))),
             }
         };
-        let (adb, id) = (format!("--adb={}", self.adb.display()), format!("--device-id={}", self.serial));
+        let (adb, id) = (format!("--adb={}", self.binary()?.display()), format!("--device-id={}", self.serial));
         let built = tool(vec![
             "build-apks".into(),
             format!("--bundle={}", bundle.display()),
@@ -951,6 +959,15 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn an_adb_with_only_the_native_client_refuses_calls_that_need_the_binary() {
+        let native = crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(5555, "emulator-5554", false) };
+        let adb = Adb { native: Some(native), ..Adb::bound(PathBuf::new(), "emulator-5554".into()) };
+        assert_eq!(adb.binary(), Err(NO_ADB.to_string()));
+        assert!(NO_ADB.starts_with("adb not found"));
+        assert_eq!(adb.run(&["logcat", "-d"], Duration::from_secs(1)), Err(NO_ADB.to_string()));
     }
 
     #[test]
