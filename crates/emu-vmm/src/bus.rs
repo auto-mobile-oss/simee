@@ -262,6 +262,7 @@ pub fn region_name(base: u64) -> String {
         GOLDFISH_PIPE_BASE => "goldfish-pipe",
         PCI_ECAM_BASE => "pci-ecam",
         GOLDFISH_AS_REGS => "goldfish-as",
+        GOLDFISH_AS_REGS_STOCK => "goldfish-as",
         _ => "",
     };
     if !fixed.is_empty() {

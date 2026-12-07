@@ -47,6 +47,9 @@ struct FnState {
     /// Size masks per BAR register (0 for unused registers).
     bar_masks: [u32; 6],
     bar_flags: [u32; 6],
+    /// Interrupt pin (1 = INTA; 0: none) and subsystem IDs, for a function on [`PciHost`].
+    irq_pin: u8,
+    subsystem: (u16, u16),
 }
 
 impl FnState {
@@ -69,7 +72,8 @@ impl FnState {
                 }
             }
         }
-        FnState { f, command: 0, bar_regs: regs, bar_masks: masks, bar_flags: flags }
+        let subsystem = (f.vendor, f.device);
+        FnState { f, command: 0, bar_regs: regs, bar_masks: masks, bar_flags: flags, irq_pin: 0, subsystem }
     }
 
     fn read(&self, reg: usize) -> u32 {
@@ -82,8 +86,10 @@ impl FnState {
                 let i = (reg - 0x10) / 4;
                 (self.bar_regs[i] & self.bar_masks[i]) | self.bar_flags[i]
             }
-            0x2c => u32::from(self.f.vendor) | (u32::from(self.f.device) << 16), // subsystem
-            0x3c => 0x0000_00ff,                                                 // no interrupt pin
+            0x2c => u32::from(self.subsystem.0) | (u32::from(self.subsystem.1) << 16),
+            // No interrupt pin, or the pin; the line is the device tree's business on arm64.
+            0x3c if self.irq_pin == 0 => 0x0000_00ff,
+            0x3c => u32::from(self.irq_pin) << 8,
             _ => 0,
         }
     }
@@ -125,13 +131,45 @@ impl FnState {
 
 /// The ECAM window: 1 MiB per bus, 32 KiB per device, 4 KiB per function.
 pub struct PciHost {
-    fns: Mutex<Vec<FnState>>,
+    /// Device number and function, on bus 0, function 0.
+    fns: Mutex<Vec<(u64, FnState)>>,
+}
+
+/// A function on [`PciHost`] at a fixed device number, with its interrupt pin (1 = INTA; 0: none,
+/// which the device tree's interrupt-map routes) and subsystem IDs (None: its own IDs).
+pub struct Placed {
+    pub dev: u8,
+    pub function: PciFunction,
+    pub irq_pin: u8,
+    pub subsystem: Option<(u16, u16)>,
 }
 
 impl PciHost {
-    /// Devices land at 00:01.0, 00:02.0, ... in order.
+    /// Devices land at 00:01.0, 00:02.0, ... in order, with no interrupt pin.
     pub fn new(functions: Vec<PciFunction>) -> Arc<PciHost> {
-        Arc::new(PciHost { fns: Mutex::new(functions.into_iter().map(FnState::new).collect()) })
+        PciHost::placed(
+            functions
+                .into_iter()
+                .enumerate()
+                .map(|(i, function)| Placed { dev: i as u8 + 1, function, irq_pin: 0, subsystem: None })
+                .collect(),
+        )
+    }
+
+    /// Each function at its own device number.
+    pub fn placed(functions: Vec<Placed>) -> Arc<PciHost> {
+        let fns = functions
+            .into_iter()
+            .map(|p| {
+                let mut f = FnState::new(p.function);
+                f.irq_pin = p.irq_pin;
+                if let Some(s) = p.subsystem {
+                    f.subsystem = s;
+                }
+                (u64::from(p.dev), f)
+            })
+            .collect();
+        Arc::new(PciHost { fns: Mutex::new(fns) })
     }
 
     fn locate(offset: u64) -> (u64, u64, u64, usize) {
@@ -146,12 +184,9 @@ impl MmioDevice for PciHost {
     fn read(&self, offset: u64, data: &mut [u8]) {
         let (bus, dev, func, reg) = Self::locate(offset);
         let fns = self.fns.lock().unwrap_or_else(|e| e.into_inner());
-        let v = match (bus, dev, func) {
-            (0, d, 0) if d >= 1 && (d as usize) <= fns.len() => {
-                let word = fns[d as usize - 1].read(reg & !3);
-                u64::from(word >> ((reg & 3) * 8))
-            }
-            _ => u64::MAX, // no device: all ones
+        let v = match fns.iter().find(|(d, _)| (bus, func) == (0, 0) && *d == dev) {
+            Some((_, f)) => u64::from(f.read(reg & !3) >> ((reg & 3) * 8)),
+            None => u64::MAX, // no device: all ones
         };
         set_le(data, v);
     }
@@ -159,9 +194,9 @@ impl MmioDevice for PciHost {
     fn write(&self, offset: u64, data: &[u8]) {
         let (bus, dev, func, reg) = Self::locate(offset);
         let mut fns = self.fns.lock().unwrap_or_else(|e| e.into_inner());
-        if bus == 0 && func == 0 && dev >= 1 && (dev as usize) <= fns.len() {
+        if let Some((_, f)) = fns.iter_mut().find(|(d, _)| (bus, func) == (0, 0) && *d == dev) {
             // Sub-word writes (the command register is written as u16) merge into the word.
-            fns[dev as usize - 1].write_bytes(reg, data);
+            f.write_bytes(reg, data);
         }
     }
 }
@@ -501,6 +536,28 @@ mod tests {
         wr(&h, dev1 + 0x10, 0x1000_0000);
         h.write(dev1 + 0x04, &6u16.to_le_bytes());
         assert_eq!(rd(&h, dev1 + 0x04) & 0xffff, 6);
+    }
+
+    /// Stock API 29/30's layout: Intel HDA at 00:01.0 with INTA and its subsystem, the goldfish
+    /// address space at 00:0b.0 with no pin; the slots between answer all ones.
+    #[test]
+    fn placed_functions_keep_their_slots_pins_and_subsystems() {
+        let f = |vendor, device| PciFunction { vendor, device, class: 0, bars: vec![] };
+        let h = PciHost::placed(vec![
+            Placed { dev: 1, function: f(0x8086, 0x2668), irq_pin: 1, subsystem: Some((0x1af4, 0x1100)) },
+            Placed { dev: 0x0b, function: f(0x607d, 0xf153), irq_pin: 0, subsystem: None },
+        ]);
+        let dev = |d: u64| d << 15;
+        assert_eq!(rd(&h, dev(1)), 0x2668_8086);
+        assert_eq!(rd(&h, dev(1) + 0x2c), 0x1100_1af4);
+        assert_eq!(rd(&h, dev(1) + 0x3c), 0x0100, "INTA");
+        assert_eq!(rd(&h, dev(0x0b)), 0xf153_607d);
+        assert_eq!((rd(&h, dev(0x0b) + 0x2c), rd(&h, dev(0x0b) + 0x3c)), (0xf153_607d, 0xff), "own subsystem, no pin");
+        assert_eq!(rd(&h, dev(2)), u32::MAX);
+        assert_eq!(rd(&h, dev(1) + (1 << 12)), u32::MAX, "function 1");
+        // `new` keeps its numbering: in order from 00:01.0, no pins.
+        let h = PciHost::new(vec![f(1, 2), f(3, 4)]);
+        assert_eq!((rd(&h, dev(1)), rd(&h, dev(2)), rd(&h, dev(2) + 0x3c)), (0x0002_0001, 0x0004_0003, 0xff));
     }
 
     /// The same function served alone: byte reads, and the address a 64-bit BAR decodes after the

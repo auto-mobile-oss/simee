@@ -18,6 +18,8 @@ pub struct BoardInfo<'a> {
     pub late_slot: Option<u32>,
     /// Describe the PCIe host (goldfish address space lives there).
     pub pci: bool,
+    /// With `pci`: the host's INTx interrupt-map, stock's (an Intel HDA's INTA, API 29 and 30).
+    pub pci_intx: bool,
     /// Describe the goldfish pipe device.
     pub goldfish_pipe: bool,
     pub rng_seed: [u8; 64],
@@ -169,6 +171,19 @@ pub fn build(b: &BoardInfo) -> Result<Vec<u8>, emu_fdt::FdtError> {
                 lo(PCI_MMIO64_SIZE),
             ],
         );
+        if b.pci_intx {
+            // Device bits of the unit address, and the pin.
+            f.prop_u32("#interrupt-cells", 1);
+            f.prop_cells("interrupt-map-mask", &[0x1800, 0, 0, 7]);
+            let mut map = Vec::new();
+            for dev in 0..4u8 {
+                for pin in 1..=4u8 {
+                    let spi = pci_intx_spi(dev, pin);
+                    map.extend_from_slice(&[u32::from(dev) << 11, 0, 0, u32::from(pin), gic, 0, 0, GIC_SPI, spi, IRQ_TYPE_LEVEL_HIGH]);
+                }
+            }
+            f.prop_cells("interrupt-map", &map);
+        }
         f.prop_empty("dma-coherent");
         f.end_node();
     }
@@ -216,6 +231,7 @@ mod tests {
             virtio_slots: VIRTIO_MMIO_SLOTS,
             late_slot: None,
             pci: true,
+            pci_intx: false,
             goldfish_pipe: true,
             rng_seed: [0; 64],
             kaslr_seed: 1,
@@ -227,6 +243,38 @@ mod tests {
         assert!(text.contains("arm,gic-v3"));
         assert!(text.contains("pci-host-ecam-generic"));
         assert!(text.contains("google,goldfish-battery"));
+    }
+
+    /// The INTx map is stock's, word for word, and only there when asked for: a board without
+    /// Intel HDA (API 31 and later) is unchanged.
+    #[test]
+    fn the_pci_intx_map_is_stocks_and_only_with_hda() {
+        let info = |pci_intx| BoardInfo {
+            cpus: 1,
+            ram_bytes: 1 << 30,
+            gic_dist: (GIC_DIST_BASE, 0x10000),
+            gic_redist: (GIC_REDIST_BASE, 0x20000),
+            cmdline: "",
+            initrd: None,
+            virtio_slots: VIRTIO_MMIO_SLOTS,
+            late_slot: None,
+            pci: true,
+            pci_intx,
+            goldfish_pipe: true,
+            rng_seed: [0; 64],
+            kaslr_seed: 1,
+        };
+        let plain = build(&info(false)).expect("dtb");
+        assert!(!String::from_utf8_lossy(&plain).contains("interrupt-map"));
+        let with = build(&info(true)).expect("dtb");
+        let be = |v: &[u32]| v.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        // Stock API 30's first entries (gic phandle 0x8001 there; 1 here): 00:00 INTA -> SPI 3,
+        // 00:01 INTA -> SPI 4, both level high.
+        let window = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        assert!(window(&with, &be(&[0x1800, 0, 0, 7])), "interrupt-map-mask");
+        assert!(window(&with, &be(&[0, 0, 0, 1, 1, 0, 0, 0, 3, 4, 0, 0, 0, 2, 1, 0, 0, 0, 4, 4])));
+        assert!(window(&with, &be(&[0x800, 0, 0, 1, 1, 0, 0, 0, 4, 4])));
+        assert!(window(&with, &be(&[0x1800, 0, 0, 4, 1, 0, 0, 0, 5, 4])), "the last: 00:03 INTD -> SPI 5");
     }
 
     /// Where a slot's node sits in the tree, which is the order the guest probes the devices in.
@@ -246,6 +294,7 @@ mod tests {
             virtio_slots: VIRTIO_MMIO_SLOTS,
             late_slot,
             pci: false,
+            pci_intx: false,
             goldfish_pipe: false,
             rng_seed: [0; 64],
             kaslr_seed: 1,
