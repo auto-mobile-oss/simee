@@ -1,4 +1,0 @@
-- `simee exec --help` prints exec's help; `exec <device> <program> --help` still passes `--help` to the program.
-- MCP: `perf_retention` with no limit only reads the settings and no longer asks for confirmation.
-- `audio_volume` with a `level` that isn't a whole number says it is invalid and what it takes, instead of calling it missing.
-- MCP: `shutdown`, `delete` and `erase` of a device that doesn't exist report "no device matches" instead of asking for confirmation first.
