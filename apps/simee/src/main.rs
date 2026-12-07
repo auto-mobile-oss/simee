@@ -188,6 +188,7 @@ struct LinkStatusArgs {
 #[derive(Subcommand)]
 enum Cmd {
     /// List devices.
+    #[command(visible_alias = "devices")]
     List {
         /// Print JSON.
         #[arg(long)]
@@ -4389,6 +4390,16 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn devices_is_a_visible_alias_of_list() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["list"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices", "--booted", "--json"]), Ok(Cmd::List { booted: true, json: true, .. })));
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        assert!(help.contains("[alias: devices]"), "{help}");
     }
 
     #[test]
