@@ -501,7 +501,8 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 
 /// `settle` on a running AVD: iOS's rule, parameters and result, over the guest's own process
 /// table (one adb probe a second, timed on the guest's clock), so it measures the device and not
-/// the emulator around it.
+/// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
+/// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     let (rule, timeout) = crate::settle::options(p)?;
     if d.running.is_none() {
@@ -513,8 +514,13 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
     let settler = crate::settle::settler(rule, false, traced);
     let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let settle_s = at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?;
-    let mut result = json!({"settle_s": crate::settle::round(settle_s)});
+    let settle_s = crate::settle::round(at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?);
+    // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
+    // that can't be read doesn't hold the answer up.
+    if let Ok(Some(process)) = adb.not_responding() {
+        return Err(sim_android::settle::not_ready(&process, settle_s));
+    }
+    let mut result = json!({"settle_s": settle_s});
     crate::settle::put_load(&mut result, &settler);
     if traced {
         crate::settle::put_trace(&mut result, &settler, rule);
@@ -1660,6 +1666,42 @@ mod tests {
         assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
         let probes = adb.calls().iter().filter(|c| c.starts_with("shell echo @self")).count();
         assert_eq!(probes, 3, "busy, then one quiet window");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The settle session's fake adb, with `dumpsys window displays` answering `focus` (the rest
+    /// still the fake's).
+    fn focus_is(root: &std::path::Path, focus: &str) {
+        let dir = root.join("sdk/platform-tools");
+        std::fs::rename(dir.join("adb"), dir.join("adb.fake")).expect("move the fake");
+        std::fs::write(dir.join("focus.txt"), focus).expect("focus");
+        let wrapper = "d=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  *\"shell dumpsys window displays\") cat \"$d/focus.txt\";;\n  *) exec \"$d/adb.fake\" \"$@\";;\nesac\n";
+        sim_android::testing::write_script(&dir.join("adb"), wrapper);
+    }
+
+    #[test]
+    fn a_quiet_guest_with_an_anr_dialog_in_front_is_not_settled_and_says_whose() {
+        let (mut s, root, _adb, _emulator) = session("settleanr");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}\n",
+        );
+        let e = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect_err("an ANR dialog has focus");
+        assert!(e.contains("com.android.systemui isn't responding"), "{e}");
+        assert!(e.contains("\"Application Not Responding\" dialog has focus"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_quiet_guest_with_the_launcher_in_front_still_settles() {
+        let (mut s, root, _adb, _emulator) = session("settlefocus");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{4c2d1e0 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n",
+        );
+        let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
+        assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
+        assert_eq!(r.as_object().expect("object").len(), 7, "no new keys: {r}");
         std::fs::remove_dir_all(root).ok();
     }
 
