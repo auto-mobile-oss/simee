@@ -25,45 +25,68 @@
 set -uo pipefail
 
 argv=("$@")
-apis="36 33 30"; rounds=3; gate=(); skip_deps=0; skip_smoke=0; kind=""; out=""
+apis="36 33 30"
+rounds=3
+gate=()
+skip_deps=0
+skip_smoke=0
+kind=""
+out=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --apis) apis=$2; shift ;;
-    --rounds) rounds=$2; shift ;;
+    --apis)
+      apis=$2; shift
+      ;;
+    --rounds)
+      rounds=$2; shift
+      ;;
     --no-quiet-gate) gate=(--no-quiet-gate) ;;
     --skip-deps) skip_deps=1 ;;
     --skip-smoke) skip_smoke=1 ;;
-    --kind) kind=$2; shift ;;
-    --out) out=$2; shift ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
-    *) echo "arm64-kvm-run: unknown option $1" >&2; exit 2 ;;
+    --kind)
+      kind=$2; shift
+      ;;
+    --out)
+      out=$2; shift
+      ;;
+    -h | --help)
+      sed -n '2,22p' "$0"; exit 0
+      ;;
+    *)
+      echo "arm64-kvm-run: unknown option $1" >&2; exit 2
+      ;;
   esac
   shift
 done
 
-[ "$(uname -s)-$(uname -m)" = Linux-aarch64 ] || { echo "arm64-kvm-run: needs an arm64 Linux host" >&2; exit 2; }
+[ "$(uname -s)-$(uname -m)" = Linux-aarch64 ] || {
+  echo "arm64-kvm-run: needs an arm64 Linux host" >&2; exit 2
+}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 export ANDROID_SDK_ROOT=$ANDROID_HOME
 virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
 if [ -z "$kind" ]; then
-  kind=$(tr ' /' '--' < /sys/class/dmi/id/product_name 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
+  kind=$(tr ' /' '--' </sys/class/dmi/id/product_name 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
   [ -n "$kind" ] || kind=$virt
 fi
 dir=${out:-$repo/bench/results}/arm64-kvm-$kind-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$dir"
 status=0
 step() { printf '\n== %s\n' "$*" | tee -a "$dir/steps.log"; }
-fail() { echo "FAILED: $*" | tee -a "$dir/steps.log"; status=1; }
+fail() {
+  echo "FAILED: $*" | tee -a "$dir/steps.log"
+  status=1
+}
 
 if [ $skip_deps = 0 ]; then
   step deps
   sudo apt-get update -q >/dev/null
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
     build-essential pkg-config clang curl unzip python3 perl dpkg-dev git adb file libssl-dev \
-    2>&1 | cat >> "$dir/deps.log" || fail "apt-get install (deps.log)"
+    2>&1 | cat >>"$dir/deps.log" || fail "apt-get install (deps.log)"
   if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
-    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none >> "$dir/deps.log" 2>&1 || fail rustup
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none >>"$dir/deps.log" 2>&1 || fail rustup
   fi
 fi
 export PATH=$HOME/.cargo/bin:$PATH
@@ -80,7 +103,7 @@ if [ -e /dev/kvm ] && ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
 fi
 
 step build
-(cd "$repo" && cargo build --release --locked -p simee-emu) > "$dir/build.log" 2>&1 || { fail "cargo build (build.log)"; }
+(cd "$repo" && cargo build --release --locked -p simee-emu) >"$dir/build.log" 2>&1 || { fail "cargo build (build.log)"; }
 emu=${CARGO_TARGET_DIR:-$repo/target}/release/emu
 
 step host
@@ -90,18 +113,24 @@ step host
   echo "virt: $virt"
   echo "uname: $(uname -a)"
   echo "commit: $(git -C "$repo" rev-parse HEAD 2>/dev/null)"
-  echo; lscpu
-  echo; free -m
-  echo; echo "kernel log (kvm, gic, el2):"
+  echo
+  lscpu
+  echo
+  free -m
+  echo
+  echo "kernel log (kvm, gic, el2):"
   sudo dmesg 2>/dev/null | grep -iE 'kvm|gic|el2|hyp mode' || journalctl -k -b 2>/dev/null | grep -iE 'kvm|gic|el2|hyp mode'
-  echo; ls -l /dev/kvm 2>&1
-  echo; echo "emu -accel-check:"; "$emu" -accel-check 2>&1
-} > "$dir/host.txt" 2>&1
-"$repo/scripts/bench/host-profile.sh" > "$dir/profile.json" 2>> "$dir/steps.log" || true
+  echo
+  ls -l /dev/kvm 2>&1
+  echo
+  echo "emu -accel-check:"
+  "$emu" -accel-check 2>&1
+} >"$dir/host.txt" 2>&1
+"$repo/scripts/bench/host-profile.sh" >"$dir/profile.json" 2>>"$dir/steps.log" || true
 
 if [ $skip_smoke = 0 ]; then
   step "kvm-smoke --native"
-  if (cd "$repo" && scripts/kvm-smoke.sh --native) > "$dir/kvm-smoke.log" 2>&1; then
+  if (cd "$repo" && scripts/kvm-smoke.sh --native) >"$dir/kvm-smoke.log" 2>&1; then
     echo ok | tee -a "$dir/steps.log"
   else
     fail "kvm-smoke (kvm-smoke.log)"
@@ -121,30 +150,38 @@ fix_adb() {
 
 for api in $apis; do
   step "API $api: provision"
-  "$emu" -provision "$api" -no-renderer > "$dir/provision-$api.log" 2>&1 || { fail "provision $api (provision-$api.log)"; continue; }
+  "$emu" -provision "$api" -no-renderer >"$dir/provision-$api.log" 2>&1 || {
+    fail "provision $api (provision-$api.log)"; continue
+  }
   fix_adb
   step "API $api: boot"
   "$repo/scripts/bench/android-boot.sh" --arms emu --rounds "$rounds" ${gate[@]+"${gate[@]}"} \
     --image "system-images/android-$api/google_apis/arm64-v8a" --out "$dir/api-$api" \
-    > "$dir/boot-$api.log" 2>&1 || fail "android-boot API $api (boot-$api.log)"
-  tail -30 "$dir/boot-$api.log" >> "$dir/steps.log"
+    >"$dir/boot-$api.log" 2>&1 || fail "android-boot API $api (boot-$api.log)"
+  tail -30 "$dir/boot-$api.log" >>"$dir/steps.log"
 done
 
 step summary
 {
   echo "# arm64 KVM run: $kind ($virt), $(date -u +%F)"
   echo
-  echo '```'; sed -n '1,4p' "$dir/host.txt"; grep -E 'Model name|^CPU\(s\)' "$dir/host.txt"; echo '```'
+  echo '```'
+  sed -n '1,4p' "$dir/host.txt"
+  grep -E 'Model name|^CPU\(s\)' "$dir/host.txt"
+  echo '```'
   echo
   grep -E '^(== |FAILED|ok$|adb:)' "$dir/steps.log" | sed 's/^/- /'
-  for f in "$dir"/api-*/*.md; do [ -e "$f" ] && { echo; cat "$f"; }; done
+  for f in "$dir"/api-*/*.md; do [ -e "$f" ] && {
+    echo
+    cat "$f"
+  }; done
   echo
   for j in "$dir"/api-*/*[0-9].json; do
     [ -e "$j" ] || continue
     v=$(python3 -I "$repo/scripts/bench/summarize.py" check "$j" 2>&1) || status=1
     echo "- ${v/$j/$(basename "$j")}"
   done
-} > "$dir/summary.md"
+} >"$dir/summary.md"
 cat "$dir/summary.md"
 echo "results: $dir"
 exit $status
