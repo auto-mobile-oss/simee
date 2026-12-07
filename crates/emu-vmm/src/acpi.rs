@@ -129,13 +129,13 @@ pub(crate) fn byte(v: u8) -> Vec<u8> {
     vec![BYTE_PREFIX, v]
 }
 
-fn word(v: u16) -> Vec<u8> {
+pub(crate) fn word(v: u16) -> Vec<u8> {
     let mut b = vec![WORD_PREFIX];
     b.extend_from_slice(&v.to_le_bytes());
     b
 }
 
-fn dword(v: u32) -> Vec<u8> {
+pub(crate) fn dword(v: u32) -> Vec<u8> {
     let mut b = vec![DWORD_PREFIX];
     b.extend_from_slice(&v.to_le_bytes());
     b

@@ -63,10 +63,14 @@ area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by sca
 - `AcpiConfig::extra` appends tables to the XSDT. The goldfish pipe's SSDT (`crate::acpi`) is the
   first user: native mode serves the pipe's registers as an MMIO device in the hole, with no vfio-user
   carrier, so its `_CRS` becomes a fixed `Memory32Fixed` and an interrupt on a GSI.
-- Not yet described: the PCI root bridge (`PNP0A03` with `_CRS` windows and `_PRT` interrupt routing
-  for the virtio-pci functions' INTx, which on stock goes through the PIIX3 PIRQ routes) and the
-  per-device `_CRS` of anything legacy. The first boot (below) needs `_PRT`; a guest that uses MSI-X
-  for every virtio function does not.
+- The DSDT also holds `\_SB.PCI0` (`PNP0A03`, bus 0): `_CRS` of buses 0–255, the config ports, port I/O
+  either side of them and the 32-bit BAR window (`PCI_MEM_START`..`PCI_MEM_END`: the device hole up to the
+  IOAPIC), and `_PRT` of all 32 slots × 4 pins. `_PRT` is static: `Source` 0 and a GSI, no PIRQ link devices.
+  The GSI is `layout::pci_intx_gsi` (`16 + ((pin + slot - 1) & 3)`, the i440FX swizzle onto IOAPIC inputs
+  16–19), which the machine's INTx wiring uses too. Emu's choice, not a stock capture: stock routes through
+  the PIIX3 PIRQ registers, and the images don't hard-code interrupts. No 64-bit window yet (a large
+  host-visible GPU BAR needs one above the top of RAM).
+- Not yet described: the per-device `_CRS` of anything legacy beyond COM1.
 
 ### Boot path for Android x86_64 images (`x86/boot.rs`)
 

@@ -7,15 +7,15 @@
 //! The hardware the FADT names is the stock `pc` board's: PM1a event, control and timer ports,
 //! SCI on IRQ 9, a reset register on port 0xcf9, legacy devices present, no VGA. The DSDT carries
 //! the `\_S5` object that lets the guest power off through PM1a control and COM1 (`PNP0501`, I/O
-//! 0x3f8, IRQ 4) under `\_SB`, which the kernel's 8250 driver needs to register `ttyS0`. A PCI root bridge
-//! (`PNP0A03` with `_CRS` and `_PRT`) is not described here yet; see the design document.
+//! 0x3f8, IRQ 4) under `\_SB`, which the kernel's 8250 driver needs to register `ttyS0`. The PCI root bridge (`PNP0A03` with `_CRS` windows and a static `_PRT` of
+//! GSIs for the virtio-pci functions' INTx) sits beside it.
 //!
 //! The byte encoders are `crate::acpi`'s; the table layouts are ACPI 6.5 (chapters 5 and 20),
 //! the HPET table is IA-PC HPET Specification 1.0a.
-use crate::acpi::{DEVICE, EXT, NAME, ROOT, SCOPE, ZERO, buffer, byte, name, name_seg, pkg, table};
+use crate::acpi::{DEVICE, EXT, NAME, ROOT, SCOPE, ZERO, buffer, byte, dword, name, name_seg, pkg, table};
 use crate::x86::layout::{
-    ACPI_ADDR, HPET_BASE, HPET_TIMERS, IOAPIC_BASE, IOAPIC_ID, LAPIC_BASE, PM_TMR, PM1A_CNT, PM1A_EVT, RESET_PORT, RESET_VALUE, SCI_IRQ,
-    SLP_TYP_S5,
+    ACPI_ADDR, HPET_BASE, HPET_TIMERS, IOAPIC_BASE, IOAPIC_ID, LAPIC_BASE, PCI_MEM_END, PCI_MEM_START, PM_TMR, PM1A_CNT, PM1A_EVT,
+    RESET_PORT, RESET_VALUE, SCI_IRQ, SLP_TYP_S5, pci_intx_gsi,
 };
 use crate::x86::uart::{COM1, COM1_IRQ};
 
@@ -116,7 +116,85 @@ fn com1() -> Vec<u8> {
     out
 }
 
-/// A DSDT holding `Name (\_S5, Package () { SLP_TYP_S5, 0, 0, 0 })` and `Scope (\_SB) { COM1 }`.
+/// One `_PRT` entry, `Package () { slot << 16 | 0xffff, pin, 0, gsi }`: `Source` zero means the
+/// `SourceIndex` is a global system interrupt, with no PCI interrupt link device in between.
+fn prt_entry(slot: u8, pin: u8) -> Vec<u8> {
+    let mut items = vec![4u8]; // NumElements
+    items.extend(dword(u32::from(slot) << 16 | 0xffff)); // any function of the device
+    items.extend(if pin == 0 { vec![ZERO] } else { byte(pin) });
+    items.push(ZERO);
+    items.extend(dword(pci_intx_gsi(slot, pin)));
+    let mut out = vec![0x12];
+    out.extend(pkg(items));
+    out
+}
+
+/// The PCI root bridge, as QEMU's `pc` DSDT writes `\_SB.PCI0` (`build_pci_host_bridge`, less the
+/// ISA bridge's children, which stay under `\_SB` with COM1):
+///
+/// ```text
+/// Device (PCI0) {
+///     Name (_HID, EisaId ("PNP0A03"))
+///     Name (_ADR, 0)
+///     Name (_UID, 0)
+///     Name (_BBN, 0)
+///     Name (_CRS, ResourceTemplate () {
+///         WordBusNumber (ResourceProducer, MinFixed, MaxFixed, PosDecode, 0, 0, 0xff, 0, 0x100)
+///         IO (Decode16, 0xcf8, 0xcf8, 1, 8)
+///         WordIO (..., 0x0000, 0x0000, 0x0cf7, 0, 0x0cf8)
+///         WordIO (..., 0x0000, 0x0d00, 0xffff, 0, 0xf300)
+///         DWordMemory (..., 0, PCI_MEM_START, PCI_MEM_END, 0, len)
+///     })
+///     Name (_PRT, Package () { 32 slots x 4 pins of { slot << 16 | 0xffff, pin, 0, gsi } })
+/// }
+/// ```
+///
+/// Without a root bridge the kernel finds no PCI bus from ACPI and, with the legacy BIOS probe off,
+/// no virtio-pci function; without `_PRT` it cannot route a function's INTx pin (the interrupt pin
+/// register says INTA, the line register stays 0xff) and a driver that cannot use MSI-X gets no
+/// interrupt. The GSIs are [`pci_intx_gsi`]'s. The bytes are this encoder's, not a stock capture.
+fn pci0() -> Vec<u8> {
+    let word_space = |kind: u8, flags: u8, min: u16, max: u16, len: u16| {
+        let mut d = vec![0x88, 13, 0, kind, 0x0c, flags];
+        for v in [0, min, max, 0, len] {
+            d.extend(v.to_le_bytes());
+        }
+        d
+    };
+    let mut rbuf = word_space(2, 0, 0, 0xff, 0x100); // bus numbers 0..=255
+    rbuf.extend([0x47, 0x01, 0xf8, 0x0c, 0xf8, 0x0c, 0x01, 0x08]); // IO (Decode16, 0xcf8, 0xcf8, 1, 8)
+    rbuf.extend(word_space(1, 3, 0, 0x0cf7, 0x0cf8)); // port I/O below the config ports
+    rbuf.extend(word_space(1, 3, 0x0d00, 0xffff, 0xf300)); // and above them
+    // DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable, ReadWrite)
+    rbuf.extend([0x87, 23, 0, 0, 0x0c, 0x01]);
+    for v in [0u32, PCI_MEM_START as u32, PCI_MEM_END as u32, 0, (PCI_MEM_END - PCI_MEM_START + 1) as u32] {
+        rbuf.extend(v.to_le_bytes());
+    }
+    rbuf.extend([0x79, 0x00]);
+
+    let mut prt = vec![128u8]; // NumElements: 32 slots x 4 pins
+    for slot in 0..32 {
+        for pin in 0..4 {
+            prt.extend(prt_entry(slot, pin));
+        }
+    }
+    let mut package = vec![0x12];
+    package.extend(pkg(prt));
+
+    let mut dev = name_seg("PCI0");
+    // EisaId("PNP0A03") is 0x030ad041.
+    dev.extend(name("_HID", [&[0x0c][..], &[0x41, 0xd0, 0x0a, 0x03]].concat()));
+    for n in ["_ADR", "_UID", "_BBN"] {
+        dev.extend(name(n, vec![ZERO]));
+    }
+    dev.extend(name("_CRS", buffer(&rbuf)));
+    dev.extend(name("_PRT", package));
+    let mut out = vec![EXT, DEVICE];
+    out.extend(pkg(dev));
+    out
+}
+
+/// A DSDT holding `Name (\_S5, Package () { SLP_TYP_S5, 0, 0, 0 })` and `Scope (\_SB) { COM1 PCI0 }`.
 fn dsdt() -> Vec<u8> {
     let elem = |v: u8| if v == 0 { vec![ZERO] } else { byte(v) };
     let mut items = vec![4u8]; // NumElements
@@ -131,6 +209,7 @@ fn dsdt() -> Vec<u8> {
     let mut scope = vec![ROOT];
     scope.extend(name_seg("_SB_"));
     scope.extend(com1());
+    scope.extend(pci0());
     body.push(SCOPE);
     body.extend(pkg(scope));
     table(*b"DSDT", 2, *b"SIMEEX86", &body)
@@ -434,8 +513,7 @@ mod tests {
         let dev = scope + 1 + w + 5;
         assert_eq!(&d[dev..dev + 2], [0x5b, 0x82]);
         let (dlen, dw) = pkg_len(&d[dev + 2..]);
-        assert_eq!(dev + 2 + dlen, d.len());
-        let body = &d[dev + 2 + dw..];
+        let body = &d[dev + 2 + dw..dev + 2 + dlen];
         // Name(_HID, EisaId("PNP0501")), Name(_UID, 1), Name(_CRS, Buffer(13) {...}); the
         // buffer is IO(Decode16, 0x3f8, 0x3f8, 0, 8), IRQNoFlags {4} and the end tag, the
         // resources QEMU's COM1 declares. The bytes are this encoder's, not a stock capture.
@@ -454,6 +532,62 @@ mod tests {
         ]
         .concat();
         assert_eq!(body, want);
+    }
+
+    #[test]
+    fn the_dsdt_describes_the_pci_root_bridge_and_routes_every_intx_pin() {
+        let img = image(1, vec![]);
+        let (_, a) = listed(&img)[0];
+        let d = at(&img, le64(at(&img, a), 140));
+        assert_eq!(d.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
+        // Device (PCI0): ExtOp DeviceOp, PkgLength, "PCI0", ... It is the last thing in the
+        // table, so its package ends where the table does.
+        let at_name = d.windows(4).position(|w| w == b"PCI0").expect("PCI0 in the DSDT");
+        let w =
+            (1..=3).find(|&w| d[at_name - w - 2..at_name - w] == [0x5b, 0x82] && pkg_len(&d[at_name - w..]).1 == w).expect("a PkgLength");
+        assert_eq!(at_name - w + pkg_len(&d[at_name - w..]).0, d.len());
+        let body = &d[at_name..];
+        let has = |needle: &[u8]| body.windows(needle.len()).any(|x| x == needle);
+        // _HID EisaId("PNP0A03"), then _ADR, _UID and _BBN of zero.
+        assert!(has(&[b'_', b'H', b'I', b'D', 0x0c, 0x41, 0xd0, 0x0a, 0x03]));
+        for n in [b"_ADR", b"_UID", b"_BBN"] {
+            assert!(has(&[&[NAME][..], n, &[ZERO]].concat()));
+        }
+        // _CRS: buses 0..=255, the config ports, I/O either side of them, and the BAR window.
+        assert!(has(&[0x88, 13, 0, 2, 0x0c, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 1]));
+        assert!(has(&[0x47, 0x01, 0xf8, 0x0c, 0xf8, 0x0c, 0x01, 0x08]));
+        assert!(has(&[0x88, 13, 0, 1, 0x0c, 3, 0, 0, 0, 0, 0xf7, 0x0c, 0, 0, 0xf8, 0x0c]));
+        assert!(has(&[0x88, 13, 0, 1, 0x0c, 3, 0, 0, 0, 0x0d, 0xff, 0xff, 0, 0, 0x00, 0xf3]));
+        let mut mem = vec![0x87, 23, 0, 0, 0x0c, 0x01];
+        for v in [0u32, 0x8000_0000, 0xfebf_ffff, 0, 0x7ec0_0000] {
+            mem.extend(v.to_le_bytes());
+        }
+        assert!(has(&mem));
+        // _PRT: a package of 128 packages, one per (slot, pin), each {slot << 16 | 0xffff, pin, 0, gsi}.
+        let prt = body.windows(4).position(|w| w == b"_PRT").expect("_PRT");
+        let p = &body[prt + 4..];
+        assert_eq!(p[0], 0x12);
+        let (plen, pw) = pkg_len(&p[1..]);
+        assert_eq!(1 + plen, p.len(), "the _PRT package ends the device");
+        assert_eq!(p[1 + pw], 128, "NumElements");
+        let mut e = &p[1 + pw + 1..];
+        for slot in 0..32u8 {
+            for pin in 0..4u8 {
+                let want_pin = if pin == 0 { vec![ZERO] } else { vec![BYTE_PREFIX, pin] };
+                let gsi = 16 + ((u32::from(pin) + u32::from(slot)).wrapping_sub(1) & 3);
+                let want = [
+                    &[0x12, 14 + u8::from(pin != 0), 4, 0x0c][..],
+                    &(u32::from(slot) << 16 | 0xffff).to_le_bytes(),
+                    &want_pin,
+                    &[ZERO, 0x0c],
+                    &gsi.to_le_bytes(),
+                ]
+                .concat();
+                assert_eq!(&e[..want.len()], want, "slot {slot} pin {pin}");
+                e = &e[want.len()..];
+            }
+        }
+        assert!(e.is_empty());
     }
 
     #[test]
