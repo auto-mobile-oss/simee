@@ -9,7 +9,7 @@ Android and on iOS through the simulator capture shim (#322). The plan is epic #
 background is [research/audio-camera.md](research/audio-camera.md) §3.
 
 The camera feed (`feed`, #322; `ios_feed` is its old name) serves one device camera's linked
-source over a Unix socket: BGRA frames with size, frame number and link generation, paced by the
+source over a Unix socket (on Windows an owner-only named pipe, `sim_winpipe::pipe`, the display link's transport: a reader checks who serves it before it sends; a pipe can't be polled for a closed peer or given a write deadline, so a reader that leaves while its source is failing to open is noticed at the next frame write or when the feed stops): BGRA frames with size, frame number and link generation, paced by the
 source, one subscription per reader; `Feed::set_source` relinks live. Two readers speak it: the
 iOS simulator shim on `<data>/cam.sock` and `<data>/cam-front.sock` (see [ios.md "Camera"](ios.md#camera)), and emu's camera
 HAL through a `feed:<socket>` source, which is how an Android device gets another device's screen
@@ -26,7 +26,7 @@ tried again after 0.5 s, doubling to 8 s.
 | Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) | the camera privacy settings' registry keys (machine and user, "Let desktop apps access your camera", the `LetAppsAccessCamera` policy); `ms-settings:privacy-webcam` opens the page |
 | Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all | all |
 | Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) | an `IMFSourceReader` on the file (video processing on, hardware transforms allowed), RGB32 to BGRA, upright, looped at the file's own rate ([details](#capture-details)) |
-| Another device's screen (`device:`) | AVDs and simulators | AVDs | not yet (the feed needs a Unix socket) |
+| Another device's screen (`device:`) | AVDs and simulators | AVDs | the feed serves over an owner-only named pipe (`\\.\pipe\simee-camera-<hash of the device directory>-<name>`); not exercised against a live device yet (below) |
 | Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way | `CM_Register_Notification` for the camera device interface classes, debounced, then a fresh listing diffed against the last |
 
 Each host camera has a stable id: AVFoundation's `uniqueID` on macOS, the V4L2 bus info on
