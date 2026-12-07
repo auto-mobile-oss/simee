@@ -422,7 +422,7 @@ fn thumbnail_returns_an_image_and_takes_no_host_path() {
     let err = run_plain(&fake, "thumbnail", &json!({"device": "d", "path": "/home/me/.zshrc"})).expect_err("refused");
     assert!(err.contains("`path` isn't available through MCP"), "{err}");
     assert!(fake.called("thumbnail").is_empty(), "never reaches the API");
-    let kept = json!({"device": "d", "platform": "android", "refreshed": false, "captured_ms": 5, "age_ms": 1, "label": "just now",
+    let kept = json!({"device": "d", "platform": "android", "refreshed": false, "running": true, "captured_ms": 5, "age_ms": 1, "label": "just now",
         "width": 2, "height": 1, "png": "iVBOR"});
     let out = result("thumbnail", Ok(kept), Era::Modern);
     assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
@@ -431,7 +431,7 @@ fn thumbnail_returns_an_image_and_takes_no_host_path() {
     assert_eq!(misfit(&output_schema("thumbnail", Era::Modern), &out["structuredContent"], "thumbnail"), None);
     let none = result(
         "thumbnail",
-        Ok(json!({"device": "d", "platform": "ios", "refreshed": false, "captured_ms": null, "label": "no frame yet"})),
+        Ok(json!({"device": "d", "platform": "ios", "refreshed": false, "running": false, "captured_ms": null, "label": "no frame yet"})),
         Era::Modern,
     );
     assert_eq!(none["structuredContent"]["label"], "no frame yet", "no frame: just the structure");
