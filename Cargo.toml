@@ -89,7 +89,7 @@ windows-sys = { version = "0.61", default-features = false, features = ["Win32_F
 # Media Foundation camera capture in `simee-camera`'s `mf.rs` (COM interfaces: device enumeration,
 # the source reader), the device-interface notification behind hot-plug, and the camera privacy
 # registry keys.
-windows = { version = "0.62", default-features = false, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_Variant"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }

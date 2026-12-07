@@ -71,7 +71,7 @@ pub mod synth;
 pub mod tcc;
 #[cfg(target_os = "linux")]
 mod v4l2;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 mod video;
 #[cfg(all(target_os = "linux", feature = "vp9"))]
 mod vp9;

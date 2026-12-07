@@ -874,7 +874,7 @@ pub fn file_source(path: &std::path::Path) -> Option<String> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let kind = match ext.as_str() {
         "png" | "jpg" | "jpeg" => "image",
-        "mp4" | "mov" | "m4v" if cfg!(target_os = "macos") => "video",
+        "mp4" | "mov" | "m4v" if cfg!(any(target_os = "macos", windows)) => "video",
         _ => return None,
     };
     Some(format!("{kind}:{}", path.to_str()?))
@@ -1664,7 +1664,7 @@ mod tests {
         assert_eq!(file_source(&PathBuf::from("/tmp/notes.txt")), None);
         assert_eq!(file_source(&PathBuf::from("/tmp/noext")), None);
         let video = file_source(&PathBuf::from("/tmp/clip.mov"));
-        assert_eq!(video.is_some(), cfg!(target_os = "macos"), "movies decode with AVFoundation");
+        assert_eq!(video.is_some(), cfg!(any(target_os = "macos", windows)), "movies decode with AVFoundation or Media Foundation");
     }
 
     /// The paths a drop brings on Windows: a drive and backslashes, kept as they are.
@@ -1674,7 +1674,7 @@ mod tests {
         let image = file_source(&PathBuf::from(r"C:\Users\x\Pictures\Photo One.JPG"));
         assert_eq!(image.as_deref(), Some(r"image:C:\Users\x\Pictures\Photo One.JPG"));
         assert_eq!(file_source(&PathBuf::from(r"D:\notes.txt")), None);
-        assert_eq!(file_source(&PathBuf::from(r"C:\clip.mp4")), None, "movies decode with AVFoundation, macOS only");
+        assert_eq!(file_source(&PathBuf::from(r"C:\clip.mp4")).as_deref(), Some(r"video:C:\clip.mp4"), "movies decode with Media Foundation");
     }
 
     // ----- the capture thread, over a fake hub -------------------------------------------------

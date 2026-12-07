@@ -46,8 +46,8 @@ pub fn open(source: &SourceSpec) -> Result<Box<dyn Source>> {
     })
 }
 
-/// A video file, looped at its own frame rate: decoded with AVFoundation on macOS, by `movie.rs`
-/// on Linux.
+/// A video file, looped at its own frame rate: decoded with AVFoundation on macOS, Media
+/// Foundation on Windows, by `movie.rs` on Linux.
 #[cfg(target_os = "macos")]
 fn open_video(path: &Path) -> Result<Box<dyn Source>> {
     crate::avf::open_video(path)
@@ -58,10 +58,15 @@ fn open_video(path: &Path) -> Result<Box<dyn Source>> {
     crate::movie::open(path)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn open_video(path: &Path) -> Result<Box<dyn Source>> {
+    crate::mf::open_video(path)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn open_video(path: &Path) -> Result<Box<dyn Source>> {
     Err(Error::Unsupported(format!(
-        "video:{}: video files play on macOS (AVFoundation) and Linux only; here, use image: for a still",
+        "video:{}: video files play on macOS (AVFoundation), Windows (Media Foundation) and Linux only; here, use image: for a still",
         path.display()
     )))
 }
