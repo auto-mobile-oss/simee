@@ -843,10 +843,12 @@ impl std::io::Write for RotatingFile {
 }
 
 /// Why a KVM boot has no graphics, and what that means for the guest.
+#[cfg(boots)]
 const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics, so Android \
      stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
+#[cfg(boots)]
 const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
      graphics, so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
      emu -provision-renderer";
