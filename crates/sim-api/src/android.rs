@@ -466,11 +466,7 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 
     fn scale(&mut self) -> Option<f64> {
-        use sim_core::form_factor::Density;
-        Some(match self.0.profile().ok()?.density {
-            Density::Dpi(dpi) => f64::from(dpi) / 160.0,
-            Density::Scale(n) => f64::from(n),
-        })
+        Some(self.0.profile().ok()?.density.scale())
     }
 
     fn set_appearance(&mut self, _: crate::contrast::Mode) -> Result<(), String> {
@@ -654,7 +650,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let (at, dx, dy) = scroll_params(p)?;
             let (w, h) = d.layout_size()?;
             let plan = sim_core::scroll::plan(sim_core::geometry::Size::new(f64::from(w), f64::from(h)), at, dx, dy)?;
-            d.play(&sim_core::scroll::samples(&plan, 0.0)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
+            // A scroller follows the finger only past the touch slop (#2221): lead past it. With
+            // no density to size it by, the stroke plays as planned.
+            let slop = d.profile().map_or(0.0, |p| sim_core::scroll::android_slop(p.density.scale()));
+            d.play(&sim_core::scroll::samples(&plan, slop)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
         }
         // Several fingers at once (#1176) over the display socket's `touches` lines, planned on
         // the guest's layout as tap and swipe are.

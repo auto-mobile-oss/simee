@@ -57,6 +57,23 @@ const HOLD: Duration = Duration::from_millis(150);
 /// touch, so a stroke loses that sample's distance; [`samples`] moves the whole stroke on by it.
 pub const IOS_TOUCH_SLOP_PT: f64 = 12.0;
 
+/// Android's touch slop, in dp: `ViewConfiguration`'s `config_viewConfigurationTouchSlop`.
+pub const ANDROID_TOUCH_SLOP_DP: f64 = 8.0;
+
+/// How far past the touch a stroke's first move goes on Android, in pixels, on a screen of
+/// `scale` pixels per dp (a 420 dpi screen's 2.625): two pixels past the touch slop as Android
+/// rounds it (8 dp to the nearest pixel, 21 at 420 dpi), so the move clears it after both its
+/// points are rounded to whole pixels. A View scroller (RecyclerView, ScrollView) starts dragging
+/// from the first move past the slop and drops that move's whole distance, which [`samples`] makes
+/// up; Compose drops only the slop, so it runs two pixels on. No slop for a scale that isn't a
+/// positive number.
+pub fn android_slop(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 0.0;
+    }
+    (ANDROID_TOUCH_SLOP_DP * scale).round().max(1.0) + 2.0
+}
+
 /// The longest a planned scroll plays: [`MAX_STROKES`] of the longest stroke, its lead past the
 /// slop and the wait after it, its easing, its hold before the lift, the lift and the gap after it.
 pub const LONGEST: Duration = Duration::from_millis(
@@ -84,7 +101,10 @@ impl Stroke {
 /// strokes.
 ///
 /// Every stroke stays within [`SPAN`] of `at` (inside the safe box), so a later stroke touches
-/// down on what the first one did, not on a bar at the screen's edge. No stroke but a whole
+/// down on what the first one did, not on a bar at the screen's edge. Played with a slop
+/// ([`samples`]), a stroke's finger runs that much further, so it lifts up to one slop past the
+/// span (and the box): 36 pixels on a 3x iPhone, 23 on a 420 dpi Android, in a margin of about
+/// 200. No stroke but a whole
 /// scroll's one is shorter than [`MIN_STROKE`] (past the platforms' touch slop, so none lands as
 /// a tap): a short leftover runs on past the span inside the box, or the stroke before it ends
 /// early to leave it that much.
@@ -196,7 +216,8 @@ pub fn max_delta(screen: Size) -> (f64, f64) {
 /// The strokes as touch samples. Each stroke touches down at its `from`; with a `slop` (pixels,
 /// the platform's touch slop, 0 for none) its first move goes `slop` along the stroke, past the
 /// point where a scroll view starts following, and the rest of the stroke is moved on by `slop`,
-/// so the content moves the stroke's whole length. The finger runs at a steady speed, slows over
+/// so the content moves the stroke's whole length: the finger lifts `slop` past the stroke's `to`.
+/// A stroke no longer than the slop still leads by it. The finger runs at a steady speed, slows over
 /// its last step ([`EASE_MOVES`] moves, each half the one before) to rest at the end, holds there
 /// and lifts: nothing left to fling. The next stroke touches down 40 ms after the lift.
 pub fn samples(strokes: &[Stroke], slop: f64) -> Vec<Sample> {
@@ -566,6 +587,55 @@ mod tests {
             assert_eq!(s[1].phase, Phase::Move);
             assert!(s[1].point.y > 1300.0 && s[1].point.y < 1400.0);
             assert_eq!(s.last().expect("lift").point, stroke.to);
+        }
+    }
+
+    #[test]
+    fn a_stroke_shorter_than_the_slop_still_leads_by_it() {
+        // 10 px with a 36 px slop: the scroller drops the lead's 36, then follows the stroke's 10.
+        let stroke = Stroke { from: Point::new(600.0, 1300.0), to: Point::new(600.0, 1310.0) };
+        let s = samples(&[stroke], 36.0);
+        assert_eq!((s[1].phase, s[1].point, s[1].delay), (Phase::Move, Point::new(600.0, 1336.0), LEAD));
+        let lift = s.last().expect("lift");
+        assert_eq!((lift.phase, lift.point), (Phase::Up, Point::new(600.0, 1346.0)));
+        // Past the lead the finger only moves on, never back toward the touch.
+        assert!(s[1..].windows(2).all(|w| w[1].point.y >= w[0].point.y), "{s:?}");
+        let travelled = lift.point.y - s[1].point.y;
+        assert!((travelled - 10.0).abs() < 1e-9, "{travelled}");
+    }
+
+    #[test]
+    fn a_stroke_with_a_slop_still_slows_to_rest() {
+        for dy in [300.0, -300.0, 600.0, -600.0, 50.0] {
+            for slop in [23.0, 36.0] {
+                let strokes = plan(PHONE, Point::new(600.0, 1300.0), 0.0, dy).expect("planned");
+                for stroke in &strokes {
+                    let one = samples(std::slice::from_ref(stroke), slop);
+                    let v = speeds(&one);
+                    let fastest = v.iter().copied().fold(0.0, f64::max);
+                    let last = *v.last().expect("moves");
+                    assert!(last <= fastest / 20.0, "dy {dy}, slop {slop}: last move {last} px/ms against {fastest}");
+                    assert!(v.windows(2).rev().take(EASE_MOVES - 1).all(|w| w[1] <= w[0] + 1e-9), "dy {dy}: slows steadily {v:?}");
+                    // It rests and lifts one slop past the stroke's end, along the stroke.
+                    let (held, lift) = (&one[one.len() - 2], one.last().expect("lift"));
+                    let along = (stroke.to.y - stroke.from.y).signum();
+                    assert_eq!((held.phase, held.point), (Phase::Move, lift.point));
+                    assert!((lift.point.y - (stroke.to.y + along * slop)).abs() < 1e-9, "{lift:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_android_slop_clears_the_touch_slop_as_android_rounds_it() {
+        // ViewConfiguration's 8 dp, rounded: 21 px at 420 dpi, 16 at 320, 8 at 160, 28 at 560.
+        for (dpi, touch_slop) in [(420.0, 21.0), (320.0, 16.0), (160.0, 8.0), (560.0, 28.0), (480.0, 24.0)] {
+            let slop = android_slop(dpi / 160.0);
+            assert!(slop >= touch_slop + 2.0, "{dpi} dpi: {slop}");
+            assert!(slop <= touch_slop + 3.0, "{dpi} dpi: no more than the slop needs: {slop}");
+        }
+        for broken in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(android_slop(broken), 0.0);
         }
     }
 
