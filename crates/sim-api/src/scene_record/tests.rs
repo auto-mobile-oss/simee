@@ -3,7 +3,9 @@ use crate::methods::dispatch;
 use crate::methods::tests::short_android_session;
 
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
+/// The state and performance stores are the tests' private ones, never the user's (#1580).
 fn fresh() -> MutexGuard<'static, ()> {
+    crate::isolate_for_tests();
     let g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *run_lock() = None;
     crate::scene::call("scene_set", &json!({"reset": true}), None).expect("reset");
@@ -351,9 +353,8 @@ fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
     assert!(e.contains("missing"), "{e}");
     assert!(!root.join("f").exists());
     // A recording of another device is refused, naming both; one of this device (or a manifest
-    // that names none) is taken. (The recorders' store is the process's, which a test can't point
-    // at a private directory once another test has opened it, so the check is tested on the
-    // manifest `recording` answers.)
+    // that names none) is taken. (A fixture recording would be shared with every other test in
+    // the process, so the check is tested on the manifest `recording` answers.)
     let of = |d: Value| json!({"id": "rec-1", "device": d});
     let e = recording_of(&of(json!({"id": "another-device", "name": "another"})), "rec-1", "p-udid").expect_err("another device's");
     assert_eq!(e, "recording rec-1 is of another-device, not p-udid: a take shows its own device's frames");
