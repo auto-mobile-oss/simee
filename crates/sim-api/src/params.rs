@@ -118,6 +118,17 @@ pub fn opt_u64(p: &Value, key: &str) -> Option<u64> {
     p.get(key).and_then(Value::as_u64)
 }
 
+/// `audio_volume`'s `level`: a whole number from 0 to 100 (more is 100). Absent is "missing"; a
+/// value that isn't a whole number is "invalid", with what the parameter takes.
+pub fn volume_level(p: &Value) -> Result<u8, String> {
+    match p.get("level") {
+        None | Some(Value::Null) => Err("missing number parameter `level`".into()),
+        Some(v) => {
+            v.as_u64().map(|n| n.min(100) as u8).ok_or_else(|| format!("invalid `level`: {v} is not a whole number; it takes 0 to 100"))
+        }
+    }
+}
+
 /// `boot_many`'s `concurrency`: at least 1; by default a quarter of the host's CPUs, at least 2.
 pub fn concurrency(p: &Value) -> Result<usize, String> {
     match opt_u64(p, "concurrency") {

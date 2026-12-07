@@ -4771,7 +4771,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"settings": settings, "muted": muted, "host_devices": sim_audio::host_devices().unwrap_or(Value::Null)}))
         }
         "audio_volume" => {
-            let level = opt_u64(p, "level").ok_or("missing number parameter `level`")?.min(100) as u8;
+            let level = crate::params::volume_level(p)?;
             sim_audio::set_volume(Path::new(&s.device(p)?.data_path()), level).map(|()| Value::Null)
         }
         "audio_route" => {

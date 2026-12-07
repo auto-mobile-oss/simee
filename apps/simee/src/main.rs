@@ -1327,8 +1327,18 @@ fn mcp_http_config(
     Ok(config)
 }
 
+/// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
+/// its own so that `simee exec <device> <program> --help` reaches the program.
+fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    if args.get(1).is_some_and(|a| a == "exec") && args.get(2).is_some_and(|a| a == "--help" || a == "-h") {
+        args.splice(1..3, ["help".into(), "exec".into()]);
+    }
+    args
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
@@ -3368,6 +3378,22 @@ fn drag_path_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_help_before_the_program_is_help_after_it_is_the_programs() {
+        let parse = |a: &[&str]| Cli::try_parse_from(help_for_exec(a.iter().map(std::ffi::OsString::from)));
+        for flag in ["--help", "-h"] {
+            let e = parse(&["simee", "exec", flag]).err().expect("help");
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
+        }
+        match parse(&["simee", "exec", "dev", "ls", "--help"]).expect("the program's flag").command {
+            Cmd::Exec { device, program, args, .. } => {
+                assert_eq!((device.as_str(), program.as_str()), ("dev", "ls"));
+                assert_eq!(args, ["--help"]);
+            }
+            _ => panic!("not exec"),
+        }
+    }
 
     #[test]
     fn safe_area_prints_the_source_insets_and_cutouts() {
