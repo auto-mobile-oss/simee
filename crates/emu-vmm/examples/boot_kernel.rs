@@ -51,6 +51,7 @@ fn main() -> std::process::ExitCode {
         wifi: false,
         car: None,
         sound: None,
+        hda: None,
         sound_tap: Arc::default(),
         sound_inject: Arc::default(),
         input: None,

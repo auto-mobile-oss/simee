@@ -484,6 +484,11 @@ impl Instance {
                 input: opts.allow_host_audio && !opts.no_audio,
                 verbose: opts.verbose,
             }),
+            hda: plan.hda.then_some(emu_vmm::audio::Options {
+                output: !opts.no_audio,
+                input: opts.allow_host_audio && !opts.no_audio,
+                verbose: opts.verbose,
+            }),
             sound_tap: self.audio_tap.clone(),
             sound_inject: self.audio_inject.clone(),
             on_guest_event: {
@@ -884,6 +889,8 @@ pub struct BootPlan {
     pub renderer: Option<PathBuf>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
+    /// Intel HDA as card 0 instead (API 29 and 30, #2269).
+    pub hda: bool,
     /// `qemud:xr_service`.
     pub xr: bool,
     /// The vehicle HAL channel, `qemud:car`.
@@ -930,6 +937,7 @@ impl BootPlan {
             cmdline.push_str(&extra);
         }
         let (xr, car) = (is_xr(avd), avd.is_car());
+        let virtio_snd = sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false));
         let mut plan = BootPlan {
             avd: avd.name.clone(),
             kind: avd.profile().kind.label(),
@@ -949,7 +957,8 @@ impl BootPlan {
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
             renderer,
-            sound: sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false)),
+            sound: virtio_snd,
+            hda: intel_hda(avd, virtio_snd),
             xr,
             car,
             sensor_mask: avd.sensor_mask(),
@@ -964,6 +973,9 @@ impl BootPlan {
             system_ca: system_ca(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if simulated_mic(avd.api_level(), plan.hda) {
+            bc.set(SIMULATE_INPUT, "1");
+        }
         if plan.wifi {
             // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
             // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
@@ -1087,6 +1099,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.hda {
+            out.push("Intel HDA (ICH6, QEMU's duplex codec) at 00:01.0");
+        }
         if self.wifi {
             out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
         }
@@ -1197,14 +1212,27 @@ fn sound(xr: bool, car: bool, feature: bool) -> bool {
 /// built-in mic a generated tone instead of ALSA card 0's capture PCM.
 const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
 
-/// Whether the guest's mic is the HAL's generated tone ([`SIMULATE_INPUT`]): API 30, whose only
-/// sound driver is Intel HDA, which emu doesn't model (stock does; #2269), so it has no card 0.
-/// Without it the HAL asserts (`!mSource`) and restarts each time something opens the mic, about
-/// every 5 s, leaving a tombstone each time (#2094); playback already falls back to a null sink.
-/// API 29's HAL is the older `audio.primary.goldfish`, which doesn't read the switch (with no card
-/// it opens no device at all), and API 31 and later are left alone.
-fn simulated_mic(api: Option<u32>) -> bool {
-    api == Some(30)
+/// Whether the guest's mic is the HAL's generated tone ([`SIMULATE_INPUT`]): API 30 without Intel
+/// HDA (`EMU_INTEL_HDA=0`), its only sound driver, so it has no card 0. Without it the HAL asserts
+/// (`!mSource`) and restarts each time something opens the mic, about every 5 s, leaving a
+/// tombstone each time (#2094); playback already falls back to a null sink. With the card (the
+/// default, #2269) the mic is card 0's capture, as on stock. API 29's HAL is the older
+/// `audio.primary.goldfish`, which doesn't read the switch, and API 31 and later are left alone.
+fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
+    api == Some(30) && !hda
+}
+
+/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
+/// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
+/// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
+/// it out, `1` adds it to any other arm64 image without virtio-snd.
+fn intel_hda(avd: &Avd, virtio_snd: bool) -> bool {
+    let fits = !avd.is_x86_64() && !virtio_snd;
+    match std::env::var("EMU_INTEL_HDA").as_deref() {
+        Ok("0" | "off" | "no") => false,
+        Ok("1" | "on" | "yes") => fits,
+        _ => fits && matches!(avd.api_level(), Some(29 | 30)),
+    }
 }
 
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
@@ -1246,9 +1274,6 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         for (k, v) in guest_graphics(&guest_egl(avd), AngleImage::of(avd)) {
             bc.set(k, v);
         }
-    }
-    if simulated_mic(avd.api_level()) {
-        bc.set(SIMULATE_INPUT, "1");
     }
     if opts.no_boot_anim {
         bc.set("androidboot.debug.sf.nobootanimation", "1");
@@ -1739,24 +1764,31 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
     }
 
-    /// API 30 has no sound card under emu, so its audio HAL gets a generated mic instead of
-    /// aborting on card 0's capture PCM (#2094); no other image is told to.
+    /// API 29 and 30 get Intel HDA as card 0, as on stock, so API 30's HAL records from it rather
+    /// than the generated mic of #2094; API 31 and later (and virtio-snd images) are unchanged.
     #[test]
-    fn only_api_30_gets_the_simulated_mic() {
-        let s = sdk("mic");
+    fn api_29_and_30_get_intel_hda_and_no_simulated_mic() {
+        let s = sdk("hda");
         add_image(&s, "q", 29, "");
         add_image(&s, "r", 30, "");
         add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
-        let words = |name: &str| plan(&s, name).cmdline.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let switch = format!("{SIMULATE_INPUT}=1");
-        assert!(words("r").contains(&switch), "API 30 takes it on its command line");
-        assert!(!words("q").contains(&switch), "API 29's HAL doesn't read it");
-        for name in ["s", "phone", "car", "glasses"] {
-            let p = plan(&s, name);
-            assert_eq!(p.bootconfig.get(SIMULATE_INPUT), None, "{name}");
-            assert!(!p.cmdline.contains(SIMULATE_INPUT), "{name}: {}", p.cmdline);
+        add_image(&s, "u", 34, "VirtioSndCard = on\n");
+        let p = |name: &str| plan(&s, name);
+        assert_eq!((p("q").hda, p("r").hda), (true, true));
+        for name in ["s", "u", "phone", "car", "glasses"] {
+            let plan = p(name);
+            assert!(!plan.hda, "{name}: unchanged");
+            assert_eq!(plan.bootconfig.get(SIMULATE_INPUT), None, "{name}");
+            assert!(!plan.cmdline.contains(SIMULATE_INPUT), "{name}: {}", plan.cmdline);
         }
-        assert!(!simulated_mic(None), "no API level: taken as new");
+        assert!(!p("u").hda && p("u").sound, "virtio-snd images keep virtio-snd alone");
+        let switch = format!("{SIMULATE_INPUT}=1");
+        assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
+        assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
+        assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
+        // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
+        assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
+        assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");
     }
 
     #[test]

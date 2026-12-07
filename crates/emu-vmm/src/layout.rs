@@ -56,6 +56,23 @@ pub const GOLDFISH_AS_REGS: u64 = PCI_MMIO32_BASE;
 pub const GOLDFISH_AS_AREA: u64 = PCI_MMIO64_BASE;
 pub const GOLDFISH_AS_AREA_SIZE: u64 = 16 << 30;
 
+/// PCI INTx: stock's interrupt-map sends device d's pin p (1 = INTA) to SPI `3 + (d + p - 1) % 4`,
+/// level high (QEMU `virt`'s four lines).
+pub const PCI_INTX_SPI_BASE: u32 = 3;
+
+pub const fn pci_intx_spi(dev: u8, pin: u8) -> u32 {
+    PCI_INTX_SPI_BASE + (dev as u32 + pin as u32 + 3) % 4
+}
+
+/// Intel HDA (API 29 and 30, #2269), where stock has it: 00:01.0, BAR0 at the 32-bit window's
+/// start, INTA (SPI 4).
+pub const HDA_DEV: u8 = 1;
+pub const HDA_REGS: u64 = PCI_MMIO32_BASE;
+/// Beside HDA the goldfish address space moves where stock has it: 00:0b.0, BAR0 at `0x1000_d000`.
+/// Without HDA it keeps 00:01.0 and [`GOLDFISH_AS_REGS`].
+pub const GOLDFISH_AS_DEV_STOCK: u8 = 0x0b;
+pub const GOLDFISH_AS_REGS_STOCK: u64 = PCI_MMIO32_BASE + 0xd000;
+
 /// Converts an SPI number (as written in the device tree) to a GIC interrupt ID.
 pub const fn spi_intid(spi: u32) -> u32 {
     32 + spi
@@ -152,6 +169,16 @@ mod tests {
         assert_eq!(virtio_slot_addr(slots::SYSTEM), 0x0a00_3600);
         assert_eq!(virtio_slot_addr(slots::METADATA), 0x0a00_3c00);
         assert_eq!(spi_intid(VIRTIO_MMIO_SPI_BASE + slots::SYSTEM), 91);
+    }
+
+    #[test]
+    fn stock_pci_intx_routing() {
+        // From stock API 30's /proc/device-tree/pcie@10000000/interrupt-map (2026-12-07).
+        assert_eq!((pci_intx_spi(0, 1), pci_intx_spi(0, 2), pci_intx_spi(0, 4)), (3, 4, 6));
+        assert_eq!((pci_intx_spi(HDA_DEV, 1), pci_intx_spi(1, 4)), (4, 3));
+        assert_eq!((pci_intx_spi(3, 1), pci_intx_spi(3, 2)), (6, 3));
+        assert_eq!(HDA_REGS, 0x1000_0000);
+        const { assert!(GOLDFISH_AS_REGS_STOCK >= HDA_REGS + crate::devices::intel_hda::BAR_SIZE) };
     }
 
     // The initrd area leaves 64 MiB for the decompressed kernel, its BSS and early page tables.

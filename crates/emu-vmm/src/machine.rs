@@ -453,6 +453,9 @@ pub struct MachineConfig {
     pub car: Option<Arc<pipe::car::Car>>,
     /// The virtio-snd card (ALSA card 0) and what it may do on the host.
     pub sound: Option<crate::audio::Options>,
+    /// Intel HDA instead (API 29 and 30, whose kernels have no virtio-snd driver; #2269), on the
+    /// PCIe host where stock has it, and what it may do on the host. Shares the tap and injection.
+    pub hda: Option<crate::audio::Options>,
     /// The tap on the card's playback (console `audio capture`).
     pub sound_tap: Arc<crate::audio::tap::Tap>,
     /// Audio injected into the card's capture (gRPC `injectAudio`).
@@ -650,7 +653,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         initrd,
         virtio_slots: VIRTIO_MMIO_SLOTS,
         late_slot: cfg.net_segment.is_some().then_some(slots::SEGMENT),
-        pci: cfg.gpu.is_some(),
+        pci: cfg.gpu.is_some() || cfg.hda.is_some(),
+        pci_intx: cfg.hda.is_some(),
         goldfish_pipe: cfg.gpu.is_some(),
         rng_seed: random_bytes(),
         kaslr_seed: u64::from_le_bytes(random_bytes()),
@@ -664,24 +668,51 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let spi = |n: u32| -> Arc<dyn IrqLine> { vm.spi(spi_intid(n)) };
 
     let mut bus = Bus::new();
-    // Goldfish address space (the ranchu gralloc's host memory) on a PCIe host, with graphics.
+    // Goldfish address space (the ranchu gralloc's host memory) on a PCIe host, with graphics;
+    // Intel HDA there too on API 29 and 30, with both where stock has them.
     let mut as_area = None;
-    if cfg.gpu.is_some() {
-        let area = Arc::new(GuestRam::new(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
-        vm.map_ram(&area)?;
-        use devices::pci::{Bar, BarKind, PciFunction};
-        let host = devices::pci::PciHost::new(vec![PciFunction {
-            vendor: devices::goldfish_as::VENDOR,
-            device: devices::goldfish_as::DEVICE,
-            class: 0x05_00_00,
-            bars: vec![
-                (0, Bar { kind: BarKind::Mem32, addr: GOLDFISH_AS_REGS, size: 0x1000 }),
-                (1, Bar { kind: BarKind::Mem64Prefetch, addr: GOLDFISH_AS_AREA, size: GOLDFISH_AS_AREA_SIZE }),
-            ],
-        }]);
-        bus.insert(PCI_ECAM_BASE, PCI_ECAM_SIZE, host);
-        bus.insert(GOLDFISH_AS_REGS, 0x1000, Arc::new(devices::goldfish_as::GoldfishAddressSpace::new(mem.clone(), area.clone())));
-        as_area = Some(area);
+    if cfg.gpu.is_some() || cfg.hda.is_some() {
+        use devices::pci::{Bar, BarKind, PciFunction, Placed};
+        let mut functions = Vec::new();
+        if let Some(opts) = cfg.hda {
+            use devices::intel_hda::{self, IntelHda};
+            functions.push(Placed {
+                dev: HDA_DEV,
+                function: PciFunction {
+                    vendor: intel_hda::VENDOR,
+                    device: intel_hda::DEVICE,
+                    class: intel_hda::CLASS,
+                    bars: vec![(0, Bar { kind: BarKind::Mem32, addr: HDA_REGS, size: intel_hda::BAR_SIZE })],
+                },
+                irq_pin: 1,
+                subsystem: Some(intel_hda::SUBSYSTEM),
+            });
+            let hda = IntelHda::new(mem.clone(), spi(pci_intx_spi(HDA_DEV, 1)), opts, cfg.sound_tap.clone(), cfg.sound_inject.clone())
+                .context("starting the Intel HDA worker")?;
+            bus.insert(HDA_REGS, intel_hda::BAR_SIZE, Arc::new(hda));
+        }
+        if cfg.gpu.is_some() {
+            let (dev, regs) = if cfg.hda.is_some() { (GOLDFISH_AS_DEV_STOCK, GOLDFISH_AS_REGS_STOCK) } else { (1, GOLDFISH_AS_REGS) };
+            let area = Arc::new(GuestRam::new(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
+            vm.map_ram(&area)?;
+            functions.push(Placed {
+                dev,
+                function: PciFunction {
+                    vendor: devices::goldfish_as::VENDOR,
+                    device: devices::goldfish_as::DEVICE,
+                    class: 0x05_00_00,
+                    bars: vec![
+                        (0, Bar { kind: BarKind::Mem32, addr: regs, size: 0x1000 }),
+                        (1, Bar { kind: BarKind::Mem64Prefetch, addr: GOLDFISH_AS_AREA, size: GOLDFISH_AS_AREA_SIZE }),
+                    ],
+                },
+                irq_pin: 0,
+                subsystem: None,
+            });
+            bus.insert(regs, 0x1000, Arc::new(devices::goldfish_as::GoldfishAddressSpace::new(mem.clone(), area.clone())));
+            as_area = Some(area);
+        }
+        bus.insert(PCI_ECAM_BASE, PCI_ECAM_SIZE, devices::pci::PciHost::placed(functions));
     }
     bus.insert(UART_BASE, PERIPH_SIZE, Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), cfg.console)));
     bus.insert(RTC_BASE, PERIPH_SIZE, Arc::new(devices::pl031::Pl031::with_clock(cfg.clock.clone())));
