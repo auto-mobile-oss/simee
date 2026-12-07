@@ -7,6 +7,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use rsa::traits::PublicKeyParts;
@@ -102,8 +103,7 @@ impl AdbKey {
         if let Err(e) = write_new(&path, key.to_pem()?.as_bytes(), 0o600) {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 // Another adb or simee made one first: that one is the host's key.
-                let pem = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                return AdbKey::from_pem(&pem).map_err(|e| format!("{}: {e}", path.display()));
+                return read_key_settling(&path, 10, Duration::from_millis(50));
             }
             return Err(format!("{}: {e}", path.display()));
         }
@@ -125,6 +125,25 @@ impl AdbKey {
         *cached = Some((dir, key.clone()));
         Ok(key)
     }
+}
+
+/// The key another process is writing at `path`: its file exists before its bytes do, so a read
+/// that finds it empty or cut short is tried again, `tries` times `pause` apart, before it is an error.
+fn read_key_settling(path: &Path, tries: u32, pause: Duration) -> Result<AdbKey, String> {
+    let mut last = String::new();
+    for i in 0..tries.max(1) {
+        if i > 0 {
+            std::thread::sleep(pause);
+        }
+        match std::fs::read_to_string(path) {
+            Ok(pem) => match AdbKey::from_pem(&pem) {
+                Ok(key) => return Ok(key),
+                Err(e) => last = format!("{}: {e}", path.display()),
+            },
+            Err(e) => last = format!("{}: {e}", path.display()),
+        }
+    }
+    Err(last)
 }
 
 /// Creates `path` with `mode`, failing if it exists.
@@ -170,6 +189,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-adbkey-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_key_still_being_written_is_waited_for() {
+        let dir = scratch("settle");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("adbkey");
+        std::fs::write(&path, "").expect("empty");
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(path, PEM).expect("write");
+            })
+        };
+        let key = read_key_settling(&path, 10, Duration::from_millis(50)).expect("settled");
+        assert_eq!(key.sign(&token()).expect("sign"), SIG);
+        writer.join().expect("writer");
+        std::fs::write(&path, "").expect("empty again");
+        assert!(read_key_settling(&path, 2, Duration::from_millis(5)).is_err(), "gives up in the end");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

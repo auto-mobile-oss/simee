@@ -77,8 +77,27 @@ impl IoStop {
 }
 
 impl Conn {
-    fn send(&mut self, msg: &Message) -> Result<(), IoStop> {
-        self.tcp.write_all(&msg.encode()).map_err(IoStop::Io)
+    /// `msg`, written by `deadline`: a peer that stops reading stalls a write once its buffers
+    /// fill, and that must end at the caller's deadline like a read does.
+    fn send(&mut self, msg: &Message, deadline: Instant) -> Result<(), IoStop> {
+        // `write_all` in pieces, so the timeout shrinks with the deadline across a long write.
+        let bytes = msg.encode();
+        let mut sent = 0;
+        while sent < bytes.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(IoStop::Timeout);
+            }
+            self.tcp.set_write_timeout(Some(left)).map_err(IoStop::Io)?;
+            match self.tcp.write(&bytes[sent..]) {
+                Ok(0) => return Err(IoStop::Io(ErrorKind::WriteZero.into())),
+                Ok(n) => sent += n,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err(IoStop::Timeout),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(IoStop::Io(e)),
+            }
+        }
+        Ok(())
     }
 
     /// The next message, by `deadline`.
@@ -126,7 +145,7 @@ impl Chan {
             let msg = self.conn.recv(self.deadline)?;
             match self.stream.on(msg).map_err(IoStop::Wire)? {
                 Event::Data { bytes, ack } => {
-                    self.conn.send(&ack)?;
+                    self.conn.send(&ack, self.deadline)?;
                     return Ok(Some(bytes));
                 }
                 Event::Closed => return Ok(None),
@@ -141,12 +160,12 @@ impl Chan {
         let max = (self.conn.device.max_payload.clamp(wire::MAX_PAYLOAD_V1, wire::MAX_PAYLOAD)) as usize;
         for chunk in bytes.chunks(max) {
             let msg = self.stream.write(chunk).map_err(IoStop::Wire)?;
-            self.conn.send(&msg)?;
+            self.conn.send(&msg, self.deadline)?;
             while self.stream.unacked {
                 let msg = self.conn.recv(self.deadline)?;
                 match self.stream.on(msg).map_err(IoStop::Wire)? {
                     Event::Data { bytes, ack } => {
-                        self.conn.send(&ack)?;
+                        self.conn.send(&ack, self.deadline)?;
                         self.early.extend_from_slice(&bytes);
                     }
                     Event::Closed => return Ok(false),
@@ -187,7 +206,7 @@ impl NativeAdb {
         // adbd does from its first `AUTH` on (with sums zero). Its `CNXN` says whether it's older.
         let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
         let mut hs = Handshake::default();
-        conn.send(&hs.start()).map_err(|e| not_run(e.text()))?;
+        conn.send(&hs.start(), deadline).map_err(|e| not_run(e.text()))?;
         let mut signed: Result<(), String> = Ok(());
         let mut sign = |token: &[u8]| match key.sign(token) {
             Ok(sig) => sig,
@@ -199,7 +218,7 @@ impl NativeAdb {
         loop {
             let msg = conn.recv(deadline).map_err(|e| not_run(format!("no handshake ({})", e.text())))?;
             match hs.on(msg, &mut sign, key.public_line(), !self.fallback).map_err(|e| not_run(e.to_string()))? {
-                Step::Send(m) => conn.send(&m).map_err(|e| not_run(e.text()))?,
+                Step::Send(m) => conn.send(&m, deadline).map_err(|e| not_run(e.text()))?,
                 Step::Online(device) => {
                     conn.dec.check = device.checks_sums();
                     conn.dec.max_payload = wire::MAX_PAYLOAD.max(device.max_payload);
@@ -224,11 +243,20 @@ impl NativeAdb {
         }
     }
 
-    /// A connection: a pooled one, else a new one.
-    fn conn(&self, deadline: Instant) -> Result<(Conn, bool), OpError> {
-        match self.take_pooled() {
+    /// A connection: a pooled one, else a new one (always a new one when `fresh`).
+    fn conn(&self, deadline: Instant, fresh: bool) -> Result<(Conn, bool), OpError> {
+        match if fresh { None } else { self.take_pooled() } {
             Some(c) => Ok((c, true)),
             None => self.connect(deadline).map(|c| (c, false)),
+        }
+    }
+
+    /// Drops every kept connection to this port: one found dead means the device restarted adbd,
+    /// and the others are as dead.
+    fn drop_pooled(&self) {
+        let dead = POOL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&self.addr);
+        for c in dead.into_iter().flatten() {
+            let _ = c.tcp.shutdown(Shutdown::Both);
         }
     }
 
@@ -236,11 +264,11 @@ impl NativeAdb {
     /// connection that turns out dead before the device answered the `OPEN` (adbd restarted, `adb
     /// root`) is replaced by a new one once: nothing ran on it.
     fn open(&self, service: &dyn Fn(&Device) -> String, deadline: Instant, what: &str) -> Result<Chan, OpError> {
-        let mut attempt = 0;
+        let mut fresh = false;
         loop {
-            let (mut conn, pooled) = self.conn(deadline)?;
+            let (mut conn, pooled) = self.conn(deadline, fresh)?;
             let (mut stream, open) = Stream::open(next_local(), &service(&conn.device));
-            let answered = conn.send(&open).and_then(|()| {
+            let answered = conn.send(&open, deadline).and_then(|()| {
                 loop {
                     let msg = conn.recv(deadline)?;
                     match stream.on(msg).map_err(IoStop::Wire)? {
@@ -256,7 +284,11 @@ impl NativeAdb {
                     self.give_back(conn);
                     return Err(OpError::NotRun(format!("`{what}`: adbd refused the service")));
                 }
-                Err(IoStop::Io(_)) if pooled && attempt == 0 => attempt += 1,
+                Err(IoStop::Io(_)) if pooled && !fresh => {
+                    // The retry is on a new connection, never on another kept one.
+                    self.drop_pooled();
+                    fresh = true;
+                }
                 Err(IoStop::Timeout) => return Err(OpError::Failed(format!("`{what}` timed out waiting for adbd; stopped it"))),
                 Err(e) => return Err(OpError::Failed(format!("`{what}`: {}", e.text()))),
             }
@@ -407,13 +439,27 @@ impl NativeAdb {
         static N: AtomicU64 = AtomicU64::new(0);
         let deadline = Instant::now() + limit;
         let tmp = format!("/data/local/tmp/simee-install-{}-{}.apk", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-        let pushed = self.push_file(apk, &tmp, limit)?;
+        // Best effort, and its failure never hides the operation's own result.
+        let remove = || {
+            let _ = self.shell_output(&format!("rm -f {tmp}"), HANDSHAKE);
+        };
+        let pushed = match self.push_file(apk, &tmp, limit) {
+            Ok(p) => p,
+            Err(e) => {
+                // NotRun: nothing reached the device. Any other stop may have left the file.
+                if !matches!(e, OpError::NotRun(_)) {
+                    remove();
+                }
+                return Err(e);
+            }
+        };
         if !pushed.ok {
+            remove();
             return Ok(pushed);
         }
         let left = |d: Instant| d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
         let installed = self.shell_output(&format!("pm install -r {tmp}"), left(deadline));
-        let _ = self.shell_output(&format!("rm -f {tmp}"), HANDSHAKE);
+        remove();
         let out = installed.map_err(|e| match e {
             // The APK is on the device and pm may have run: no second try through the binary.
             OpError::NotRun(why) => OpError::Failed(why),

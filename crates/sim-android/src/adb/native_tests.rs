@@ -28,6 +28,12 @@ struct Opts {
     refuse_key: bool,
     /// Lists no `shell_v2`: the old `shell:` service.
     no_shell_v2: bool,
+    /// Answers every `SEND` with a `FAIL` (a full data partition).
+    fail_send: bool,
+    /// Drops the connection in the middle of a `SEND`.
+    drop_send: bool,
+    /// Stops reading from the host at the first `SEND`, for good.
+    stall_send: bool,
 }
 
 #[derive(Default)]
@@ -292,6 +298,12 @@ impl Svc<'_> {
                 b"SEND" => {
                     let spec = String::from_utf8(self.data(len)?).expect("spec");
                     let (path, mode) = spec.rsplit_once(',').expect("path,mode");
+                    if self.dev.opts.stall_send {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                    if self.dev.opts.drop_send {
+                        return Err("dropped".into());
+                    }
                     let mut bytes = Vec::new();
                     loop {
                         let (id, len) = self.word()?.expect("DATA or DONE");
@@ -304,7 +316,7 @@ impl Svc<'_> {
                             other => panic!("{other:?} in SEND"),
                         }
                     }
-                    if path.starts_with("/system/") {
+                    if path.starts_with("/system/") || self.dev.opts.fail_send {
                         let msg = b"Read-only file system";
                         let mut r = b"FAIL".to_vec();
                         r.extend_from_slice(&(msg.len() as u32).to_le_bytes());
@@ -464,6 +476,87 @@ fn a_dead_kept_connection_is_replaced_without_running_twice() {
     }
     assert_eq!(adbd.state().services.len(), 3, "each command ran once");
     assert_eq!(adbd.state().connections, 3);
+}
+
+fn apk(dir: &std::path::Path, name: &str, bytes: &[u8]) -> PathBuf {
+    std::fs::write(dir.join(name), bytes).expect("write");
+    dir.join(name)
+}
+
+fn removed(adbd: &FakeAdbd) -> bool {
+    adbd.state().services.iter().any(|s| s.starts_with("shell,v2,raw:rm -f /data/local/tmp/simee-install-"))
+}
+
+#[test]
+fn install_removes_the_copy_after_a_failed_push_a_dropped_one_and_a_failed_pm() {
+    let dir = scratch("install-cleanup");
+    let adbd = FakeAdbd::start(Opts { fail_send: true, ..Opts::default() });
+    let ran = adbd.client().install(&apk(&dir, "a.apk", b"PK\x03\x04"), LIMIT).expect("ran");
+    assert!(!ran.ok && ran.text.contains("failed to copy"), "{ran:?}");
+    assert!(removed(&adbd), "rm after a refused push");
+
+    let adbd = FakeAdbd::start(Opts { drop_send: true, ..Opts::default() });
+    let err = adbd.client().install(&dir.join("a.apk"), LIMIT).expect_err("dropped");
+    assert!(matches!(err, OpError::Failed(_)), "{err:?}");
+    assert!(removed(&adbd), "rm after a push that died halfway");
+
+    let adbd = FakeAdbd::start(Opts::default());
+    let bad = adbd.client().install(&apk(&dir, "bad.apk", b"nope"), LIMIT).expect("ran");
+    assert!(!bad.ok);
+    assert!(removed(&adbd), "rm after a failed pm install");
+    assert!(adbd.state().files.is_empty());
+
+    // Nothing left the host: no rm.
+    let adbd = FakeAdbd::start(Opts::default());
+    assert!(matches!(adbd.client().install(&dir.join("missing.apk"), LIMIT), Err(OpError::NotRun(_))));
+    assert!(!removed(&adbd));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Handshaken connections to `adbd` that are dead on our side, put in the pool.
+fn pool_dead(adb: &NativeAdb, n: usize) {
+    for _ in 0..n {
+        let conn = adb.connect(Instant::now() + LIMIT).expect("connect");
+        let _ = conn.tcp.shutdown(Shutdown::Both);
+        adb.give_back(conn);
+    }
+}
+
+#[test]
+fn the_retry_after_a_dead_kept_connection_is_on_a_new_one() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    pool_dead(&adb, 2);
+    assert_eq!(adb.shell("echo fresh", LIMIT).map(|r| r.text), Ok("fresh\n".into()));
+    assert_eq!(adbd.state().services.len(), 1, "ran once");
+    assert_eq!(adbd.state().connections, 3, "two dead ones and a new one");
+    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&adb.addr).map(Vec::len)).unwrap_or(0);
+    assert_eq!(kept, 1, "the dead ones are gone, the new one kept");
+}
+
+#[test]
+fn a_write_to_a_peer_that_stopped_reading_times_out_at_the_deadline() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let tcp = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let (_peer, _) = listener.accept().expect("accept");
+    let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
+    let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 64 << 20]);
+    let t = Instant::now();
+    let err = conn.send(&msg, Instant::now() + Duration::from_millis(300)).expect_err("stalled");
+    assert!(matches!(err, IoStop::Timeout), "{}", err.text());
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_push_to_a_device_that_stops_reading_fails_within_its_deadline() {
+    let adbd = FakeAdbd::start(Opts { stall_send: true, ..Opts::default() });
+    let dir = scratch("stall");
+    let local = apk(&dir, "big.bin", &vec![7u8; 8 << 20]);
+    let t = Instant::now();
+    let err = adbd.client().push(&local, "/data/local/tmp/big.bin", Duration::from_millis(500)).expect_err("stalled");
+    assert!(matches!(&err, OpError::Failed(m) if m.contains("timed out")), "{err:?}");
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
