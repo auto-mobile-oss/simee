@@ -8,10 +8,12 @@
 //! is recorded in the status byte but counted in binary (Linux never sets it).
 //!
 //! The counter is computed from [`GuestNanos`] at each read, so nothing ticks between accesses:
-//! channel 0's interrupt is raised by [`Pit::poll`], which says when to call it next.
+//! channel 0's interrupt is raised by [`Pit::poll`], which says when to call it next, and
+//! [`Pit::set_waker`] tells the machine when a guest write moved that time. The time is read
+//! under the state lock and clamped to never go back, so two vCPUs' accesses count in order.
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::pio::{GuestNanos, PioDevice, ns_to_ticks, ticks_to_ns};
+use super::pio::{GuestNanos, PioDevice, Waker, ns_to_ticks, ticks_to_ns};
 use crate::irq::IrqLine;
 
 /// The PIT's input clock, in hertz.
@@ -181,19 +183,36 @@ impl Channel {
 struct State {
     ch: [Channel; 3],
     speaker: bool,
+    /// The latest time read: a reading behind it counts as no time passed.
+    last_now: u64,
+}
+
+impl State {
+    /// `raw`, read under the state lock, clamped to never go back.
+    fn now(&mut self, raw: u64) -> u64 {
+        self.last_now = self.last_now.max(raw);
+        self.last_now
+    }
 }
 
 pub struct Pit {
     state: Mutex<State>,
     time: Arc<dyn GuestNanos>,
     irq0: Arc<dyn IrqLine>,
+    waker: Mutex<Option<Waker>>,
 }
 
 impl Pit {
     /// A PIT counting `time`, channel 0's output on `irq0` (ISA IRQ 0). Channels 0 and 1 are
     /// gated on; channel 2 waits for port B.
     pub fn new(time: Arc<dyn GuestNanos>, irq0: Arc<dyn IrqLine>) -> Pit {
-        Pit { state: Mutex::new(State { ch: [Channel::new(true), Channel::new(true), Channel::new(false)], speaker: false }), time, irq0 }
+        let ch = [Channel::new(true), Channel::new(true), Channel::new(false)];
+        Pit { state: Mutex::new(State { ch, speaker: false, last_now: 0 }), time, irq0, waker: Mutex::new(None) }
+    }
+
+    /// Called after a guest write that changed channel 0's next deadline (a new count or mode).
+    pub fn set_waker(&self, waker: Waker) {
+        *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = Some(waker);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -203,9 +222,9 @@ impl Pit {
     /// Raises IRQ 0 (an edge) when channel 0 completed a period since the last call, and returns
     /// the guest time ([`GuestNanos`]) to call again at, `None` while channel 0 isn't counting.
     pub fn poll(&self) -> Option<u64> {
-        let now = self.time.now_ns();
         let (fire, next) = {
             let mut s = self.lock();
+            let now = s.now(self.time.now_ns());
             let c = &mut s.ch[0];
             let periods = c.periods(now);
             let fire = periods > c.fired;
@@ -303,8 +322,8 @@ impl Pit {
 
 impl PioDevice for Pit {
     fn read(&self, port: u16, data: &mut [u8]) {
-        let now = self.time.now_ns();
         let mut s = self.lock();
+        let now = s.now(self.time.now_ns());
         let v = match port {
             0x40..=0x42 => Self::read_count(&mut s.ch[usize::from(port - PIT_BASE)], now),
             PORT_B => {
@@ -324,16 +343,26 @@ impl PioDevice for Pit {
 
     fn write(&self, port: u16, data: &[u8]) {
         let Some(&v) = data.first() else { return };
-        let now = self.time.now_ns();
-        let mut s = self.lock();
-        match port {
-            0x40..=0x42 => Self::write_count(&mut s.ch[usize::from(port - PIT_BASE)], v, now),
-            PIT_CMD => Self::command(&mut s, v, now),
-            PORT_B => {
-                s.speaker = v & 2 != 0;
-                s.ch[2].set_gate(v & 1 != 0, now);
+        let moved = {
+            let mut s = self.lock();
+            let now = s.now(self.time.now_ns());
+            let before = s.ch[0].next_edge(now);
+            match port {
+                0x40..=0x42 => Self::write_count(&mut s.ch[usize::from(port - PIT_BASE)], v, now),
+                PIT_CMD => Self::command(&mut s, v, now),
+                PORT_B => {
+                    s.speaker = v & 2 != 0;
+                    s.ch[2].set_gate(v & 1 != 0, now);
+                }
+                _ => {}
             }
-            _ => {}
+            s.ch[0].next_edge(now) != before
+        };
+        if moved {
+            let waker = self.waker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(wake) = waker {
+                wake();
+            }
         }
     }
 }
@@ -477,5 +506,48 @@ mod tests {
         assert_eq!(inb(&b, PORT_B) & 0x20, 0);
         b.time.advance(ticks_to_ns(40, PIT_HZ));
         assert_eq!(inb(&b, PORT_B) & 0x20, 0x20);
+    }
+
+    /// A new channel 0 count or mode wakes the machine to poll again; channel 2 and port B,
+    /// which raise no interrupt, don't.
+    #[test]
+    fn a_write_that_moves_channel_0s_deadline_wakes_the_machine() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let b = board();
+        let woke = Arc::new(AtomicUsize::new(0));
+        let w = woke.clone();
+        b.pit.set_waker(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let woke = || woke.load(Ordering::SeqCst);
+        outb(&b, PORT_B, 1);
+        outb(&b, PIT_CMD, 0xb0);
+        outb(&b, 0x42, 0x10);
+        outb(&b, 0x42, 0x00);
+        assert_eq!(woke(), 0, "channel 2 raises nothing");
+        outb(&b, PIT_CMD, 0x34);
+        outb(&b, 0x40, 0x10);
+        assert_eq!(woke(), 0, "half a count changes nothing yet");
+        outb(&b, 0x40, 0x00);
+        assert_eq!(woke(), 1, "a full count arms channel 0");
+        outb(&b, PIT_CMD, 0x00); // latch channel 0: the deadline stays
+        assert_eq!(u16::from_le_bytes([inb(&b, 0x40), inb(&b, 0x40)]), 0x10);
+        assert_eq!(woke(), 1);
+        outb(&b, PIT_CMD, 0x34); // a new mode disarms it
+        assert_eq!(woke(), 2);
+    }
+
+    /// A reading behind the last one counts as no time passed: the count never runs back.
+    #[test]
+    fn the_count_never_runs_back_when_the_clock_does() {
+        let b = board();
+        outb(&b, PIT_CMD, 0x34);
+        outb(&b, 0x40, 0x00);
+        outb(&b, 0x40, 0x10);
+        b.time.advance(ticks_to_ns(0x100, PIT_HZ));
+        let read = |b: &Board| u16::from_le_bytes([inb(b, 0x40), inb(b, 0x40)]);
+        assert_eq!(read(&b), 0x0f00);
+        b.time.0.fetch_sub(ticks_to_ns(0x80, PIT_HZ), std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(read(&b), 0x0f00);
     }
 }

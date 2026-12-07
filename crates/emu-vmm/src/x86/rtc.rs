@@ -4,17 +4,21 @@
 //! The time is the host's wall clock when the board was built, carried forward by the guest's
 //! time ([`GuestNanos`]), so it stops with a frozen guest clock and agrees with the PIT and the
 //! PM timer, as the arm64 board's PL031 follows the guest clock's lead. A guest that sets the
-//! clock moves its offset, never the host's.
+//! clock moves its offset, never the host's: as on QEMU, register B's SET bit stops the clock
+//! and makes the time registers plain bytes, and clearing it sets the clock from them once, so a
+//! date written field by field never passes through an impossible one (January 31 to February
+//! 15 by way of February 31).
 //!
 //! What a Linux x86_64 kernel does with it (`mc146818_get_time`): wait while register A's
 //! update-in-progress bit is set, read seconds through year (and the century byte), read
 //! register B for BCD or binary and 12- or 24-hour, and decode. `rtc-cmos` later enables the
 //! update, alarm and periodic interrupts; their flags in register C are computed when read or
-//! when [`Rtc::poll`] runs, which says when to call it next. The other CMOS bytes are plain RAM.
+//! when [`Rtc::poll`] runs, which says when to call it next ([`Rtc::set_waker`] says when a
+//! guest write moved that time). The other CMOS bytes are plain RAM.
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::pio::{GuestNanos, PioDevice};
+use super::pio::{GuestNanos, PioDevice, Waker};
 use crate::irq::IrqLine;
 
 pub const RTC_INDEX: u16 = 0x70;
@@ -83,6 +87,16 @@ fn civil_from_days(z: i64) -> (i64, u8, u8) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// The days in `month` (1–12) of `year`, Gregorian.
+fn days_in_month(year: i64, month: u8) -> u8 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// (year, month, day) → days since 1970-01-01: `days_from_civil`.
 fn days_from_civil(y: i64, m: u8, d: u8) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -135,9 +149,89 @@ struct State {
     seen_ns: i128,
     /// The level last driven on IRQ 8.
     level: bool,
+    /// The latest guest time read: a reading behind it counts as no time passed.
+    last_now: u64,
 }
 
 impl State {
+    /// `raw`, read under the state lock, clamped to never go back.
+    fn now(&mut self, raw: u64) -> u64 {
+        self.last_now = self.last_now.max(raw);
+        self.last_now
+    }
+
+    /// Unix time in nanoseconds at guest time `now`.
+    fn wall(&self, now: u64) -> i128 {
+        self.base_ns + i128::from(now)
+    }
+
+    /// Whether register B's SET bit stops the clock.
+    fn set(&self) -> bool {
+        self.ram[usize::from(REG_B)] & B_SET != 0
+    }
+
+    /// Sets the clock to show `unix_ns` at guest time `now`. Flags for the jump aren't raised:
+    /// interrupts count from the new time.
+    fn move_to(&mut self, unix_ns: i128, now: u64) {
+        self.base_ns = unix_ns - i128::from(now);
+        self.seen_ns = unix_ns;
+    }
+
+    /// Time register `reg` of `c`, encoded as register B says.
+    fn encode_field(&self, reg: u8, c: &Civil) -> u8 {
+        match reg {
+            SEC => self.encode(c.sec),
+            MIN => self.encode(c.min),
+            HOUR => self.encode_hour(c.hour),
+            WDAY => self.encode(c.wday),
+            MDAY => self.encode(c.mday),
+            MONTH => self.encode(c.month),
+            YEAR => self.encode(c.year.rem_euclid(100) as u8),
+            CENTURY => self.encode(c.year.div_euclid(100).clamp(0, 99) as u8),
+            _ => 0,
+        }
+    }
+
+    /// Stores `c` in the time registers' bytes, as the clock reads while stopped.
+    fn store_time(&mut self, c: &Civil) {
+        for reg in [SEC, MIN, HOUR, WDAY, MDAY, MONTH, YEAR, CENTURY] {
+            self.ram[usize::from(reg)] = self.encode_field(reg, c);
+        }
+    }
+
+    /// The time the stored bytes say, each field held in range and the day within its month.
+    fn stored_time(&self) -> Civil {
+        let r = |reg: u8| self.ram[usize::from(reg)];
+        let year = i64::from(self.decode(r(CENTURY)).min(99)) * 100 + i64::from(self.decode(r(YEAR)).min(99));
+        let month = self.decode(r(MONTH)).clamp(1, 12);
+        Civil {
+            year,
+            month,
+            mday: self.decode(r(MDAY)).clamp(1, days_in_month(year, month)),
+            hour: self.decode_hour(r(HOUR)).min(23),
+            min: self.decode(r(MIN)).min(59),
+            sec: self.decode(r(SEC)).min(59),
+            wday: self.decode(r(WDAY)),
+        }
+    }
+
+    /// The guest time [`Rtc::poll`] asks to be called at next, from guest time `now`.
+    fn next_deadline(&self, now: u64) -> Option<u64> {
+        let wall = self.wall(now);
+        let b = self.ram[usize::from(REG_B)];
+        let mut next: Option<i128> = None;
+        if b & (B_UIE | B_AIE) != 0 {
+            next = Some((wall.div_euclid(NS) + 1) * NS);
+        }
+        if b & B_PIE != 0
+            && let Some(p) = self.period_ns()
+        {
+            let t = (wall.div_euclid(p) + 1) * p;
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
+        next.and_then(|n| u64::try_from(n - self.base_ns).ok())
+    }
+
     fn binary(&self) -> bool {
         self.ram[usize::from(REG_B)] & B_DM_BINARY != 0
     }
@@ -221,6 +315,7 @@ pub struct Rtc {
     state: Mutex<State>,
     time: Arc<dyn GuestNanos>,
     irq: Arc<dyn IrqLine>,
+    waker: Mutex<Option<Waker>>,
 }
 
 impl Rtc {
@@ -239,15 +334,18 @@ impl Rtc {
         ram[usize::from(REG_B)] = B_24H;
         ram[usize::from(REG_D)] = D_VRT;
         let base_ns = unix_ns - i128::from(time.now_ns());
-        Rtc { state: Mutex::new(State { index: 0, ram, base_ns, seen_ns: unix_ns, level: false }), time, irq }
+        let state = State { index: 0, ram, base_ns, seen_ns: unix_ns, level: false, last_now: 0 };
+        Rtc { state: Mutex::new(state), time, irq, waker: Mutex::new(None) }
+    }
+
+    /// Called after a guest write that changed [`Rtc::poll`]'s answer: the update, alarm or
+    /// periodic interrupt enabled or disabled, a new periodic rate, or the time set.
+    pub fn set_waker(&self, waker: Waker) {
+        *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = Some(waker);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn wall(&self, s: &State) -> i128 {
-        s.base_ns + i128::from(self.time.now_ns())
     }
 
     /// Brings register C up to date, raising IRQ 8 for an enabled event, and returns the guest
@@ -255,21 +353,11 @@ impl Rtc {
     /// interrupt is enabled, the next periodic interval while that one is; `None` otherwise.
     pub fn poll(&self) -> Option<u64> {
         let mut s = self.lock();
-        let wall = self.wall(&s);
+        let now = s.now(self.time.now_ns());
+        let wall = s.wall(now);
         s.catch_up(wall);
         self.update(&mut s);
-        let b = s.ram[usize::from(REG_B)];
-        let mut next: Option<i128> = None;
-        if b & (B_UIE | B_AIE) != 0 {
-            next = Some((wall.div_euclid(NS) + 1) * NS);
-        }
-        if b & B_PIE != 0
-            && let Some(p) = s.period_ns()
-        {
-            let t = (wall.div_euclid(p) + 1) * p;
-            next = Some(next.map_or(t, |n| n.min(t)));
-        }
-        next.and_then(|n| u64::try_from(n - s.base_ns).ok())
+        s.next_deadline(now)
     }
 
     fn update(&self, s: &mut State) {
@@ -280,21 +368,17 @@ impl Rtc {
         }
     }
 
-    fn read_reg(&self, s: &mut State, reg: u8) -> u8 {
-        let wall = self.wall(s);
-        let secs = i64::try_from(wall.div_euclid(NS)).unwrap_or(0);
-        let c = Civil::from_unix(secs);
+    fn read_reg(&self, s: &mut State, reg: u8, now: u64) -> u8 {
+        let wall = s.wall(now);
         match reg {
-            SEC => s.encode(c.sec),
-            MIN => s.encode(c.min),
-            HOUR => s.encode_hour(c.hour),
-            WDAY => s.encode(c.wday),
-            MDAY => s.encode(c.mday),
-            MONTH => s.encode(c.month),
-            YEAR => s.encode(c.year.rem_euclid(100) as u8),
-            CENTURY => s.encode(c.year.div_euclid(100).clamp(0, 99) as u8),
+            // While SET is on the clock is stopped: the time reads as the bytes stored.
+            SEC | MIN | HOUR | WDAY | MDAY | MONTH | YEAR | CENTURY if s.set() => s.ram[usize::from(reg)],
+            SEC | MIN | HOUR | WDAY | MDAY | MONTH | YEAR | CENTURY => {
+                let c = Civil::from_unix(i64::try_from(wall.div_euclid(NS)).unwrap_or(0));
+                s.encode_field(reg, &c)
+            }
             REG_A => {
-                let in_update = s.ram[usize::from(REG_B)] & B_SET == 0 && wall.rem_euclid(NS) >= NS - UIP_NS;
+                let in_update = !s.set() && wall.rem_euclid(NS) >= NS - UIP_NS;
                 s.ram[usize::from(REG_A)] & !A_UIP | if in_update { A_UIP } else { 0 }
             }
             REG_C => {
@@ -308,27 +392,39 @@ impl Rtc {
         }
     }
 
-    fn write_reg(&self, s: &mut State, reg: u8, v: u8) {
-        let wall = self.wall(s);
-        let secs = i64::try_from(wall.div_euclid(NS)).unwrap_or(0);
-        let mut c = Civil::from_unix(secs);
+    /// A write to a register, as QEMU's `cmos_ioport_write` does it: while register B's SET is
+    /// on, the time registers are plain bytes and the clock is stopped; clearing SET sets the
+    /// clock from them, once. A time field written with SET off applies at once, the day of the
+    /// month held within the month so no field rolls another over.
+    fn write_reg(&self, s: &mut State, reg: u8, v: u8, now: u64) {
+        let wall = s.wall(now);
         match reg {
-            SEC => c.sec = s.decode(v).min(59),
-            MIN => c.min = s.decode(v).min(59),
-            HOUR => c.hour = s.decode_hour(v).min(23),
-            MDAY => c.mday = s.decode(v),
-            MONTH => c.month = s.decode(v),
-            YEAR => c.year = c.year.div_euclid(100) * 100 + i64::from(s.decode(v)),
-            CENTURY => c.year = i64::from(s.decode(v)) * 100 + c.year.rem_euclid(100),
-            // The day of the week follows the date here.
-            WDAY => return,
-            REG_A => {
-                s.ram[usize::from(REG_A)] = v & !A_UIP;
-                return;
+            // The day of the week follows the date when the clock runs.
+            WDAY if !s.set() => {}
+            SEC | MIN | HOUR | WDAY | MDAY | MONTH | YEAR | CENTURY if s.set() => s.ram[usize::from(reg)] = v,
+            SEC | MIN | HOUR | MDAY | MONTH | YEAR | CENTURY => {
+                let secs = wall.div_euclid(NS);
+                let c = Civil::from_unix(i64::try_from(secs).unwrap_or(0));
+                s.store_time(&c);
+                s.ram[usize::from(reg)] = v;
+                let to = s.stored_time().to_unix();
+                s.move_to(i128::from(to) * NS + wall.rem_euclid(NS), now);
             }
+            REG_A => s.ram[usize::from(REG_A)] = v & !A_UIP,
             REG_B => {
                 // Interrupts enabled from here on count from now, not from boot.
                 s.catch_up(wall);
+                let was_set = s.set();
+                if v & B_SET != 0 && !was_set {
+                    // Stop the clock where it is: its fields become the stored bytes.
+                    let c = Civil::from_unix(i64::try_from(wall.div_euclid(NS)).unwrap_or(0));
+                    s.store_time(&c);
+                } else if v & B_SET == 0 && was_set {
+                    // Start it from the stored bytes (in the mode they were written in), keeping
+                    // the running second's fraction, as QEMU does.
+                    let to = s.stored_time().to_unix();
+                    s.move_to(i128::from(to) * NS + wall.rem_euclid(NS), now);
+                }
                 s.ram[usize::from(REG_B)] = v;
                 let c_reg = s.ram[usize::from(REG_C)];
                 if c_reg & v & (C_PF | C_AF | C_UF) == 0 {
@@ -337,27 +433,21 @@ impl Rtc {
                     s.ram[usize::from(REG_C)] |= C_IRQF;
                 }
                 self.update(s);
-                return;
             }
-            REG_C | REG_D => return,
-            _ => {
-                s.ram[usize::from(reg & 0x7f)] = v;
-                return;
-            }
+            REG_C | REG_D => {}
+            _ => s.ram[usize::from(reg & 0x7f)] = v,
         }
-        let moved = i128::from(c.to_unix() - secs) * NS;
-        s.base_ns += moved;
-        s.seen_ns += moved;
     }
 }
 
 impl PioDevice for Rtc {
     fn read(&self, port: u16, data: &mut [u8]) {
         let mut s = self.lock();
+        let now = s.now(self.time.now_ns());
         let v = match port {
             RTC_DATA => {
                 let reg = s.index;
-                self.read_reg(&mut s, reg)
+                self.read_reg(&mut s, reg, now)
             }
             // The index port is write-only.
             _ => 0xff,
@@ -370,15 +460,26 @@ impl PioDevice for Rtc {
 
     fn write(&self, port: u16, data: &[u8]) {
         let Some(&v) = data.first() else { return };
-        let mut s = self.lock();
-        match port {
-            // Bit 7 is the NMI mask: there is no NMI source on this board to mask.
-            RTC_INDEX => s.index = v & 0x7f,
-            RTC_DATA => {
-                let reg = s.index;
-                self.write_reg(&mut s, reg, v);
+        let moved = {
+            let mut s = self.lock();
+            let now = s.now(self.time.now_ns());
+            let before = s.next_deadline(now);
+            match port {
+                // Bit 7 is the NMI mask: there is no NMI source on this board to mask.
+                RTC_INDEX => s.index = v & 0x7f,
+                RTC_DATA => {
+                    let reg = s.index;
+                    self.write_reg(&mut s, reg, v, now);
+                }
+                _ => {}
             }
-            _ => {}
+            s.next_deadline(now) != before
+        };
+        if moved {
+            let waker = self.waker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(wake) = waker {
+                wake();
+            }
         }
     }
 }
@@ -536,5 +637,94 @@ mod tests {
         b.rtc.poll();
         assert!(b.irq.level());
         assert_eq!(cmos_read(&b, REG_C), C_IRQF | C_AF | C_UF);
+    }
+
+    /// Unix nanoseconds at `y-m-d h:mi:se` UTC, plus half a second.
+    fn unix(y: i64, m: u8, d: u8, h: i64, mi: i64, se: i64) -> i128 {
+        i128::from(days_from_civil(y, m, d) * 86_400 + h * 3600 + mi * 60 + se) * NS + NS / 2
+    }
+
+    fn board_at(unix_ns: i128) -> Board {
+        let time = Arc::new(ManualNanos::default());
+        let irq = Arc::new(CountLine::default());
+        let rtc = Arc::new(Rtc::at(time.clone(), irq.clone(), unix_ns));
+        let mut bus = PioBus::new();
+        bus.insert(RTC_INDEX, 2, rtc.clone());
+        Board { bus, time, irq, rtc }
+    }
+
+    /// `mc146818_set_time` (drivers/rtc/rtc-mc146818-lib.c): SET on, year, month, day, hour,
+    /// minute, second (and the century byte), SET off.
+    fn linux_set(b: &Board, (year, month, day, h, m, s): (u16, u8, u8, u8, u8, u8)) {
+        let ctrl = cmos_read(b, REG_B);
+        cmos_write(b, REG_B, ctrl | B_SET);
+        let e = |v: u8| if ctrl & B_DM_BINARY != 0 { v } else { to_bcd(v) };
+        let fields =
+            [(YEAR, (year % 100) as u8), (MONTH, month), (MDAY, day), (HOUR, h), (MIN, m), (SEC, s), (CENTURY, (year / 100) as u8)];
+        for (reg, v) in fields {
+            cmos_write(b, reg, e(v));
+        }
+        cmos_write(b, REG_B, ctrl & !B_SET);
+    }
+
+    #[test]
+    fn setting_february_15_from_january_31_lands_on_february_15() {
+        let b = board_at(unix(2026, 1, 31, 12, 0, 0));
+        linux_set(&b, (2026, 2, 15, 8, 30, 0));
+        assert_eq!(linux_read(&b), (2026, 2, 15, 8, 30, 0));
+        assert_eq!(cmos_read(&b, WDAY), 1, "a Sunday");
+        // A month written alone with SET off holds the day within February, not March 3.
+        let b = board_at(unix(2026, 1, 31, 12, 0, 0));
+        cmos_write(&b, MONTH, 0x02);
+        assert_eq!(linux_read(&b), (2026, 2, 28, 12, 0, 0));
+    }
+
+    #[test]
+    fn february_29_of_a_leap_year_set_from_a_common_year_stays() {
+        let b = board_at(unix(2027, 1, 31, 12, 0, 0));
+        linux_set(&b, (2028, 2, 29, 23, 59, 30));
+        assert_eq!(linux_read(&b), (2028, 2, 29, 23, 59, 30));
+        b.time.advance(30 * 1_000_000_000);
+        assert_eq!(linux_read(&b), (2028, 3, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn the_clock_stands_still_while_set_is_on() {
+        let b = board();
+        cmos_write(&b, REG_B, B_24H | B_SET);
+        b.time.advance(5 * 1_000_000_000);
+        assert_eq!(cmos_read(&b, SEC), 0x58, "frozen at the second SET stopped it");
+        assert_eq!(cmos_read(&b, REG_A) & A_UIP, 0);
+        cmos_write(&b, MIN, 0x30);
+        assert_eq!(cmos_read(&b, MIN), 0x30, "a field written reads back as written");
+        cmos_write(&b, REG_B, B_24H);
+        // Running again from the bytes: 23:30:58.5, the five seconds under SET not counted.
+        assert_eq!(linux_read(&b), (2026, 12, 6, 23, 30, 58));
+        b.time.advance(1_000_000_000);
+        assert_eq!(linux_read(&b), (2026, 12, 6, 23, 30, 59));
+    }
+
+    #[test]
+    fn a_write_that_moves_the_next_deadline_wakes_the_machine() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let b = board();
+        let woke = Arc::new(AtomicUsize::new(0));
+        let w = woke.clone();
+        b.rtc.set_waker(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let woke = || woke.load(Ordering::SeqCst);
+        cmos_write(&b, 0x40, 0xa5);
+        cmos_write(&b, REG_A, 0x26);
+        assert_eq!(woke(), 0, "RAM and an unchanged rate move nothing");
+        cmos_write(&b, REG_B, B_24H | B_UIE);
+        assert_eq!(woke(), 1, "UIE on");
+        cmos_write(&b, REG_B, B_24H | B_UIE | B_PIE);
+        assert_eq!(woke(), 2, "PIE on: the 1024 Hz period comes first");
+        cmos_write(&b, REG_A, 0x2f);
+        assert_eq!(woke(), 3, "a slower rate");
+        cmos_write(&b, REG_B, B_24H);
+        assert_eq!(woke(), 4, "all off");
+        assert_eq!(b.rtc.poll(), None);
     }
 }

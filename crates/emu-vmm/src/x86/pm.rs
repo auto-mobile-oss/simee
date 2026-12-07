@@ -8,14 +8,18 @@
 //! resets by writing `RESET_VALUE` to `0xcf9` (the ACPI reset, and `reboot=pci`'s read-modify-write).
 //! Power-off and reset go to the machine as a [`StopReason`].
 //!
-//! The PM timer counts at 3.579545 MHz from [`GuestNanos`] and is 32 bits wide, wrapping at
-//! 2^32. Its overflow status (`TMR_STS`) is not raised: Linux never enables it.
+//! The PM timer counts at 3.579545 MHz from [`GuestNanos`] and is 24 bits wide, wrapping at
+//! 2^24, as the FADT says (no `TMR_VAL_EXT`) and as stock's (QEMU's) is. Its overflow status
+//! (`TMR_STS`) is not raised: Linux never enables it.
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::layout::{PM_TMR, PM_TMR_HZ, PM1A_CNT, PM1A_EVT, RESET_PORT, SLP_TYP_S5};
 use super::pio::{GuestNanos, PioDevice, ns_to_ticks};
 use crate::irq::IrqLine;
 use crate::vcpu::StopReason;
+
+/// The PM timer's width: 24 bits, as the FADT's flags (no `TMR_VAL_EXT`) declare.
+pub const PM_TMR_MASK: u32 = 0x00ff_ffff;
 
 /// PM1 status and enable bits (ACPI 6.5 4.8.3.1).
 pub const TMR_STS: u16 = 1 << 0;
@@ -58,9 +62,9 @@ impl Pm {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The PM timer's value now.
+    /// The PM timer's value now: 24 bits, the upper byte reading zero.
     pub fn timer(&self) -> u32 {
-        ns_to_ticks(self.time.now_ns(), u64::from(PM_TMR_HZ)) as u32
+        ns_to_ticks(self.time.now_ns(), u64::from(PM_TMR_HZ)) as u32 & PM_TMR_MASK
     }
 
     /// Sets PM1 status bits (a host-side event such as a power-button press), raising the SCI
@@ -200,15 +204,15 @@ mod tests {
     }
 
     /// `acpi_pm_read` / `acpi_pm_read_verified`: 32-bit reads that count at 3.579545 MHz and
-    /// wrap at 2^32.
+    /// wrap at 2^24 (`ACPI_PM_MASK`, with the FADT's `TMR_VAL_EXT` clear).
     #[test]
-    fn the_pm_timer_counts_and_wraps_at_32_bits() {
+    fn the_pm_timer_counts_and_wraps_at_24_bits() {
         let b = board();
         assert_eq!(inl(&b, PM_TMR), 0);
         b.time.advance(1_000_000_000);
-        assert_eq!(inl(&b, PM_TMR), PM_TMR_HZ);
-        b.time.advance(ticks_to_ns((1 << 32) - u64::from(PM_TMR_HZ) - 1, u64::from(PM_TMR_HZ)));
-        assert_eq!(inl(&b, PM_TMR), u32::MAX);
+        assert_eq!(inl(&b, PM_TMR), PM_TMR_HZ & PM_TMR_MASK);
+        b.time.advance(ticks_to_ns((1 << 24) * 2 - u64::from(PM_TMR_HZ) - 1, u64::from(PM_TMR_HZ)));
+        assert_eq!(inl(&b, PM_TMR), PM_TMR_MASK, "the top byte reads zero");
         b.time.advance(ticks_to_ns(2, u64::from(PM_TMR_HZ)));
         assert_eq!(inl(&b, PM_TMR), 1, "wrapped");
         // A byte read of the low byte agrees with the 32-bit one.

@@ -77,9 +77,10 @@ impl Chip {
 
     fn command(&mut self, v: u8) {
         if v & 0x10 != 0 {
-            // ICW1: the mask, requests and in-service bits clear; the ICWs follow.
+            // ICW1: the mask, edge requests and in-service bits clear; the ICWs follow. A
+            // level-triggered input still held high stays requested (QEMU's `irr &= elcr`).
             self.imr = 0;
-            self.irr = 0;
+            self.irr &= self.elcr;
             self.isr = 0;
             self.auto_eoi = false;
             self.read_isr = false;
@@ -373,5 +374,23 @@ mod tests {
         assert!(out.level(), "a level input still asserted requests again after EOI");
         pic.set_irq(3, false);
         assert!(!out.level());
+    }
+
+    /// ICW1 drops edge requests but not a level input still held high (QEMU's `irr &= elcr`): a
+    /// re-initialization doesn't lose a shared PCI interrupt that is asserted.
+    #[test]
+    fn icw1_keeps_level_triggered_requests() {
+        let (bus, pic, out) = board();
+        outb(&bus, ELCR, 1 << 5);
+        pic.set_irq(5, true);
+        pic.set_irq(4, true);
+        outb(&bus, MASTER_CMD, 0x0a); // OCW3: read IRR
+        assert_eq!(inb(&bus, MASTER_CMD), 1 << 5 | 1 << 4);
+        linux_init(&bus);
+        outb(&bus, MASTER_CMD, 0x0a);
+        assert_eq!(inb(&bus, MASTER_CMD), 1 << 5, "the edge request is gone, the level one stays");
+        outb(&bus, MASTER_DATA, !(1 << 5));
+        assert!(out.level());
+        assert_eq!(pic.acknowledge(), 0x35);
     }
 }

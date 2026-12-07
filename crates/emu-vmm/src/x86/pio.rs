@@ -125,6 +125,10 @@ pub trait GuestNanos: Send + Sync {
     fn now_ns(&self) -> u64;
 }
 
+/// Called after a guest write moved the time a timer's `poll` asks to be called at (the PIT's,
+/// the RTC's), so the machine polls it again; never with the device's lock held.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 /// [`GuestNanos`] from the machine's [`GuestClock`]: host time since `origin`, moved by however
 /// far the guest's clock leads the host's (steps, freezes and rates). Never goes backwards.
 pub struct ClockNanos {
