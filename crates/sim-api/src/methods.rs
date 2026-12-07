@@ -270,17 +270,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
+         settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
         "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to \
-         settle), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
+         settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
          companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless \
          admitted, wait waits",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
-         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), park_spare?, set?; \
-         Android: first_port?(5554)",
+         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
+         park_spare?, set?; Android: first_port?(5554)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
@@ -417,12 +417,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "settle",
-        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set?",
+        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
          only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). \
          Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own \
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
-         running in place of SpringBoard",
+         running in place of SpringBoard. settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone",
     ),
     (
         "profile",

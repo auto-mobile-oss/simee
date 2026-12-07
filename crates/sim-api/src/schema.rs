@@ -88,7 +88,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" => Bool,
+        "ui_trace" | "settle_trace" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
