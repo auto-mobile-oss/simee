@@ -1,7 +1,10 @@
 //! A device's shared pointer mark, locked (#2192): `<device data>/simee/pointer-mark` holds the
-//! [`Mover`] that last moved the pointer, and its `flock`, held from before a call's first move to
-//! its end, keeps two simee processes (a server, the desktop, a CLI call) from moving one pointer
-//! at once. While a call leaves a button held, the input worker keeps the lock ([`Kept`]) for the
+//! [`Mover`] that last moved the pointer, and the OS file lock (flock on unix, `LockFileEx` on
+//! Windows) on `pointer-mark.lock` beside it, held from before a call's first move to its end,
+//! keeps two simee processes (a server, the desktop, a CLI call) from moving one pointer at once.
+//! The text and the lock are separate files because a Windows lock is mandatory: nobody else could
+//! read a locked mark to see that its holder keeps a button down. The kernel drops the lock when
+//! its holder exits, however it exits. While a call leaves a button held, the input worker keeps the lock ([`Kept`]) for the
 //! boot it was taken in, so no other process homes through the button. The iOS backend's
 //! `pointer` and `scroll` use it; the decisions here (wait, refuse, keep, let go) need only a file,
 //! so they are tested on any host.
@@ -18,7 +21,10 @@ use sim_core::reuse::BootKey;
 /// A device's pointer mark, locked by this process for one call. Released on drop, or kept by
 /// [`PointerMark::finish`] while the call leaves a button held.
 pub(crate) struct PointerMark {
-    file: File,
+    /// The open `pointer-mark.lock`, locked.
+    lock: File,
+    /// The open mark file, written only while `lock` is held.
+    text: File,
     path: PathBuf,
     boot: Option<BootKey>,
     /// The mark as read when taken (`None`: none yet, or unreadable, so the call homes).
@@ -31,7 +37,8 @@ pub(crate) struct PointerMark {
 /// The mark's lock, kept by the input worker between calls while a button is held: for the boot
 /// it was taken in, and only while the mark file is the one it locked.
 pub(crate) struct Kept {
-    file: File,
+    lock: File,
+    text: File,
     path: PathBuf,
     boot: Option<BootKey>,
     /// The mark written last, which says a button is held.
@@ -43,7 +50,7 @@ impl Kept {
     /// (shut down, erased, deleted or rebooted), so the guest let go of it.
     pub(crate) fn release(mut self) {
         if let Some(mark) = self.mark {
-            write(&mut self.file, Mover { press: Press::Up, ..mark });
+            write(&mut self.text, Mover { press: Press::Up, ..mark });
         }
     }
 
@@ -59,20 +66,32 @@ impl Kept {
     }
 
     /// Whether this lock still guards the device's mark at `path` in `boot`: not after a reboot,
-    /// or once the file was removed (an `erase` wipes the device's data) and maybe made again.
+    /// or once either file was removed (an `erase` wipes the device's data) and maybe made again.
     fn guards(&self, path: &Path, boot: Option<BootKey>) -> bool {
-        use sim_core::hostfs::MetadataExt;
-        let same_file = match (self.file.metadata(), std::fs::metadata(path)) {
-            (Ok(kept), Ok(now)) => (kept.dev(), kept.ino()) == (now.dev(), now.ino()),
-            _ => false,
-        };
-        boot.is_some() && boot == self.boot && self.path == path && same_file
+        boot.is_some() && boot == self.boot && self.path == path && same_file(&self.lock, &lock_path(path)) && same_file(&self.text, path)
     }
+}
+
+/// Whether the open `file` is the one at `path` now (Windows has no inode: there an open file
+/// can't be removed, so the path is always the same file).
+fn same_file(file: &File, path: &Path) -> bool {
+    use sim_core::hostfs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(kept), Ok(now)) => (kept.dev(), kept.ino()) == (now.dev(), now.ino()),
+        _ => false,
+    }
+}
+
+/// The lock file beside the mark at `path`: `pointer-mark.lock`.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
 }
 
 impl PointerMark {
     /// Takes the mark at `path` for process `owner` in `boot`: the lock `kept` (this process's,
-    /// while it holds a button) when it still guards the mark, else the file's lock, waiting up to
+    /// while it holds a button) when it still guards the mark, else `pointer-mark.lock`'s, waiting up to
     /// `wait` for another process that moves the pointer or clicks. `None` at once when that
     /// process holds a button between calls ([`pointer::held_elsewhere`]), which a wait wouldn't
     /// end. A `kept` lock that no longer guards the mark is let go ([`Kept::release`]).
@@ -85,7 +104,7 @@ impl PointerMark {
     ) -> Result<Option<Self>, String> {
         if let Some(k) = kept.take() {
             if k.guards(path, boot) {
-                return Ok(Some(Self::read(k.file, path, boot)));
+                return Ok(Some(Self::read(k.lock, k.text, path, boot)));
             }
             k.release();
         }
@@ -93,10 +112,11 @@ impl PointerMark {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(fail)?;
         }
-        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path).map_err(fail)?;
+        let open = |at: &Path| OpenOptions::new().create(true).truncate(false).read(true).write(true).open(at).map_err(fail);
+        let lock = open(&lock_path(path))?;
         let deadline = Instant::now() + wait;
         loop {
-            match file.try_lock() {
+            match lock.try_lock() {
                 Ok(()) => break,
                 Err(TryLockError::WouldBlock) if pointer::held_elsewhere(&std::fs::read_to_string(path).unwrap_or_default(), owner) => {
                     return Ok(None);
@@ -111,14 +131,21 @@ impl PointerMark {
                 Err(TryLockError::Error(e)) => return Err(fail(e)),
             }
         }
-        Ok(Some(Self::read(file, path, boot)))
+        // Opened once the lock is held, so a removed mark file is made again under it.
+        let text = open(path)?;
+        Ok(Some(Self::read(lock, text, path, boot)))
     }
 
-    /// The locked mark `file`, with the mark it holds read from its start.
-    fn read(mut file: File, path: &Path, boot: Option<BootKey>) -> Self {
-        let mut text = String::new();
-        let last = file.rewind().and_then(|()| file.read_to_string(&mut text)).ok().and_then(|_| Mover::parse(&text));
-        Self { file, path: path.to_owned(), boot, last, mine: None }
+    /// The mark file `text` under the held `lock`, with the mark it holds read from its start.
+    fn read(lock: File, mut text: File, path: &Path, boot: Option<BootKey>) -> Self {
+        let mut s = String::new();
+        let last = text.rewind().and_then(|()| text.read_to_string(&mut s)).ok().and_then(|_| Mover::parse(&s));
+        Self { lock, text, path: path.to_owned(), boot, last, mine: None }
+    }
+
+    /// The boot the mark was taken in: the one a call records what it leaves held under.
+    pub(crate) fn boot(&self) -> Option<BootKey> {
+        self.boot
     }
 
     /// The mark as read when taken.
@@ -131,7 +158,7 @@ impl PointerMark {
     /// be (the next call homes).
     pub(crate) fn claim(&mut self, owner: u64, press: Press) -> Option<Mover> {
         let mine = Mover { press, ..Mover::next(self.last, owner) };
-        let written = write(&mut self.file, mine);
+        let written = write(&mut self.text, mine);
         self.last = Some(mine);
         self.mine = Some(mine);
         written.then_some(mine)
@@ -147,9 +174,9 @@ impl PointerMark {
         if let Some(mark) = mark
             && self.mine.is_some_and(|mine| mine.press != press)
         {
-            write(&mut self.file, mark);
+            write(&mut self.text, mark);
         }
-        matches!(held, Held::Down { .. }).then_some(Kept { file: self.file, path: self.path, boot: self.boot, mark })
+        matches!(held, Held::Down { .. }).then_some(Kept { lock: self.lock, text: self.text, path: self.path, boot: self.boot, mark })
     }
 }
 
@@ -214,14 +241,18 @@ mod tests {
         let path = dir.path().join("simee").join("pointer-mark");
         let (mut server, mut desktop) = (None, None);
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
+        assert_eq!(mark.boot(), boot(1), "the call's boot, read once");
         mark.claim(SERVER, Press::during(Held::Nothing, true)).unwrap();
         server = mark.finish(down());
         assert!(server.is_some(), "a held button keeps the lock");
+        assert!(lock_path(&path).is_file(), "the lock is its own file");
+        // Read while another handle holds the lock: on Windows a locked file can't be read.
         assert_eq!(mark_at(&path).map(|m| m.press), Some(Press::Held));
         let started = Instant::now();
         assert!(take(&path, DESKTOP, boot(1), &mut desktop).unwrap().is_none(), "held elsewhere");
         assert!(started.elapsed() < NO_WAIT, "turned away without waiting");
         let mut up = take(&path, SERVER, boot(1), &mut server).unwrap().expect("the server's own lock");
+        assert_eq!(up.boot(), boot(1), "the kept lock's boot");
         assert_eq!(up.last().map(|m| (m.owner, m.press)), Some((SERVER, Press::Held)));
         up.claim(SERVER, Press::during(down(), false));
         assert!(up.finish(Held::Nothing).is_none(), "`up`: the lock goes");
@@ -335,5 +366,24 @@ mod tests {
         assert!(server.is_none(), "the stale lock is gone");
         drop(desktop);
         assert!(take(&path, SERVER, boot(1), &mut server).unwrap().is_some());
+    }
+
+    /// The mark file alone removed (its lock file left): the kept lock guards nothing either, since
+    /// the others read a mark it no longer writes. (Unix: Windows doesn't remove an open file.)
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_mark_text_drops_the_kept_lock() {
+        let dir = Scratch::new("7");
+        let path = dir.path().join("pointer-mark");
+        let mut server = None;
+        let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
+        mark.claim(SERVER, Press::Pressing);
+        server = mark.finish(down());
+        std::fs::remove_file(&path).unwrap();
+        let next = take(&path, SERVER, boot(1), &mut server).unwrap().expect("the lock, let go and taken again");
+        assert!(next.last().is_none(), "a new, empty mark");
+        assert!(server.is_none(), "the stale lock is gone");
+        drop(next);
+        assert!(take(&path, DESKTOP, boot(1), &mut None).unwrap().is_some());
     }
 }

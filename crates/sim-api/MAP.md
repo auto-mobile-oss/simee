@@ -26,7 +26,7 @@ the JSON-lines unix socket API:
   - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
-- the device's shared pointer mark, locked (`pointer_mark.rs`, #2192): the iOS `pointer` and `scroll` calls wait for, refuse, keep and let go of it there, tested on any host
+- the device's shared pointer mark (`pointer-mark`) and its lock (`pointer-mark.lock`) (`pointer_mark.rs`, #2192): the iOS `pointer` and `scroll` calls wait for, refuse, keep and let go of it there, tested on any host
 - the iOS backend's methods (`ios.rs`; `ios/golden.rs`: `golden_ensure`, `golden_list` and `boot_many {clone_from}`'s clones, #1100; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139)
 - the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections; `android_vm_profile.rs`: `profile_vm`, emu's hypervisor samples symbolized with the guest's kallsyms into folded stacks and a Perfetto trace, #186)
 - the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`)

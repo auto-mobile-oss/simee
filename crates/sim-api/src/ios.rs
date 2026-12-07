@@ -2748,7 +2748,7 @@ fn wheel_on(input: &mut Input, udid: &str, at: Point, dx: f64, dy: f64) -> Resul
     if plan.is_empty() {
         return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
     }
-    let Some(mut mark) = hold_mark(input, udid)? else {
+    let Some(mut mark) = hold_mark(input, boot)? else {
         return Ok(None);
     };
     pointer_marked(input, udid, &json!({"x": at.x, "y": at.y}), &mut mark)?;
@@ -2932,12 +2932,12 @@ const HELD_ELSEWHERE: &str = "another simee process (a server's `pointer {action
      device, and moving the pointer now would drag it: that process's `pointer {action: up}` lets go (so does that process \
      exiting)";
 
-/// Takes `udid`'s pointer mark (`<data>/simee/pointer-mark`, [`PointerMark::hold`]): the lock this
+/// Takes the input worker's device's pointer mark (`<data>/simee/pointer-mark`, locked by `pointer-mark.lock`,
+/// [`PointerMark::hold`]) in `boot`, the device's boot as the call read it once: the lock this
 /// worker kept while it holds a button in this boot, else the file's, waiting up to
 /// [`MARK_WAIT`] for another process that moves the pointer or clicks; `None` at once when
 /// another process holds a button between calls.
-fn hold_mark(input: &mut Input, udid: &str) -> Result<Option<PointerMark>, String> {
-    let boot = input.boot(udid)?;
+fn hold_mark(input: &mut Input, boot: Option<BootKey>) -> Result<Option<PointerMark>, String> {
     let data = input.device.as_ref().map(Device::data_path).ok_or("no device")?;
     let path = Path::new(&data).join("simee").join("pointer-mark");
     PointerMark::hold(&path, mark_owner(), boot, &mut input.held_mark, MARK_WAIT)
@@ -2955,20 +2955,24 @@ fn hold_mark(input: &mut Input, udid: &str) -> Result<Option<PointerMark>, Strin
 /// is any call while another simee process holds a button (#2192: homing through it would drag).
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     pointer_request(p)?;
+    // The boot is read once per call: a reboot between reads would record a held button under
+    // one boot and end the mark with the other's (nothing held), letting go of the lock while the
+    // guest holds the button.
     let boot = input.boot(udid)?;
-    let mut mark = hold_mark(input, udid)?.ok_or(HELD_ELSEWHERE)?;
+    let mut mark = hold_mark(input, boot)?.ok_or(HELD_ELSEWHERE)?;
     let result = pointer_marked(input, udid, p, &mut mark);
     input.held_mark = mark.finish(input.pointer.get(boot));
     result
 }
 
-/// [`pointer_on`] holding the device's pointer mark: it moves on from where this process left the
+/// [`pointer_on`] holding the device's pointer mark, in the boot the mark was taken in
+/// ([`PointerMark::boot`]): it moves on from where this process left the
 /// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
 /// writes its own before it sends anything. A mark left saying another process held a button (it
 /// exited holding one) lets go of the buttons before the pointer homes.
 fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMark) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
-    let boot = input.boot(udid)?;
+    let boot = mark.boot();
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
