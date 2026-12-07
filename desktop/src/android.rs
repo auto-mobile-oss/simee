@@ -68,6 +68,9 @@ pub struct Screen {
     shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
+    /// The ring reader's `superseded` and `torn` counts: frames announced but not read (a newer
+    /// one was already announced, or the slot was overwritten first).
+    lost: Arc<(AtomicU64, AtomicU64)>,
     /// The emulator's number of the frame last handed to `pixels`, and of the last one the view
     /// was built with (the frame trace's `Shown`).
     handed: Arc<AtomicU64>,
@@ -119,6 +122,8 @@ impl Screen {
         frame_trace::name_lane(trace_lane, udid);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+        let l = lost.clone();
         let turn = Arc::new(AtomicU32::new(0));
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
         let handed = Arc::new(AtomicU64::new(0));
@@ -144,6 +149,8 @@ impl Screen {
                     && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
                 {
                     r.fetch_add(1, Ordering::Relaxed);
+                    l.0.store(frames.superseded, Ordering::Relaxed);
+                    l.1.store(frames.torn, Ordering::Relaxed);
                     d.0.store(header.device_width, Ordering::Relaxed);
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
@@ -171,6 +178,7 @@ impl Screen {
             max_width,
             shown: AtomicBool::new(true),
             read,
+            lost,
             handed,
             shown_frame: AtomicU64::new(0),
             trace_lane,
@@ -226,6 +234,13 @@ impl Screen {
     /// Frames read from the emulator so far (the framerate HUD's `view` rate).
     pub fn frames_read(&self) -> u64 {
         self.read.load(Ordering::Relaxed)
+    }
+
+    /// Frames the ring reader passed over so far: `(superseded, torn)`. Superseded ones had a
+    /// newer frame announced behind them when the reader came for them; torn ones were
+    /// overwritten in the ring first. Neither reached the view (the HUD says them next to `view`).
+    pub fn frames_lost(&self) -> (u64, u64) {
+        (self.lost.0.load(Ordering::Relaxed), self.lost.1.load(Ordering::Relaxed))
     }
 
     /// Runs a console job for the device (looked up when the job starts), after the ones already
