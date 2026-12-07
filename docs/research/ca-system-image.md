@@ -95,17 +95,52 @@ changed, and init isn't allowed the mount.
   the files, the property and `orange` were gone and the probe failed with `Trust anchor for
   certification path not found`.
 
+## Play Store images: EROFS (#2279)
+
+From API 34 the Play Store images' `system` is EROFS, which `emu_ext4::edit` can't take. On the
+android-36 `google_apis_playstore` arm64 image (revision 7) the `system` logical partition is
+643,555,328 bytes and its EROFS 514,727,936 (125,666 blocks of 4 KiB, `SB_CHKSUM`, `MTIME` and
+`XATTR_FILTER`, lz4 compression for big files only; directories and the store's files are
+uncompressed `FLAT_INLINE` with a shared SELinux xattr). After it, as avbtool lays them, come
+the hashtree, then the partition's own vbmeta (1,664 bytes at 522,891,264, named by the AVB footer
+in the last 64 bytes); the 120 MB from there to the footer's block are zeros.
+
+The routes compared:
+
+- **The APEX store** (`/apex/com.android.conscrypt/cacerts`): the APEX is signed and apexd checks
+  it whatever the verified-boot state. No boot-time property, bootconfig key or extra image adds
+  a CA to it.
+- **A ramdisk-carried init script with a bind mount**: option C and D above: first-stage init
+  frees the ramdisk, and init may not mount over the store's label.
+- **overlayfs over `/system`** (`adb remount`'s mechanism): compiled out of user builds
+  (`ALLOW_ADBD_DISABLE_VERITY`), which Play images are.
+- **The user store with `network_security_config`**: only apps that opt in (debuggable or
+  configured builds), and the user store is root's on a Play image.
+- **Rebuilding the EROFS image** with the CA: no `mkfs.erofs` on a stock Mac and no pure-Rust
+  writer in the workspace; it would also mean decompressing and recompressing every file.
+- **Editing the EROFS in place (built)**: `emu_ext4::erofs` adds a file the way `edit` does for
+  ext4, as blocks laid over emu's in-memory copy. EROFS addresses an inode by its offset from the
+  metadata area, so a new inode can sit in any block past it: each new file gets a block of its
+  own past the vbmeta, its header and xattrs copied from a sibling (so the label is the
+  sibling's shared one), its data inline. The directory's entries are written again, sorted, into
+  new blocks, and its inode (where it was) is pointed at them as `FLAT_PLAIN`. The superblock's
+  `blocks` and `inos` grow and its CRC-32C is computed again. Verity is off as for ext4, so the
+  hashtree no longer has to match.
+
+Checked on an emu-booted API 36 `google_apis_playstore` AVD (2026-12-07): the boot read
+`orange`, `/system/etc/security/cacerts/<hash>.0` was there labeled
+`system_security_cacerts_file` (150 files against the APEX store's 149) and
+`/system/etc/init/simee-ca.rc` labeled `system_file`, `dalvik.vm.extra-opts` read
+`-Dsystem.certs.enabled=true`, and `df /` counted the grown filesystem. Through
+`network_inspect`, a plain `HttpsURLConnection` app (targetSdk 34, no network security config)
+got 200 from `https://example.com/` and the flow was `decrypted`; again after a second reboot;
+after `off` and a reboot the CA was gone from the store.
+
 ## Not yet verified on a device
 
-These need a Mac with an emu-booted `google_play` AVD:
-
-- A test app's HTTPS is decrypted with inspection on and no root.
-- The CA is still trusted after a guest reboot.
-- The CA is gone after inspection is turned off and the guest reboots (seen on API 36
-  `google_apis` with the declaration removed by hand; see above).
-- On API 34+, an installed app trusts the CA (an `app_process` probe does; see above), and on
-  a `google_play` image's Conscrypt as well as `google_apis`'.
-- Chrome reads only the user store, which this path doesn't write.
+- Play Store images of other API levels (34, 35, 37), and API 30's (likely ext4).
+- Chrome reads only the user store, which this path doesn't write (its first-run screen wasn't
+  passed in the check above).
 
 [tcs]: https://github.com/google/conscrypt/blob/master/platform/src/main/java/org/conscrypt/TrustedCertificateStore.java
 [nviso]: https://blog.nviso.eu/2025/06/05/intercepting-traffic-on-android-with-mainline-and-conscrypt/
