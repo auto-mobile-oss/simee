@@ -196,6 +196,20 @@ pub fn stayed_note(before: &WindowState, after: &WindowState, waited: f64) -> Op
     Some(format!("the guest stayed {at}: {why}"))
 }
 
+/// The process whose "Application Not Responding" dialog has the guest's input focus, from
+/// `dumpsys window` (or `dumpsys window displays`): the first `mCurrentFocus=` or
+/// `mFocusedWindow=` record whose window is the dialog (`Window{<hash> u0 Application Not
+/// Responding: com.android.systemui}`). None when the focused window is anything else, `null`, or
+/// not dumped. While the dialog has focus every tap and key goes to it, not to the app under it
+/// (#2323).
+pub fn not_responding(text: &str) -> Option<String> {
+    const TITLE: &str = "Application Not Responding: ";
+    text.lines().map(str::trim_start).filter(|l| l.starts_with("mCurrentFocus=") || l.starts_with("mFocusedWindow=")).find_map(|l| {
+        let process = l[l.find(TITLE)? + TITLE.len()..].split('}').next()?.trim();
+        (!process.is_empty()).then(|| process.to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +413,41 @@ mod tests {
             ),
             "from upright a slow guest looks the same as a refused turn"
         );
+    }
+
+    /// What an API 36 guest dumped while System UI's "isn't responding" dialog was up (#2323):
+    /// both the window manager's and the display's focus records name the dialog's window.
+    const ANR: &str = "WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #12 Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{5d0e7b1 612:1000} mClient=android.os.BinderProxy@2b4c9e0
+  mGlobalConfiguration={1.0 ?mcc0mnc [en_US] ldltr sw360dp w360dp h616dp 320dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 720, 1280) mAppBounds=Rect(0, 48 - 720, 1232) mMaxBounds=Rect(0, 0 - 720, 1280) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} s.6 fontWeightAdjustment=0}
+  mHasPermanentDpad=false
+  mTopFocusedDisplayId=0
+  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}
+  mFocusedApp=ActivityRecord{3e9d7a2 u0 com.android.settings/.Settings t7}
+";
+
+    #[test]
+    fn an_anr_dialog_with_focus_names_the_process_not_responding() {
+        assert_eq!(not_responding(ANR).as_deref(), Some("com.android.systemui"));
+        // The display dump's form, a process with a `:` suffix, and no space before the brace.
+        let display = "  Display: mDisplayId=0 rootTasks=2\n    mFocusedWindow=Window{1a2b3c4 u0 Application Not Responding: com.google.android.gms:persistent}\n";
+        assert_eq!(not_responding(display).as_deref(), Some("com.google.android.gms:persistent"));
+        assert_eq!(not_responding("  mCurrentFocus=Window{1a2b3c4 u0 Application Not Responding: system}").as_deref(), Some("system"));
+    }
+
+    #[test]
+    fn an_app_or_no_window_with_focus_is_no_anr() {
+        assert_eq!(not_responding(LAUNCHER), None, "the launcher in front");
+        assert_eq!(not_responding(REAL_LAUNCHER), None, "a whole dump, both records the launcher's");
+        assert_eq!(not_responding(REAL_SETTINGS), None, "mCurrentFocus=null");
+        assert_eq!(not_responding(include_str!("../testdata/dumpsys-window-displays-nocutout-api36.txt")), None);
+        assert_eq!(not_responding("  mCurrentFocus=null\n  mFocusedApp=null\n"), None, "nothing focused");
+        assert_eq!(not_responding(""), None, "an empty dump");
+        assert_eq!(not_responding("adb: device offline"), None);
+        // The dialog's window listed, but another window holds the focus.
+        let listed = "  Window #12 Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}:\n  mCurrentFocus=Window{c180671 u0 NotificationShade}\n";
+        assert_eq!(not_responding(listed), None);
+        assert_eq!(not_responding("  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: }"), None, "no process named");
     }
 }

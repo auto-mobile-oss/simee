@@ -4,6 +4,11 @@
 //!
 //! The probe's own shell and the `cat` it runs are left out, so sampling doesn't make the device
 //! look busier than it is. adbd, which serves the probe, is counted: a few milliseconds a sample.
+//!
+//! A guest that went quiet may still not take input: an "Application Not Responding" dialog with
+//! the focus (System UI's, after a boot on a starved host, #2323) takes every tap and key.
+//! [`Adb::not_responding`] reads the focus once, when the CPU has settled, and [`not_ready`] says
+//! why the device isn't ready. Nothing dismisses the dialog: the caller waits or answers it.
 
 use crate::apps::Adb;
 
@@ -50,6 +55,28 @@ impl Adb {
         let (_, out) = self.run(&["shell", PROBE], self.deadlines.query)?;
         parse_sample(&out).ok_or_else(|| crate::apps::failure("the CPU probe", &out))
     }
+}
+
+/// The focus check: the window manager's display dump, which names the focused window
+/// (`mCurrentFocus=`). Run once a wait settles, not with every [`PROBE`]: a dump costs
+/// system_server CPU the probe would count.
+pub const FOCUS: &str = "dumpsys window displays";
+
+impl Adb {
+    /// The process whose "Application Not Responding" dialog has the guest's focus, or None when
+    /// another window (or none) has it: one [`FOCUS`] call.
+    pub fn not_responding(&self) -> Result<Option<String>, String> {
+        let text = self.shell(FOCUS, self.deadlines.query)?;
+        Ok(sim_core::window::not_responding(&text))
+    }
+}
+
+/// Why a device whose CPU settled after `settle_s` seconds isn't ready: `process`'s ANR dialog
+/// has the focus.
+pub fn not_ready(process: &str, settle_s: f64) -> String {
+    format!(
+        "device settled in {settle_s}s, but {process} isn't responding: its \"Application Not Responding\" dialog has focus and takes every tap and key; wait and settle again, or answer the dialog (Wait keeps {process} running)"
+    )
 }
 
 /// [`PROBE`]'s output as a sample; `None` when it has no `@self` line or no uptime (adb printed
@@ -115,6 +142,14 @@ mod tests {
         let weird = s.procs.iter().find(|p| p.pid == 950).expect("950");
         assert_eq!((weird.name.as_str(), weird.ppid), ("weird ) name)", 1));
         assert!((weird.cpu_s - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_device_that_is_not_ready_says_which_process_is_not_responding() {
+        assert_eq!(
+            not_ready("com.android.systemui", 12.3),
+            "device settled in 12.3s, but com.android.systemui isn't responding: its \"Application Not Responding\" dialog has focus and takes every tap and key; wait and settle again, or answer the dialog (Wait keeps com.android.systemui running)"
+        );
     }
 
     #[test]
