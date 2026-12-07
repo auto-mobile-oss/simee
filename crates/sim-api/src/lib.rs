@@ -84,6 +84,8 @@ mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod pointer_mark;
 pub mod prefs;
 mod procgroup;
 mod progress;
