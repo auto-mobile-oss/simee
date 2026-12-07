@@ -51,12 +51,14 @@ The virtio-console ports (`/sys/class/virtio-ports/*/name`, emulator 37.2.13, 20
 | --- | --- | --- | --- |
 | `vport8p0` | (console) | `hvc0` | port 0 |
 | `vport8p1` | (console) | `hvc1`, goldfish-logcat | port 2 |
-| `vport8p2` | `uwb`, a named console port | `hvc2`: the UWB HAL opens the tty | port 3 |
+| `vport8p2` | `uwb`, a named console port (a plain named port on `/dev/uwb0` images) | `hvc2`: the UWB HAL opens the tty (`/dev/uwb0`, the vport, on canary images) | port 3 |
 | `vport8p3` | `bluetooth` | `/dev/bluetooth0`, `bt_vhci_forwarder` | port 4 |
 | `vport9p1` | `modem` | the radio HAL | port 1 |
 
 The guest finds ports by name and numbers console ports in port order, so only the console
-ports' relative order matters (uwb must be the third). Stock serves bluetooth and uwb from
+ports' relative order matters (uwb must be the third). Images whose `vendor-build.prop` sets
+`ro.vendor.uwb.dev=/dev/uwb0` (android-canary-20261104) get `uwb` as a `virtserialport`
+instead, on stock (37.2.13, which reads that property) and simee alike. Stock serves bluetooth and uwb from
 netsimd; simee from a built-in controller with no peers (docs/research/bluetooth.md).
 
 The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs under both
