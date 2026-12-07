@@ -58,10 +58,7 @@ const TN_WRITABLE: u64 = TN_INT_LEVEL | TN_INT_ENB | TN_PERIODIC | TN_VAL_SET | 
 
 const N: usize = HPET_TIMERS as usize;
 
-/// The guest's time in nanoseconds, from any fixed origin.
-pub trait GuestNanos: Send + Sync {
-    fn now_ns(&self) -> u64;
-}
+pub use super::pio::GuestNanos;
 
 impl GuestNanos for GuestClock {
     /// The host's monotonic clock moved by however far the guest's clock leads it (freezes,

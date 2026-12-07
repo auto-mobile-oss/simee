@@ -46,6 +46,9 @@ extend-ignore-re = [
 labelled_by = "labelled_by"
 
 [default.extend-words]
+# The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.
+THR = "THR"
+THRE = "THRE"
 # passt, the project (and Debian/Fedora package) that ships pasta, the container network's uplink.
 passt = "passt"
 # RTP's single-time aggregation packet (RFC 6184 STAP-A/STAP-B).

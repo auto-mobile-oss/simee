@@ -24,3 +24,9 @@
 - `virtio/` (mmio transport; `pci.rs` the modern virtio-pci transport with MSI-X through `irq::MsiSink` and INTx as fallback; `transport.rs` the negotiation, status and activation both share; queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd)
 - `wake.rs`
 - `x86/` (the backend-neutral x86_64 machine model, tested on every host: `layout.rs` the board's addresses, `acpi.rs` RSDP/XSDT/FADT/FACS/DSDT/MADT/HPET for a CPU count, `boot.rs` the 64-bit Linux boot protocol: bzImage header, e820, zero page, GDT, identity page tables and `LongModeState`, `inject.rs` the `Inject` seam (MSI-style `Interrupt` messages to a local APIC), `ioapic.rs` the IOAPIC (IOREGSEL/IOWIN, redirection table, remote IRR and EOI, `gsi(n)` lines), `hpet.rs` the HPET (counter on the guest clock, one-shot and periodic comparators, legacy replacement); the seam WHPX and Intel Macs' VMX share)
+- `x86/pic.rs` (the 8259 pair at `0x20`/`0xa0` and the ELCR at `0x4d0`: ICWs, masks, EOI, the INTA cycle)
+- `x86/pio.rs` (the port-I/O bus: ranges by port and access width; `GuestNanos`, the guest time the legacy timers count)
+- `x86/pit.rs` (the 8254 PIT at `0x40`-`0x43` and port B at `0x61`: modes 0, 2, 3, channel 2's gate, IRQ 0 by `poll`)
+- `x86/pm.rs` (PM1a event and control, the 24-bit PM timer, reset on `0xcf9`; power-off and reset as a `StopReason`)
+- `x86/rtc.rs` (the CMOS RTC at `0x70`/`0x71`: BCD/binary, 12/24-hour, UIP, update/alarm/periodic flags on IRQ 8)
+- `x86/uart.rs` (the 16550A on COM1 `0x3f8`, IRQ 4: THR/LSR/IER/IIR, FIFO, loopback, to the console log)
