@@ -1,4 +1,4 @@
-use super::fixture::{Node, image};
+use super::fixture::{Node, Opts, image_with};
 use super::*;
 use std::path::PathBuf;
 
@@ -8,6 +8,10 @@ const CA_LABEL: &str = "u:object_r:system_security_cacerts_file:s0";
 /// `/system/etc/{init/logd.rc, security/cacerts/<n files>}` in `size` bytes: the file, and the
 /// filesystem's length.
 fn fs(tag: &str, store_files: usize, size: usize) -> (PathBuf, File, u64) {
+    fs_with(tag, store_files, size, Opts::default())
+}
+
+fn fs_with(tag: &str, store_files: usize, size: usize, opts: Opts) -> (PathBuf, File, u64) {
     let store: Vec<(String, Node)> =
         (0..store_files).map(|i| (format!("{i:08x}.0"), Node::File(CA_LABEL, format!("CA {i}\n").into_bytes()))).collect();
     let sys = "u:object_r:system_file:s0";
@@ -16,7 +20,7 @@ fn fs(tag: &str, store_files: usize, size: usize) -> (PathBuf, File, u64) {
     let security = dir(vec![("cacerts".into(), dir(store))]);
     let etc = dir(vec![("init".into(), init), ("security".into(), security)]);
     let tree = Node::Dir("u:object_r:rootfs:s0", vec![("system".into(), dir(vec![("etc".into(), etc)]))]);
-    let (img, used) = image(tree, size);
+    let (img, used) = image_with(tree, size, opts);
     let path = std::env::temp_dir().join(format!("emu-ext4-erofs-{tag}-{}", std::process::id()));
     std::fs::write(&path, &img).expect("write");
     (path.clone(), File::open(&path).expect("open"), used as u64)
@@ -176,4 +180,76 @@ fn directory_blocks_pack_and_parse_alike() {
     }
     assert_eq!(back, entries);
     assert!(parse_dir_block(&[0u8; 4096]).is_err(), "an empty block names no entry");
+}
+
+#[test]
+fn a_directory_inode_in_block_zero_keeps_the_superblock_checksum() {
+    let size = 1 << 20;
+    let (path, file, used) = fs_with("block0", 2, size, Opts { meta_in_block0: true, capability: false });
+    assert!(sb_checksum_ok(&file));
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    let root = ed.lookup("/").expect("root");
+    assert!(root.at < 4096, "the root's inode is in block 0");
+    ed.add_file("/", "new.rc", b"x\n").expect("add");
+    let before = std::fs::read(&path).expect("read");
+    let (out, f) = applied(&path, &ed.writes());
+    assert_ne!(&before[..4096], &std::fs::read(&out).expect("read")[..4096], "block 0 changed");
+    assert!(sb_checksum_ok(&f), "SB_CHKSUM covers the directory inode written into block 0");
+    let ed = Editor::open(&f, 0, size as u64, 0..0).expect("reopen");
+    assert_eq!(ed.list("/").expect("root"), ["new.rc", "system"]);
+    assert_eq!(ed.read("/new.rc").expect("new"), b"x\n");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
+}
+
+#[test]
+fn a_new_file_copies_only_the_selinux_label() {
+    let size = 1 << 20;
+    let (path, file, used) = fs_with("caps", 2, size, Opts { meta_in_block0: false, capability: true });
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    let sibling = xattrs_of(&ed, &format!("{STORE}/00000000.0"));
+    assert!(sibling.windows(10).any(|w| w == b"capability"), "the sibling has a capability xattr");
+    ed.add_file(STORE, "0297e8ef.0", b"new").expect("add");
+    let (out, f) = applied(&path, &ed.writes());
+    let ed = Editor::open(&f, 0, size as u64, 0..0).expect("reopen");
+    let new = xattrs_of(&ed, &format!("{STORE}/0297e8ef.0"));
+    assert!(!new.windows(10).any(|w| w == b"capability"), "no capability on the new file");
+    assert_eq!(new, sibling[..new.len()], "the label, as the sibling has it");
+    assert_eq!(new.len(), 12 + (4 + 7 + CA_LABEL.len() + 1).next_multiple_of(4), "header and the label only");
+    assert_eq!(ed.read(&format!("{STORE}/0297e8ef.0")).expect("new"), b"new");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
+}
+
+#[test]
+fn multi_device_and_compressed_directory_images_are_refused() {
+    let size = 1 << 20;
+    let (path, _, used) = fs("multi", 2, size);
+    let img = std::fs::read(&path).expect("read");
+    let open = |img: &[u8]| {
+        std::fs::write(&path, img).expect("write");
+        let f = File::open(&path).expect("open");
+        Editor::open(&f, 0, size as u64, used..size as u64).map(|_| ())
+    };
+    let mut feature = img.clone();
+    feature[SUPERBLOCK + 80..SUPERBLOCK + 84].copy_from_slice(&0x8u32.to_le_bytes());
+    open(&feature).expect("bit 0x8 with no extra devices is COMPR_HEAD2 or an empty table: accepted");
+    let mut extra = img.clone();
+    extra[SUPERBLOCK + 86..SUPERBLOCK + 88].copy_from_slice(&2u16.to_le_bytes());
+    extra[SUPERBLOCK + 80..SUPERBLOCK + 84].copy_from_slice(&0x8u32.to_le_bytes());
+    let err = open(&extra).expect_err("extra devices");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert!(err.to_string().contains("multi-device"), "{err}");
+
+    // A directory stored compressed (layout 1) can't be rewritten: nothing is staged.
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    let ed = Editor::open(&file, 0, size as u64, 0..0).expect("open");
+    let at = ed.lookup(STORE).expect("store").at as usize;
+    let mut compressed = img.clone();
+    compressed[at..at + 2].copy_from_slice(&((1u16 << 1) | (u16_at(&img, at) & 1)).to_le_bytes());
+    std::fs::write(&path, &compressed).expect("write");
+    let file = File::open(&path).expect("open");
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    assert_eq!(ed.add_file(STORE, "x.0", b"x").expect_err("compressed").kind(), ErrorKind::Unsupported);
+    assert!(ed.writes().is_empty());
+    let _ = std::fs::remove_file(path);
 }

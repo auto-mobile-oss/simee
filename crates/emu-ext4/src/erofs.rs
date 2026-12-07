@@ -32,9 +32,13 @@ use std::ops::Range;
 pub const MAGIC: u32 = 0xE0F5_E1E2;
 const SUPERBLOCK: usize = 1024;
 const COMPAT_SB_CHKSUM: u32 = 0x1;
-/// `LZ4_0PADDING`, `COMPR_CFGS`/`BIG_PCLUSTER`, `CHUNKED_FILE`, `DEVICE_TABLE`, `ZTAILPACKING`,
+/// `LZ4_0PADDING`, `COMPR_CFGS`/`BIG_PCLUSTER`, `CHUNKED_FILE`, `DEVICE_TABLE`/`COMPR_HEAD2` (bit 0x8:
+/// only extra devices matter, see `open`), `ZTAILPACKING`,
 /// `FRAGMENTS`/`DEDUPE`, `XATTR_PREFIXES`: what changes only files this never writes.
 const INCOMPAT_KNOWN: u32 = 0x7F;
+/// The xattr name index of `security.*`, and the one name this copies to a new file.
+const XATTR_INDEX_SECURITY: u8 = 6;
+const SELINUX: &[u8] = b"selinux";
 const LAYOUT_FLAT_PLAIN: u16 = 0;
 const LAYOUT_FLAT_INLINE: u16 = 2;
 /// `i_format`'s bits: the version (compact or extended) and the data layout.
@@ -115,6 +119,8 @@ pub struct Editor<'a> {
     /// The metadata area's byte offset: inode `nid` is 32 × nid past it.
     meta: u64,
     root: u64,
+    /// The shared extended attributes' area's byte offset.
+    xattr_area: u64,
     /// The next block a new file or directory takes, and the end of the free range.
     next: u64,
     end: u64,
@@ -136,6 +142,14 @@ impl<'a> Editor<'a> {
             return Err(unsupported(format!("EROFS block size 2^{bits}: 4–64 KiB are edited")));
         }
         let incompat = u32_at(&sb, 80);
+        // Bit 0x8 is `DEVICE_TABLE` and `COMPR_HEAD2` both: only extra devices (which own block
+        // ranges past the primary's, so new blocks would land on the wrong one) are refused.
+        if u16_at(&sb, 86) != 0 {
+            return Err(unsupported(format!(
+                "EROFS multi-device image ({} extra devices, incompatible features {incompat:#x}): new blocks would land on the wrong device",
+                u16_at(&sb, 86)
+            )));
+        }
         if incompat & !INCOMPAT_KNOWN != 0 {
             return Err(unsupported(format!("EROFS incompatible features {:#x}", incompat & !INCOMPAT_KNOWN)));
         }
@@ -143,18 +157,24 @@ impl<'a> Editor<'a> {
         let blocks = u64::from(u32_at(&sb, 36));
         let meta = u64::from(u32_at(&sb, 40)) * block;
         let root = u64::from(u16_at(&sb, 14));
+        let xattr_area = u64::from(u32_at(&sb, 44)) * block;
         if blocks * block > len || meta >= len {
             return Err(bad(format!("EROFS of {blocks} blocks is bigger than its partition ({len} bytes)")));
         }
         let next = free.start.max(blocks * block).div_ceil(block);
         let end = free.end.min(len) / block;
-        Ok(Editor { file, base, len, block, meta, root, next, end, staged: BTreeMap::new() })
+        Ok(Editor { file, base, len, block, meta, root, xattr_area, next, end, staged: BTreeMap::new() })
     }
 
     /// The writes that make the image hold the edits: (byte offset in the filesystem, whole
     /// blocks), the superblock's block included when anything changed.
     pub fn writes(&self) -> Vec<(u64, Vec<u8>)> {
-        self.staged.iter().map(|(b, data)| (b * self.block, data.clone())).collect()
+        // The checksum is the last word on block 0, whatever else was written into it.
+        let mut staged = self.staged.clone();
+        if let Some(first) = staged.get_mut(&0) {
+            sb_checksum(first);
+        }
+        staged.into_iter().map(|(b, data)| (b * self.block, data)).collect()
     }
 
     /// The names in the directory `path` (absolute), `.` and `..` left out.
@@ -209,10 +229,13 @@ impl<'a> Editor<'a> {
         }
         let regular = like.is_some();
         let like = like.unwrap_or(parent.clone());
-        let mut head = self.read_at(like.at, like.head + like.xattrs)?;
         if like.format & !FORMAT_KNOWN != 0 {
             return Err(unsupported(format!("inode format {:#x} in {dir}", like.format)));
         }
+        let mut head = self.read_at(like.at, like.head)?;
+        let label = self.selinux_only(&like)?;
+        head[2..4].copy_from_slice(&(if label.is_empty() { 0 } else { 1 + (label.len() - 12) / 4 } as u16).to_le_bytes());
+        head.extend(label);
         if !regular {
             head[4..6].copy_from_slice(&(S_IFREG | 0o644).to_le_bytes());
         }
@@ -248,6 +271,49 @@ impl<'a> Editor<'a> {
         self.staged.insert(at, first);
         entries.push((name.as_bytes().to_vec(), nid, FT_REG));
         self.rewrite_dir(&parent, entries)
+    }
+
+    /// `like`'s extended attributes cut down to `security.selinux` (shared or inline): the xattr
+    /// body as stored after the header, or nothing when it has no label. Others, such as
+    /// `security.capability`, belong to the sibling's binary and not to a new file.
+    fn selinux_only(&self, like: &Inode) -> io::Result<Vec<u8>> {
+        if like.xattrs == 0 {
+            return Ok(Vec::new());
+        }
+        let body = self.read_at(like.at + like.head as u64, like.xattrs)?;
+        let shared = body[4] as usize;
+        let is_label = |e: &[u8]| {
+            e.len() >= 4 + SELINUX.len()
+                && e[0] as usize == SELINUX.len()
+                && e[1] == XATTR_INDEX_SECURITY
+                && &e[4..4 + SELINUX.len()] == SELINUX
+        };
+        let mut ids = Vec::new();
+        for i in 0..shared {
+            let id = body.get(12 + i * 4..16 + i * 4).ok_or_else(|| bad("shared xattr ids past the inode's xattrs"))?;
+            let at = self.xattr_area + u64::from(u32_at(id, 0)) * 4;
+            if is_label(&self.read_at(at, 4 + SELINUX.len())?) {
+                ids.extend_from_slice(id);
+            }
+        }
+        let mut inline = Vec::new();
+        let mut at = 12 + shared * 4;
+        while at + 4 <= body.len() {
+            let len = (4 + body[at] as usize + u16_at(&body, at + 2) as usize).next_multiple_of(4);
+            let e = body.get(at..at + len).ok_or_else(|| bad("an inline xattr past the inode's xattrs"))?;
+            if is_label(e) {
+                inline.extend_from_slice(e);
+            }
+            at += len;
+        }
+        if ids.is_empty() && inline.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = body[..12].to_vec();
+        out[4] = (ids.len() / 4) as u8;
+        out.extend(ids);
+        out.extend(inline);
+        Ok(out)
     }
 
     /// The directory `dir`'s entries written again into new blocks, and its inode pointed at them.
@@ -314,12 +380,8 @@ impl<'a> Editor<'a> {
     /// on, its checksum field zero.
     fn checksum(&mut self) -> io::Result<()> {
         let mut first = self.read_at(0, self.block as usize)?;
-        if u32_at(&first, SUPERBLOCK + 8) & COMPAT_SB_CHKSUM == 0 {
-            return Ok(());
-        }
-        first[SUPERBLOCK + 4..SUPERBLOCK + 8].fill(0);
-        let crc = crc32c(!0, &first[SUPERBLOCK..]);
-        self.write_at(SUPERBLOCK as u64 + 4, &crc.to_le_bytes())
+        sb_checksum(&mut first);
+        self.write_at(SUPERBLOCK as u64 + 4, &first[SUPERBLOCK + 4..SUPERBLOCK + 8])
     }
 
     fn lookup(&self, path: &str) -> io::Result<Inode> {
@@ -425,6 +487,16 @@ impl<'a> Editor<'a> {
     }
 }
 
+/// `first` (block 0) with its `SB_CHKSUM` computed again, when the filesystem has one.
+fn sb_checksum(first: &mut [u8]) {
+    if u32_at(first, SUPERBLOCK + 8) & COMPAT_SB_CHKSUM == 0 {
+        return;
+    }
+    first[SUPERBLOCK + 4..SUPERBLOCK + 8].fill(0);
+    let crc = crc32c(!0, &first[SUPERBLOCK..]);
+    first[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
+}
+
 /// The entries of one directory block (or the last block's used part): 12-byte dirents, then
 /// their names, each ending where the next begins (the last at a NUL or the block's end).
 fn parse_dir_block(blk: &[u8]) -> io::Result<Vec<Entry>> {
@@ -498,10 +570,22 @@ pub mod fixture {
     }
 
     const BLOCK: usize = 4096;
-    const XATTR_INDEX_SECURITY: u8 = 6;
 
     /// The image: `size` bytes (the filesystem first, zeros after), the filesystem's length.
     pub fn image(root: Node, size: usize) -> (Vec<u8>, usize) {
+        image_with(root, size, Opts::default())
+    }
+
+    /// Variations of the image.
+    #[derive(Default, Clone, Copy)]
+    pub struct Opts {
+        /// The metadata area starts at block 0, and the root's inode is in it (byte 2048).
+        pub meta_in_block0: bool,
+        /// Every inode also carries a `security.capability` xattr, after its label.
+        pub capability: bool,
+    }
+
+    pub fn image_with(root: Node, size: usize, opts: Opts) -> (Vec<u8>, usize) {
         // Each inode gets a block of its own from block 1 (the metadata area), its full data
         // blocks after all of them.
         let mut flat: Vec<(Option<usize>, &Node)> = Vec::new();
@@ -515,7 +599,8 @@ pub mod fixture {
             }
         }
         walk(&root, None, &mut flat);
-        let nid = |i: usize| (i * BLOCK / 32) as u64;
+        let at_of = |i: usize| if opts.meta_in_block0 && i == 0 { 2048 } else { (1 + i) * BLOCK };
+        let nid = |i: usize| if opts.meta_in_block0 { (at_of(i) / 32) as u64 } else { (i * BLOCK / 32) as u64 };
         let mut img = vec![0u8; size];
         let mut next = 1 + flat.len();
         // Each directory's children, by name and index: a depth-first walk meets them in order.
@@ -549,6 +634,12 @@ pub mod fixture {
             x.extend((value.len() as u16).to_le_bytes());
             x.extend(b"selinux");
             x.extend(value.as_bytes());
+            if opts.capability {
+                x.resize(x.len().next_multiple_of(4), 0);
+                x.extend([10u8, XATTR_INDEX_SECURITY, 20, 0]);
+                x.extend(b"capability");
+                x.extend([0xCAu8; 20]);
+            }
             while !x.len().is_multiple_of(4) {
                 x.push(0);
             }
@@ -562,7 +653,7 @@ pub mod fixture {
             } else {
                 NULL_ADDR
             };
-            let at = (1 + i) * BLOCK;
+            let at = at_of(i);
             let h = &mut img[at..at + 32];
             h[0..2].copy_from_slice(&(LAYOUT_FLAT_INLINE << 1).to_le_bytes());
             h[2..4].copy_from_slice(&(icount as u16).to_le_bytes());
@@ -580,10 +671,10 @@ pub mod fixture {
         sb[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         sb[8..12].copy_from_slice(&COMPAT_SB_CHKSUM.to_le_bytes());
         sb[12] = 12;
-        sb[14..16].copy_from_slice(&0u16.to_le_bytes()); // root: nid 0 at the metadata area's start
+        sb[14..16].copy_from_slice(&(nid(0) as u16).to_le_bytes());
         sb[16..24].copy_from_slice(&(flat.len() as u64).to_le_bytes());
         sb[36..40].copy_from_slice(&(next as u32).to_le_bytes());
-        sb[40..44].copy_from_slice(&1u32.to_le_bytes());
+        sb[40..44].copy_from_slice(&u32::from(!opts.meta_in_block0).to_le_bytes());
         let crc = crc32c(!0, &img[SUPERBLOCK..BLOCK]);
         img[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
         (img, next * BLOCK)
