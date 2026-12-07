@@ -3,7 +3,7 @@
 //! legacy timers, and (behind a hypervisor backend, `hv_whpx` so far) a run that puts it all on
 //! vCPU threads.
 //!
-//! Everything but [`start`] is backend-neutral and builds and tests on every host: [`load`] says
+//! Everything but `start` is backend-neutral and builds and tests on every host: [`load`] says
 //! what bytes go where (pure, from `boot.rs` and `acpi.rs`), [`Board`] builds the devices
 //! (`pit.rs`, `pic.rs`, `rtc.rs`, `pm.rs`, `uart.rs`, `ioapic.rs`, `hpet.rs`, the PCI host
 //! bridge) over an [`Inject`] a backend provides, and [`Timers`] polls the timers each device
@@ -301,9 +301,43 @@ impl Timers {
     pub fn run(&self) {
         while !self.stopped.load(Ordering::SeqCst) {
             let wait = self.poll_once();
+            self.sleep(wait);
+        }
+    }
+
+    /// Sleeps until `wait` has passed or a device wakes the thread.
+    #[cfg(not(windows))]
+    fn sleep(&self, wait: Duration) {
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut woken = self.cv.wait_timeout_while(woken, wait, |w| !*w).unwrap_or_else(PoisonError::into_inner).0;
+        *woken = false;
+    }
+
+    /// Windows: a condition variable's timeout rounds to the system tick (about 15.6 ms), which
+    /// would deliver a 4 ms PIT or HPET tick at 15.6 ms. A short wait sleeps in steps of at most
+    /// 1 ms instead (`thread::sleep` uses a high-resolution timer there), checking for a wake
+    /// between steps; a long one (nothing due soon) keeps the condition variable.
+    #[cfg(windows)]
+    fn sleep(&self, wait: Duration) {
+        const SHORT: Duration = Duration::from_millis(20);
+        const STEP: Duration = Duration::from_millis(1);
+        let take = |w: &mut bool| std::mem::replace(w, false);
+        if wait >= SHORT {
             let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
             let mut woken = self.cv.wait_timeout_while(woken, wait, |w| !*w).unwrap_or_else(PoisonError::into_inner).0;
             *woken = false;
+            return;
+        }
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            if take(&mut self.woken.lock().unwrap_or_else(PoisonError::into_inner)) || self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(STEP));
         }
     }
 
@@ -417,7 +451,17 @@ mod run {
         let _ = stop_to.set(Arc::downgrade(&cpus));
         let mut threads = vec![timers.spawn()?];
         let eoi = Arc::new(move |vector: u8| ioapic.eoi(vector));
-        threads.extend(hv.start_vcpus(&cpus, &loaded.entry, eoi)?);
+        match hv.start_vcpus(&cpus, &loaded.entry, eoi) {
+            Ok(vcpus) => threads.extend(vcpus),
+            Err(e) => {
+                // Don't leave the timer thread running behind a failed start.
+                timers.stop();
+                for t in threads {
+                    let _ = t.join();
+                }
+                return Err(e);
+            }
+        }
         Ok(Running { cpus, timers, threads, _hv: hv, _ram: ram, uart })
     }
 }

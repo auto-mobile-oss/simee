@@ -26,6 +26,7 @@ on:
       - "crates/emu-vmm/examples/x86_boot.rs"
       - "crates/emu-vmm/build.rs"
       - "crates/emu-whpx/**"
+      - "crates/emu-hvf/**"
       - ".github/workflows/windows-x86-boot.yml"
   push:
     branches: [main]
@@ -38,6 +39,7 @@ on:
       - "crates/emu-vmm/examples/x86_boot.rs"
       - "crates/emu-vmm/build.rs"
       - "crates/emu-whpx/**"
+      - "crates/emu-hvf/**"
       - ".github/workflows/windows-x86-boot.yml"
 
 concurrency:
@@ -92,6 +94,7 @@ jobs:
         shell: bash
         run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
       - name: Boot kernel-ranchu to the probe's line
+        timeout-minutes: 5
         shell: bash
         run: |
           set -o pipefail
