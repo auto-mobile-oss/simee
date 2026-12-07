@@ -151,7 +151,8 @@ fix_adb() {
 for api in $apis; do
   step "API $api: provision"
   "$emu" -provision "$api" -no-renderer >"$dir/provision-$api.log" 2>&1 || {
-    fail "provision $api (provision-$api.log)"; continue
+    fail "provision $api (provision-$api.log)"
+    continue
   }
   fix_adb
   step "API $api: boot"
