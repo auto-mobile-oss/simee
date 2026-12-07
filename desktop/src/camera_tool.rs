@@ -1674,7 +1674,11 @@ mod tests {
         let image = file_source(&PathBuf::from(r"C:\Users\x\Pictures\Photo One.JPG"));
         assert_eq!(image.as_deref(), Some(r"image:C:\Users\x\Pictures\Photo One.JPG"));
         assert_eq!(file_source(&PathBuf::from(r"D:\notes.txt")), None);
-        assert_eq!(file_source(&PathBuf::from(r"C:\clip.mp4")).as_deref(), Some(r"video:C:\clip.mp4"), "movies decode with Media Foundation");
+        assert_eq!(
+            file_source(&PathBuf::from(r"C:\clip.mp4")).as_deref(),
+            Some(r"video:C:\clip.mp4"),
+            "movies decode with Media Foundation"
+        );
     }
 
     // ----- the capture thread, over a fake hub -------------------------------------------------
