@@ -105,7 +105,8 @@ impl Clock for Host {
 /// once the boot is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gate {
-    /// Sample, but don't answer: the boot is still running.
+    /// Sample, but don't answer: the boot is still running. Only iOS boots behind a gate.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Booting,
     /// Answer at the first sample whose window reads quiet; the timeout runs from here.
     Open,
