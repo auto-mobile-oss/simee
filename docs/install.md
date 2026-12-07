@@ -39,8 +39,8 @@ Each host needs a C toolchain first:
 
 - macOS: the Xcode command line tools (`xcode-select --install`).
 - Linux: a C and C++ compiler (Debian and Ubuntu: `build-essential`).
-- Windows: the MSVC build tools (Visual Studio Build Tools, "Desktop development with C++") and
-  NASM (https://www.nasm.us), needed by aws-lc's C build on Windows, on `PATH`.
+- Windows: the MSVC build tools (Visual Studio Build Tools, "Desktop development with C++").
+  aws-lc's assembly comes prebuilt, so NASM, CMake, clang and Perl aren't needed.
 
 ## macOS: the disk image
 
