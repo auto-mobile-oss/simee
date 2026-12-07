@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "scene_fields",
         r#"revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
-            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, views: [string]"#,
+            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, ease: string|null, views: [string]"#,
     ),
     ("scene", "{...@scene_fields}"),
     (
@@ -377,7 +377,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
