@@ -3,11 +3,13 @@
 # simee workers from it. A Snapshot keeps /usr, /opt, /etc, /root, /home, /srv and /var/lib but
 # never the checkout, so the toolchain goes under /root (cloud-env-setup.sh would pick /workspaces)
 # and there is no warm build (its target/ would be thrown away and fill the 10 GB disk, #1769).
-# The crates are fetched into $CARGO_HOME, which the Snapshot keeps.
+# The crates are fetched into $CARGO_HOME, which the Snapshot keeps. Hive starts the setup with an
+# empty environment, so it sets HOME and a PATH that reaches the tools it installs.
 version: 1
 timeout: 30m
 setup: |
   export HOME=/root RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo SIMEE_SETUP_WARM=0
+  export PATH="/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
   bash scripts/cloud-env-setup.sh
   for m in Cargo.toml desktop/Cargo.toml website/Cargo.toml; do
     /root/.cargo/bin/cargo fetch --locked --manifest-path "$m"
