@@ -115,10 +115,17 @@ impl Env {
         })
     }
 
-    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed.
+    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed and
+    /// this host can run it: an ELF built for another architecture (Google's Linux platform-tools
+    /// are x86_64) is passed over, so callers fall back to the `adb` on the PATH.
     pub fn sdk_adb(&self) -> Option<PathBuf> {
         let adb = exe::in_dir(&self.sdk_root.as_ref()?.join("platform-tools"), "adb", Os::HOST);
-        adb.is_file().then_some(adb)
+        if !adb.is_file() {
+            return None;
+        }
+        let mut head = [0u8; 20];
+        let n = std::fs::File::open(&adb).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+        elf_runs_on(&head[..n], std::env::consts::ARCH).then_some(adb)
     }
 
     /// AVD names, sorted, as `emulator -list-avds` prints them.
@@ -2268,5 +2275,73 @@ mod tests {
         Arc::make_mut(&mut bare.config).insert("hw.lcd.circular".into(), "yes".into());
         assert!(bare.circular());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+}
+
+/// Whether a binary starting with `head` can run on `arch` (`std::env::consts::ARCH`): false only
+/// for an ELF whose `e_machine` is a different architecture. Anything else (a script, Mach-O,
+/// PE, an architecture this doesn't know) is assumed runnable.
+pub fn elf_runs_on(head: &[u8], arch: &str) -> bool {
+    if head.len() < 20 || head[..4] != *b"\x7fELF" {
+        return true;
+    }
+    let raw = [head[18], head[19]];
+    let machine = if head[5] == 2 { u16::from_be_bytes(raw) } else { u16::from_le_bytes(raw) };
+    match arch {
+        "x86_64" => machine == 62,
+        "aarch64" => machine == 183,
+        "x86" => machine == 3,
+        "riscv64" => machine == 243,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod elf_tests {
+    use super::*;
+
+    fn elf(machine: u16) -> Vec<u8> {
+        let mut h = vec![0u8; 64];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = 2;
+        h[5] = 1;
+        h[18..20].copy_from_slice(&machine.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn elf_machine_must_match_the_host() {
+        assert!(elf_runs_on(&elf(62), "x86_64"));
+        assert!(!elf_runs_on(&elf(62), "aarch64"), "an x86_64 adb on arm64");
+        assert!(elf_runs_on(&elf(183), "aarch64"));
+        assert!(!elf_runs_on(&elf(183), "x86_64"));
+        assert!(elf_runs_on(&elf(62), "s390x"), "unknown hosts are not second-guessed");
+    }
+
+    #[test]
+    fn non_elf_files_are_assumed_runnable() {
+        assert!(elf_runs_on(b"#!/bin/sh\necho fake adb\n", "aarch64"));
+        assert!(elf_runs_on(&[0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "aarch64"));
+        assert!(elf_runs_on(b"", "aarch64"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sdk_adb_skips_a_foreign_elf() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("emu-avd-sdk-adb-{}", std::process::id()));
+        let tools = dir.join("platform-tools");
+        std::fs::create_dir_all(&tools).expect("fixture io");
+        let env = Env { sdk_root: Some(dir.clone()), avd_home: dir.join("avd") };
+        let write = |bytes: &[u8]| {
+            std::fs::write(tools.join("adb"), bytes).expect("fixture io");
+            std::fs::set_permissions(tools.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("fixture io");
+        };
+        let foreign = if std::env::consts::ARCH == "x86_64" { 183 } else { 62 };
+        write(&elf(foreign));
+        assert_eq!(env.sdk_adb(), None, "a foreign ELF falls back to the PATH");
+        write(b"#!/bin/sh\n");
+        assert_eq!(env.sdk_adb(), Some(tools.join("adb")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
