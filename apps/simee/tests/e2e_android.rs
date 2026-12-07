@@ -205,6 +205,95 @@ fn observe_and_watch_read_every_window() {
     assert!(adb.ui_stop().expect("stop"), "the server was running");
 }
 
+/// Node and global actions (#2115): Settings driven by node actions alone, through the simee CLI.
+/// Scroll the home list and back, open search with a click, set text in its field, then go back
+/// with a global action; a key the window no longer holds is refused as `stale`.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all settings_by_node_actions`
+#[test]
+#[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
+fn settings_by_node_actions() {
+    use serde_json::Value;
+    use sim_core::a11y::wire::{Node, ObserveFrame};
+
+    let Some(avd) = avd() else { return };
+    let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
+    // The first node of an app's window that `pick` takes, with its window id.
+    let find = |frame: &ObserveFrame, app: &str, pick: &dyn Fn(&Node) -> bool| -> Option<(i64, Node)> {
+        frame
+            .windows
+            .iter()
+            .filter(|w| w.app.as_deref() == Some(app))
+            .find_map(|w| w.root.as_ref().and_then(|r| r.walk().into_iter().find(|n| pick(n)).map(|n| (w.id, n.clone()))))
+    };
+    let act = |window: i64, key: &str, action: &[&str]| -> Value {
+        let mut args = vec!["act", &avd];
+        let window = window.to_string();
+        args.extend([window.as_str(), key]);
+        args.extend(action);
+        serde_json::from_str(&ok(&args)).expect("JSON")
+    };
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(1500));
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb for the device");
+    let shell = |cmd: &str| Command::new(&adb.adb).args(["-s", &adb.serial, "shell", cmd]).output().expect("adb shell");
+    shell("am force-stop com.android.settings; am force-stop com.google.android.settings.intelligence");
+    shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -a android.settings.SETTINGS");
+    let settings = "com.android.settings";
+    // Settings' home, once its list is drawn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let home = loop {
+        let f = observe();
+        if find(&f, settings, &|n| n.label.as_deref() == Some("Battery")).is_some() || std::time::Instant::now() > deadline {
+            break f;
+        }
+        settle();
+    };
+    let battery_y =
+        |f: &ObserveFrame| find(f, settings, &|n| n.label.as_deref() == Some("Battery")).and_then(|(_, n)| n.bounds).map(|b| b.y);
+    let (w, scroller) = find(&home, settings, &|n| n.actions.iter().any(|a| a == "scroll_forward")).expect("a scrollable list");
+    let before = battery_y(&home);
+    assert_eq!(act(w, &scroller.key, &["scroll_forward"])["accepted"], true);
+    settle();
+    let scrolled = observe();
+    assert_ne!(battery_y(&scrolled), before, "the list moved");
+    assert_eq!(act(w, &scroller.key, &["scroll_backward"])["accepted"], true);
+    // Search: a click on the search bar, then text in its field.
+    let (w, bar) =
+        find(&home, settings, &|n| n.identifier.as_deref() == Some("com.android.settings:id/search_action_bar")).expect("search bar");
+    assert_eq!(act(w, &bar.key, &["click"])["accepted"], true);
+    settle();
+    let search = observe();
+    let (fw, field) = search
+        .windows
+        .iter()
+        .find_map(|win| {
+            win.root.as_ref()?.walk().into_iter().find(|n| n.actions.iter().any(|a| a == "set_text")).map(|n| (win.id, n.clone()))
+        })
+        .expect("a text field");
+    assert_eq!(act(fw, &field.key, &["set_text", "--text", "wifi"])["accepted"], true);
+    settle();
+    let typed = observe();
+    let value = typed
+        .windows
+        .iter()
+        .find(|x| x.id == fw)
+        .and_then(|x| x.root.as_ref())
+        .and_then(|r| r.walk().into_iter().find(|n| n.key == field.key).and_then(|n| n.value.clone()));
+    assert_eq!(value.as_deref(), Some("wifi"));
+    // Back twice to Settings' home, then home: the search window and its keys are gone.
+    for _ in 0..2 {
+        let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
+        assert_eq!(back["accepted"], true);
+        settle();
+    }
+    let gone = sim(&["act", &avd, &fw.to_string(), &field.key, "click"]);
+    assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("stale: "), "{gone:?}");
+    let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
+    assert_eq!(home["accepted"], true);
+    assert!(sim(&["observe-stop", &avd]).status.success());
+}
+
 /// #2130: a watch whose reader stalls while the screen changes in a burst. The server queues each
 /// watcher's diffs on its own writer thread; one 16 diffs behind has them dropped and gets the
 /// whole screen once it reads again (`docs/observe.md`, "Watching"). Nothing here may hang, other

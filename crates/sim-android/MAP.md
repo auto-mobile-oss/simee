@@ -12,7 +12,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
 - `mem.rs` (one app's smaps, meminfo, unreachable scan and `am dumpheap` over adb)
 - `method_trace.rs` (`method_trace`: `am profile start --streaming`, a window, `stop`, the file read over `adb exec-out cat` (256 MiB cap) and removed from the device on every path; #723)
-- `ui.rs` (`observe` and `watch`, #2104: simee's UiAutomation server `native/SimeeUi.java`, built with `javac` and `d8` and cached by source hash, pushed and run as shell through `app_process`, reached over `adb forward` to `localabstract:simee-ui`; the client speaks `sim_core::a11y::wire`)
+- `ui.rs` (`observe` and `watch`, #2104, and node and global actions, #2115 (`act`, `global`, sent once): simee's UiAutomation server `native/SimeeUi.java`, built with `javac` and `d8` and cached by source hash, pushed and run as shell through `app_process`, reached over `adb forward` to `localabstract:simee-ui`; the client speaks `sim_core::a11y::wire`)
 - `ui_tests.rs` (tests for `ui.rs`: framing, the server's start and stop, and the client against a fake server)
 - `vm_profile.rs` (the whole-system profiler's device side, #186: emu's console `profile start|status` and the raw stacks it writes, `/proc/kallsyms` as root through `su 0` with `kptr_restrict` lowered for the one read and put back)
 - `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge)

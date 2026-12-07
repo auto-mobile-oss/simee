@@ -1415,6 +1415,38 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          changed. Errors as observe's",
     ),
     (
+        "act",
+        "device, window, key, action, args?, expect?",
+        "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
+         observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
+         (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
+         expand, dismiss... or custom:<label> / custom:<id>) or clear_text; args are the action's own: set_text {text}, \
+         set_selection {start, end}, scroll_to_position {row, column}, set_progress {value}, \
+         next_at_movement_granularity {granularity, extend_selection?}, scroll_in_direction {direction}. Answers {accepted: \
+         whether the framework accepted it, offered: whether the node listed it, window, key, action}. A window or key that \
+         is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list \
+         that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row \
+         is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
+         the device first and a node that differs is refused with stale. An action is never sent twice: an error that \
+         starts \"the action may or may not have run\" means the connection failed after it was sent, so observe \
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
+    ),
+    (
+        "global_action",
+        "device, action(back|home|recents|notifications|quick_settings|power_dialog|toggle_split_screen|lock_screen|take_screenshot|keycode_headsethook|accessibility_button|accessibility_button_chooser|accessibility_shortcut|accessibility_all_apps|dismiss_notification_shade|dpad_up|dpad_down|dpad_left|dpad_right|dpad_center|menu|media_play_pause)",
+        "Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the \
+         notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
+         an older device answers accepted: false). Answers {accepted, action}. Errors as observe's",
+    ),
+    (
+        "hit_test",
+        "device, x, y, display?; iOS: set?",
+        "The node at a screen pixel (x, y in screen pixels, as tap takes them; display a display's id from observe, 0 by \
+         default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
+         visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
+         nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
+    ),
+    (
         "db_list",
         "device, bundle_id; iOS: set?",
         "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
@@ -2177,6 +2209,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe",
     "watch",
     "observe_stop",
+    // The node under a pixel, from an observe read (#2115).
+    "hit_test",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -2220,6 +2254,9 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // Node and global actions through the UI reader (#2115); iOS can add `act` later.
+    "act",
+    "global_action",
     // ART method tracing of one app (#723).
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
@@ -6551,6 +6588,15 @@ pub(crate) mod tests {
         (
             "observe_stop",
             "takes only `device` and stops the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        ("act", "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader"),
+        (
+            "global_action",
+            "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "hit_test",
+            "reads through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
         ),
         (
             "accessibility",

@@ -63,9 +63,8 @@ fn fake_server(answer: impl Fn(&str) -> Vec<String> + Send + 'static) -> TcpStre
         let mut buf = [0u8; 4096];
         loop {
             while let Ok(Some(body)) = reader.next_frame() {
-                // `{"op":"<op>"}`
-                let text = String::from_utf8_lossy(&body).into_owned();
-                for frame in answer(text.split('"').nth(3).unwrap_or_default()) {
+                let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+                for frame in answer(request["op"].as_str().unwrap_or_default()) {
                     if frame == "CLOSE" {
                         return;
                     }
@@ -112,6 +111,92 @@ fn a_closed_connection_says_so() {
     let stream = fake_server(|_| vec!["CLOSE".into()]);
     let err = UiClient::new(stream).expect("client").observe().expect_err("closed");
     assert!(err.contains("closed the connection"), "{err}");
+}
+
+const PONG: &str = r#"{"t":"pong","up":1}"#;
+
+#[test]
+fn an_action_answers_whether_the_framework_accepted_it() {
+    use sim_core::a11y::act::{Act, Acted, Global};
+    let stream = fake_server(|op| match op {
+        "ping" => vec![PONG.into()],
+        "act" => vec![r#"{"t":"unwatched"}"#.into(), r#"{"t":"acted","accepted":true,"offered":true}"#.into()],
+        _ => vec![],
+    });
+    let mut client = UiClient::new(stream).expect("client");
+    let click = Act::new(3, "ffffffff0000002a", "click", &Value::Null).expect("click");
+    assert_eq!(client.act(&click), Ok(Acted { accepted: true, offered: Some(true) }), "a stray frame is skipped");
+    let stream = fake_server(|op| match op {
+        "ping" => vec![PONG.into()],
+        "global" => vec![r#"{"t":"acted","accepted":false}"#.into()],
+        _ => vec![],
+    });
+    let mut client = UiClient::new(stream).expect("client");
+    let back = Global::new("back").expect("back");
+    assert_eq!(client.global(&back), Ok(Acted { accepted: false, offered: None }));
+}
+
+#[test]
+fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
+    use sim_core::a11y::act::Act;
+    let stream = fake_server(|op| match op {
+        "ping" => vec![PONG.into()],
+        _ => vec![r#"{"t":"error","code":"stale","msg":"window 3 has no node `k` now"}"#.into()],
+    });
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click");
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("stale");
+    assert!(err.contains("(stale)") && err.contains("no node `k`"), "{err}");
+    // Gone before the ping is answered: the action was never written.
+    let stream = fake_server(|_| vec!["CLOSE".into()]);
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("closed");
+    assert!(err.starts_with(NOT_SENT), "{err}");
+}
+
+/// #2210's review: a server that reads the action and then closes may have performed it (another
+/// client's `observe_stop`, a restart, a crash before its answer), so the close is ambiguous and
+/// never `not sent`: the caller doesn't send it again.
+#[test]
+fn a_close_after_the_action_is_read_may_have_run_and_is_not_retryable() {
+    use sim_core::a11y::act::Act;
+    let acts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = acts.clone();
+    let stream = fake_server(move |op| match op {
+        "ping" => vec![PONG.into()],
+        "act" => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            vec!["CLOSE".into()]
+        }
+        _ => vec![],
+    });
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click");
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("closed after the act");
+    assert!(err.starts_with(MAY_HAVE_RUN) && !err.starts_with(NOT_SENT), "{err}");
+    assert!(err.contains("closed the connection"), "{err}");
+    assert_eq!(acts.load(Ordering::SeqCst), 1, "the server read the action once");
+}
+
+#[test]
+fn an_expect_guard_goes_to_the_server_with_the_action() {
+    use sim_core::a11y::act::Act;
+    let stream = fake_server(|op| match op {
+        "ping" => vec![PONG.into()],
+        _ => vec![r#"{"t":"error","code":"stale","msg":"node `k` of window 3 no longer matches `expect`"}"#.into()],
+    });
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click").expecting(&json!({"label": "Battery"})).expect("expect");
+    assert_eq!(click.request()["expect"], json!({"label": "Battery"}));
+    let err = UiClient::new(stream).expect("client").act(&click).expect_err("mismatch");
+    assert!(err.contains("(stale)"), "{err}");
+}
+
+#[test]
+fn the_server_knows_every_action_the_client_sends() {
+    // The Rust table checks names; the server resolves them through its own `ACTIONS` table.
+    for (name, _) in sim_core::a11y::act::NODE_ACTIONS {
+        assert!(SOURCE.contains(&format!("\"{name}\")")), "SimeeUi.java has no action `{name}`");
+    }
+    for kind in ["\"chars\"", "\"string\"", "\"int\"", "\"float\"", "\"bool\""] {
+        assert!(SOURCE.contains(&format!("case {kind}:")), "SimeeUi.java puts no {kind} bundle entry");
+    }
 }
 
 #[test]
