@@ -3319,8 +3319,9 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         let Ok(Some(ClearOutcome::Unverified { why })) = d.clear_text(&f.android) else { panic!("no dump: a warning, not null") };
         assert!(why.contains("null root node"), "uiautomator's reason is kept: {why}");
-        // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, Backspace: 4 + 4 + 6 + 6 + 2 reports.
-        let log = wait_for(&fake.console, 22);
+        // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with each modifier pressed once (#2213),
+        // then Backspace: 12 + 2 reports.
+        let log = wait_for(&fake.console, 14);
         let codes = sent_codes(&log);
         assert!(codes.contains(&KEY_ALT), "{codes:?}");
         assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");

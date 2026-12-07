@@ -252,6 +252,14 @@ gave `höllo wörld` on 34 to 36, and `mixed ASCII then ` typed as ` then `. Wha
   keyboard stock doesn't have. So the paste is KEYCODE_PASTE injected with `adb shell input keyevent 279` on every
   level, and `clear` before API 34 is Alt+Down, Shift+Alt+Up, Backspace (keys `qwerty.kl` has; TextView and Compose
   both take them). `adb shell input keycombination 113 29` (Ctrl+A) selects on API 33 but types `a` on API 31.
+- **Each modifier of the no-Ctrl select-all is pressed once** (#2213). qwerty2's key character map is `type ALPHA`,
+  so TextView's `MetaKeyKeyListener` treats Shift and Alt as chorded or toggled: one released before a key TextView
+  handled stays RELEASED and its next press locks it, and `ArrowKeyMovementMethod.isSelecting` reads that state, not
+  the event's Shift. With Shift released and pressed again between Shift+Alt+Up and Shift+Alt+Left, `type` then
+  `select all` left nothing selected and the caret at the start (the input method's `mCursorSelStart=0
+  mCursorSelEnd=0`, composing the first word) in 1 to 5 of 10 or 20 runs on API 29 and 33 (Contacts' First name,
+  Settings' search; the dispatcher's recent queue showed the Left with Shift in its meta state). Alt held across all
+  four steps and Shift across the last two: 20 of 20 in each field on API 29, 33 and 35, 2026-12-06.
 - **The paste waits for the app.** `input` returns once the app has handled the key, so the clip has been read before
   the next `set-hex` and before later keys. The guest never echoes a clip the host set back over the pipe (checked on
   33 and 36), so there is still no signal that the guest clipboard holds it; a fixed pause covers the agent's read
