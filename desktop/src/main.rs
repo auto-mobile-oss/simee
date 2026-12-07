@@ -1758,7 +1758,7 @@ pub const SCRIPTED_NOTE: &str = "Scripted run (--window-script): this window fol
 
 fn headless() -> bool {
     std::env::args().any(|a| {
-        matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video" | scene::script::FLAG)
+        matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video" | "--out" | "--strip" | scene::script::FLAG)
             || a.starts_with("--scene-script=")
     })
 }
@@ -1794,20 +1794,35 @@ fn scene_selects(argv: &[String]) -> Option<String> {
     s.selected.clone()
 }
 
-/// Rune's flags for this run: the process's own, and `--settle` added to a `--snap` or `--tree`
-/// that lacks it. The panes' width-dependent layout no longer needs it (the view reads
+/// Rune's flags for this run: the process's own, and `--settle` added to a capture that lacks it.
+/// A `--snap` or `--tree`: the panes' width-dependent layout no longer needs it (the view reads
 /// `Cx::window_size`, #1364), but 22 of the 382 scenes still differ on their first frame, each
 /// from a layout read back through `on_layout`: the virtualized device lists and grids
 /// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' titles,
 /// which fit their buttons to each pane's width as laid out (`split-*`; the panes themselves are
-/// in place on the first frame, #851).
+/// in place on the first frame, #851). A `--video`, `--frames`, `--out` or `--strip` (#2163): with
+/// it Rune holds every captured frame at its own virtual time until [`settle_ready`] says the
+/// content for that time is drawn, so frame N shows time N's content and two runs match.
 fn rune_args(argv: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut argv: Vec<String> = argv.into_iter().collect();
-    let capture = argv.iter().any(|a| a == "--snap" || a == "--tree");
+    let capture = argv.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--video" | "--frames" | "--out" | "--strip"));
     if capture && !argv.iter().any(|a| a == "--settle") {
         argv.push("--settle".into());
     }
     argv
+}
+
+/// How long a headless `--settle` capture waits on [`settle_ready`] for one frame before it draws
+/// what there is; Rune reports a frame that timed out on stderr and in `--clip-out`'s summary.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Rune's `App::settle_ready` (#2163, anomalyco/rune#4086): whether everything drawn for the
+/// frame's virtual time has arrived. What arrives late in this window is a recording's frame from
+/// its decoder thread (`player.rs`); the live devices' frames, the 3D view's textures (sampled
+/// from the frame's own backdrop) and a `--scene-script`'s calls (landed by `poll` at their own
+/// time) are drawn in the frame that asks for them.
+fn settle_ready(s: &State) -> bool {
+    s.player.settled()
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -3206,6 +3221,7 @@ scene_sets![
     panes::SCENES,
     perf_pane::SCENES,
     placement::SCENES,
+    player::LATE_SCENES,
     player::SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
@@ -3352,6 +3368,7 @@ fn main() {
             .on_quit_request(record::on_quit_request)
             .on_close(on_main_close)
             .on_quit(on_main_close)
+            .settle_ready(SETTLE_TIMEOUT, settle_ready)
             .init(move || {
                 // `SIMEE_LAYOUT` wins over the layout chosen in the Settings window (#1370).
                 let mut s = init_with(store, layouts::Layout::from_env());
@@ -3475,6 +3492,10 @@ mod tests {
         assert_eq!(v(&["--tree", "t.json"]).last().map(String::as_str), Some("--settle"));
         assert_eq!(v(&["--snap", "a.png", "--settle"]), ["--snap", "a.png", "--settle"], "not twice");
         assert_eq!(v(&["--script", "s.json"]), ["--script", "s.json"], "--settle needs a capture");
+        // #2163: every captured frame of a clip waits on `settle_ready` at its own time.
+        for clip in [&["--video", "a.mp4"][..], &["--frames", "6"], &["--out", "dir", "--frames", "6"], &["--strip", "s.png"]] {
+            assert_eq!(v(clip).last().map(String::as_str), Some("--settle"), "{clip:?}");
+        }
         assert!(v(&[]).is_empty(), "a live window");
     }
 

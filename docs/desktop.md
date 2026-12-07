@@ -450,7 +450,9 @@ Each call lands at its own time on that clock (the frames don't depend on `--fps
 hinge on its own profile (as the slider does; the step's `duration_ms` doesn't time it). While it
 plays, the environment's motion is drawn at the script's time, its quality is pinned (the
 settings' own, else high) and its HUD holds one line, so the same script renders byte-identical
-frames twice. The script starts from the run's own view (its camera and the body's turn), so a
+frames twice. The capture settles every frame by default (`--settle`, "Panes and settings" below): content
+that arrives late, such as a playing recording's decoded frame, is waited for at its own time, so
+a scripted render needs no synchronous decode. The script starts from the run's own view (its camera and the body's turn), so a
 flip-only script under `SIMEE_SCENE_CAMERA=front` keeps the front camera. Without `--frames` or
 `--duration`, or with `--duration auto`, the run lasts the script, its end frame included (the
 frame at the script's end or the first after it); a `--frames` or `--duration` the run gives is
@@ -1475,10 +1477,16 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 collapsed panel and the note, on its first frame: the view reads the window's width
 (`Cx::window_size`) before it lays anything out (#1364). A headless `--snap` or `--tree` still
 settles by default (`--settle` is added when missing) for the layouts read back after a frame:
-the long device lists and grids, the overlays and the split panes. `--settle` also holds every
-`--video`, `--frames`, `--out` and `--strip` frame until the app's `settle_ready` is true at that
-frame's virtual time (Rune `a047e57`), so a scripted render shows frame N's content in frame N;
-add it to a `--scene-script` video. The `popped` scene's pop-out
+the long device lists and grids, the overlays and the split panes. A `--video`, `--frames`,
+`--out` or `--strip` run gets `--settle` too (#2163), and with it Rune holds every captured frame
+at that frame's virtual time until the desktop's `settle_ready` is true (Rune `a047e57`,
+anomalyco/rune#4086): what arrives late here is a recording's frame from the player's decoder
+thread, so a capture of a playing recording shows the recording at time N in frame N, and two
+runs of the same capture give identical frames. Device screens, the 3D view's textures and a
+`--scene-script`'s calls are drawn in the frame that asks for them and never hold one. A frame
+still waiting after 5 s is drawn as it is, and Rune names it on stderr. The `playback-late` scene
+plays a recording whose frames decode 25 to 85 ms late; `desktop/tests/settle_frames.rs` captures
+it twice with `--out --frames` and checks each frame's color. The `popped` scene's pop-out
 is a window of its own: `--scene popped --window popout-1-1 --snap x.png` captures it (#1362). The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the

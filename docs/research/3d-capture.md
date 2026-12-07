@@ -146,8 +146,9 @@ in real time; Android's guest clock control (#187) is open and iOS has none.
 A. *Replay a recorded take, frame-exact.* A recording holds every frame with its time and the
    input events and markers. A renderer at virtual time `t` shows the frame at or before `t`
    (`recording_frame`'s rule). In the API this is synchronous by construction. In the desktop the
-   player decodes on a thread (`player.rs:527-560`), so under a virtual clock it needs Rune issue
-   2 above (or a synchronous decode in capture mode). The take's input events can draw touch
+   player decodes on a thread (`player.rs`' `PlaybackSession::tick`); a headless capture settles
+   every frame on it (`settle_ready` is `Player::settled`, simee #2163), so the decoded frame for
+   time t is the one captured at t. The take's input events can draw touch
    ripples, as Rune's `--pointer` does for scripted presses.
 B. *Step a live device.* A storyboard step performs an action (`tap`, `swipe`, `type`, `key`,
    `launch`) and waits for an event before the next step: `wait_idle` on iOS, `settle`, or a
