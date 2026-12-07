@@ -363,7 +363,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
         "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run. Each step \
-         is applied at its planned time and eased as the desktop eases it, starting from the scene `scene_set` keeps (which a take leaves as it \
+         is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
          frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
@@ -372,7 +372,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
          `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
-         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. One take at a time per process",
+         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take restarts a motion only when its target changes; the desktop window restarts every motion on \
+         each scene change, so steps that overlap can land at different times in the window and in a take (#2309). One take at a time \
+         per process",
     ),
     (
         "scene_describe",

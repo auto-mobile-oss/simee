@@ -166,10 +166,115 @@ fn one_take_runs_at_a_time_and_stop_and_status_answer() {
     assert!(e.contains("a scene_record is running"), "{e}");
     assert!(!dir.exists(), "a refused call writes nothing");
     assert_eq!(call_with(&mut s, json!({"stop": true})).expect("stop")["stopped"], true);
-    // A stopped take ends at its first batch: no frames, no file, and the answer says so.
-    let out = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": small(&dir)})).expect("a stopped one is replaced");
-    assert_eq!(out["state"], "finished");
+    // A take that was told to stop is still drawing its batch: a new one waits for it to end, so
+    // two takes never render at once (nor write over each other's frames).
+    let e = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": small(&dir)})).expect_err("still stopping");
+    assert!(e.contains("is stopping") && e.contains("status"), "{e}");
+    assert!(!dir.exists(), "a refused call writes nothing");
+    // Once it has ended, the next take runs.
     *run_lock() = None;
+    let out = call_with(&mut s, json!({"script": [{"yaw": 5}], "output": small(&dir)})).expect("after it ended");
+    assert_eq!(out["state"], "finished");
+    assert_eq!(*run_lock(), None, "a finished take clears its slot");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn an_output_that_cannot_be_written_is_refused_before_a_frame_is_drawn() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-where");
+    let script = json!([{"yaw": 90, "duration_ms": 1000}]);
+    let file = root.join("a-file");
+    std::fs::write(&file, b"x").expect("file");
+    let frames = root.join("frames");
+    for dry in [true, false] {
+        for (output, want) in [
+            (json!({"path": root.join("no/such/dir/take.mp4"), "frames_dir": frames}), "`output.path`"),
+            (json!({"path": root, "frames_dir": frames}), "it is a directory"),
+            (json!({"path": file.join("take.mp4")}), "`output.path`"),
+            (json!({"frames_dir": file}), "`output.frames_dir`"),
+            (json!({"frames_dir": file.join("deeper/frames")}), "`output.frames_dir`"),
+        ] {
+            let e = call_with(&mut s, json!({"script": script, "output": output, "dry_run": dry})).expect_err("refused");
+            assert!(e.contains(want), "{output} (dry run {dry}): {e}");
+            assert!(!frames.exists(), "nothing is drawn: {output}");
+            assert_eq!(*run_lock(), None, "nothing started");
+        }
+    }
+    // A missing `frames_dir` (and its parents) under a directory is made.
+    let made = root.join("new/deep/frames");
+    let out =
+        call_with(&mut s, json!({"script": [{"wait_ms": 100}], "output": {"frames_dir": made, "fps": 10, "width": 160, "height": 100}}))
+            .expect("made");
+    assert_eq!((out["state"].as_str(), pngs(&made).len()), (Some("finished"), 2));
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A long take's output: PNGs, and an .mp4 where this build can encode one.
+fn long(dir: &std::path::Path) -> Value {
+    std::fs::create_dir_all(dir).expect("out dir");
+    let mut o = small(dir);
+    if offline::available() {
+        o["path"] = json!(dir.join("take.mp4"));
+    }
+    o
+}
+
+/// What a take that ended early left: its answer says `stopped` with the frames drawn, its PNGs
+/// are those frames, and there is no .mp4 (nor its partial file).
+fn check_ended_early(out: &Value, dir: &std::path::Path) {
+    assert_eq!(out["state"], "stopped", "{out}");
+    let (rendered, frames) = (out["rendered"].as_u64().expect("rendered"), out["frames"].as_u64().expect("frames"));
+    assert!(rendered > 0 && rendered < frames, "{rendered} of {frames}");
+    assert_eq!(pngs(&dir.join("frames")).len() as u64, rendered, "a PNG per frame drawn");
+    assert!(out.get("path").is_none() && out.get("bytes").is_none(), "{out}");
+    assert!(!dir.join("take.mp4").exists() && !dir.join("take.mp4.part").exists(), "no .mp4 for a stopped take");
+    assert_eq!(*run_lock(), None, "the slot is free again");
+}
+
+#[test]
+fn stop_mid_take_keeps_the_frames_drawn_and_writes_no_mp4() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-stop");
+    let dir = root.join("out");
+    // 600 frames; `scene_record {stop: true}` comes in once the first batch is drawn, as another
+    // caller's would (the take reports each batch on its own thread).
+    let script = json!([{"yaw": 360, "duration_ms": 10000}, {"wait_ms": 50000}]);
+    let hooks = crate::progress::CallHooks {
+        canceled: Box::new(|| false),
+        progress: Box::new(|p| {
+            if p.done > 0 {
+                let answer = call(&mut Session::default(), &json!({"stop": true})).expect("stop");
+                assert_eq!(answer["running"], true, "{answer}");
+            }
+        }),
+    };
+    let out =
+        crate::progress::with_call_hooks(hooks, || call_with(&mut s, json!({"script": script, "output": long(&dir)}))).expect("stopped");
+    check_ended_early(&out, &dir);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn canceling_the_task_mid_take_keeps_the_frames_drawn_and_writes_no_mp4() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-cancel");
+    let dir = root.join("out");
+    let script = json!([{"yaw": 360, "duration_ms": 10000}, {"wait_ms": 50000}]);
+    // The take asks before each batch: the third time, the caller has given up.
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    let hooks = crate::progress::CallHooks {
+        canceled: Box::new(move || {
+            count.set(count.get() + 1);
+            count.get() > 2
+        }),
+        progress: Box::new(|_| {}),
+    };
+    let out =
+        crate::progress::with_call_hooks(hooks, || call_with(&mut s, json!({"script": script, "output": long(&dir)}))).expect("canceled");
+    check_ended_early(&out, &dir);
+    assert!(asked.get() >= 3);
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -245,5 +350,61 @@ fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
             .expect_err("none");
     assert!(e.contains("missing"), "{e}");
     assert!(!root.join("f").exists());
+    // A recording of another device is refused, naming both; one of this device (or a manifest
+    // that names none) is taken. (The recorders' store is the process's, which a test can't point
+    // at a private directory once another test has opened it, so the check is tested on the
+    // manifest `recording` answers.)
+    let of = |d: Value| json!({"id": "rec-1", "device": d});
+    let e = recording_of(&of(json!({"id": "another-device", "name": "another"})), "rec-1", "p-udid").expect_err("another device's");
+    assert_eq!(e, "recording rec-1 is of another-device, not p-udid: a take shows its own device's frames");
+    assert_eq!(recording_of(&of(json!({"id": "p-udid"})), "rec-1", "p-udid"), Ok(()));
+    assert_eq!(recording_of(&json!({"id": "rec-1"}), "rec-1", "p-udid"), Ok(()));
     std::fs::remove_dir_all(root).ok();
+}
+
+/// A take's MP4 is written as it is encoded: one keyframe's run at a time, on disk before the
+/// take ends, never the whole stream in memory.
+#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
+#[test]
+fn an_mp4_streams_to_its_file_one_keyframe_run_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("sim-api-rec-sink-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("take.mp4");
+    let (size, fps, every) = ((64, 48), 10, 5);
+    let mut enc = RgbaEncoder::new(size, fps, every).expect("encoder");
+    let mut sink = Mp4Sink::create(&path, size).expect("sink");
+    let frames = 40u64;
+    let mut on_disk = Vec::new();
+    for i in 0..frames {
+        let shade = (i * 6) as u8;
+        let rgba: Vec<u8> = (0..size.0 * size.1).flat_map(|_| [shade, 255 - shade, 128, 255]).collect();
+        let keyframe = i.is_multiple_of(u64::from(every));
+        let units = enc.encode(&rgba, size, Duration::from_millis(i * 100), keyframe).expect("encode");
+        for unit in units {
+            sink.push(unit, || enc.parameter_sets()).expect("push");
+        }
+        assert!(sink.run.len() <= every as usize, "frame {i}: {} frames held", sink.run.len());
+        on_disk.push(std::fs::metadata(dir.join("take.mp4.part")).expect("part").len());
+    }
+    assert!(sink.peak <= every as usize, "at most one run held: {}", sink.peak);
+    assert!(!path.exists(), "the file is moved into place only at the end");
+    assert!(on_disk[frames as usize / 2] > 0, "fragments are on disk mid-take: {on_disk:?}");
+    assert!(on_disk.windows(2).all(|w| w[0] <= w[1]), "the file only grows: {on_disk:?}");
+    let bytes = sink.finish(|| enc.parameter_sets()).expect("finish");
+    let file = std::fs::read(&path).expect("mp4");
+    assert_eq!(bytes, file.len() as u64);
+    assert!(!dir.join("take.mp4.part").exists());
+    let kinds: Vec<[u8; 4]> = boxes(&file).iter().map(|b| b.0).collect();
+    assert_eq!(&kinds[..2], [*b"ftyp", *b"moov"]);
+    assert_eq!(kinds.iter().filter(|k| *k == b"moof").count(), (frames / u64::from(every)) as usize, "a fragment per run");
+    // A sink dropped unfinished takes its partial file with it and leaves `path` alone.
+    let mut sink = Mp4Sink::create(&path, size).expect("again");
+    let units = enc.encode(&[0; 64 * 48 * 4], size, Duration::ZERO, true).expect("encode");
+    for unit in units {
+        sink.push(unit, || enc.parameter_sets()).expect("push");
+    }
+    drop(sink);
+    assert!(!dir.join("take.mp4.part").exists(), "no partial file");
+    assert_eq!(std::fs::read(&path).expect("kept"), file, "the finished take is untouched");
+    std::fs::remove_dir_all(dir).ok();
 }

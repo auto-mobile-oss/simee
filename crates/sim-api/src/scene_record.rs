@@ -1,24 +1,30 @@
 //! `scene_record`: a scene timeline rendered to a video, in software, with no window and no GPU
 //! (docs/research/3d-capture.md, gap 4, the software path). The plan is `scene_play`'s
 //! (`sim_core::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
-//! each edit is applied at its planned time and eased as the window eases it
-//! (`sim_core::scene::record::Track`), and each frame is `scene_render`'s picture of that moment
+//! each edit is applied at its planned time over its own duration and ease
+//! (`sim_core::scene::record::Track`; the desktop window eases overlapping steps differently,
+//! #2309), and each frame is `scene_render`'s picture of that moment
 //! (`sim_core::scene::raster`). So a take is a function of its script, the scene it starts from and
 //! the device, and renders the same however slowly the host draws it.
 //!
 //! The frames go to H.264 (`sim_encode::offline`: VideoToolbox or OpenH264) in a fragmented MP4
 //! (`sim_core::fmp4`), and, with `frames_dir`, to a PNG sequence. Frames draw in parallel, a batch
-//! at a time, and encode in order. The process's own scene isn't touched: the take starts from it
+//! at a time, and encode in order. The MP4 streams: each keyframe's run goes to the file as the
+//! next keyframe arrives, so a take holds at most one run of encoded frames ([`Mp4Sink`]), and
+//! the file is written beside `path` and moved there only once the take finishes. The process's own scene isn't touched: the take starts from it
 //! and moves a copy.
 //!
 //! The screen shows: nothing (`synthetic`, dark glass), the device's screen as it is when the take
 //! starts (`live`), or a recording's frames at the take's times (`{"recording": id}`, the frame at
 //! or before each time as `recording_frame` finds it), for a recording of this device.
 //!
-//! A task for a client that has them (`tools::LONG_RUNNING`); one take at a time per process.
-//! `scene_record {status: true}` says how far it is, and `{stop: true}` (or canceling the task)
-//! ends it at the next batch, keeping the frames already written.
+//! A task for a client that has them (`tools::LONG_RUNNING`); one take at a time per process,
+//! a stopping one included until it has ended. `scene_record {status: true}` says how far it is,
+//! and `{stop: true}` (or canceling the task) ends it at the next batch, keeping the PNGs already
+//! written and writing no MP4.
 
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -30,10 +36,11 @@ use sim_core::platform::Platform;
 use sim_core::scene::describe::{self, Ask};
 use sim_core::scene::record::{self, Pose, Track};
 use sim_core::scene::{Edit, timeline};
+use sim_encode::AccessUnit;
 use sim_encode::offline::{self, RgbaEncoder};
 
 use crate::methods::Session;
-use crate::params::opt_bool;
+use crate::params::{opt_bool, shot_path_ready};
 
 /// A keyframe at least this often, seconds.
 const KEYFRAME_SECS: u32 = 2;
@@ -187,6 +194,12 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             record::MAX_FRAMES
         ));
     }
+    if let Some(path) = &out.path {
+        shot_path_ready(path).map_err(|e| format!("`output.path`: {e}"))?;
+    }
+    if let Some(dir) = &out.frames_dir {
+        dir_ready(dir)?;
+    }
     let mut warnings = Vec::new();
     let take = Take::new(s, p, platform, &device, &plan, &source, out.size, &mut warnings)?;
     let mut answer = json!({
@@ -208,8 +221,16 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let id = {
         let mut g = run_lock();
-        if g.as_ref().is_some_and(|r| !r.stop) {
-            return Err("a scene_record is running: `scene_record {stop: true}` ends it".into());
+        match g.as_ref() {
+            Some(r) if r.stop => {
+                return Err(format!(
+                    "scene_record `{}` is stopping: it ends at its next batch of frames; start this take once \
+                     `scene_record {{status: true}}` says none is running",
+                    r.name
+                ));
+            }
+            Some(_) => return Err("a scene_record is running: `scene_record {stop: true}` ends it".into()),
+            None => {}
         }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         *g = Some(Run { id, name: plan.name.clone(), frames, done: 0, stop: false });
@@ -302,12 +323,7 @@ impl Take {
             },
             Source::Recording { id, from_ns } => {
                 let manifest = crate::methods::dispatch(s, "recording", &json!({"id": id}))?;
-                if manifest["device"]["id"].as_str().is_some_and(|d| d != device) {
-                    return Err(format!(
-                        "recording {id} is of {}, not {device}: a take shows its own device's frames",
-                        manifest["device"]["id"].as_str().unwrap_or("another device")
-                    ));
-                }
+                recording_of(&manifest, id, device)?;
                 let first = recording_frame(s, id, *from_ns)?;
                 ask.shown = Some((first.width, first.height));
             }
@@ -316,6 +332,14 @@ impl Take {
         let rest = if body.fold.is_some() { Some(describe::solve(&ask)?.placement.hinge) } else { None };
         let track = Track::new(scene, device, rest);
         Ok(Take { ask, track, edits, still })
+    }
+}
+
+/// Refuses a recording (its `manifest`, as `recording` answers it) of a device other than `device`.
+fn recording_of(manifest: &Value, id: &str, device: &str) -> Result<(), String> {
+    match manifest["device"]["id"].as_str() {
+        Some(of) if of != device => Err(format!("recording {id} is of {of}, not {device}: a take shows its own device's frames")),
+        _ => Ok(()),
     }
 }
 
@@ -360,10 +384,12 @@ fn render(
         poses.push(take.track.pose(ms as f64 / 1000.0));
     }
     let mut encoder = match &out.path {
-        Some(_) => Some(RgbaEncoder::new(out.size, out.fps, out.fps * KEYFRAME_SECS).map_err(|e| e.to_string())?),
+        Some(path) => Some((
+            RgbaEncoder::new(out.size, out.fps, out.fps * KEYFRAME_SECS).map_err(|e| e.to_string())?,
+            Mp4Sink::create(Path::new(path), out.size)?,
+        )),
         None => None,
     };
-    let mut samples: Vec<(Vec<u8>, u64, bool)> = Vec::new();
     let mut dropped = 0u64;
     let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, MAX_THREADS);
     let mut rendered = 0u64;
@@ -409,14 +435,16 @@ fn render(
                 let file = std::path::Path::new(dir).join(format!("frame-{:06}.png", index + 1));
                 std::fs::write(&file, png).map_err(|e| sim_core::screenshot::write_error(&file, &e))?;
             }
-            if let Some(enc) = &mut encoder {
+            if let Some((enc, sink)) = &mut encoder {
                 let pts_ns = index * 1_000_000_000 / u64::from(out.fps);
                 let keyframe = index.is_multiple_of(u64::from(out.fps * KEYFRAME_SECS));
                 let units = enc
                     .encode(&picture.rgba, out.size, Duration::from_nanos(pts_ns), keyframe)
                     .map_err(|e| format!("frame {index}: {e}"))?;
                 dropped += u64::from(units.is_empty());
-                samples.extend(units.into_iter().map(|u| (u.data, u.pts.as_nanos() as u64, u.keyframe)));
+                for unit in units {
+                    sink.push(unit, || enc.parameter_sets())?;
+                }
             }
             rendered += 1;
         }
@@ -427,42 +455,139 @@ fn render(
     }
     let mut bytes = 0;
     if rendered == frames
-        && let (Some(path), Some(enc)) = (&out.path, &encoder)
+        && let Some((enc, sink)) = encoder
     {
-        let file = mux(enc, out.size, &samples)?;
-        bytes = file.len() as u64;
-        std::fs::write(path, &file).map_err(|e| sim_core::screenshot::write_error(std::path::Path::new(path), &e))?;
+        bytes = sink.finish(|| enc.parameter_sets())?;
     }
+    // A stopped take's sink is dropped here: its partial file goes with it.
     if dropped > 0 {
         warnings.push(format!("the encoder dropped {dropped} of {frames} frames"));
     }
     Ok(Done { rendered, bytes })
 }
 
-/// The samples as one fragmented MP4: the init segment, then a fragment per keyframe's run.
-fn mux(enc: &RgbaEncoder, (w, h): (u32, u32), samples: &[(Vec<u8>, u64, bool)]) -> Result<Vec<u8>, String> {
-    let (sps, pps) = enc.parameter_sets().ok_or("the encoder produced no parameter sets")?;
-    let mut mux = Fmp4Muxer::new(u16::try_from(w).map_err(|e| e.to_string())?, u16::try_from(h).map_err(|e| e.to_string())?, TIMESCALE);
-    let mut file = mux.init(&sps, &pps).map_err(|e| e.to_string())?;
-    let mut start = 0;
-    let mut seq = 1;
-    while start < samples.len() {
-        let end = (start + 1..samples.len()).find(|&i| samples[i].2).unwrap_or(samples.len());
-        let run: Vec<Sample<'_>> =
-            samples[start..end].iter().map(|(d, pts, key)| Sample { annexb: d, pts_ns: *pts, keyframe: *key }).collect();
-        let seg = mux.segment(&run, seq).map_err(|e| format!("fragment {seq}: {e}"))?;
+/// `frames_dir`, or the directory it would be made in, is a directory (`create_dir_all` makes
+/// what is missing): checked before a frame is drawn, as `shot_path_ready` checks `path`.
+fn dir_ready(dir: &str) -> Result<(), String> {
+    use std::io::{Error, ErrorKind};
+    let fail = |at: &Path, e: &Error| Err(format!("`output.frames_dir`: {}", sim_core::screenshot::write_error(at, e)));
+    let mut at = Path::new(dir);
+    loop {
+        match std::fs::metadata(at) {
+            Ok(m) if m.is_dir() => return Ok(()),
+            Ok(_) => return fail(at, &Error::from(ErrorKind::NotADirectory)),
+            Err(e) if e.kind() != ErrorKind::NotFound => return fail(at, &e),
+            Err(_) => match at.parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(up) => at = up,
+                None => return Ok(()),
+            },
+        }
+    }
+}
+
+/// One encoded frame waiting for its fragment: Annex B bytes, presentation time, keyframe.
+type Pending = (Vec<u8>, u64, bool);
+
+/// A fragmented MP4 written as it is encoded: the init segment once the encoder has parameter
+/// sets, then a fragment per keyframe's run, each written when the next keyframe starts the next
+/// run. So a take holds one run (at most `KEYFRAME_SECS` of frames), never the whole stream. The
+/// file is `<path>.part` until [`Mp4Sink::finish`] moves it to `path`; a sink dropped unfinished
+/// (a stopped or failed take) removes it, leaving whatever was at `path` as it was.
+struct Mp4Sink {
+    path: PathBuf,
+    part: PathBuf,
+    file: Option<std::fs::File>,
+    mux: Fmp4Muxer,
+    started: bool,
+    run: Vec<Pending>,
+    seq: u32,
+    bytes: u64,
+    /// The most frames the sink held at once.
+    peak: usize,
+}
+
+impl Mp4Sink {
+    fn create(path: &Path, (w, h): (u32, u32)) -> Result<Mp4Sink, String> {
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        let file = std::fs::File::create(&part).map_err(|e| sim_core::screenshot::write_error(&part, &e))?;
+        let side = |v: u32| u16::try_from(v).map_err(|e| e.to_string());
+        Ok(Mp4Sink {
+            path: path.to_owned(),
+            part,
+            file: Some(file),
+            mux: Fmp4Muxer::new(side(w)?, side(h)?, TIMESCALE),
+            started: false,
+            run: Vec::new(),
+            seq: 1,
+            bytes: 0,
+            peak: 0,
+        })
+    }
+
+    /// Takes one encoded frame; a keyframe first writes the run before it.
+    fn push(&mut self, unit: AccessUnit, sets: impl FnOnce() -> Option<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
+        if unit.keyframe && !self.run.is_empty() {
+            self.flush(sets)?;
+        }
+        self.run.push((unit.data, unit.pts.as_nanos() as u64, unit.keyframe));
+        self.peak = self.peak.max(self.run.len());
+        Ok(())
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        let file = self.file.as_mut().ok_or("the take's file is closed")?;
+        file.write_all(data).map_err(|e| sim_core::screenshot::write_error(&self.part, &e))?;
+        self.bytes += data.len() as u64;
+        Ok(())
+    }
+
+    /// Writes the run held as one fragment (and the init segment before the first).
+    fn flush(&mut self, sets: impl FnOnce() -> Option<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
+        if self.run.is_empty() {
+            return Ok(());
+        }
+        if !self.started {
+            let (sps, pps) = sets().ok_or("the encoder produced no parameter sets")?;
+            let init = self.mux.init(&sps, &pps).map_err(|e| e.to_string())?;
+            self.write(&init)?;
+            self.started = true;
+        }
+        let seq = self.seq;
+        let run: Vec<Sample<'_>> = self.run.iter().map(|(d, pts, key)| Sample { annexb: d, pts_ns: *pts, keyframe: *key }).collect();
+        let media = self.mux.segment(&run, seq).map_err(|e| format!("fragment {seq}: {e}"))?.media;
         // A file's fragments need no segment type box: a player reads `moof`s straight after `moov`.
-        let media = seg.media;
         let skip = if media.len() >= 8 && &media[4..8] == b"styp" {
             u32::from_be_bytes([media[0], media[1], media[2], media[3]]) as usize
         } else {
             0
         };
-        file.extend_from_slice(&media[skip.min(media.len())..]);
-        start = end;
-        seq += 1;
+        self.write(&media[skip.min(media.len())..])?;
+        self.run.clear();
+        self.seq += 1;
+        Ok(())
     }
-    Ok(file)
+
+    /// Writes the last run and moves the file to `path`: its size in bytes.
+    fn finish(mut self, sets: impl FnOnce() -> Option<(Vec<u8>, Vec<u8>)>) -> Result<u64, String> {
+        self.flush(sets)?;
+        if let Some(file) = self.file.take() {
+            file.sync_all().map_err(|e| sim_core::screenshot::write_error(&self.part, &e))?;
+        }
+        std::fs::rename(&self.part, &self.path).map_err(|e| sim_core::screenshot::write_error(&self.path, &e))?;
+        self.part = PathBuf::new();
+        Ok(self.bytes)
+    }
+}
+
+impl Drop for Mp4Sink {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.part.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.part);
+        }
+    }
 }
 
 #[cfg(test)]

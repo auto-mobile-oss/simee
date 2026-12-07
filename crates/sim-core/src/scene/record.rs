@@ -1,12 +1,14 @@
 //! The scene on a fixed clock, for a recorder (`scene_record`): a script's edits applied at the
-//! times its plan gives, eased the way the window eases them ([`super::motion`]), read at any
+//! times its plan gives, each over its own duration and ease ([`super::motion`]), read at any
 //! frame time. Pure and stepless: [`Track::pose`] at `t` is a function of the edits applied, never
 //! of how often or how late it is asked, so a take renders the same on any host and any run.
 //!
 //! The track follows one device: its camera, its flip and spin, and its hinge. Edits for other
 //! devices still go through the scene (so a `reset` or a camera move lands) but aren't drawn.
-//! Like the window, a change moves only the tracks whose target changed, so a flip already
-//! turning isn't restarted by a camera step.
+//! A change restarts only the motions whose target changed, so a flip already turning isn't
+//! restarted by a camera step. The desktop window differs: it restarts every motion on every scene
+//! change, over that change's duration, so overlapping steps can land at different times in the
+//! window and in a take (#2309).
 
 use super::camera::{Camera, Turn};
 use super::describe::camera_of;
