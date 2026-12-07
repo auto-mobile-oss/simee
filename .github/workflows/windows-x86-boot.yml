@@ -3,7 +3,7 @@ name: Windows x86 boot
 # The x86 machine's first boot (#2249, step 5 of docs/design/x86-machine-model.md): emu's own x86
 # board on the Windows Hypervisor Platform (`hv_whpx`, which the #2235 probe found working on
 # hosted `windows-latest` runners) boots the API 36 google_apis x86_64 system image's
-# `kernel-ranchu` with the probe initramfs (`x86::probe`: an `/init` that opens /dev/console,
+# `kernel-ranchu` with the probe initramfs (`x86::probe`: an `/init` that opens /dev/kmsg,
 # prints `simee-x86-boot-ok` and waits). The job fails unless that line reaches the 16550 console
 # before the deadline. The line proves the kernel decompressed, took the e820 map, the ACPI tables
 # and the zero page, ran on the platform's local APIC with emu's IOAPIC, PIT, HPET and PM timer,

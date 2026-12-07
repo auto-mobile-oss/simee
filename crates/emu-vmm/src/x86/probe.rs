@@ -1,5 +1,8 @@
-//! The boot probe's initramfs: a `newc` cpio holding `/dev/console` and an `/init` that opens the
-//! console, writes one line, and waits forever. A kernel that prints the line has decompressed,
+//! The boot probe's initramfs: a `newc` cpio holding `/dev/console`, `/dev/kmsg` and an `/init`
+//! that opens `/dev/kmsg`, writes one line, and waits forever. The line goes through the kernel
+//! log, so it reaches the UART by the early console (`earlycon`) even before the board describes
+//! COM1 in its ACPI tables: without that the 8250 driver registers no `ttyS0`, and `/dev/console`
+//! is the kernel's built-in `console=ttynull`, which drops what pid 1 writes there. A kernel that prints the line has decompressed,
 //! set up its memory, interrupts and timers, mounted the initramfs and run a userspace program
 //! (pid 1, through the ELF loader and the `open`/`write` system calls), so the line is proof of a
 //! boot to userspace with no Android userspace and no toolchain: the `/init` is a 120-byte ELF
@@ -15,12 +18,12 @@ const BASE: u64 = 0x40_0000;
 const EHDR_LEN: usize = 64;
 const PHDR_LEN: usize = 56;
 const CODE_AT: usize = EHDR_LEN + PHDR_LEN;
-const CONSOLE: &[u8] = b"/dev/console\0";
+const CONSOLE: &[u8] = b"/dev/kmsg\0";
 
 /// `/init`'s code, for a line of `msg_len` bytes; the path and the line follow it.
 ///
 /// ```text
-///  0  mov eax, 2              ; open("/dev/console", O_WRONLY | O_NOCTTY)
+///  0  mov eax, 2              ; open("/dev/kmsg", O_WRONLY | O_NOCTTY)
 ///  5  lea rdi, [rip + path]
 /// 12  mov esi, 0x101
 /// 17  xor edx, edx
@@ -55,7 +58,7 @@ fn code(msg_len: u32) -> Vec<u8> {
     c
 }
 
-/// A static x86_64 ELF executable that writes `line` and a newline to `/dev/console`, then
+/// A static x86_64 ELF executable that writes `line` and a newline to `/dev/kmsg`, then
 /// waits forever.
 pub fn init_elf(line: &str) -> Vec<u8> {
     let mut msg = line.as_bytes().to_vec();
@@ -133,12 +136,14 @@ pub fn newc(entries: &[CpioEntry]) -> Vec<u8> {
     out
 }
 
-/// The probe's initramfs: `/dev`, `/dev/console` (character device 5:1) and `/init` printing
+/// The probe's initramfs: `/dev`, `/dev/console` (character device 5:1), `/dev/kmsg` (1:11) and
+/// `/init` printing
 /// `line`.
 pub fn initramfs(line: &str) -> Vec<u8> {
     newc(&[
         CpioEntry { path: "dev".into(), mode: S_IFDIR | 0o755, rdev: (0, 0), data: Vec::new() },
         CpioEntry { path: "dev/console".into(), mode: S_IFCHR | 0o600, rdev: (5, 1), data: Vec::new() },
+        CpioEntry { path: "dev/kmsg".into(), mode: S_IFCHR | 0o600, rdev: (1, 11), data: Vec::new() },
         CpioEntry { path: "init".into(), mode: S_IFREG | 0o755, rdev: (0, 0), data: init_elf(line) },
     ])
 }
@@ -174,7 +179,7 @@ mod tests {
     /// Follows the two `lea reg, [rip + disp]` to the strings the system calls get, and the
     /// length `write` is given.
     #[test]
-    fn the_system_calls_get_the_console_path_and_the_line() {
+    fn the_system_calls_get_the_kmsg_path_and_the_line() {
         let e = init_elf("hello");
         let code = &e[CODE_AT..];
         let target = |lea_at: usize| -> &[u8] {
@@ -182,10 +187,10 @@ mod tests {
             let disp = i32::from_le_bytes(code[lea_at + 3..lea_at + 7].try_into().expect("disp"));
             &code[(lea_at as i32 + 7 + disp) as usize..]
         };
-        assert!(target(5).starts_with(b"/dev/console\0"));
+        assert!(target(5).starts_with(b"/dev/kmsg\0"));
         let len = u32_at(code, 36) as usize;
         assert_eq!(&target(28)[..len], b"hello\n");
-        assert_eq!(code.len(), 51 + 13 + len, "nothing after the line");
+        assert_eq!(code.len(), 51 + CONSOLE.len() + len, "nothing after the line");
         // open, write, then pause in a loop: `jmp` back to the `mov eax, 34`.
         assert_eq!((code[0], code[1], code[23], code[24], code[42], code[43]), (0xb8, 2, 0xb8, 1, 0xb8, 34));
         assert_eq!(&code[49..51], [0xeb, (42i8 - 51) as u8]);
@@ -215,14 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn the_initramfs_holds_the_console_node_and_init() {
+    fn the_initramfs_holds_the_device_nodes_and_init() {
         let a = initramfs(PROBE_LINE);
         let e = entries(&a);
         let names: Vec<&str> = e.iter().map(|x| x.0.as_str()).collect();
-        assert_eq!(names, ["dev", "dev/console", "init"]);
+        assert_eq!(names, ["dev", "dev/console", "dev/kmsg", "init"]);
         assert_eq!(e[0].1, 0o040_755);
         assert_eq!((e[1].1, e[1].2, e[1].3), (0o020_600, 5, 1));
-        assert_eq!(e[2].1, 0o100_755);
-        assert_eq!(e[2].4, init_elf(PROBE_LINE));
+        assert_eq!((e[2].1, e[2].2, e[2].3), (0o020_600, 1, 11));
+        assert_eq!(e[3].1, 0o100_755);
+        assert_eq!(e[3].4, init_elf(PROBE_LINE));
     }
 }
