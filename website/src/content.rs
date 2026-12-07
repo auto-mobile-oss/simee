@@ -193,6 +193,10 @@ pub fn resolve_links(md: &str, dir: &str) -> String {
     for line in md.split_inclusive('\n') {
         if line.trim_start().starts_with("```") {
             fence = !fence;
+            // A fence line opens or closes a block; its backticks are no code span.
+            in_span = false;
+            out.push_str(line);
+            continue;
         }
         if fence {
             out.push_str(line);

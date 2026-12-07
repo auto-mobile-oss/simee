@@ -464,3 +464,12 @@ fn a_code_span_over_a_line_ending_does_not_hide_the_link_after_it() {
     let md = "`a\n[x](cli.md)` b\n\n[y](cli.md)\n";
     assert_eq!(resolve_links(md, "docs"), "`a\n[x](cli.md)` b\n\n[y](/docs/cli/)\n");
 }
+
+#[test]
+fn a_link_right_after_a_fenced_block_is_rewritten() {
+    let md = "```\ncode\n```\nSee [cli](cli.md) and `scripts/lint.sh`.\n";
+    let out = resolve_links(md, "docs");
+    assert!(out.contains("[cli](/docs/cli/)"), "{out}");
+    assert!(out.contains("[`scripts/lint.sh`](https://github.com/kaeawc/simee/blob/main/scripts/lint.sh)"), "{out}");
+    assert!(out.starts_with("```\ncode\n```\n"));
+}
