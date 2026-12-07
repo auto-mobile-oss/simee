@@ -6,7 +6,10 @@
 //! and its pending bits at 0x800; BAR4 (64-bit prefetchable, 16 KiB) holds the common config at 0,
 //! the ISR at 0x1000, the device config at 0x2000 and the notify area at 0x3000 (one 4-byte
 //! doorbell per queue). The capability list is MSI-X, then the vendor capabilities for those four
-//! and the PCI config access window. The VMM places both BARs; [`VirtioPci::regions`] says where
+//! and the PCI config access window, then one shared memory capability (type 8, the 24-byte
+//! `virtio_pci_cap64`) per region the device has ([`VirtioDevice::shm_region`]), all in BAR2 (64-bit
+//! prefetchable): the BAR sits where the regions do, so a device that maps host memory at its
+//! region's guest-physical base (virtio-gpu's host-visible blobs) is mapped under the BAR. The VMM places both BARs; [`VirtioPci::regions`] says where
 //! to put them on the MMIO bus. A guest that moves a BAR isn't followed.
 //!
 //! Interrupts: with MSI-X enabled, a used-ring interrupt sends each vector the driver gave a queue
@@ -64,6 +67,9 @@ const CFG_NOTIFY: u8 = 2;
 const CFG_ISR: u8 = 3;
 const CFG_DEVICE: u8 = 4;
 const CFG_PCI: u8 = 5;
+const CFG_SHARED_MEMORY: u8 = 8;
+/// The BAR holding the device's shared memory regions (QEMU's choice for virtio-gpu's hostmem).
+pub const SHM_BAR: usize = 2;
 
 /// MSI-X message control: enable and function mask.
 const MSIX_ENABLE: u8 = 0x80;
@@ -78,6 +84,23 @@ pub struct VirtioPciBars {
     pub msix: u64,
     /// BAR4: the virtio structures, [`CFG_BAR_SIZE`] bytes.
     pub cfg: u64,
+}
+
+/// The BAR (guest-physical base, size) that holds `regions` ((id, base, length)): a power of two
+/// at least as large as their span, naturally aligned and containing all of them, as low as
+/// possible. None when there are no (non-empty) regions.
+fn shm_bar(regions: &[(u8, u64, u64)]) -> Option<(u64, u64)> {
+    let live = || regions.iter().filter(|r| r.2 > 0);
+    let lo = live().map(|r| r.1).min()?;
+    let hi = live().map(|r| r.1.checked_add(r.2)).collect::<Option<Vec<_>>>()?.into_iter().max()?;
+    let mut size = (hi - lo).next_power_of_two().max(0x1000);
+    loop {
+        let base = lo & !(size - 1);
+        if hi <= base + size {
+            return Some((base, size));
+        }
+        size = size.checked_mul(2)?;
+    }
 }
 
 /// The PCI class stock gives each device (QEMU's choice: storage, network, other).
@@ -229,6 +252,7 @@ pub struct VirtioPci {
     bars: VirtioPciBars,
     msix_cap: usize,
     pci_cfg_cap: usize,
+    shm_bar: Option<(u64, u64)>,
 }
 
 impl VirtioPci {
@@ -243,16 +267,18 @@ impl VirtioPci {
     ) -> Arc<VirtioPci> {
         let id = dev.device_id();
         let nq = dev.num_queues();
+        let regions: Vec<(u8, u64, u64)> =
+            (0..=u8::MAX).filter_map(|r| dev.shm_region(r).filter(|&(_, len)| len > 0).map(|(base, len)| (r, base, len))).collect();
+        let shm_bar = shm_bar(&regions);
+        let mut bar_list = vec![
+            (MSIX_BAR, Bar { kind: BarKind::Mem32, addr: bars.msix, size: MSIX_BAR_SIZE }),
+            (CFG_BAR, Bar { kind: BarKind::Mem64Prefetch, addr: bars.cfg, size: CFG_BAR_SIZE }),
+        ];
+        if let Some((addr, size)) = shm_bar {
+            bar_list.insert(1, (SHM_BAR, Bar { kind: BarKind::Mem64Prefetch, addr, size }));
+        }
         let mut config = ConfigSpace::with_interrupt_pin(
-            PciFunction {
-                vendor: VENDOR_VIRTIO,
-                device: DEVICE_MODERN_BASE + id as u16,
-                class: class_of(id),
-                bars: vec![
-                    (MSIX_BAR, Bar { kind: BarKind::Mem32, addr: bars.msix, size: MSIX_BAR_SIZE }),
-                    (CFG_BAR, Bar { kind: BarKind::Mem64Prefetch, addr: bars.cfg, size: CFG_BAR_SIZE }),
-                ],
-            },
+            PciFunction { vendor: VENDOR_VIRTIO, device: DEVICE_MODERN_BASE + id as u16, class: class_of(id), bars: bar_list },
             1,
         )
         .with_revision(1)
@@ -279,6 +305,12 @@ impl VirtioPci {
         wmask[2] = 0xff;
         wmask[6..18].fill(0xff);
         let pci_cfg_cap = config.add_capability(CAP_VENDOR, &body, &wmask);
+        if let Some((bar_base, _)) = shm_bar {
+            for (region, base, len) in regions {
+                let body = shm_cap(region, SHM_BAR as u8, base - bar_base, len);
+                config.add_capability(CAP_VENDOR, &body, &vec![0; body.len()]);
+            }
+        }
 
         let gate = Arc::new(IntxGate { line: intx, state: Mutex::new((false, false, false)) });
         let router = Arc::new(Router {
@@ -304,6 +336,7 @@ impl VirtioPci {
             bars,
             msix_cap,
             pci_cfg_cap,
+            shm_bar,
         })
     }
 
@@ -313,6 +346,12 @@ impl VirtioPci {
             (self.bars.msix, MSIX_BAR_SIZE, Arc::new(BarRegion { f: self.clone(), bar: MSIX_BAR })),
             (self.bars.cfg, CFG_BAR_SIZE, Arc::new(BarRegion { f: self.clone(), bar: CFG_BAR })),
         ]
+    }
+
+    /// The shared memory BAR as (guest-physical base, size), if the device has regions. The device
+    /// serves it itself (the host memory it maps there), so it isn't one of [`regions`](Self::regions).
+    pub fn shm_bar(&self) -> Option<(u64, u64)> {
+        self.shm_bar
     }
 
     /// How many queues the device has.
@@ -568,6 +607,18 @@ fn vendor_cap(cfg_type: u8, bar: u8, offset: u32, length: u32, extra: Option<u32
     if let Some(x) = extra {
         b.extend_from_slice(&x.to_le_bytes());
     }
+    b
+}
+
+/// A shared memory capability, `struct virtio_pci_cap64` (virtio 1.2, 4.1.4.7): the generic
+/// capability with the region's `id` where the padding starts, then the high halves of the offset
+/// and length. Linux reads the high halves whatever the capability's length says.
+fn shm_cap(region: u8, bar: u8, offset: u64, length: u64) -> Vec<u8> {
+    let mut b = vec![24, CFG_SHARED_MEMORY, bar, region, 0, 0];
+    b.extend_from_slice(&(offset as u32).to_le_bytes());
+    b.extend_from_slice(&(length as u32).to_le_bytes());
+    b.extend_from_slice(&((offset >> 32) as u32).to_le_bytes());
+    b.extend_from_slice(&((length >> 32) as u32).to_le_bytes());
     b
 }
 
@@ -1046,5 +1097,96 @@ mod tests {
         b.set32(RNG_SLOT, cap + 12, 1);
         b.set32(RNG_SLOT, cap + 16, STATUS_ACKNOWLEDGE);
         assert_eq!(Common(b.f(RNG_SLOT)).status(), STATUS_ACKNOWLEDGE, "a status write through the window");
+    }
+
+    /// A device with nothing but shared memory regions.
+    struct ShmDev(Vec<(u8, u64, u64)>);
+
+    impl VirtioDevice for ShmDev {
+        fn device_id(&self) -> u32 {
+            16
+        }
+        fn features(&self) -> u64 {
+            0
+        }
+        fn num_queues(&self) -> usize {
+            1
+        }
+        fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+        fn activate(&mut self, _act: crate::virtio::Activation) -> Result<(), String> {
+            Ok(())
+        }
+        fn notify(&mut self, _queue: u16) {}
+        fn reset(&mut self) {}
+        fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
+            self.0.iter().find(|r| r.0 == id).map(|r| (r.1, r.2))
+        }
+    }
+
+    fn shm_board(regions: Vec<(u8, u64, u64)>) -> Board {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let (intx, msi) = (Arc::new(TestLine::default()), Arc::new(TestMsi::default()));
+        let mut bus = PciBus::pc();
+        let f = VirtioPci::new(
+            Box::new(ShmDev(regions)),
+            mem.clone(),
+            intx.clone(),
+            msi.clone(),
+            VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 },
+        );
+        bus.add(9, 0, f.clone());
+        Board { bus, fns: vec![(9, f)], intx, msi, mem }
+    }
+
+    #[test]
+    fn the_shm_bar_is_the_smallest_aligned_power_of_two_holding_every_region() {
+        assert_eq!(shm_bar(&[]), None);
+        assert_eq!(shm_bar(&[(1, 0x9000_0000, 0)]), None, "an empty region needs no BAR");
+        assert_eq!(shm_bar(&[(1, 0x8_0000_0000, 1 << 28)]), Some((0x8_0000_0000, 1 << 28)));
+        // Not a power of two: rounded up.
+        assert_eq!(shm_bar(&[(1, 0x1_0000_0000, 3 << 20)]), Some((0x1_0000_0000, 4 << 20)));
+        // Two regions: the BAR starts at the lower and covers the higher.
+        assert_eq!(shm_bar(&[(0, 0x10_0000, 0x1000), (1, 0x10_0000 + 0x3000, 0x1000)]), Some((0x10_0000, 0x4000)));
+        // A base not aligned to its size moves the BAR down, doubling it if the region no longer fits.
+        let (base, size) = shm_bar(&[(1, 0x1000_1000, 0x1000_0000)]).expect("bar");
+        assert!(base.is_multiple_of(size) && base <= 0x1000_1000 && 0x1000_1000 + 0x1000_0000 <= base + size);
+        assert_eq!(size, 1 << 30);
+    }
+
+    #[test]
+    fn a_device_without_regions_has_no_shm_bar_or_capability() {
+        let b = board(None);
+        assert_eq!(b.f(RNG_SLOT).shm_bar(), None);
+        assert!(caps(&b, RNG_SLOT).iter().all(|c| c.2 != CFG_SHARED_MEMORY));
+        assert_eq!(b.cfg32(RNG_SLOT, 0x18), 0, "BAR2 stays unused");
+    }
+
+    /// Linux's `virtio_pci_find_shm_cap` and `vp_get_shm_region`: the capability with the region's
+    /// `id`, then its BAR, offset and length, the high halves read whatever the length says.
+    #[test]
+    fn a_driver_finds_each_region_through_the_type_8_capability() {
+        let gpu_base = 0x8_0000_0000u64;
+        let b = shm_board(vec![(1, gpu_base, 256 << 20), (3, gpu_base + (256 << 20), 0x1_0000_0000 + 0x1000)]);
+        assert_eq!(b.f(9).shm_bar(), Some((gpu_base, 1 << 33)));
+        let found: Vec<_> = caps(&b, 9).into_iter().filter(|c| c.2 == CFG_SHARED_MEMORY).collect();
+        assert_eq!(found.len(), 2);
+        let mut regions = Vec::new();
+        for (at, _, _) in found {
+            assert_eq!(b.cfg8(9, at + 2), 24, "cap_len: virtio_pci_cap64");
+            let (bar, id) = (b.cfg8(9, at + 4), b.cfg8(9, at + 5));
+            let lo = |r: usize| u64::from(b.cfg32(9, at + r));
+            regions.push((id, bar, lo(8) | lo(16) << 32, lo(12) | lo(20) << 32));
+        }
+        assert_eq!(regions, [(1, 2, 0, 256 << 20), (3, 2, 256 << 20, 0x1_0000_0000 + 0x1000)]);
+        // BAR2 is 64-bit prefetchable, 8 GiB, at the region's base; BAR3 is its high half.
+        assert_eq!(b.cfg32(9, 0x18), (gpu_base as u32) | 0xc);
+        assert_eq!(b.cfg32(9, 0x1c), (gpu_base >> 32) as u32);
+        b.set32(9, 0x18, u32::MAX);
+        b.set32(9, 0x1c, u32::MAX);
+        assert_eq!((b.cfg32(9, 0x18), b.cfg32(9, 0x1c)), (0x0000_000c, 0xffff_fffe), "8 GiB");
+        // Writing the high half back places the BAR where the guest said.
+        b.set32(9, 0x18, 0x4000_0000);
+        b.set32(9, 0x1c, 2);
+        assert_eq!(b.cfg32(9, 0x1c), 2);
     }
 }

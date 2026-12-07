@@ -38,7 +38,7 @@ choices that deviate from it are in `emu-vmm/src/x86/layout.rs`, and
 | Timers | PIT (8254) at ports `0x40`–`0x43` for early calibration, HPET at `0xfed00000` (3 comparators), the local APIC timer, TSC | the kernel calibrates the TSC from the PIT or HPET, and the HPET table is in the ACPI set |
 | RTC | CMOS RTC at `0x70`/`0x71`, exposing the PL031-equivalent time | the FADT's `FIX_RTC` leaves the RTC to the legacy driver |
 | Power | ACPI PM1a event `0x600`, control `0x604`, 24-bit PM timer `0x608` (3.579545 MHz; the FADT leaves `TMR_VAL_EXT` clear, as stock does), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
-| PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared |
+| PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared. A device's `shm_region`s (virtio-gpu's host-visible blobs) are shared memory capabilities (cfg_type 8, `virtio_pci_cap64`) in a 64-bit prefetchable BAR2 placed at the regions' base |
 | Firmware | none: the VMM is the boot loader | below |
 | RAM | below 2 GiB, then a device hole to 4 GiB (APIC, HPET, PCI BARs), the rest from 4 GiB | the guest reads the e820 map, so the cut is emu's choice (`LOW_RAM_END`) |
 
