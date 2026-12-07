@@ -1,8 +1,16 @@
-//! Minimal PCIe host bridge (ECAM, "pci-host-ecam-generic") on bus 0.
+//! PCI config space and the two host bridges that reach it on bus 0.
 //!
-//! BARs are assigned by us and the guest keeps them (`linux,pci-probe-only`), so BAR-backed
-//! MMIO sits at fixed addresses on the ordinary bus and RAM-like BARs are mapped once at boot.
-//! Only what's needed for config cycles is modeled: IDs, command/status, class, BAR sizing.
+//! - [`PciHost`]: arm64's PCIe host (ECAM, "pci-host-ecam-generic"). BARs are assigned by us and
+//!   the guest keeps them (`linux,pci-probe-only`), so BAR-backed MMIO sits at fixed addresses on
+//!   the ordinary bus and RAM-like BARs are mapped once at boot.
+//! - [`PciBus`]: x86's type 1 config mechanism (an address register at `0xcf8`, data at
+//!   `0xcfc`), with the functions stock's `pc` board has at fixed slots: the i440FX host bridge at
+//!   00:00.0, the PIIX3 ISA bridge at 00:01.0, and whatever the machine adds (virtio-pci at
+//!   00:03.0 onwards). The VMM assigns BARs before boot and the guest keeps them.
+//!
+//! Only what's needed for config cycles is modeled: IDs, command/status, class, BAR sizing, a
+//! capability list and the writable bytes a function declares.
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::bus::{MmioDevice, le_value, set_le};
@@ -165,14 +173,47 @@ pub struct ConfigSpace {
     /// Interrupt pin (1 = INTA; 0: none) and the line the guest writes there.
     irq_pin: u8,
     irq_line: u8,
+    revision: u8,
+    /// Bit 7: multi-function (the guest probes functions 1-7 too).
+    header_type: u8,
+    /// Subsystem vendor and device.
+    subsystem: (u16, u16),
+    /// Bytes 0x40..0x100 (capabilities, device-specific registers), their power-on values, and
+    /// which bits of each the guest may write.
+    ext: [u8; EXT_LEN],
+    ext_init: [u8; EXT_LEN],
+    ext_wmask: [u8; EXT_LEN],
+    /// The first capability (0: none), the last one (to chain the next), where the next goes.
+    cap_ptr: u8,
+    last_cap: usize,
+    cap_end: usize,
 }
 
+/// Capabilities pointer.
+const REG_CAP_PTR: usize = 0x34;
 /// Interrupt line and pin.
 const REG_INTERRUPT: usize = 0x3c;
+/// Where the header ends and capabilities and device registers start.
+const EXT_START: usize = 0x40;
+const EXT_LEN: usize = 0x100 - EXT_START;
 
 impl ConfigSpace {
     pub fn new(f: PciFunction) -> ConfigSpace {
-        ConfigSpace { f: FnState::new(f), irq_pin: 0, irq_line: 0xff }
+        let subsystem = (f.vendor, f.device);
+        ConfigSpace {
+            f: FnState::new(f),
+            irq_pin: 0,
+            irq_line: 0xff,
+            revision: 1,
+            header_type: 0,
+            subsystem,
+            ext: [0; EXT_LEN],
+            ext_init: [0; EXT_LEN],
+            ext_wmask: [0; EXT_LEN],
+            cap_ptr: 0,
+            last_cap: 0,
+            cap_end: EXT_START,
+        }
     }
 
     /// The same, with an interrupt on `pin` (1 = INTA).
@@ -180,8 +221,71 @@ impl ConfigSpace {
         ConfigSpace { irq_pin: pin, ..ConfigSpace::new(f) }
     }
 
+    /// Revision ID (default 1).
+    pub fn with_revision(mut self, revision: u8) -> ConfigSpace {
+        self.revision = revision;
+        self
+    }
+
+    /// Header type (default 0; bit 7 says the device has more functions).
+    pub fn with_header_type(mut self, header_type: u8) -> ConfigSpace {
+        self.header_type = header_type;
+        self
+    }
+
+    /// Subsystem vendor and device (default: the function's own IDs).
+    pub fn with_subsystem(mut self, vendor: u16, device: u16) -> ConfigSpace {
+        self.subsystem = (vendor, device);
+        self
+    }
+
+    /// Device-specific registers at `offset` (0x40 or above, outside any capability): their
+    /// power-on values and the bits the guest may write.
+    pub fn with_registers(mut self, offset: usize, values: &[u8], wmask: &[u8]) -> ConfigSpace {
+        assert!(offset >= EXT_START && offset + values.len() <= 0x100 && wmask.len() == values.len(), "{offset:#x}");
+        let at = offset - EXT_START;
+        self.ext_init[at..at + values.len()].copy_from_slice(values);
+        self.ext_wmask[at..at + values.len()].copy_from_slice(wmask);
+        self.ext = self.ext_init;
+        self
+    }
+
+    /// Appends capability `id` to the list: `body` is what follows its ID and next pointer, and
+    /// `wmask` (as long as `body`) the bits of it the guest may write. Returns its offset.
+    pub fn add_capability(&mut self, id: u8, body: &[u8], wmask: &[u8]) -> usize {
+        assert_eq!(body.len(), wmask.len());
+        let at = self.cap_end;
+        let end = at + 2 + body.len();
+        assert!(end <= 0x100, "capabilities overflow config space");
+        let i = at - EXT_START;
+        self.ext_init[i] = id;
+        self.ext_init[i + 2..i + 2 + body.len()].copy_from_slice(body);
+        self.ext_wmask[i + 2..i + 2 + body.len()].copy_from_slice(wmask);
+        if self.cap_ptr == 0 {
+            self.cap_ptr = at as u8;
+        } else {
+            self.ext_init[self.last_cap - EXT_START + 1] = at as u8;
+        }
+        self.last_cap = at;
+        self.cap_end = (end + 3) & !3;
+        self.ext = self.ext_init;
+        at
+    }
+
     fn word(&self, reg: usize) -> u32 {
-        if reg == REG_INTERRUPT { u32::from(self.irq_line) | (u32::from(self.irq_pin) << 8) } else { self.f.read(reg) }
+        match reg {
+            0x08 => self.f.f.class << 8 | u32::from(self.revision),
+            0x0c => u32::from(self.header_type) << 16,
+            0x2c => u32::from(self.subsystem.0) | (u32::from(self.subsystem.1) << 16),
+            REG_CAP_PTR => u32::from(self.cap_ptr),
+            REG_INTERRUPT => u32::from(self.irq_line) | (u32::from(self.irq_pin) << 8),
+            0x100.. => 0,
+            EXT_START.. => {
+                let i = reg - EXT_START;
+                u32::from_le_bytes([self.ext[i], self.ext[i + 1], self.ext[i + 2], self.ext[i + 3]])
+            }
+            _ => self.f.read(reg),
+        }
     }
 
     /// Reads `data.len()` bytes at `offset`.
@@ -194,6 +298,14 @@ impl ConfigSpace {
 
     /// Writes 1, 2 or 4 bytes at `offset`.
     pub fn write(&mut self, offset: usize, data: &[u8]) {
+        if offset >= EXT_START {
+            for (i, &b) in data.iter().enumerate() {
+                let Some(at) = (offset + i).checked_sub(EXT_START).filter(|&at| at < EXT_LEN) else { continue };
+                let m = self.ext_wmask[at];
+                self.ext[at] = (self.ext[at] & !m) | (b & m);
+            }
+            return;
+        }
         if offset & !3 == REG_INTERRUPT {
             // Only the line is writable (the guest records the IRQ it routed the pin to).
             if offset == REG_INTERRUPT && !data.is_empty() {
@@ -218,6 +330,132 @@ impl ConfigSpace {
     pub fn reset(&mut self) {
         self.f = FnState::new(self.f.f.clone());
         self.irq_line = 0xff;
+        self.ext = self.ext_init;
+    }
+}
+
+/// A function's config space as a host bridge reaches it: any offset in the 256-byte space,
+/// 1, 2 or 4 bytes. Functions with registers of their own behind config cycles (virtio-pci's
+/// MSI-X control) implement it themselves; a plain [`ConfigSpace`] serves through its lock.
+pub trait PciConfig: Send + Sync {
+    fn config_read(&self, offset: usize, data: &mut [u8]);
+    fn config_write(&self, offset: usize, data: &[u8]);
+}
+
+impl PciConfig for Mutex<ConfigSpace> {
+    fn config_read(&self, offset: usize, data: &mut [u8]) {
+        self.lock().unwrap_or_else(|p| p.into_inner()).read(offset, data);
+    }
+
+    fn config_write(&self, offset: usize, data: &[u8]) {
+        self.lock().unwrap_or_else(|p| p.into_inner()).write(offset, data);
+    }
+}
+
+/// Intel's PCI vendor ID.
+pub const VENDOR_INTEL: u16 = 0x8086;
+/// The subsystem IDs QEMU gives every device it emulates (Red Hat / Qumranet, "QEMU").
+pub const SUBSYSTEM_QEMU: (u16, u16) = (0x1af4, 0x1100);
+
+/// The i440FX host bridge (8086:1237, class 06:00:00, revision 2) at 00:00.0, as stock's `pc`
+/// board presents it. Linux's type 1 probe (`pci_sanity_check`) looks for a host bridge's class.
+pub fn i440fx_host_bridge() -> ConfigSpace {
+    ConfigSpace::new(PciFunction { vendor: VENDOR_INTEL, device: 0x1237, class: 0x06_00_00, bars: vec![] })
+        .with_revision(2)
+        .with_subsystem(SUBSYSTEM_QEMU.0, SUBSYSTEM_QEMU.1)
+}
+
+/// PIIX3's PIRQA-D route registers: bits 0-3 the ISA IRQ, bit 7 set while a route is disabled.
+pub const PIIX3_PIRQ_ROUTES: usize = 0x60;
+
+/// The PIIX3 PCI-to-ISA bridge (8086:7000, class 06:01:00) at 00:01.0, multi-function as on stock
+/// (its IDE and ACPI functions aren't modeled: the guest finds nothing at 00:01.1-7). The PIRQ
+/// route registers power on disabled; firmware, or the VMM in its place, routes them.
+pub fn piix3_isa_bridge() -> ConfigSpace {
+    ConfigSpace::new(PciFunction { vendor: VENDOR_INTEL, device: 0x7000, class: 0x06_01_00, bars: vec![] })
+        .with_revision(0)
+        .with_header_type(0x80)
+        .with_subsystem(SUBSYSTEM_QEMU.0, SUBSYSTEM_QEMU.1)
+        .with_registers(PIIX3_PIRQ_ROUTES, &[0x80; 4], &[0x8f; 4])
+}
+
+/// Type 1 config address register: enable bit, then bus, device, function, register.
+const CONFIG_ENABLE: u32 = 1 << 31;
+
+/// Bus 0 behind x86's type 1 config mechanism: the guest writes a function's address to
+/// `0xcf8` and reads or writes its config space through `0xcfc`-`0xcff`.
+///
+/// The port bus calls [`PciBus::config_address_write`]/[`PciBus::config_address_read`] for
+/// 32-bit accesses at `0xcf8` only (narrower accesses there are other registers: `0xcf9` is the
+/// reset port) and [`PciBus::config_data_read`]/[`PciBus::config_data_write`] for any access at
+/// `0xcfc`-`0xcff`, with the offset from `0xcfc`.
+pub struct PciBus {
+    address: AtomicU32,
+    /// (device, function, config space), at most one per pair.
+    fns: Vec<(u8, u8, Arc<dyn PciConfig>)>,
+}
+
+impl PciBus {
+    /// An empty bus 0.
+    pub fn empty() -> PciBus {
+        PciBus { address: AtomicU32::new(0), fns: Vec::new() }
+    }
+
+    /// Stock's `pc` board's bus 0: the i440FX host bridge at 00:00.0 and the PIIX3 ISA bridge
+    /// at 00:01.0. The machine adds its own functions with [`PciBus::add`].
+    pub fn pc() -> PciBus {
+        let mut bus = PciBus::empty();
+        bus.add(0, 0, Arc::new(Mutex::new(i440fx_host_bridge())));
+        bus.add(1, 0, Arc::new(Mutex::new(piix3_isa_bridge())));
+        bus
+    }
+
+    /// Puts `f` at `dev`.`func` on bus 0. Panics on a taken or out-of-range slot: the board is
+    /// static.
+    pub fn add(&mut self, dev: u8, func: u8, f: Arc<dyn PciConfig>) {
+        assert!(dev < 32 && func < 8, "no slot {dev:02x}.{func}");
+        assert!(self.find(dev, func).is_none(), "slot 00:{dev:02x}.{func} is taken");
+        self.fns.push((dev, func, f));
+    }
+
+    fn find(&self, dev: u8, func: u8) -> Option<&Arc<dyn PciConfig>> {
+        self.fns.iter().find(|(d, f, _)| (*d, *f) == (dev, func)).map(|(_, _, c)| c)
+    }
+
+    /// The function a config address selects, and the dword-aligned register; `None` with the
+    /// enable bit clear, on another bus or at an empty slot.
+    fn select(&self, address: u32) -> Option<(&Arc<dyn PciConfig>, usize)> {
+        if address & CONFIG_ENABLE == 0 || (address >> 16) & 0xff != 0 {
+            return None;
+        }
+        let dev = ((address >> 11) & 0x1f) as u8;
+        let func = ((address >> 8) & 0x7) as u8;
+        Some((self.find(dev, func)?, (address & 0xfc) as usize))
+    }
+
+    /// A 32-bit write to `0xcf8`.
+    pub fn config_address_write(&self, v: u32) {
+        self.address.store(v & !0x7f00_0003, Ordering::Relaxed);
+    }
+
+    /// A 32-bit read of `0xcf8`: the address as written (reserved bits clear).
+    pub fn config_address_read(&self) -> u32 {
+        self.address.load(Ordering::Relaxed)
+    }
+
+    /// A read of `data.len()` bytes at `0xcfc + offset`: all ones where nothing answers.
+    pub fn config_data_read(&self, offset: u8, data: &mut [u8]) {
+        match self.select(self.address.load(Ordering::Relaxed)) {
+            Some((f, reg)) => f.config_read(reg + usize::from(offset & 3), data),
+            None => data.fill(0xff),
+        }
+    }
+
+    /// A write of `data` at `0xcfc + offset`: dropped where nothing answers.
+    pub fn config_data_write(&self, offset: u8, data: &[u8]) {
+        if let Some((f, reg)) = self.select(self.address.load(Ordering::Relaxed)) {
+            f.config_write(reg + usize::from(offset & 3), data);
+        }
     }
 }
 

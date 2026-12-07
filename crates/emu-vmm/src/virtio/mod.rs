@@ -1,4 +1,4 @@
-//! virtio devices over the MMIO transport.
+//! virtio devices, served over the MMIO transport (arm64) or the PCI transport (x86).
 pub mod balloon;
 pub mod blk;
 pub mod console;
@@ -9,9 +9,11 @@ pub mod input;
 pub mod legacy_asg;
 pub mod mmio;
 pub mod net;
+pub mod pci;
 pub mod queue;
 pub mod rng;
 pub mod snd;
+mod transport;
 pub mod vsock;
 pub mod wifi;
 
@@ -80,6 +82,21 @@ pub struct Interrupt {
     line: Arc<dyn IrqLine>,
     /// Every used-ring raise signals the line and nothing is held ([`Interrupt::edge`]).
     edge: bool,
+    /// Every raise goes here with its bits, and nothing is held ([`Interrupt::message`]).
+    message: Option<Arc<dyn InterruptMessage>>,
+}
+
+/// Receives every raise of an [`Interrupt::message`], with its bits: a transport that routes
+/// each kind of interrupt itself (virtio-pci's MSI-X vectors, or its ISR and INTx).
+pub trait InterruptMessage: Send + Sync {
+    fn signal(&self, bits: u32);
+}
+
+/// The line of an interrupt that has none.
+struct NoLine;
+
+impl IrqLine for NoLine {
+    fn set(&self, _level: bool) {}
 }
 
 pub const INT_USED_RING: u32 = 1;
@@ -87,7 +104,7 @@ pub const INT_CONFIG: u32 = 2;
 
 impl Interrupt {
     pub fn new(line: Arc<dyn IrqLine>) -> Interrupt {
-        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: false }
+        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: false, message: None }
     }
 
     /// For a transport whose interrupt is a message with no status for the driver to read and
@@ -96,7 +113,13 @@ impl Interrupt {
     /// kept, since nothing would clear it. Config-change raises are dropped: they'd need a
     /// backend message, and no device served this way changes its config.
     pub fn edge(line: Arc<dyn IrqLine>) -> Interrupt {
-        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: true }
+        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: true, message: None }
+    }
+
+    /// For a transport that routes interrupts itself: every raise is handed to `to` with its
+    /// bits (used ring, config change) and no status is kept here; `ack` does nothing.
+    pub fn message(to: Arc<dyn InterruptMessage>) -> Interrupt {
+        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line: Arc::new(NoLine), edge: false, message: Some(to) }
     }
 
     pub fn status(&self) -> u32 {
@@ -104,6 +127,12 @@ impl Interrupt {
     }
 
     pub fn raise(&self, bits: u32) {
+        if let Some(m) = &self.message {
+            if bits != 0 {
+                m.signal(bits);
+            }
+            return;
+        }
         if self.edge {
             if bits & INT_USED_RING != 0 {
                 self.line.set(true);
