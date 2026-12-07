@@ -893,8 +893,9 @@ don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
 The empty parts of every column's top area move the window, and a double-click there zooms it as
 the system's titlebar setting says; the buttons in those areas still take clicks. That holds with
 the admission sheet or the New device sheet up too: each has a top band of its own that moves the
-window. On Linux and Windows the window keeps its native frame, and the top areas are plain rows
-under it.
+window. On Windows the top area is the title band, 48 pt tall, with Rune's caption buttons at its
+right and the menu bar in the stage's band ([desktop-windows.md](design/desktop-windows.md)). On
+Linux the window keeps its native frame, and the top areas are plain rows under it.
 
 ### The right sidebar
 
