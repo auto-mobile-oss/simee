@@ -22,8 +22,10 @@
 # stays on the owner's Mac (issues labeled needs-local:*).
 set -uo pipefail
 
-REPO="${REPO:-${CLAUDE_PROJECT_DIR:-$PWD}}"
-[ -f "$REPO/Cargo.toml" ] || REPO="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+# The checkout is where this script lives: the environment may run it from the parent directory
+# (cwd /home/user), where $PWD has no Cargo.toml and rust-toolchain.toml would go unread.
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
+[ -f "$REPO/Cargo.toml" ] || REPO="${CLAUDE_PROJECT_DIR:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")}"
 case "$(uname -m)" in
   x86_64 | amd64) ARCH=x86_64 ;;
   aarch64 | arm64) ARCH=aarch64 ;;
@@ -212,11 +214,13 @@ cd "$REPO" || {
 if [ -f Cargo.toml ] && [ "${SIMEE_SETUP_WARM:-1}" != 0 ]; then
   export SIMEE_LOW_DISK="${SIMEE_LOW_DISK:-1}"
   cargo fetch --locked >/dev/null 2>&1 || warn "cargo fetch (root) failed"
-  # --keep-going: one crate that needs macOS must not stop the rest.
-  scripts/low-disk.sh run -- cargo build --workspace --locked --keep-going >/tmp/warm-root.log 2>&1 ||
-    warn "root workspace warm build had errors (see /tmp/warm-root.log)"
+  # nextest --no-run builds every lib, bin and test target (what `cargo t` runs), so a separate
+  # `cargo build` is redundant; clippy adds the check metadata `cargo c` / `cargo lint` reuse.
+  # clippy --keep-going: one crate that needs macOS must not stop the rest.
   scripts/low-disk.sh run -- cargo nextest run --workspace --no-run --locked >/tmp/warm-nextest.log 2>&1 ||
     warn "nextest warm build had errors (see /tmp/warm-nextest.log)"
+  scripts/low-disk.sh run -- cargo clippy --workspace --all-targets --locked --keep-going >/tmp/warm-clippy.log 2>&1 ||
+    warn "clippy warm pass had errors (see /tmp/warm-clippy.log)"
   scripts/low-disk.sh prune
 fi
 for ws in desktop website; do
