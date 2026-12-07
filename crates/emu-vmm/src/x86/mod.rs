@@ -12,8 +12,14 @@
 //! - The legacy devices on it: [`pit`] (8254 and port `0x61`), [`pic`] (the 8259 pair and ELCR),
 //!   [`rtc`] (CMOS RTC), [`pm`] (PM1 event and control, the PM timer, reset on `0xcf9`) and
 //!   [`uart`] (the 16550 on COM1).
+//! - [`inject`]: the injection seam: [`inject::Interrupt`] messages a WHPX or VMM local APIC delivers.
+//! - [`ioapic`]: the IOAPIC's registers and redirection table, and `gsi(n)` lines into it.
+//! - [`hpet`]: the HPET's counter and comparators on the guest clock, raising IOAPIC inputs.
 pub mod acpi;
 pub mod boot;
+pub mod hpet;
+pub mod inject;
+pub mod ioapic;
 pub mod layout;
 pub mod pic;
 pub mod pio;
