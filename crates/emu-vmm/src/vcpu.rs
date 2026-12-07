@@ -314,6 +314,17 @@ impl SeenOnce {
     }
 }
 
+/// `ID_AA64PFR1_EL1.BT`, bits [3:0]: nonzero when the CPU has branch target identification.
+const ID_AA64PFR1_BT: u64 = 0xf;
+
+/// The guest's `ID_AA64PFR1_EL1` from the host's: BTI hidden, as stock's emulator hides it (its
+/// guest's `/proc/cpuinfo` has no `bti` on an M3). With BTI, API 31's bionic maps BTI-marked
+/// libraries with `PROT_BTI`, and WebView 91's renderer sandbox allows only read, write and exec
+/// in `mprotect`: its seccomp filter kills the renderer at start (#2178).
+pub fn guest_id_aa64pfr1(host: u64) -> u64 {
+    host & !ID_AA64PFR1_BT
+}
+
 /// A [`ForceExit`] with no vCPUs to force (tests).
 #[cfg(test)]
 pub(crate) struct NoVcpus;
@@ -328,6 +339,16 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn the_guest_sees_no_bti_and_every_other_pfr1_field_as_the_host_has_it() {
+        // An M3's: BT = 1, SSBS = 2, and fields above.
+        let host = 0x0000_0000_0102_0021;
+        assert_eq!(guest_id_aa64pfr1(host), 0x0000_0000_0102_0020);
+        assert_eq!(guest_id_aa64pfr1(host) & ID_AA64PFR1_BT, 0);
+        assert_eq!(guest_id_aa64pfr1(0x20), 0x20, "a host without BTI is unchanged");
+        assert_eq!(guest_id_aa64pfr1(u64::MAX), !0xf);
+    }
 
     #[test]
     fn each_value_is_seen_once_up_to_the_cap() {
