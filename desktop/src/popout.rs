@@ -298,6 +298,8 @@ fn adopt(p: &mut Popped, waker: Option<&Waker>, outbox: &work::Outbox, visible: 
         p.live.iter().for_each(|l| l.shared.set_waker(w.clone()));
     }
     p.live.iter().for_each(|l| l.set_visible(visible));
+    // Its controls' failures say so on this window's status line, not the one it left.
+    p.live.iter().for_each(|l| l.shared.set_outbox(outbox.clone()));
     if let Some(sc) = &mut p.screen {
         let find = android::lookup(p.backend.clone().unwrap_or_default(), p.info.udid.clone());
         sc.set_console(work::Worker::start("simee-android-console", find, outbox.clone()));
