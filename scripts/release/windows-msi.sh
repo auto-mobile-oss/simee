@@ -28,6 +28,7 @@ if ! command -v wix >/dev/null 2>&1; then
 fi
 mkdir -p "$(dirname "$out")"
 # MSI versions are numeric: 0.3.0-rc.1 installs as 0.3.0, and the final 0.3.0 replaces it through
-# MajorUpgrade's AllowSameVersionUpgrades; ICE61 warns about exactly that.
-wix build "$(cygpath -w "$wxs")" -arch x64 -sice ICE61 -d "Version=${version%%-*}" \
+# MajorUpgrade's AllowSameVersionUpgrades. ICE61 warns about exactly that, but only `wix msi
+# validate` runs ICEs: `wix build` has no -sice and refuses it (WIX0118).
+wix build "$(cygpath -w "$wxs")" -arch x64 -d "Version=${version%%-*}" \
   -d "SourceDir=$(cygpath -w "$dir")" -o "$out"

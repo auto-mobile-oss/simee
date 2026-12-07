@@ -29,7 +29,7 @@
     <SummaryInformation Description="simee: iOS simulators and Android emulators from one tool" />
     <!-- AllowSameVersionUpgrades: 0.3.0-rc.1 and 0.3.0 are both MSI 0.3.0, so without it the final
          release would install beside the rc instead of replacing it. WiX warns ICE61 for it
-         (same-version upgrades are its point); release.yml's `wix build` suppresses that ICE. -->
+         (same-version upgrades are its point) under `wix msi validate`; `wix build` runs no ICEs. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of simee is already installed." />
     <MediaTemplate EmbedCab="yes" />
 

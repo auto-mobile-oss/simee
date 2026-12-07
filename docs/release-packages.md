@@ -26,8 +26,9 @@ Per release, each with a `.sha256` in `shasum -a 256` format:
 user's `PATH` and a Start menu "simee" shortcut to the desktop, and keeps one `UpgradeCode`
 (`78C2D2E8-1A76-4C69-8DC6-751D13301D15`, never change it) so `MajorUpgrade` replaces an older
 install. MSI versions are numeric, so a prerelease `0.3.0-rc.1` installs as `0.3.0`; the final
-`0.3.0` still replaces it because `MajorUpgrade` sets `AllowSameVersionUpgrades` (release.yml's
-`wix build -sice ICE61` silences the validation warning that setting draws).
+`0.3.0` still replaces it because `MajorUpgrade` sets `AllowSameVersionUpgrades` (that setting
+draws ICE61, a validation warning only `wix msi validate` reports: `wix build`, in
+`scripts/release/windows-msi.sh`, runs no ICEs and refuses `-sice`).
 
 The desktop is its own job so it can't hold up the crates.io publish: `publish` needs `build` and
 `package` only, and `github-release` runs after `publish` whatever the desktop job did. It
