@@ -11,9 +11,6 @@
 
 /// What the probe's `/init` prints, alone on a line, by default.
 pub const PROBE_LINE: &str = "simee-x86-boot-ok";
-/// What the kernel's 8250 driver logs when it registers COM1 as `ttyS0`: the DSDT's COM1 device
-/// reached it (the line carries the port the DSDT names).
-pub const SERIAL_LINE: &str = "serial8250: ttyS0 at I/O 0x3f8";
 
 /// Where the `/init` ELF is linked: the classic x86_64 executable base.
 const BASE: u64 = 0x40_0000;

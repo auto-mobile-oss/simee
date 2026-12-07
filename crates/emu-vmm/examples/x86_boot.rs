@@ -1,15 +1,15 @@
 //! Boots an x86_64 kernel (a bzImage, such as an Android system image's `kernel-ranchu`) on the
 //! x86 machine under the Windows Hypervisor Platform, with the probe initramfs (`x86::probe`:
 //! an `/init` that prints one line) unless another initrd is given, and waits for a line on the
-//! serial console, along with the kernel's `serial8250: ttyS0 at I/O 0x3f8` line (the DSDT's
-//! COM1 reached the 8250 driver, #2277): the first-boot check of #2249, which the
-//! `Windows x86 boot` workflow runs.
+//! serial console: the first-boot check of #2249, which the `Windows x86 boot` workflow runs. The
+//! probe writes its line from userspace to `/dev/console`, which reaches the UART only through a
+//! registered `ttyS0` (the DSDT's COM1, #2277), so the line is also that check.
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
 //!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]
 //!
 //! The guest console (COM1) goes to stdout as it arrives. Exits 0 when every expected text (each
-//! `--expect`; by default the probe's line and the `ttyS0` line) has appeared, printing the time
+//! `--expect`; by default the probe's line) has appeared, printing the time
 //! from launch to the last; 1 when the machine stops
 //! first or the timeout passes, with how it stopped and its exit counters.
 #[cfg(hv_whpx)]
@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
 
     use simee_emu_vmm::vcpu::StopReason;
     use simee_emu_vmm::x86::machine::{X86Config, start};
-    use simee_emu_vmm::x86::probe::{PROBE_LINE, SERIAL_LINE, initramfs};
+    use simee_emu_vmm::x86::probe::{PROBE_LINE, initramfs};
 
     let launched = Instant::now();
     let args = match parse(std::env::args().skip(1)) {
@@ -39,7 +39,7 @@ fn main() -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
-    let expect = if args.expect.is_empty() { vec![PROBE_LINE.to_string(), SERIAL_LINE.to_string()] } else { args.expect };
+    let expect = if args.expect.is_empty() { vec![PROBE_LINE.to_string()] } else { args.expect };
     let pending = std::sync::Arc::new(std::sync::Mutex::new(expect.iter().map(|e| e.clone().into_bytes()).collect::<Vec<_>>()));
     let cmdline = args.cmdline.unwrap_or_else(|| {
         // 8250.nr_uarts=1 as stock passes it: the image's kernel builds the 8250 driver with no

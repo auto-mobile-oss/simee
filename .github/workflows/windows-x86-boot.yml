@@ -4,10 +4,10 @@ name: Windows x86 boot
 # board on the Windows Hypervisor Platform (`hv_whpx`, which the #2235 probe found working on
 # hosted `windows-latest` runners) boots the API 36 google_apis x86_64 system image's
 # `kernel-ranchu` with the probe initramfs (`x86::probe`: an `/init` that opens /dev/console,
-# prints `simee-x86-boot-ok` and waits). The job fails unless that line and the kernel's
-# `serial8250: ttyS0 at I/O 0x3f8` line both reach the 16550 console before the deadline (#2277:
-# the second proves the DSDT's COM1 device registered `ttyS0`; the first, from userspace through
-# it, proves `/dev/console` is that port and not `ttynull`). The lines prove the kernel decompressed, took the e820 map, the ACPI tables
+# prints `simee-x86-boot-ok` and waits). The job fails unless that line reaches the 16550 console
+# before the deadline (#2277: written from userspace to /dev/console, it arrives only if the
+# DSDT's COM1 made the kernel register `ttyS0`; otherwise /dev/console is `ttynull`. This
+# kernel logs no `serial8250: ttyS0 ...` registration line to check instead). The lines prove the kernel decompressed, took the e820 map, the ACPI tables
 # and the zero page, ran on the platform's local APIC with emu's IOAPIC, PIT, HPET and PM timer,
 # unpacked the initramfs and ran pid 1 in userspace; it says nothing about Android's own
 # userspace, which needs the virtio-pci disks (step 6).
@@ -95,7 +95,7 @@ jobs:
       - name: Build x86_boot
         shell: bash
         run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
-      - name: Boot kernel-ranchu to the probe's line and ttyS0
+      - name: Boot kernel-ranchu to the probe's line
         timeout-minutes: 5
         shell: bash
         run: |
@@ -105,7 +105,7 @@ jobs:
           grep -h '^Pkg.Revision\|^AndroidVersion.ApiLevel\|^SystemImage.TagId' "$image/source.properties" || true
           ls -l "$kernel"
           target/release/examples/x86_boot.exe "$kernel" --timeout 120 --mem 1024 \
-            --expect simee-x86-boot-ok --expect 'serial8250: ttyS0 at I/O 0x3f8' 2>&1 | tee x86-boot.log
+            --expect simee-x86-boot-ok 2>&1 | tee x86-boot.log
       - name: Summary
         if: ${{ !cancelled() }}
         shell: bash
