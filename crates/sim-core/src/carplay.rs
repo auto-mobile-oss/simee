@@ -110,9 +110,193 @@ pub fn runtime_supports(runtime_id: &str) -> Result<(), String> {
     plan(runtime_id).map(|_| ())
 }
 
+/// What CoreSimulatorBridge (the device's side of `-[SimDevice enableCarPlay:error:]`) answered
+/// a refused switch with. The bridge keeps a bare session count: each `enableCarPlay:YES` adds one
+/// and each `NO` takes one away, kept even when it goes below zero; at 1 it starts the CarPlay
+/// session, at 0 it ends it, and below 0 it refuses with "CarPlay invalid session count: N after
+/// requested state: …". Nothing reads the count, so an `off` with CarPlay already off used to
+/// leave it at -1 and every later `on` refused (it only climbs back one step per call).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRefusal {
+    /// The count is now this, below zero.
+    Negative(i64),
+    /// The count reached 0 with no session to end ("controller already inactive").
+    AlreadyInactive,
+    /// Anything else: a real failure.
+    Other,
+}
+
+/// Reads the bridge's refusal out of an error message (the service's description with the
+/// bridge's reason in it).
+pub fn session_refusal(message: &str) -> SessionRefusal {
+    const COUNT: &str = "invalid session count: ";
+    if let Some(rest) = message.find(COUNT).map(|i| &message[i + COUNT.len()..]) {
+        let digits: String =
+            rest.chars().enumerate().take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && c == '-')).map(|(_, c)| c).collect();
+        if let Ok(n) = digits.parse::<i64>()
+            && n < 0
+        {
+            return SessionRefusal::Negative(n);
+        }
+    }
+    if message.contains("already inactive") {
+        return SessionRefusal::AlreadyInactive;
+    }
+    SessionRefusal::Other
+}
+
+/// The most switches [`set_session`] sends in one call: far more than repeated `on`s or a broken
+/// count leave behind.
+pub const SESSION_MAX_STEPS: usize = 256;
+
+/// Turns the bridge's CarPlay session on or off through `switch` (one `enableCarPlay:` call, its
+/// error as a message), whatever the count was ([`SessionRefusal`]):
+///
+/// - `on` switches on until the bridge accepts, climbing back from a count below zero (each
+///   refused step still adds one). Over a session already on it is accepted at once and starts
+///   nothing new.
+/// - `off` switches off until the bridge says the count went below zero, then puts it back at 0,
+///   so CarPlay ends however many `on`s came before, and an `off` with CarPlay already off is a
+///   no-op that succeeds.
+pub fn set_session(on: bool, mut switch: impl FnMut(bool) -> Result<(), String>) -> Result<(), String> {
+    let mut steps = 0;
+    let mut step = |to: bool| {
+        steps += 1;
+        if steps > SESSION_MAX_STEPS {
+            return Err(format!("the CarPlay session count didn't settle in {SESSION_MAX_STEPS} switches"));
+        }
+        Ok(switch(to).err())
+    };
+    if on {
+        loop {
+            match step(true)? {
+                None => return Ok(()),
+                Some(m) => match session_refusal(&m) {
+                    SessionRefusal::Negative(_) | SessionRefusal::AlreadyInactive => continue,
+                    SessionRefusal::Other => return Err(m),
+                },
+            }
+        }
+    }
+    let below = loop {
+        match step(false)? {
+            None => continue,
+            Some(m) => match session_refusal(&m) {
+                SessionRefusal::Negative(n) => break n,
+                SessionRefusal::AlreadyInactive => return Ok(()),
+                SessionRefusal::Other => return Err(m),
+            },
+        }
+    };
+    // Back up to 0: each step adds one, refused until it gets there.
+    for _ in below..0 {
+        if let Some(m) = step(true)?
+            && session_refusal(&m) == SessionRefusal::Other
+        {
+            return Err(m);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bridge's session switch as CoreSimulatorBridge implements it (iOS 26.5 and 27.2).
+    struct Bridge {
+        count: i64,
+        session: bool,
+        calls: usize,
+    }
+
+    impl Bridge {
+        fn new(count: i64) -> Self {
+            Bridge { count, session: count >= 1, calls: 0 }
+        }
+
+        fn switch(&mut self, on: bool) -> Result<(), String> {
+            self.calls += 1;
+            self.count += if on { 1 } else { -1 };
+            let state = if on { "active" } else { "inactive" };
+            if self.count >= 1 {
+                self.session = true;
+                Ok(())
+            } else if self.count < 0 {
+                Err(format!(
+                    "Simulator device failed to {} CarPlay. (CarPlay invalid session count: {} after requested state: {state})",
+                    if on { "enable" } else { "disable" },
+                    self.count
+                ))
+            } else if self.session {
+                self.session = false;
+                Ok(())
+            } else {
+                Err("Simulator device failed. (CarPlayServices controller already inactive when inactive state requested.)".into())
+            }
+        }
+    }
+
+    #[test]
+    fn refusals_are_read_from_the_bridge_messages() {
+        let m = "Simulator device failed to enable CarPlay. (CarPlay invalid session count: -2 after requested state: active)";
+        assert_eq!(session_refusal(m), SessionRefusal::Negative(-2));
+        assert_eq!(
+            session_refusal("CarPlayServices controller already inactive when inactive state requested."),
+            SessionRefusal::AlreadyInactive
+        );
+        assert_eq!(session_refusal("CarPlay invalid session count: 3 after requested state: active"), SessionRefusal::Other);
+        assert_eq!(session_refusal("Unable to lookup in current state: Shutdown"), SessionRefusal::Other);
+    }
+
+    #[test]
+    fn off_when_off_succeeds_and_leaves_the_count_at_zero() {
+        let mut b = Bridge::new(0);
+        for _ in 0..3 {
+            assert_eq!(set_session(false, |on| b.switch(on)), Ok(()));
+            assert_eq!((b.count, b.session), (0, false));
+        }
+        assert_eq!(set_session(true, |on| b.switch(on)), Ok(()));
+        assert_eq!((b.count, b.session), (1, true));
+    }
+
+    #[test]
+    fn on_then_off_ends_the_session_however_many_ons_came_first() {
+        let mut b = Bridge::new(0);
+        for _ in 0..3 {
+            assert_eq!(set_session(true, |on| b.switch(on)), Ok(()));
+            assert!(b.session);
+        }
+        assert_eq!(set_session(false, |on| b.switch(on)), Ok(()));
+        assert_eq!((b.count, b.session), (0, false));
+    }
+
+    #[test]
+    fn a_count_left_below_zero_recovers() {
+        // What two `off`s before this fix left behind, and the `on` that then failed for good.
+        let mut b = Bridge::new(-2);
+        assert_eq!(set_session(true, |on| b.switch(on)), Ok(()));
+        assert_eq!((b.count, b.session), (1, true));
+        let mut b = Bridge::new(-5);
+        assert_eq!(set_session(false, |on| b.switch(on)), Ok(()));
+        assert_eq!((b.count, b.session), (0, false));
+    }
+
+    #[test]
+    fn other_failures_are_returned_and_a_runaway_count_stops() {
+        assert_eq!(
+            set_session(true, |_| Err("Unable to lookup in current state: Shutdown".into())),
+            Err("Unable to lookup in current state: Shutdown".into())
+        );
+        assert_eq!(set_session(false, |_| Err("boom".into())), Err("boom".into()));
+        let mut calls = 0;
+        let stuck = set_session(false, |_| {
+            calls += 1;
+            Ok(())
+        });
+        assert!(stuck.is_err_and(|e| e.contains("didn't settle")));
+        assert_eq!(calls, SESSION_MAX_STEPS);
+    }
 
     #[test]
     fn config_turns_the_car_display_on_and_off() {
