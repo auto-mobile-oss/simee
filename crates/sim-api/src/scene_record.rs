@@ -590,5 +590,6 @@ impl Drop for Mp4Sink {
     }
 }
 
-#[cfg(test)]
+// The tests drive sessions built by `methods::tests`, which need Unix sockets.
+#[cfg(all(test, unix))]
 mod tests;
