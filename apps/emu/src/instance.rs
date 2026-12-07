@@ -845,10 +845,18 @@ impl std::io::Write for RotatingFile {
 }
 
 fn gpu_off(opts: &Opts) -> bool {
-    matches!(opts.gpu.as_deref(), Some("off" | "none"))
+    skips_renderer(opts.gpu.as_deref(), cfg!(hv_hvf))
 }
 
-/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off`.
+/// Whether `-gpu <gpu>` boots with no renderer. On Hypervisor.framework `off` is stock's: the
+/// guest fallback to lavapipe (`emu_avd::gpu::resolve`), since without a renderer ranchu's
+/// composer exits at start and the boot never completes (#2270). Elsewhere (KVM, software mode)
+/// `off` still means no renderer until those hosts load one (#2239).
+fn skips_renderer(gpu: Option<&str>, hvf: bool) -> bool {
+    !hvf && matches!(gpu, Some("off" | "none"))
+}
+
+/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off` skips it.
 pub fn renderer(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
     if gpu_off(opts) { None } else { avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64) }
 }
@@ -1123,7 +1131,7 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
-            None => writeln!(f, "graphics  none: no renderer (-gpu off, or none installed: emu -provision-renderer)")?,
+            None => writeln!(f, "graphics  none: no renderer (-gpu off on Linux, or none installed: emu -provision-renderer)")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
@@ -1888,6 +1896,19 @@ mod tests {
         assert!(notice.is_some_and(|n| n.contains("timed out") && n.contains("using MoltenVK for this boot")));
         // MoltenVK needs no KosmicKrisp probe.
         assert_eq!(checked_host_icd(MoltenVk, || panic!("probed KosmicKrisp for a MoltenVK boot")), (MoltenVk, None));
+    }
+
+    #[test]
+    fn gpu_off_keeps_the_renderer_on_hvf_only() {
+        // #2270: without a renderer the guest never finishes booting, so on macOS `off` loads it
+        // and runs lavapipe, as stock does. KVM and software mode have no fallback yet (#2239).
+        for off in ["off", "none"] {
+            assert!(!skips_renderer(Some(off), true), "{off}");
+            assert!(skips_renderer(Some(off), false), "{off}");
+        }
+        for m in [None, Some("auto"), Some("host"), Some("lavapipe"), Some("guest"), Some("software"), Some("swiftshader_indirect")] {
+            assert!(!skips_renderer(m, true) && !skips_renderer(m, false), "{m:?}");
+        }
     }
 
     #[test]

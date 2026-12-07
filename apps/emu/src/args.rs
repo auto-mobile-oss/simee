@@ -88,7 +88,8 @@ options:
                       software, guest
                                      lavapipe, with stock's notice: SDK images have no
                                      in-guest renderer, so guest rendering isn't possible
-                      off, none      no renderer, no graphics
+                      off, none      as software (stock does the same); on Linux hosts
+                                     without a renderer yet, no graphics
                       metal          host, and posted frames also go to simee as IOSurfaces
                                      copied on the GPU (experimental, macOS; issue #356)
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu

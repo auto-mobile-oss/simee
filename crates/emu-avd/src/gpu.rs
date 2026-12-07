@@ -1,8 +1,10 @@
 //! `-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on.
 //!
-//! The mode names are the stock emulator's. SDK images ship no guest renderer (no
-//! API 34-37 image carries one), so `guest` and `software` can't render in the guest; like
-//! stock, they fall back to lavapipe and say so.
+//! The mode names are the stock emulator's. SDK images ship no guest renderer (stock 37.2.13
+//! says so on API 30 and 33, and the API 33 to 37 images carry none), so `guest`, `software`
+//! and `off` can't render in the guest; like stock, they fall back to lavapipe and say so.
+//! Stock has no mode without a renderer, and without one ranchu's composer exits at start (it
+//! finds no `opengles` pipe) and the boot never completes (#2270).
 
 /// Every mode `-gpu` accepts, stock's current names first, then its legacy ones.
 pub const MODES: &[&str] =
@@ -15,8 +17,6 @@ pub enum Backend {
     Host,
     SwiftShader,
     Lavapipe,
-    /// No renderer at all (`-gpu off`).
-    Off,
 }
 
 /// The decision for one boot.
@@ -60,10 +60,10 @@ fn parse_flag_on(mode: &str, macos: bool) -> Result<(), String> {
 fn choose(mode: &str) -> Option<GpuChoice> {
     let (backend, guest_fallback) = match mode {
         "auto" | "host" => (Backend::Host, false),
-        "off" | "none" => (Backend::Off, false),
         "swiftshader" | "swiftshader_indirect" => (Backend::SwiftShader, false),
         "lavapipe" | "swangle" | "angle_indirect" => (Backend::Lavapipe, false),
-        "software" | "guest" => (Backend::Lavapipe, true),
+        // Stock reads `off` as in-guest rendering, which SDK images can't do (#2270).
+        "software" | "guest" | "off" | "none" => (Backend::Lavapipe, true),
         _ => return None,
     };
     Some(GpuChoice { backend, guest_fallback, notice: None })
@@ -71,7 +71,7 @@ fn choose(mode: &str) -> Option<GpuChoice> {
 
 /// Resolve the mode: the `-gpu` flag beats the AVD's `hw.gpu.mode`. An `off` in `config.ini`
 /// (and any name this doesn't know) keeps today's default, the host renderer; only the flag
-/// turns rendering off.
+/// asks for `off` (lavapipe with the guest fallback notice, as stock).
 pub fn resolve(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
     resolve_on(flag, config_mode, cfg!(target_os = "macos"))
 }
@@ -80,9 +80,9 @@ fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> Gpu
     let host = GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None };
     let choice = match flag {
         Some(f) => choose(f).unwrap_or(host),
-        None => match config_mode.and_then(choose) {
-            Some(c) if c.backend != Backend::Off => c,
-            _ => host,
+        None => match config_mode.filter(|m| !matches!(*m, "off" | "none")).and_then(choose) {
+            Some(c) => c,
+            None => host,
         },
     };
     // `parse_flag` refuses the explicit flag up front; a config default (or a flag that skipped
@@ -114,7 +114,6 @@ mod tests {
         assert_eq!(b("swiftshader_indirect"), Backend::SwiftShader);
         assert_eq!(b("lavapipe"), Backend::Lavapipe);
         assert_eq!(b("swangle"), Backend::Lavapipe);
-        assert_eq!(b("off"), Backend::Off);
         assert!(!resolve(Some("lavapipe"), None).guest_fallback);
     }
 
@@ -127,10 +126,39 @@ mod tests {
     }
 
     #[test]
+    fn off_falls_back_to_lavapipe_like_stock() {
+        // Stock 37.2.13 `-gpu off` on API 30 and 33: "does not support guest rendering. Falling
+        // back to 'lavapipe' mode." (#2270). Same on every host.
+        let lavapipe = GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None };
+        for m in ["off", "none"] {
+            assert_eq!(resolve_on(Some(m), None, true), lavapipe, "{m}");
+            assert_eq!(resolve_on(Some(m), None, false), lavapipe, "{m}");
+            assert_eq!(resolve_on(Some(m), Some("host"), true), lavapipe, "the flag wins: {m}");
+        }
+    }
+
+    #[test]
+    fn other_modes_keep_their_backends() {
+        let pin = [
+            ("auto", Backend::Host, false),
+            ("host", Backend::Host, false),
+            ("lavapipe", Backend::Lavapipe, false),
+            ("swangle", Backend::Lavapipe, false),
+            ("angle_indirect", Backend::Lavapipe, false),
+            ("swiftshader_indirect", Backend::SwiftShader, false),
+            ("software", Backend::Lavapipe, true),
+            ("guest", Backend::Lavapipe, true),
+        ];
+        for (m, backend, guest_fallback) in pin {
+            assert_eq!(resolve_on(Some(m), None, false), GpuChoice { backend, guest_fallback, notice: None }, "{m}");
+        }
+    }
+
+    #[test]
     fn flag_beats_config() {
         assert_eq!(resolve(Some("host"), Some("guest")), GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None });
         assert_eq!(resolve_on(Some("swiftshader"), Some("software"), false).backend, Backend::SwiftShader);
-        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Off);
+        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Lavapipe);
     }
 
     #[test]

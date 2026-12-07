@@ -212,7 +212,7 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 | `lavapipe`, `swangle`, `angle_indirect` | lavapipe, software Vulkan on the CPU | no GPU, CI, headless hosts |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader, software Vulkan on the CPU (Linux hosts only; see below) | comparing against lavapipe |
 | `software`, `guest` | lavapipe, with stock's notice that guest rendering isn't supported | an AVD configured that way keeps booting |
-| `off`, `none` | no renderer; the guest boots without graphics | boot-only checks (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
+| `off`, `none` | macOS: lavapipe, with the same notice, as stock 37.2.13 does; Linux (KVM, software mode): no renderer, and API 33 and newer never finish booting (#2270, until #2239) | scripts that pass stock's `-gpu off` (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
 | `metal` (flag only, experimental) | `host`, and posted frames also go to simee's encoder as IOSurfaces copied on the GPU instead of read back | measuring the Metal present path (#356, docs/research/metal-present.md) |
 
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
@@ -225,6 +225,19 @@ Rendering inside the guest (virtio-gpu 2D with Mesa in the image) isn't possible
 images: a scan of the API 34 to 37 system images found none that ships a guest renderer, and
 stock 37.2.13 reports "the system image does not support guest rendering" and falls back to
 lavapipe for an AVD configured for it. `emu` does the same and prints that notice once.
+
+Stock has no mode without a renderer either: `emulator -gpu off -no-window` (37.2.13, API 30 and
+33 `google_apis` arm64) prints that notice, runs lavapipe with SwANGLE and boots, so emu's `-gpu
+off` does the same on macOS. A boot with no renderer at all can't finish on these images: ranchu's
+composer finds no `opengles` pipe (`Could not open '/dev/goldfish_pipe'`, `failed to open
+hwcomposer device`), exits with status 1 every 5 s, and SurfaceFlinger's EGL finds no host
+(`EGL_emulation: Failed to establish connection with the host`), so init restarts it and zygote
+over and over. API 33's guest drivers are `emulation` (the GLES encoder) and ANGLE (on
+`vulkan.ranchu`, the host's Vulkan), and API 33 and 36 carry no SwiftShader or `drm_hwcomposer`,
+so there is no software path inside the guest (#2270). `emu -gpu off` reached
+`sys.boot_completed` on API 30, 33 and 36 `google_apis` arm64 (emu's own log: 21.1 s, 16.2 s and
+15.4 s), with `am start -a android.settings.SETTINGS` and `uiautomator dump` working and no
+composer restarts (M3 Max, 2026-12-07).
 
 ## Typing non-ASCII text: device check
 
@@ -2090,8 +2103,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     SwANGLE). That mode's 552 MB of heap is most of what stock uses beyond emu's default mode.
   - With no window, emu's host-GPU renderer holds 214 MB of Metal memory (stock with
     `-gpu host`: 73 MB). Software rendering costs more in heap (362 MB with lavapipe), so the
-    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` draws
-    nothing, so neither works for a device someone has to see. Not yet measured: what fills the
+    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` runs
+    lavapipe there, as stock does. Not yet measured: what fills the
     140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
     MoltenVK's heaps).
   - Not in the process: the frame ring (shared memory `/simee-<pid>-<n>`, or `<avd>/simee/frames-*.ring`) is mapped only while a
