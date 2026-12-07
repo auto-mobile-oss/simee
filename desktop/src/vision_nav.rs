@@ -111,7 +111,7 @@ pub fn mouse_look_hint() -> String {
 
 /// The key that turns the head with the mouse, as this host names it: Rune's `cmd`, Ctrl off macOS.
 fn look_key() -> &'static str {
-    crate::shortcut_label::modifier_on(crate::shortcut_label::host(), "mod")
+    crate::shortcut_label::modifier_on(crate::shortcut_label::shown(), "mod")
 }
 
 /// The device the head belongs to: a Vision Pro (its calls go to the API's `vision`), or the
