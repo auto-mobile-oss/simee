@@ -792,7 +792,59 @@ impl NewAvd {
     }
 }
 
+/// What an AVD records about its system image: the pointer's `target`, `tag.id` and `abi.type`.
+struct AvdImageIds {
+    target: String,
+    tag: String,
+    abi: String,
+}
+
 impl Env {
+    /// The identity of the system image at `sysdir` (relative to the SDK root, or absolute). The
+    /// image's own `source.properties` (`SystemImage.Abi`, `SystemImage.TagId`,
+    /// `AndroidVersion.ApiLevel`) is read first, then its `build.prop` (`ro.product.cpu.abi`,
+    /// `ro.build.version.sdk`); the path's `<target>/<tag>/<abi>` ending is the last resort and
+    /// counts only under a `system-images` directory, so an image kept anywhere else is never
+    /// named after its folders.
+    fn avd_image_ids(&self, sysdir: &str) -> Result<AvdImageIds> {
+        let dir = match &self.sdk_root {
+            Some(root) if Path::new(sysdir).is_relative() => root.join(sysdir),
+            _ => PathBuf::from(sysdir),
+        };
+        let read_props = |name: &str| std::fs::read_to_string(dir.join(name)).map(|t| parse_ini(&t)).unwrap_or_default();
+        let (source, build) = (read_props("source.properties"), read_props("build.prop"));
+        let from_path = match sysdir.trim_end_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+            [.., "system-images", target, tag, abi] => Some((target.to_string(), tag.to_string(), abi.to_string())),
+            _ => None,
+        };
+        let pick = |vals: [Option<&String>; 2]| vals.into_iter().flatten().find(|v| !v.is_empty()).cloned();
+        let abi =
+            pick([source.get("SystemImage.Abi"), build.get("ro.product.cpu.abi")]).or_else(|| from_path.as_ref().map(|p| p.2.clone()));
+        let api = pick([source.get("AndroidVersion.ApiLevel"), build.get("ro.build.version.sdk")]);
+        let target = api.map(|a| format!("android-{a}")).or_else(|| from_path.as_ref().map(|p| p.0.clone()));
+        let tag = source.get("SystemImage.TagId").filter(|t| !t.is_empty()).cloned().or_else(|| from_path.as_ref().map(|p| p.1.clone()));
+        // build.prop carries no tag: an image with an ABI but no tag is a plain one, as the SDK's
+        // own `default` images.
+        let tag = tag.or_else(|| abi.is_some().then(|| "default".to_owned()));
+        match (target, tag, abi) {
+            (Some(target), Some(tag), Some(abi)) => Ok(AvdImageIds { target, tag, abi }),
+            _ => Err(Error::Config(format!(
+                "system image dir '{sysdir}' has no source.properties or build.prop naming its ABI and is not under system-images/<target>/<tag>/<abi>"
+            ))),
+        }
+    }
+
+    /// [`NewAvd::for_image`], with the form factor read from the image's own tag
+    /// ([`Env::avd_image_ids`]) rather than from the path, so an image kept outside the SDK's
+    /// layout still gets its watch, TV or headset shape.
+    pub fn new_avd_for_image(&self, name: &str, sysdir: &str) -> NewAvd {
+        let Ok(image) = self.avd_image_ids(sysdir) else {
+            return NewAvd::for_image(name, sysdir);
+        };
+        let profile = android_profile(|k| (k == "tag.id").then(|| image.tag.clone()));
+        NewAvd::for_profile(name, sysdir, &profile.kind.image_profile(&image.tag))
+    }
+
     /// Creates an AVD the way the SDK's avdmanager lays it out (`<name>.ini` pointer and
     /// `<name>.avd/config.ini`), with no Java involved. Refuses to overwrite an existing AVD.
     /// It writes no `fastboot.*` keys: emu has no snapshots and ignores them, and the stock
@@ -807,11 +859,8 @@ impl Env {
         if dir.exists() || pointer.exists() {
             return Err(Error::Config(format!("AVD '{}' already exists", spec.name)));
         }
-        let parts: Vec<&str> = spec.sysdir.trim_end_matches('/').split('/').collect();
-        let (target, tag, abi) = match parts.as_slice() {
-            [.., target, tag, abi] => (*target, *tag, *abi),
-            _ => return Err(Error::Config(format!("system image dir '{}' should end in <target>/<tag>/<abi>", spec.sysdir))),
-        };
+        let image = self.avd_image_ids(&spec.sysdir)?;
+        let (target, tag, abi) = (image.target.as_str(), image.tag.as_str(), image.abi.as_str());
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
@@ -1344,6 +1393,62 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn create_avd_reads_the_image_not_its_path_outside_the_sdk_layout() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let avd_home = tmp.join("avd");
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: avd_home.clone() };
+        let config = |name: &str| std::fs::read_to_string(avd_home.join(format!("{name}.avd/config.ini"))).expect("config");
+        let pointer = |name: &str| std::fs::read_to_string(avd_home.join(format!("{name}.ini"))).expect("pointer");
+
+        // An image outside system-images/<target>/<tag>/<abi>: source.properties names it.
+        let img = tmp.join("builds/out/image");
+        std::fs::create_dir_all(&img).expect("mkdir");
+        std::fs::write(
+            img.join("source.properties"),
+            "SystemImage.Abi=arm64-v8a\nSystemImage.TagId=android-tv\nAndroidVersion.ApiLevel=34\n",
+        )
+        .expect("props");
+        let sysdir = img.to_string_lossy().into_owned();
+        env.create_avd(&env.new_avd_for_image("out", &sysdir)).expect("create");
+        let cfg = parse_ini(&config("out"));
+        assert_eq!(cfg.get("abi.type").map(String::as_str), Some("arm64-v8a"));
+        assert_eq!(cfg.get("hw.cpu.arch").map(String::as_str), Some("arm64"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-tv"));
+        assert_eq!(cfg.get("hw.dPad").map(String::as_str), Some("yes"), "the TV shape comes from the image's tag");
+        assert!(pointer("out").contains("target=android-34"));
+
+        // No source.properties: build.prop's ABI.
+        let bp = tmp.join("elsewhere");
+        std::fs::create_dir_all(&bp).expect("mkdir");
+        std::fs::write(bp.join("build.prop"), "ro.product.cpu.abi=x86_64\nro.build.version.sdk=35\n").expect("build.prop");
+        env.create_avd(&NewAvd::new("bp", &bp.to_string_lossy())).expect("create from build.prop");
+        let cfg = parse_ini(&config("bp"));
+        assert_eq!((cfg.get("abi.type").map(String::as_str), cfg.get("hw.cpu.arch").map(String::as_str)), (Some("x86_64"), Some("x86_64")));
+
+        // Nothing names the ABI and the path isn't the SDK layout: refused, not "package".
+        let bare = tmp.join("a/b/package");
+        std::fs::create_dir_all(&bare).expect("mkdir");
+        assert!(env.create_avd(&NewAvd::new("bare", &bare.to_string_lossy())).is_err());
+        assert!(!avd_home.join("bare.avd").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_takes_the_sdk_layout_path_when_the_image_is_absent() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-sdk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        env.create_avd(&NewAvd::new("p", "system-images/android-36/google_apis/arm64-v8a")).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/p.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("abi.type").map(String::as_str), Some("arm64-v8a"));
+        assert_eq!(cfg.get("hw.cpu.arch").map(String::as_str), Some("arm64"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("google_apis"));
+        assert!(std::fs::read_to_string(tmp.join("avd/p.ini")).expect("pointer").contains("target=android-36"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
