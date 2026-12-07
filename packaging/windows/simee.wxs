@@ -15,7 +15,9 @@
   AllowSameVersionUpgrades lets the final release replace its rc of the same number.
 
   Every component lives in the user's profile, so each takes an HKCU value as its key path and
-  the folders it creates are removed on uninstall (ICE38, ICE64).
+  the folders it creates are removed on uninstall (ICE38, ICE64). A component with a file and a
+  registry key path gets no generated GUID (WIX0230), so the four file components carry fixed
+  ones: like UpgradeCode, never change them, or an upgrade leaves the old component behind.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
@@ -53,21 +55,21 @@
 
   <Fragment>
     <ComponentGroup Id="SimeeFiles" Directory="INSTALLFOLDER">
-      <Component Id="SimeeExe">
+      <Component Id="SimeeExe" Guid="67D4BDB9-460D-47F5-8C4E-9403D783439B">
         <File Id="SimeeExe" Source="$(var.SourceDir)\simee.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="simee.exe" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
       </Component>
-      <Component Id="EmuExe">
+      <Component Id="EmuExe" Guid="B30F87CC-3C4D-4726-81AA-DFE0C11838E0">
         <File Id="EmuExe" Source="$(var.SourceDir)\emu.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="emu.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="DesktopExe">
+      <Component Id="DesktopExe" Guid="398BFEFE-18CE-4F4F-9D29-20F8C9482256">
         <File Id="DesktopExe" Source="$(var.SourceDir)\simee-desktop.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="simee-desktop.exe" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="EmulatorEmuExe" Directory="EmulatorFolder">
+      <Component Id="EmulatorEmuExe" Guid="B1827076-1A72-44D0-A203-21670CE92F87" Directory="EmulatorFolder">
         <File Id="EmulatorEmuExe" Name="emu.exe" Source="$(var.SourceDir)\emu.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="emulator\emu.exe" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveEmulatorFolder" Directory="EmulatorFolder" On="uninstall" />
