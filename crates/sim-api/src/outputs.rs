@@ -482,7 +482,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "thumbnail",
-        "{device: string, platform: string, refreshed: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
+        "{device: string, platform: string, refreshed: boolean, running: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
          height?: number, png?: string, path?: string, refresh_error?: string}",
     ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),

@@ -669,8 +669,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, refresh?(false), max_size?(240), path?; iOS: set?",
         "The device's last frame at low resolution, kept on disk so a device that is shut down still shows what it last looked like \
          (the desktop's grid): a PNG at most max_size (16-1024) pixels on its long side, base64 in `png` or written to path, with \
-         captured_ms (unix ms), age_ms and label (\"12 s ago\", or \"no frame yet\" with no png when none was kept). refresh captures \
-         it first when the device is running (Android under simee: one frame off its display socket at that size; iOS: its \
+         captured_ms (unix ms), age_ms and label (\"12 s ago\", or \"no frame yet\" with no png when none was kept), and running. A \
+         running device with no kept frame is captured first; refresh captures it first anyway when the device is running (Android under simee: one frame off its display socket at that size; iOS: its \
          display's surface, leaving a parked device parked) and never boots one: on a device that is off it answers with the \
          kept frame and refresh_error. shutdown keeps the last frame first. Kept in simee/thumbnail.png in the AVD's directory \
          (Android) or thumbnails/UDID.png in simee's state directory (iOS)",
