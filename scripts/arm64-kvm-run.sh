@@ -35,32 +35,39 @@ out=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apis)
-      apis=$2; shift
+      apis=$2
+      shift
       ;;
     --rounds)
-      rounds=$2; shift
+      rounds=$2
+      shift
       ;;
     --no-quiet-gate) gate=(--no-quiet-gate) ;;
     --skip-deps) skip_deps=1 ;;
     --skip-smoke) skip_smoke=1 ;;
     --kind)
-      kind=$2; shift
+      kind=$2
+      shift
       ;;
     --out)
-      out=$2; shift
+      out=$2
+      shift
       ;;
     -h | --help)
-      sed -n '2,22p' "$0"; exit 0
+      sed -n '2,22p' "$0"
+      exit 0
       ;;
     *)
-      echo "arm64-kvm-run: unknown option $1" >&2; exit 2
+      echo "arm64-kvm-run: unknown option $1" >&2
+      exit 2
       ;;
   esac
   shift
 done
 
 [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ] || {
-  echo "arm64-kvm-run: needs an arm64 Linux host" >&2; exit 2
+  echo "arm64-kvm-run: needs an arm64 Linux host" >&2
+  exit 2
 }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
