@@ -688,6 +688,7 @@ impl State {
                     match Live::connect(ctx, &info.udid, self.native.clone(), waker) {
                         Ok(live) => {
                             live.set_visible(self.visible);
+                            live.shared.set_outbox(self.outbox.clone());
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
@@ -1941,7 +1942,11 @@ fn press_button(s: &mut State, button: Button, t: f64, tx: &mut Tx) {
     }
     if let Some(sc) = &s.screen {
         match button.android_key() {
-            Some(key) => sc.key(key),
+            Some(key) => {
+                if let Err(e) = sc.key(key) {
+                    s.status = Some(controls::failure(button.as_str(), e));
+                }
+            }
             None => s.status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
         }
         return;
@@ -5324,6 +5329,58 @@ mod tests {
         slot.clear();
         assert!(!slot.show_started(g, make("pixel_9")), "turned off meanwhile");
         assert!(!slot.shows("pixel_9"));
+    }
+
+    /// #251: an Android Home or Lock whose key can't reach the emulator's display socket says so
+    /// on the status line ("home failed: ..."); one that reaches it shows nothing.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_android_home_or_lock_shows_on_the_status_line() {
+        let connect = |s: &mut State, dir: &std::path::Path| {
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.to_path_buf(), 1080, console).expect("connect"));
+        };
+        for (button, name) in [(Button::Home, "home"), (Button::Lock, "lock")] {
+            // The pin: a display socket that takes the key leaves the status line alone.
+            let (dir, lines) = recording_display(&format!("ok-{name}"));
+            let mut rt = polled_runtime(android_car_scene);
+            rt.update(|s, _| connect(s, &dir));
+            rt.frame(1.0 / 60.0);
+            rt.update(|s, tx| {
+                s.car.clear();
+                s.status = None;
+                press_button(s, button, 0.0, tx);
+                assert_eq!(s.status, None, "{name}");
+            });
+            let _ = lines;
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // The emulator end gone: the press fails and says which control.
+            let dir = std::path::PathBuf::from("/tmp").join(format!("rs-main-dead-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("simee")).expect("dir");
+            let listener = std::os::unix::net::UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+            let mut rt = polled_runtime(android_car_scene);
+            rt.update(|s, _| connect(s, &dir));
+            let (conn, _) = listener.accept().expect("accept");
+            drop((conn, listener));
+            rt.update(|s, tx| {
+                s.car.clear();
+                for _ in 0..200 {
+                    press_button(s, button, 0.0, tx);
+                    if s.status.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let status = s.status.clone().unwrap_or_default();
+                assert!(status.starts_with(&format!("{name} failed: ")), "{name}: {status:?}");
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// #1969: while the head unit shows, home, lock and ⌘V never reach the hidden phone (no key

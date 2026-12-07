@@ -25,6 +25,11 @@ const fn control(key: &'static str, icon: &'static Icon, label: &'static str, ac
     Control { key, icon, label, action }
 }
 
+/// The status line for a control whose action failed, worded as a failed screenshot's is.
+pub fn failure(what: &str, err: impl std::fmt::Display) -> String {
+    format!("{what} failed: {err}")
+}
+
 /// The controls for a running device, in toolbar order.
 pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
     let button = |key, icon, label, b| control(key, icon, label, Action::Button(b));
