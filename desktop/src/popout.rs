@@ -2283,6 +2283,20 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
         tx.close_window();
         return true;
     }
+    // Windows' F11 (full screen) and F1 (the documentation), as the main window's (#2262).
+    if crate::view::windows_window_key(k) {
+        if crate::shortcut_label::matches("f11", k) {
+            tx.toggle_full_screen();
+            return true;
+        }
+        if crate::shortcut_label::matches("f1", k) {
+            if let Err(e) = tx.open_url(crate::menubar::DOCS_URL) {
+                w.status = Some(format!("couldn't open the documentation: {e:?}"));
+            }
+            tx.request_poll();
+            return true;
+        }
+    }
     let pane = match crate::panes::ViewItem::for_key(k) {
         Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
         Some(crate::panes::ViewItem::Inspector) => {
@@ -2801,6 +2815,10 @@ pub fn processes_body(w: &Window, t: Theme) -> El {
 /// Keys on the focused screen go to the device (a Vision Pro in Look around walks and turns with
 /// them instead, [`crate::vision_nav::key`]); what maps to nothing is left to the window.
 fn device_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // Windows' own window keys (F1, F11, Alt and a digit) are the window's, not the device's (#2262).
+    if crate::view::windows_window_key(k) {
+        return false;
+    }
     if crate::vision_nav::key(w, k) {
         tx.request_poll();
         return true;
@@ -4372,6 +4390,28 @@ mod tests {
         main.frame(1.0 / 60.0);
         assert!(!main.state.popouts.is_open("pixel_9"), "the device is back");
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
+    }
+
+    /// #2262: F1 and F11 in a pop-out are the window's on Windows (the documentation, full screen),
+    /// not the device's; macOS and Linux have no such keys, so the window leaves them.
+    #[test]
+    fn on_windows_f1_and_f11_in_a_pop_out_are_the_windows() {
+        use crate::host_terms::Host;
+        for (host, taken) in [(Host::Windows, true), (Host::Macos, false), (Host::Linux, false)] {
+            let _h = crate::shortcut_label::as_host(host);
+            let mut main = main_window(two_running);
+            act(&mut main, Action::PopOut("pixel_9".into()));
+            let mut win = take_window(&mut main, "pixel_9");
+            for n in [1, 11] {
+                let k = KeyEvent { key: Key::Function(n), mods: Mods::default() };
+                assert_eq!(window_key(&mut win.state, &k, &mut Tx::default()), taken, "{host:?}: F{n} taken by the window");
+                assert!(!device_key(&mut win.state, &k, &mut Tx::default()), "{host:?}: F{n} sends nothing to the device");
+                assert!(win.state.inputs.is_empty(), "{host:?}: F{n} reached the device");
+            }
+            // A key the window doesn't bind still reaches the device on every host.
+            let a = KeyEvent::from(Key::Text("a".into()));
+            assert!(device_key(&mut win.state, &a, &mut Tx::default()), "{host:?}: a letter reaches the device");
+        }
     }
 
     /// Two devices out at once, each in its own window; ⌘⇧O pops the main window's out, and in
