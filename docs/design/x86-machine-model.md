@@ -50,7 +50,8 @@ area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by sca
 - The DSDT holds `\_S5` and `Device (COM1)` under `\_SB`, as stock's `pc` DSDT writes it: `_HID`
   `PNP0501`, `_UID` 1, `_CRS` of `IO (Decode16, 0x3f8, 0x3f8, 0, 8)` and `IRQNoFlags () {4}`. Without
   it the kernel's 8250 driver registers no `ttyS0` and `/dev/console` is `ttynull`, which drops
-  userspace output (#2277). The boot probe's `/init` writes to `/dev/console`, and the Windows boot
+  userspace output (#2277). The command line also needs stock's `8250.nr_uarts=1`: the image's kernel
+  builds the driver with no runtime ports and skips its init without it. The boot probe's `/init` writes to `/dev/console`, and the Windows boot
   check requires the kernel's `serial8250: ttyS0 at I/O 0x3f8` line as well as the probe's.
 - No RSDT: a revision 2 RSDP points at the XSDT alone, which every ACPI 2.0+ kernel reads.
 - The FADT is not hardware-reduced: the PM1 blocks above are real devices, as on stock, so the guest's

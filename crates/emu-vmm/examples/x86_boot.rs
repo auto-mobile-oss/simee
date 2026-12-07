@@ -42,10 +42,12 @@ fn main() -> std::process::ExitCode {
     let expect = if args.expect.is_empty() { vec![PROBE_LINE.to_string(), SERIAL_LINE.to_string()] } else { args.expect };
     let pending = std::sync::Arc::new(std::sync::Mutex::new(expect.iter().map(|e| e.clone().into_bytes()).collect::<Vec<_>>()));
     let cmdline = args.cmdline.unwrap_or_else(|| {
+        // 8250.nr_uarts=1 as stock passes it: the image's kernel builds the 8250 driver with no
+        // runtime ports, and the driver (and the DSDT's COM1 it binds) is off without it.
         // The 16550 from the first instruction (earlycon), then as ttyS0; no_timer_check skips
         // the IO-APIC timer probe stock's x86 command line skips too; panic=-1 resets at once,
         // so a panic stops the machine instead of waiting out the timeout.
-        "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_timer_check panic=-1 rdinit=/init".into()
+        "8250.nr_uarts=1 console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_timer_check panic=-1 rdinit=/init".into()
     });
     eprintln!(
         "x86_boot: kernel {} ({} bytes), initrd {} bytes, {} MiB, command line: {cmdline}",
