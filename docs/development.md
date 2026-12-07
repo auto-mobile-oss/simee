@@ -167,6 +167,27 @@ Not yet verified on a clean Windows 11 machine: the steps above follow what CI's
 but no one has walked them end to end, and the PIX or RenderDoc capture is untried. Record the date
 and Windows build here when someone does ([#2012](https://github.com/kaeawc/simee/issues/2012)).
 
+The install path a user takes ([install.md](install.md#windows-the-installer)) is checked on a
+fresh runner by `.github/workflows/windows-install.yml` (#2252), after every release and by hand
+(`release` names a tag; empty builds this commit's MSI and zip), and on a pull request that
+changes `packaging/windows/` or the check. `scripts/windows/install-check.ps1` runs it, on its own
+fresh runner for each way in: the MSI through `msiexec /i` and `/x`, and the zip through Scoop and
+the `kaeawc/scoop-simee` bucket's manifest. It checks the Start menu entry and what it opens, the
+user `PATH` a new terminal gets, `simee --version`, `emu -version`, `simee ui --path`, that `simee
+desktop` opens the installed window and it closes with exit code 0, runs
+`scripts/windows/desktop-smoke.ps1 -RequireMenuBar` against the installed `simee-desktop.exe`, and
+after the uninstall finds nothing of simee in Program Files, the Start menu, the user `PATH` or the
+install folder, and no program in `%LOCALAPPDATA%\simee`. Its logs, screenshots and UI Automation
+trees are the run's `windows-install-msi` and `windows-install-scoop` artifacts.
+
+What that runner can't show, and only a Windows 11 desktop machine can: `windows-latest` is Windows
+Server 2025 with an administrator account, no GPU (the window draws on WARP) and one 100% scale
+display, and its downloads carry no Mark of the Web. So SmartScreen's "Windows protected your PC"
+on the unsigned MSI and `simee-desktop.exe`, an install by a standard user with UAC on, the entry
+in Windows 11's Start menu and **Settings → Apps → Installed apps** (the check runs `msiexec /x`,
+which that page runs), Snap layouts, a hardware GPU, scaled and second displays, and Windows on
+Arm stay unverified until someone walks them on Windows 11; record the date and build here then.
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
