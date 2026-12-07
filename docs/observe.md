@@ -297,6 +297,9 @@ A diff frame:
 - `epoch`, `seq`, `captured_ns`, `device_uptime_ms`, `read_ms` and (iOS) `automation` describe the
   read the diff leads to, as in the envelope; `base_seq` is the read it starts from, in the same
   epoch. `automation` is on every iOS diff, changed or not, and isn't a change by itself.
+- `causes` (iOS): what led to the read, each once with its count, in the order first seen (see
+  [iOS triggers and settling](#ios-triggers-and-settling)). It describes the read and isn't applied;
+  a receiver may ignore it.
 - `windows.removed`: ids of windows that closed. Each window's nodes go with it.
 - `windows.added`: whole windows, in the shape of the envelope's `windows`. An id the receiver already
   holds is a window sent whole again: it replaces the old one entirely.
@@ -466,7 +469,26 @@ so a caller polling with `wait_ms: 0` gets a change that came due, not `frames: 
 A change carries its causes: each trigger the read answered, once with its count, in the order first
 seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibility",
 "notification": 1021, "name": "app_switched", "pid": 812, "count": 1}`). A read that found nothing
-drops its causes. A static screen gets no read: there is no idle poll.
+drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
+change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
+watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
+diff. Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
+
+The one read without a trigger is a retry: after a read in which a process couldn't be read (its
+accessibility server not loaded yet, right after boot or launch), the watch reads again after
+0.5 s, backing off to every 4 s, and stops 30 s after the first failed read in a row; a good read
+resets it (`sim_core::a11y::watch::Retry`, cause `{"source": "retry"}`). The kept windows of the
+failed process ([`keep_failed`](#gaps-in-the-first-cut)) are replaced once it answers.
+
+### iOS app order
+
+The helper lists the apps on screen in RunningBoard's order, which doesn't say which is in front.
+While two apps are on screen (an app switch under way, two apps side by side), the one that came on
+screen last is taken to be in front (`sim_core::a11y::ios_ax::AppOrder`): its windows come first
+among the apps', and it has the focus when no field is being edited and no alert is up. The order
+is remembered per device by the process that keeps the helper (`simee serve`, `simee mcp`), across
+`observe` and the feed; an app that leaves the screen is forgotten, so it is newest again when it
+comes back. A one-shot `observe` has no history and keeps the helper's order.
 
 Seen on iPhone 17 simulators, iOS 26.5 and 27.2, automation off: a static Settings screen made no read
 in 60 s; a tap through simee was a change; a tap and a home button press over HID
@@ -801,9 +823,10 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
-   only at the next trigger. Until then the watch keeps that process's last good windows, at its
-   process's place among the others (`sim_core::a11y::watch::keep_failed`), so a failed read is
-   not reported as the app's windows going away and coming back; `observe` leaves them out. The
-   observation's `errors` list isn't sent in the frame yet.
+   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s). Until
+   then the watch keeps that process's last good windows, at its process's place among the others
+   (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
+   going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
+   sent in the frame yet.
 7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
    `global_action` are #2115's work.
