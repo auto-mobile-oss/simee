@@ -370,6 +370,18 @@ mod tests {
         }
     }
 
+    /// The `whpx:` line the `Windows hypervisor probe` workflow reports (#247): whether this host
+    /// can run a WHPX guest, and if not, why. Ignored: a report for that workflow, not a check
+    /// (`cancel_stops_a_run_in_progress` runs a vCPU where the platform is present).
+    #[test]
+    #[ignore = "a report for the Windows hypervisor probe workflow"]
+    fn probe_report() {
+        match available() {
+            Ok(()) => println!("whpx: available"),
+            Err(e) => println!("whpx: unavailable: {e}"),
+        }
+    }
+
     /// What makes the stop path writable: the canceler moves to, and is shared with, other threads.
     #[test]
     fn the_canceler_can_be_used_from_another_thread() {
