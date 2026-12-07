@@ -3,13 +3,15 @@
 //!
 //! Its own crate so the SDK installer (`emu-sdk`), the disk model (`emu-vmm`) and the API
 //! (`sim-api`, through `emu-sdk`) share one implementation without linking the hypervisor crate.
-//! Linux uses rustix's safe `fallocate`; macOS needs `fcntl(F_PUNCHHOLE)`, which neither std nor
+//! Linux uses rustix's safe `fallocate`; Windows takes two `DeviceIoControl` calls (`windows.rs`); macOS needs `fcntl(F_PUNCHHOLE)`, which neither std nor
 //! rustix wraps: that one call is this crate's only `unsafe` (`macos.rs`).
 use std::fs::File;
 use std::io;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 /// Deallocates `len` bytes of `file` at `offset`. The range reads back as zeroes and the file's
 /// length is unchanged.
@@ -17,21 +19,34 @@ mod macos;
 /// - macOS: `fcntl(F_PUNCHHOLE)`. `offset` and `len` must be multiples of the filesystem block
 ///   size (4096 on APFS).
 /// - Linux: `fallocate(PUNCH_HOLE | KEEP_SIZE)`.
+/// - Windows: `FSCTL_SET_SPARSE`, then `FSCTL_SET_ZERO_DATA` (NTFS and ReFS).
 ///
-/// A filesystem without hole support fails with `EOPNOTSUPP`/`ENOTSUP`. Other hosts (Windows: a
-/// sparse range would take `FSCTL_SET_ZERO_DATA` on a file marked sparse, which nothing here
-/// does yet) always answer [`io::ErrorKind::Unsupported`], which callers treat as a filesystem
-/// without holes.
+/// A filesystem without hole support fails with `EOPNOTSUPP`/`ENOTSUP` (Windows:
+/// `ERROR_INVALID_FUNCTION`/`ERROR_NOT_SUPPORTED`). Other hosts always answer
+/// [`io::ErrorKind::Unsupported`], which callers treat as a filesystem without holes.
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return macos::punch_hole(file, offset, len);
     #[cfg(target_os = "linux")]
     return linux_punch_hole(file, offset, len);
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    return windows::punch_hole(file, offset, len);
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = (file, offset, len);
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+/// Bytes the filesystem allocated to `file`, so a sparse file counts its data only: `st_blocks` on
+/// unix, the allocation size on Windows (std has neither there). Other hosts report the length.
+pub fn allocated_bytes(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512);
+    #[cfg(windows)]
+    return windows::allocated_bytes(file);
+    #[cfg(not(any(unix, windows)))]
+    return Ok(file.metadata()?.len());
 }
 
 /// Whether `e` says the filesystem has no holes (as opposed to a bad range or descriptor).
@@ -43,7 +58,9 @@ pub fn is_unsupported(e: &io::Error) -> bool {
     return e.raw_os_error() == Some(rustix::io::Errno::OPNOTSUPP.raw_os_error());
     #[cfg(target_os = "macos")]
     return matches!(e.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP));
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    return e.raw_os_error().is_some_and(|c| windows::NO_HOLES.contains(&c));
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     false
 }
 
@@ -230,13 +247,46 @@ mod tests {
         assert_eq!(back, data, "contents are byte-identical");
     }
 
+    // The runner's temp dir is NTFS or ReFS, which have holes: a failure here is a real one.
+    #[cfg(windows)]
+    #[test]
+    fn windows_punches_on_ntfs_and_accepts_an_empty_range() {
+        let path = std::env::temp_dir().join(format!("emu-sparse-ntfs-{}", std::process::id()));
+        std::fs::write(&path, vec![0xabu8; 3 * 65536]).expect("fill");
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        let punched = punch_hole(&f, 65536, 65536).and_then(|()| punch_hole(&f, 0, 0));
+        let back = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        punched.expect("punch");
+        assert_eq!(back.len(), 3 * 65536, "length unchanged");
+        assert!(back[65536..2 * 65536].iter().all(|&b| b == 0), "hole reads as zeroes");
+        assert!(back[2 * 65536..].iter().all(|&b| b == 0xab));
+    }
+
+    #[test]
+    fn a_punched_file_allocates_less() {
+        let path = std::env::temp_dir().join(format!("emu-sparse-alloc-{}", std::process::id()));
+        std::fs::write(&path, vec![0xabu8; 4 << 20]).expect("fill");
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        f.sync_all().expect("sync");
+        let before = allocated_bytes(&f).expect("before");
+        let punched = punch_hole(&f, 1 << 20, 2 << 20);
+        let after = allocated_bytes(&f).expect("after");
+        let _ = std::fs::remove_file(&path);
+        assert!(before >= 4 << 20, "{before}");
+        match punched {
+            Ok(()) => assert!(before - after >= 1 << 20, "allocated {before} -> {after}"),
+            Err(e) => assert!(is_unsupported(&e), "{e}"),
+        }
+    }
+
     #[test]
     fn a_range_past_off_t_is_refused_before_any_call() {
         let path = std::env::temp_dir().join(format!("emu-sparse-range-{}", std::process::id()));
         let f = File::create(&path).expect("create");
         let e = punch_hole(&f, u64::MAX, 4096).expect_err("too big");
         let _ = std::fs::remove_file(&path);
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
         } else {
             assert!(is_unsupported(&e), "{e}");
