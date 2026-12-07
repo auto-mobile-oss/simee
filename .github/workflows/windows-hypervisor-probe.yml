@@ -89,7 +89,7 @@ jobs:
           $log = cargo test --locked -p simee-emu-whpx -- --include-ignored --nocapture --test-threads 1 2>&1
           $code = $LASTEXITCODE
           $log | ForEach-Object { Write-Host $_ }
-          $line = ($log | Select-String -Pattern '^whpx: ' | Select-Object -First 1)
-          if (-not $line) { $line = 'whpx: no report (see the log)' }
+          $line = ($log | Select-String -Pattern 'whpx: (available|unavailable)' | Select-Object -First 1)
+          if ($line) { $line = $line.Matches[0].Value + ($line.Line -split 'whpx: (available|unavailable)', 2)[-1] } else { $line = 'whpx: no report (see the log)' }
           "`n**emu-whpx:** ``$line`` (cargo test exit $code)`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           exit $code
