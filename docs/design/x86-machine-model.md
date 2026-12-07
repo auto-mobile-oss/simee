@@ -198,7 +198,7 @@ claim about that backend.
    `windows-2022` x64 runners, so CI first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
    comparison the benchmark rules ask for. The check (#2249) is `.github/workflows/windows-x86-boot.yml`: API 36
    google_apis x86_64's `kernel-ranchu` with `x86/probe.rs`'s initramfs, whose `/init` prints `simee-x86-boot-ok`
-   on the 16550; the job fails without the line. Its time to the line is a hosted-runner number, not published
+   on the 16550; the job fails without the line. Its summary also lists the boot stages the console reached (`scripts/x86-boot-stage.sh`, through `sys.boot_completed`) and the furthest, so progress toward step 6 shows without reading the console. Its time to the line is a hosted-runner number, not published
    until a run meets the quiet-host rules.
 6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
 7. #242 on the same model, with a VMM local APIC.
