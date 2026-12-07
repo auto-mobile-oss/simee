@@ -533,6 +533,8 @@ fn deleting_performance_history_is_confirmed() {
     assert!(c.message.contains("records_gb: 0"), "{}", c.message);
     // An agent's own `confirm: true` doesn't skip the question.
     assert!(matches!(safety.check(&TwoSets, "agent", "perf_retention", &json!({"raw_h": 1, "confirm": true})), Verdict::Confirm(..)));
+    // Reading the settings (no limit named) needs no confirmation.
+    assert!(matches!(safety.check(&TwoSets, "agent", "perf_retention", &json!({})), Verdict::Go(_)));
     // A kept memory artifact (#686) is deleted the same way; listing and fetching them don't ask.
     let artifact = safety.check(&TwoSets, "agent", "mem_artifact_delete", &json!({"id": "hprof-1-abc"}));
     let Verdict::Confirm(c, _) = artifact else { panic!("mem_artifact_delete must be confirmed") };
@@ -966,4 +968,19 @@ fn a_fault_that_kills_or_fills_storage_is_confirmed() {
     }
     assert!(may_confirm("fault") && !may_confirm("fault_state"));
     assert!(confirm_sentence("fault").contains("`kind: kill`"));
+}
+
+/// A device that doesn't exist is not asked about: the method says there is no such device.
+#[test]
+fn a_missing_device_is_not_confirmed() {
+    struct Nothing;
+    impl Backend for Nothing {
+        fn call(&self, _: &str, params: &Value) -> Result<Value, String> {
+            Err(format!("no device matches `{}`", params["device"].as_str().unwrap_or("")))
+        }
+    }
+    let safety = Arc::new(Safety::default());
+    for tool in ["shutdown", "delete", "erase"] {
+        assert!(matches!(safety.check(&Nothing, "agent", tool, &json!({"device": "ghost"})), Verdict::Go(_)), "{tool}");
+    }
 }
