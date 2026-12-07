@@ -460,6 +460,22 @@ needs a capture flag; a missing or invalid script, or one the scene can't play (
 device selected), ends the run with exit status 2 before Rune starts, leaving no capture behind. `scripts/media/loops.sh`
 renders its loops this way.
 
+**Video without ffmpeg (#2164).** A headless `--video FILE.mp4` can encode in process with
+simee's own H.264 encoder (`sim-encode`: VideoToolbox on macOS, OpenH264 on Windows, and on Linux
+in a build with `--features openh264`) instead of piping frames into ffmpeg. Rune hands each
+read-back frame with its virtual time to the desktop (Rune's `FrameSink`), and the desktop writes a
+fragmented MP4 whose sample times are those virtual times on a 90 kHz clock (frame `k` of a
+`--fps 30` run at `k/30` s; a run from `--start 2` begins at 2 s). `--video-encoder` picks:
+`simee` (in process; `.mp4` only), `ffmpeg` (Rune's path, every container and `--video-fps`), or
+`auto`, the default: ffmpeg when it's on `PATH`, otherwise simee's encoder for a `.mp4` on a build
+that has one. `--seekable` makes every frame a keyframe either way; `--out`, `--strip` and `--snap`
+work beside it. A run with no length lasts what Rune's `--video` would have (`--duration auto`),
+and a `--scene-script` run lasts its script:
+`SIMEE_VIEW=3d simee-desktop --scene foldable --scene-script tour.json --fps 30 --video tour.mp4 --video-encoder simee`.
+The in-process file is H.264 Main at about 0.2 bit a pixel a frame (4 to 80 Mbit/s), a keyframe
+every two seconds; ffmpeg's is x264 at CRF 18, smaller for the same look. The run prints
+`simee-desktop: wrote FILE (N frames, WxH, H.264 from VideoToolbox, in process)`.
+
 **Scripted windows (#251).** A window started with `--window-script` is driven by its script
 and looks like any live window, so it shows a note under the stage ("Scripted run
 (--window-script) …") saying it follows the script and real clicks or keys aren't expected to
