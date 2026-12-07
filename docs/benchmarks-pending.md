@@ -12,15 +12,6 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
 
-- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
-  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
-  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
-  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
-  TLS origin, median of 3 rounds under the quiet-host protocol:
-  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
-  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
-  so nothing is published and there is no row yet.
-
 - App-start timing (#166, [method](benchmarks.md#methods-app-start-timing)): `startup_time`'s cold, warm and
   hot medians for a test app with a known main-thread startup cost, on an AVD and a simulator,
   against a manual measurement (`am start -W` by hand and logcat's `Displayed` line; a screen
