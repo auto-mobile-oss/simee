@@ -1009,17 +1009,23 @@ its Network page (docs/desktop.md "Settings window").
 - **Android on emu, through the image** (#713, `docs/research/ca-system-image.md`): emu owns the
   guest's disks, so it can give a Play Store image the CA without root, on every boot. simee
   declares the CA in `<avd>/simee/system-ca/<sha256>.pem`. At each boot, a guest reboot included,
-  emu adds it to the system store of its in-memory copy of the system partition. On API 34 and
+  emu adds it to the system store of its in-memory copy of the system partition, which is ext4 on
+  `google_apis` images and EROFS on Play Store images from API 34 (#2279: new blocks go in the
+  zeros between the partition's AVB vbmeta and its footer). On API 34 and
   later it also adds an init script that sets `-Dsystem.certs.enabled=true`, so Conscrypt reads
   that store instead of the APEX store. That replaces the device's trust store, it doesn't add to
   it: on `google_play` images Play system updates keep the APEX store current, so while the CA is
   declared, CAs Google has since distrusted are trusted again and newer ones are missing. It turns dm-verity off in that copy's vbmeta and reports
   the boot as unlocked (`verifiedbootstate orange`). Nothing on disk changes, neither the SDK's
   image nor the stock emulator's files. Taking the declaration back makes the next boot the
-  image's own. The CA is trusted from the guest's next boot. Chrome, which reads only the user
-  store, isn't covered. `sim_android::inspect::trust_through_image` and `distrust_through_image`
-  are the calls the inspect path makes for such a device. The wiring into `network_inspect` is
-  the next step.
+  image's own. The CA is trusted from the guest's next boot. `network_inspect` plans the patch
+  before it declares anything, and refuses an image that can't take it (software mode's x86_64
+  images, a filesystem with no room), naming `trust: "manual"`. Checked on an API 36
+  `google_apis_playstore` AVD (user build, no root): after `on` and a guest reboot, a stock app's
+  `HttpsURLConnection` request to `https://example.com/` is decrypted (`inspect: "decrypted"`,
+  status 200), still after a second reboot, and the CA is gone after `off` and a reboot. Google
+  Play services' own connections to some Google hosts refuse the CA (they pin), and Chrome, which
+  reads only the user store, isn't covered.
 - An app already running may keep the trust it loaded until it restarts.
 
 **What is decrypted.** Every `CONNECT` tunnel through the proxy while it is on, with this order of

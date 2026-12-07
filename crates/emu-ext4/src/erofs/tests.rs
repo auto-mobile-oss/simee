@@ -1,0 +1,179 @@
+use super::fixture::{Node, image};
+use super::*;
+use std::path::PathBuf;
+
+const STORE: &str = "/system/etc/security/cacerts";
+const CA_LABEL: &str = "u:object_r:system_security_cacerts_file:s0";
+
+/// `/system/etc/{init/logd.rc, security/cacerts/<n files>}` in `size` bytes: the file, and the
+/// filesystem's length.
+fn fs(tag: &str, store_files: usize, size: usize) -> (PathBuf, File, u64) {
+    let store: Vec<(String, Node)> =
+        (0..store_files).map(|i| (format!("{i:08x}.0"), Node::File(CA_LABEL, format!("CA {i}\n").into_bytes()))).collect();
+    let sys = "u:object_r:system_file:s0";
+    let dir = |kids: Vec<(String, Node)>| Node::Dir(sys, kids);
+    let init = dir(vec![("logd.rc".into(), Node::File(sys, b"service logd\n".to_vec()))]);
+    let security = dir(vec![("cacerts".into(), dir(store))]);
+    let etc = dir(vec![("init".into(), init), ("security".into(), security)]);
+    let tree = Node::Dir("u:object_r:rootfs:s0", vec![("system".into(), dir(vec![("etc".into(), etc)]))]);
+    let (img, used) = image(tree, size);
+    let path = std::env::temp_dir().join(format!("emu-ext4-erofs-{tag}-{}", std::process::id()));
+    std::fs::write(&path, &img).expect("write");
+    (path.clone(), File::open(&path).expect("open"), used as u64)
+}
+
+/// A copy of `path` with `writes` laid over it, as emu lays them over its in-memory copy.
+fn applied(path: &PathBuf, writes: &[(u64, Vec<u8>)]) -> (PathBuf, File) {
+    let out = path.with_extension("patched");
+    std::fs::copy(path, &out).expect("copy");
+    let f = File::options().read(true).write(true).open(&out).expect("open");
+    for (off, b) in writes {
+        f.write_all_at(b, *off).expect("apply");
+    }
+    (out, f)
+}
+
+fn sb_checksum_ok(f: &File) -> bool {
+    let mut first = vec![0u8; 4096];
+    f.read_exact_at(&mut first, 0).expect("read");
+    let want = u32_at(&first, SUPERBLOCK + 4);
+    first[SUPERBLOCK + 4..SUPERBLOCK + 8].fill(0);
+    crc32c(!0, &first[SUPERBLOCK..]) == want
+}
+
+/// The xattr bytes of the inode at `path` (header-relative): what carries its SELinux label.
+fn xattrs_of(ed: &Editor, path: &str) -> Vec<u8> {
+    let i = ed.lookup(path).expect("lookup");
+    ed.read_at(i.at + i.head as u64, i.xattrs).expect("xattrs")
+}
+
+#[test]
+fn the_fixture_reads_back() {
+    let (path, file, used) = fs("read", 3, 1 << 20);
+    let ed = Editor::open(&file, 0, 1 << 20, used..(1 << 20)).expect("open");
+    assert!(is_erofs(&file, 0).expect("magic"));
+    assert!(sb_checksum_ok(&file));
+    assert_eq!(ed.list(STORE).expect("store"), ["00000000.0", "00000001.0", "00000002.0"]);
+    assert_eq!(ed.read(&format!("{STORE}/00000001.0")).expect("read"), b"CA 1\n");
+    assert_eq!(ed.list("/system/etc").expect("etc"), ["init", "security"]);
+    assert_eq!(ed.read("/system/etc/init/logd.rc").expect("rc"), b"service logd\n");
+    assert_eq!(ed.list("/nope").expect_err("missing").kind(), ErrorKind::NotFound);
+    assert!(ed.read(STORE).is_err(), "a directory isn't read as a file");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_file_added_inline_takes_its_siblings_label_and_the_superblock_stays_valid() {
+    let size = 1 << 20;
+    let (path, file, used) = fs("inline", 3, size);
+    let before = std::fs::read(&path).expect("read");
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    ed.add_file(STORE, "0297e8ef.0", b"-----BEGIN CERTIFICATE-----\nnew\n").expect("add");
+    ed.add_file("/system/etc/init", "simee-ca.rc", b"on early-init\n").expect("add rc");
+    assert_eq!(ed.list(STORE).expect("staged"), ["00000000.0", "00000001.0", "00000002.0", "0297e8ef.0"], "reads see the edits");
+    let writes = ed.writes();
+    assert_eq!(std::fs::read(&path).expect("read"), before, "the image is only read");
+    assert!(writes.iter().all(|(off, b)| off % 4096 == 0 && b.len() == 4096), "whole blocks");
+    let (out, f) = applied(&path, &writes);
+    assert!(sb_checksum_ok(&f), "SB_CHKSUM computed again");
+    let ed = Editor::open(&f, 0, size as u64, 0..0).expect("reopen");
+    assert_eq!(ed.list(STORE).expect("store"), ["00000000.0", "00000001.0", "00000002.0", "0297e8ef.0"]);
+    assert_eq!(ed.read(&format!("{STORE}/0297e8ef.0")).expect("new"), b"-----BEGIN CERTIFICATE-----\nnew\n");
+    assert_eq!(ed.read("/system/etc/init/simee-ca.rc").expect("rc"), b"on early-init\n");
+    assert_eq!(ed.list("/system/etc/init").expect("init"), ["logd.rc", "simee-ca.rc"]);
+    assert_eq!(xattrs_of(&ed, &format!("{STORE}/0297e8ef.0")), xattrs_of(&ed, &format!("{STORE}/00000000.0")), "the CA label");
+    assert_eq!(xattrs_of(&ed, "/system/etc/init/simee-ca.rc"), xattrs_of(&ed, "/system/etc/init/logd.rc"));
+    let new = ed.lookup(&format!("{STORE}/0297e8ef.0")).expect("new");
+    assert_eq!((new.mode, new.layout()), (S_IFREG | 0o644, LAYOUT_FLAT_INLINE));
+    let mut sb = vec![0u8; 128];
+    f.read_exact_at(&mut sb, SUPERBLOCK as u64).expect("sb");
+    assert_eq!(u64_at(&sb, 16), 10 + 2, "two more inodes than the fixture's ten");
+    assert!(u64::from(u32_at(&sb, 36)) * 4096 > used, "blocks cover the new ones");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
+}
+
+#[test]
+fn a_big_file_and_a_directory_of_several_blocks() {
+    let size = 4 << 20;
+    // 400 names of 10 bytes: about 8800 bytes of directory, three blocks.
+    let (path, file, used) = fs("big", 400, size);
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    assert_eq!(ed.list(STORE).expect("store").len(), 400, "a directory with full blocks and an inline tail");
+    let big: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+    ed.add_file(STORE, "0000000a.1", &big).expect("big");
+    ed.add_file(STORE, "ffffffff.0", b"last").expect("last");
+    let (out, f) = applied(&path, &ed.writes());
+    let ed = Editor::open(&f, 0, size as u64, 0..0).expect("reopen");
+    let names = ed.list(STORE).expect("store");
+    assert_eq!(names.len(), 402);
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "sorted across blocks, as lookup's binary search needs");
+    assert_eq!(ed.read(&format!("{STORE}/0000000a.1")).expect("big"), big);
+    assert_eq!(ed.lookup(&format!("{STORE}/0000000a.1")).expect("big").layout(), LAYOUT_FLAT_PLAIN);
+    assert_eq!(ed.read(&format!("{STORE}/ffffffff.0")).expect("last"), b"last");
+    assert_eq!(ed.read(&format!("{STORE}/0000018f.0")).expect("old"), b"CA 399\n");
+    let dir = ed.lookup(STORE).expect("dir");
+    assert_eq!(dir.layout(), LAYOUT_FLAT_PLAIN);
+    assert!(dir.size > 8192, "{}", dir.size);
+    // Every block's entries sorted, and each block's first name after the last block's last.
+    let data = ed.data(&dir).expect("dir data");
+    let blocks: Vec<Vec<Entry>> = data.chunks(4096).map(|b| parse_dir_block(b).expect("block")).collect();
+    assert!(blocks.len() >= 3);
+    for w in blocks.windows(2) {
+        assert!(w[0].last().expect("last").0 < w[1][0].0);
+    }
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
+}
+
+#[test]
+fn refusals() {
+    let size = 1 << 20;
+    let (path, file, used) = fs("refuse", 2, size);
+    // No free range: nothing past the filesystem may be taken.
+    let mut ed = Editor::open(&file, 0, size as u64, 0..used).expect("open");
+    assert_eq!(ed.add_file(STORE, "x.0", b"x").expect_err("no room").kind(), ErrorKind::StorageFull);
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    assert_eq!(ed.add_file(STORE, "00000000.0", b"x").expect_err("exists").kind(), ErrorKind::AlreadyExists);
+    for name in ["", ".", "..", "a/b"] {
+        assert_eq!(ed.add_file(STORE, name, b"x").expect_err(name).kind(), ErrorKind::InvalidInput);
+    }
+    assert!(ed.add_file("/system/etc/init/logd.rc", "x", b"x").is_err(), "not a directory");
+    assert!(ed.writes().is_empty(), "nothing staged by a refusal");
+    let _ = std::fs::remove_file(&path);
+
+    // A block in the free range that isn't zeros is never taken.
+    let (path, _, used) = fs("dirty", 2, size);
+    let mut img = std::fs::read(&path).expect("read");
+    img[used as usize + 10] = 1;
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
+    assert!(ed.add_file(STORE, "x.0", b"x").expect_err("dirty").to_string().contains("isn't free"));
+
+    // Not EROFS, or a feature that changes the layout.
+    img[SUPERBLOCK + 80..SUPERBLOCK + 84].copy_from_slice(&0x80u32.to_le_bytes());
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    assert_eq!(Editor::open(&file, 0, size as u64, 0..0).err().expect("48-bit").kind(), ErrorKind::Unsupported);
+    img[SUPERBLOCK..SUPERBLOCK + 4].fill(0);
+    std::fs::write(&path, &img).expect("write");
+    let file = File::open(&path).expect("open");
+    assert!(!is_erofs(&file, 0).expect("magic"));
+    assert!(Editor::open(&file, 0, size as u64, 0..0).is_err());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn directory_blocks_pack_and_parse_alike() {
+    let entries: Vec<Entry> = (0..500u64).map(|i| (format!("name-{i:05}").into_bytes(), i * 2, FT_REG)).collect();
+    let (blocks, size) = pack_dir(&entries, 4096).expect("pack");
+    assert_eq!(blocks.len() as u64, size.div_ceil(4096));
+    let mut back = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let used = if i + 1 == blocks.len() { (size - 4096 * i as u64) as usize } else { 4096 };
+        back.extend(parse_dir_block(&b[..used]).expect("parse"));
+    }
+    assert_eq!(back, entries);
+    assert!(parse_dir_block(&[0u8; 4096]).is_err(), "an empty block names no entry");
+}

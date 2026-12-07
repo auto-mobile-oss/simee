@@ -1275,12 +1275,7 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
     if certs.is_empty() {
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
-    if avd.is_x86_64() {
-        return Some(Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into()));
-    }
-    // An image that doesn't say its level is taken as new (as `takes_bootconfig` takes it).
-    let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
-    Some(emu_avd::system_ca::patch(&avd.system_image(), api, &certs))
+    Some(emu_avd::system_ca::for_avd(avd, &certs))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
