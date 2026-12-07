@@ -147,8 +147,9 @@ claim about that backend.
 
 1. Done here: this document, `x86/layout.rs`, `x86/acpi.rs`, `x86/boot.rs`, `emu-whpx`'s probe,
    partition, memory and vCPU skeleton.
-2. Port-I/O bus and the legacy devices on it (PIT, PIC, CMOS RTC, PM1, reset, the 16550 console),
-   unit-tested on Linux, as `devices/` are.
+2. Done: the port-I/O bus (`x86/pio.rs`) and the legacy devices on it (`pit.rs`, `pic.rs`,
+   `rtc.rs`, `pm.rs` with reset, `uart.rs` the 16550 console), unit-tested on every host, as
+   `devices/` are, against the sequences a Linux kernel performs on each.
 3. IOAPIC and HPET as pure models over an injection trait; the PCI host bridge and virtio-pci
    transport over the existing virtio queues.
 4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy; the x86 machine and `hv_whpx`.
