@@ -1,6 +1,6 @@
 //! `scroll` as touch drags (#1243): a scroll by `(dx, dy)` pixels at a point becomes one or more
-//! straight strokes of a finger, each held still before it lifts so the content stops where the
-//! finger left it (no fling).
+//! straight strokes of a finger, each slowed to a stop and held still before it lifts so the
+//! content stops where the finger left it (no fling).
 //!
 //! Content follows the finger, so scrolling down (`dy > 0`, as a wheel or trackpad reports it)
 //! drags the finger up. A stroke that would carry the finger out of the screen's inner box (an
@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use crate::geometry::{Point, Size};
-use crate::gesture::{self, Phase, Sample};
+use crate::gesture::{Phase, Sample};
 
 /// How far in from each side of the screen a stroke stays, as a share of the side: clear of the
 /// home indicator, the status bar and the back gesture's edges (serve-sim's 8%).
@@ -42,10 +42,27 @@ const STROKE_MS: (u64, u64) = (60, 400);
 const STEP: Duration = Duration::from_millis(17);
 /// The wait between one stroke's lift and the next one's touch.
 const GAP: Duration = Duration::from_millis(40);
+/// The wait between a touch and its first move past the slop ([`samples`]): two steps, so the
+/// service never coalesces that move away (a move sent under ~16 ms after the last is dropped).
+const LEAD: Duration = Duration::from_millis(34);
+/// The moves a stroke's last step is spread over, each half the one before, so the finger comes
+/// to rest before it lifts (#2181): iOS takes the fling's velocity from the last moves that went
+/// anywhere, so still samples alone leave a stroke that stops dead flinging at full speed.
+pub const EASE_MOVES: usize = 6;
+/// How long the finger rests where it lifts.
+const HOLD: Duration = Duration::from_millis(150);
 
-/// The longest a planned scroll plays: [`MAX_STROKES`] of the longest stroke, its hold before the
-/// lift ([`gesture::swipe`]'s settle) and the gap after it.
-pub const LONGEST: Duration = Duration::from_millis(MAX_STROKES as u64 * (STROKE_MS.1 + 150 + 17 + 40));
+/// How far past the touch a stroke's first move goes on iOS, in points: just past UIKit's 10 pt
+/// pan threshold. A scroll view follows the finger from the first sample past it, not from the
+/// touch, so a stroke loses that sample's distance; [`samples`] moves the whole stroke on by it.
+pub const IOS_TOUCH_SLOP_PT: f64 = 12.0;
+
+/// The longest a planned scroll plays: [`MAX_STROKES`] of the longest stroke, its lead past the
+/// slop and the wait after it, its easing, its hold before the lift, the lift and the gap after it.
+pub const LONGEST: Duration = Duration::from_millis(
+    MAX_STROKES as u64
+        * (STROKE_MS.1 + 2 * LEAD.as_millis() as u64 + EASE_MOVES as u64 * 17 + HOLD.as_millis() as u64 + 17 + GAP.as_millis() as u64),
+);
 
 /// One straight drag: down at `from`, up at `to`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,17 +193,44 @@ pub fn max_delta(screen: Size) -> (f64, f64) {
     (reach(screen.width), reach(screen.height))
 }
 
-/// The strokes as touch samples: each a [`gesture::swipe`] held still before its lift (no fling),
-/// the next one touching down 40 ms after it.
-pub fn samples(strokes: &[Stroke]) -> Vec<Sample> {
+/// The strokes as touch samples. Each stroke touches down at its `from`; with a `slop` (pixels,
+/// the platform's touch slop, 0 for none) its first move goes `slop` along the stroke, past the
+/// point where a scroll view starts following, and the rest of the stroke is moved on by `slop`,
+/// so the content moves the stroke's whole length. The finger runs at a steady speed, slows over
+/// its last step ([`EASE_MOVES`] moves, each half the one before) to rest at the end, holds there
+/// and lifts: nothing left to fling. The next stroke touches down 40 ms after the lift.
+pub fn samples(strokes: &[Stroke], slop: f64) -> Vec<Sample> {
+    let slop = if slop.is_finite() { slop.max(0.0) } else { 0.0 };
     let mut out = Vec::new();
     for stroke in strokes {
-        let ms = ((stroke.length() / SPEED_PX_PER_MS).round() as u64).clamp(STROKE_MS.0, STROKE_MS.1);
-        let mut drag = gesture::swipe(stroke.from, stroke.to, Duration::from_millis(ms), STEP, true);
-        if !out.is_empty() {
-            drag[0].delay = GAP;
+        let length = stroke.length();
+        let ms = ((length / SPEED_PX_PER_MS).round() as u64).clamp(STROKE_MS.0, STROKE_MS.1);
+        let moves = ((ms as f64 / STEP.as_millis() as f64).round() as usize).max(2);
+        let delay = Duration::from_millis(ms).div_f64(moves as f64);
+        let lead = if length > 0.0 { slop / length } else { 0.0 };
+        // A point `t` of the way along the stroke, moved on by the slop.
+        let at = |t: f64| stroke.from.lerp(stroke.to, t + lead);
+        out.push(Sample { point: stroke.from, phase: Phase::Down, delay: if out.is_empty() { Duration::ZERO } else { GAP } });
+        if lead > 0.0 {
+            out.push(Sample { point: at(0.0), phase: Phase::Move, delay: LEAD });
         }
-        out.extend(drag);
+        out.extend((1..moves).map(|i| Sample {
+            point: at(i as f64 / moves as f64),
+            phase: Phase::Move,
+            // The lead's own frame: a move delivered in the same frame as the lead is merged
+            // with it, and the scroll view follows only from the merged one.
+            delay: if i == 1 && lead > 0.0 { LEAD } else { delay },
+        }));
+        // The last step: halves that add up to it, the last one landing on the end.
+        let from = (moves - 1) as f64 / moves as f64;
+        let mut done = 0.0;
+        for i in 1..=EASE_MOVES {
+            done += if i == EASE_MOVES { 1.0 - done } else { 0.5f64.powi(i as i32) };
+            out.push(Sample { point: at(from + done / moves as f64), phase: Phase::Move, delay: STEP });
+        }
+        let end = at(1.0);
+        out.push(Sample { point: end, phase: Phase::Move, delay: HOLD });
+        out.push(Sample { point: end, phase: Phase::Up, delay: STEP });
     }
     debug_assert!(out.iter().filter(|s| s.phase == Phase::Down).count() == strokes.len());
     out
@@ -338,7 +382,7 @@ mod tests {
     #[test]
     fn zero_delta_plans_nothing() {
         assert_eq!(plan(PHONE, Point::new(10.0, 10.0), 0.0, 0.0).expect("planned"), []);
-        assert!(samples(&[]).is_empty());
+        assert!(samples(&[], 36.0).is_empty());
     }
 
     #[test]
@@ -458,7 +502,7 @@ mod tests {
     #[test]
     fn samples_hold_before_each_lift_and_pause_between_strokes() {
         let strokes = plan(PHONE, Point::new(589.0, 1278.0), 0.0, 4000.0).expect("planned");
-        let samples = samples(&strokes);
+        let samples = samples(&strokes, 36.0);
         let downs: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.phase == Phase::Down).map(|(i, _)| i).collect();
         assert_eq!(downs.len(), strokes.len());
         assert_eq!(samples[0].delay, Duration::ZERO);
@@ -474,6 +518,55 @@ mod tests {
         }
         let total: Duration = samples.iter().map(|s| s.delay).sum();
         assert!(total <= LONGEST, "{total:?}");
+        let longest = super::samples(&[Stroke { from: Point::new(600.0, 2000.0), to: Point::new(600.0, 200.0) }; MAX_STROKES], 36.0);
+        let total: Duration = longest.iter().map(|s| s.delay).sum();
+        assert!(total <= LONGEST, "{total:?} > {LONGEST:?}");
+    }
+
+    /// The speeds (pixels per millisecond) of a stroke's moves that go anywhere, in order.
+    fn speeds(samples: &[Sample]) -> Vec<f64> {
+        samples
+            .windows(2)
+            .filter(|w| w[1].phase == Phase::Move && w[1].point != w[0].point)
+            .map(|w| (w[1].point.x - w[0].point.x).hypot(w[1].point.y - w[0].point.y) / w[1].delay.as_secs_f64() / 1000.0)
+            .collect()
+    }
+
+    #[test]
+    fn a_stroke_slows_to_rest_before_its_hold_in_both_directions() {
+        // #2181: iOS flings with the velocity of the last moves that went anywhere, however long
+        // the finger then rests; a stroke that ends at full speed scrolled 4x its length.
+        for dy in [300.0, -300.0, 1200.0, -1200.0, 50.0, -50.0] {
+            let strokes = plan(PHONE, Point::new(600.0, 1300.0), 0.0, dy).expect("planned");
+            for stroke in &strokes {
+                let one = samples(std::slice::from_ref(stroke), 0.0);
+                let v = speeds(&one);
+                let (cruise, last) = (v[0], *v.last().expect("moves"));
+                assert!(last <= cruise / 20.0, "dy {dy}: last move {last} px/ms against {cruise}");
+                assert!(v.windows(2).rev().take(EASE_MOVES - 1).all(|w| w[1] <= w[0] + 1e-9), "dy {dy}: slows steadily {v:?}");
+                let lift = one.last().expect("lift");
+                assert_eq!((lift.phase, lift.point), (Phase::Up, stroke.to));
+            }
+        }
+    }
+
+    #[test]
+    fn a_slop_leads_the_stroke_and_moves_it_on_by_as_much() {
+        let stroke = Stroke { from: Point::new(600.0, 1300.0), to: Point::new(600.0, 1600.0) };
+        let s = samples(&[stroke], 36.0);
+        assert_eq!((s[0].phase, s[0].point), (Phase::Down, stroke.from));
+        assert_eq!((s[1].phase, s[1].point, s[1].delay), (Phase::Move, Point::new(600.0, 1336.0), LEAD));
+        // From the first move on, the finger travels the stroke's whole length.
+        let lift = s.last().expect("lift");
+        assert_eq!((lift.phase, lift.point), (Phase::Up, Point::new(600.0, 1636.0)));
+        assert!(s[2..].iter().all(|x| x.point.y > 1336.0 && x.point.y <= 1636.0));
+        // No slop, or a broken one: the stroke as planned.
+        for slop in [0.0, -5.0, f64::NAN] {
+            let s = samples(&[stroke], slop);
+            assert_eq!(s[1].phase, Phase::Move);
+            assert!(s[1].point.y > 1300.0 && s[1].point.y < 1400.0);
+            assert_eq!(s.last().expect("lift").point, stroke.to);
+        }
     }
 
     #[test]
