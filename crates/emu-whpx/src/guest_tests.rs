@@ -25,6 +25,8 @@ const GDT_ENTRIES: [u64; 4] = [0, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_fff
 struct Guest {
     partition: Arc<Partition>,
     vcpu: Vcpu,
+    /// Held while the guest lives: one partition at a time ([`crate::tests::one_partition`]).
+    _one: std::sync::MutexGuard<'static, ()>,
 }
 
 fn put(mem: &mut [u8], at: u64, bytes: &[u8]) {
@@ -43,6 +45,7 @@ fn guest(apic: ApicMode, code: &[u8], handler: Option<(u8, &[u8])>) -> Option<Gu
         println!("skipped: {e}");
         return None;
     }
+    let one = crate::tests::one_partition();
     let layout = std::alloc::Layout::from_size_align(MEM, 4096).expect("layout");
     // SAFETY: the layout has a nonzero size.
     let host = unsafe { std::alloc::alloc_zeroed(layout) };
@@ -98,7 +101,7 @@ fn guest(apic: ApicMode, code: &[u8], handler: Option<(u8, &[u8])>) -> Option<Gu
         // Enabled, BSP, at the architectural base.
         vcpu.set(Register::ApicBase, 0xfee0_0900).expect("apic base");
     }
-    Some(Guest { partition, vcpu })
+    Some(Guest { partition, vcpu, _one: one })
 }
 
 /// Runs until an exit, canceling the run if it takes more than 10 s (a guest stuck in a loop).

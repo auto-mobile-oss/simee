@@ -526,6 +526,14 @@ impl Drop for Vcpu {
 mod tests {
     use super::*;
 
+    /// One guest partition at a time in this crate's tests. Partitions made by tests on parallel
+    /// threads failed `WHvMapGpaRange` on the hosted Windows runners (`cargo xtask check`, #2256),
+    /// where one at a time (`--test-threads 1`) passed.
+    pub(crate) fn one_partition() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A host with or without the platform answers; neither crashes the process (the point of
     /// looking the DLL up at runtime), and a missing platform says how to turn it on.
     #[test]
@@ -581,6 +589,7 @@ mod tests {
         // The reset vector is at 0xFFFF_FFF0: `jmp $` there.
         page.0[0xFF0] = 0xEB;
         page.0[0xFF1] = 0xFE;
+        let _one = one_partition();
         let partition = Partition::new(1, ApicMode::None).expect("partition");
         // SAFETY: the page is aligned, 4096 bytes and leaked, so it outlives the partition on every
         // path, a panic included.
