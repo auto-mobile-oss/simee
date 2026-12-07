@@ -52,7 +52,7 @@ area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by sca
   it the kernel's 8250 driver registers no `ttyS0` and `/dev/console` is `ttynull`, which drops
   userspace output (#2277). The command line also needs stock's `8250.nr_uarts=1`: the image's kernel
   builds the driver with no runtime ports and skips its init without it. The boot probe's `/init` writes to `/dev/console`, and the Windows boot
-  check requires that line, which reaches the log only through a registered `ttyS0` (the image's kernel logs no `serial8250: ttyS0` registration line).
+  check requires that line and the kernel's `00:00: ttyS0 at I/O 0x3f8 (irq = 4, ...)` registration line.
 - No RSDT: a revision 2 RSDP points at the XSDT alone, which every ACPI 2.0+ kernel reads.
 - The FADT is not hardware-reduced: the PM1 blocks above are real devices, as on stock, so the guest's
   poweroff, reset and PM-timer paths are the ones the images were tested with. A hardware-reduced

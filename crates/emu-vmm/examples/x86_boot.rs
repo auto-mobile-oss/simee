@@ -2,8 +2,7 @@
 //! x86 machine under the Windows Hypervisor Platform, with the probe initramfs (`x86::probe`:
 //! an `/init` that prints one line) unless another initrd is given, and waits for a line on the
 //! serial console: the first-boot check of #2249, which the `Windows x86 boot` workflow runs. The
-//! probe writes its line from userspace to `/dev/console`, which reaches the UART only through a
-//! registered `ttyS0` (the DSDT's COM1, #2277), so the line is also that check.
+//! workflow also expects the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
 //!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]

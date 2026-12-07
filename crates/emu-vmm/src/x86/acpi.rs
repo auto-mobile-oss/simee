@@ -81,7 +81,9 @@ fn facs() -> Vec<u8> {
     t
 }
 
-/// The COM1 device, as stock QEMU's `pc` DSDT writes it (`hw/i386/acpi-build.c`, `build_isa_devices_aml`):
+/// The COM1 device, modeled on QEMU's `pc` DSDT (`hw/i386/acpi-build.c`, `build_isa_devices_aml`);
+/// the bytes are not yet diffed against a running stock emulator's DSDT (stock encodes `_UID` as
+/// OneOp and may add `_STA`), which the board rule asks for:
 ///
 /// ```text
 /// Device (COM1) {
@@ -417,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dsdt_describes_com1_like_stock() {
+    fn the_dsdt_describes_com1() {
         let img = image(1, vec![]);
         let (_, a) = listed(&img)[0];
         let d = at(&img, le64(at(&img, a), 140));
@@ -436,7 +438,7 @@ mod tests {
         let body = &d[dev + 2 + dw..];
         // Name(_HID, EisaId("PNP0501")), Name(_UID, 1), Name(_CRS, Buffer(13) {...}); the
         // buffer is IO(Decode16, 0x3f8, 0x3f8, 0, 8), IRQNoFlags {4} and the end tag, the
-        // bytes QEMU's DSDT carries for its COM1.
+        // resources QEMU's COM1 declares. The bytes are this encoder's, not a stock capture.
         let want = [
             &b"COM1"[..],
             &[0x08],
