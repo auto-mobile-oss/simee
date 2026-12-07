@@ -1,0 +1,679 @@
+{
+  "automation": true,
+  "captured_ns": 325396024490541,
+  "device": "00000000-0000-0000-0000-000000000000",
+  "device_uptime_ms": 325396024,
+  "displays": [
+    {
+      "height": 2622,
+      "id": 0,
+      "rotation": 0,
+      "scale": 3.0,
+      "width": 1206
+    }
+  ],
+  "epoch": "67b0bc41827313cc",
+  "focus": null,
+  "frame": "observe",
+  "platform": "ios",
+  "read_ms": 63,
+  "seq": 1,
+  "source": "axserver",
+  "windows": [
+    {
+      "active": true,
+      "app": "com.apple.Preferences",
+      "bounds": {
+        "height": 2622,
+        "width": 1206,
+        "x": 0,
+        "y": 0
+      },
+      "display": 0,
+      "focused": true,
+      "hash": "471e678fe02e41ae",
+      "id": 1,
+      "kind": "app",
+      "layer": 15,
+      "pid": 1,
+      "pip": false,
+      "root": {
+        "actions": [],
+        "bounds": {
+          "height": 2622,
+          "width": 1206,
+          "x": 0,
+          "y": 0
+        },
+        "checked": null,
+        "children": [
+          {
+            "actions": [],
+            "bounds": {
+              "height": 318,
+              "width": 1206,
+              "x": 0,
+              "y": 186
+            },
+            "checked": null,
+            "children": [
+              {
+                "actions": [],
+                "bounds": {
+                  "height": 122,
+                  "width": 399,
+                  "x": 48,
+                  "y": 359
+                },
+                "checked": null,
+                "children": [],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": true,
+                "hint": null,
+                "id": "0.0.0",
+                "identifier": null,
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group#Settings/heading[0]",
+                "label": "Settings",
+                "native": {
+                  "automation_type": 48,
+                  "base_class": "UILabel",
+                  "class": "UILabel",
+                  "native_focus": false,
+                  "traits": 8590000128,
+                  "user_interaction_enabled": false,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 2,
+                "role": "heading",
+                "selected": false,
+                "value": null
+              }
+            ],
+            "enabled": true,
+            "focusable": null,
+            "focused": false,
+            "heading": false,
+            "hint": null,
+            "id": "0.0",
+            "identifier": "Settings",
+            "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group#Settings",
+            "label": null,
+            "native": {
+              "automation_type": 21,
+              "base_class": "UINavigationBar",
+              "class": "SwiftUI.UIKitNavigationBar",
+              "native_focus": false,
+              "traits": 8589934592,
+              "user_interaction_enabled": true,
+              "window_context": 2833607806,
+              "window_display": 1
+            },
+            "order": 1,
+            "role": "group",
+            "selected": false,
+            "value": null
+          },
+          {
+            "actions": [],
+            "bounds": {
+              "height": 2622,
+              "width": 1206,
+              "x": 0,
+              "y": 0
+            },
+            "checked": null,
+            "children": [
+              {
+                "actions": [
+                  "click"
+                ],
+                "bounds": {
+                  "height": 156,
+                  "width": 1110,
+                  "x": 48,
+                  "y": 1141
+                },
+                "checked": null,
+                "children": [
+                  {
+                    "actions": [
+                      "click"
+                    ],
+                    "bounds": {
+                      "height": 156,
+                      "width": 1110,
+                      "x": 48,
+                      "y": 1141
+                    },
+                    "checked": null,
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 87,
+                          "width": 87,
+                          "x": 89,
+                          "y": 1176
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.0.0.0",
+                        "identifier": null,
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[2]/group[1]/group[0]/group[0]/button#com.apple.settings.general/image[0]",
+                        "label": null,
+                        "native": {
+                          "automation_type": 43,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934596,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 6,
+                        "role": "image",
+                        "selected": false,
+                        "value": null
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 87,
+                          "width": 305,
+                          "x": 89,
+                          "y": 1176
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.0.0.1",
+                        "identifier": null,
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[2]/group[1]/group[0]/group[0]/button#com.apple.settings.general/text[0]",
+                        "label": "General",
+                        "native": {
+                          "automation_type": 48,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934656,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 7,
+                        "role": "text",
+                        "selected": false,
+                        "value": null
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 36,
+                          "width": 21,
+                          "x": 1082,
+                          "y": 1201
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.0.0.2",
+                        "identifier": "chevron.forward",
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[2]/group[1]/group[0]/group[0]/button#com.apple.settings.general/image#chevron.forward",
+                        "label": null,
+                        "native": {
+                          "automation_type": 43,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934596,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 8,
+                        "role": "image",
+                        "selected": false,
+                        "value": null
+                      }
+                    ],
+                    "enabled": true,
+                    "focusable": null,
+                    "focused": false,
+                    "heading": false,
+                    "hint": null,
+                    "id": "0.1.0.0",
+                    "identifier": "com.apple.settings.general",
+                    "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[2]/group[1]/group[0]/group[0]/button#com.apple.settings.general",
+                    "label": "General",
+                    "native": {
+                      "automation_type": 9,
+                      "base_class": "UIResponder",
+                      "class": "SwiftUI.AccessibilityNode",
+                      "native_focus": false,
+                      "traits": 8589934657,
+                      "user_interaction_enabled": true,
+                      "window_context": 2833607806,
+                      "window_display": 1
+                    },
+                    "order": 5,
+                    "role": "button",
+                    "selected": false,
+                    "value": null
+                  }
+                ],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": false,
+                "hint": null,
+                "id": "0.1.0",
+                "identifier": null,
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[2]",
+                "label": null,
+                "native": {
+                  "automation_type": 75,
+                  "base_class": "UICollectionViewListCell",
+                  "class": "SwiftUI.ListCollectionViewCell",
+                  "native_focus": false,
+                  "traits": 146028888064,
+                  "user_interaction_enabled": true,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 4,
+                "role": "list_item",
+                "selected": false,
+                "value": null
+              },
+              {
+                "actions": [
+                  "click"
+                ],
+                "bounds": {
+                  "height": 156,
+                  "width": 1110,
+                  "x": 48,
+                  "y": 1297
+                },
+                "checked": null,
+                "children": [
+                  {
+                    "actions": [
+                      "click"
+                    ],
+                    "bounds": {
+                      "height": 156,
+                      "width": 1110,
+                      "x": 48,
+                      "y": 1297
+                    },
+                    "checked": null,
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 87,
+                          "width": 87,
+                          "x": 89,
+                          "y": 1332
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.1.0.0",
+                        "identifier": null,
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[3]/group[1]/group[0]/group[0]/button#com.apple.settings.accessibility/image[0]",
+                        "label": null,
+                        "native": {
+                          "automation_type": 43,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934596,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 11,
+                        "role": "image",
+                        "selected": false,
+                        "value": null
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 87,
+                          "width": 411,
+                          "x": 89,
+                          "y": 1332
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.1.0.1",
+                        "identifier": null,
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[3]/group[1]/group[0]/group[0]/button#com.apple.settings.accessibility/text[0]",
+                        "label": "Accessibility",
+                        "native": {
+                          "automation_type": 48,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934656,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 12,
+                        "role": "text",
+                        "selected": false,
+                        "value": null
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 36,
+                          "width": 21,
+                          "x": 1082,
+                          "y": 1357
+                        },
+                        "checked": null,
+                        "children": [],
+                        "enabled": true,
+                        "focusable": null,
+                        "focused": false,
+                        "heading": false,
+                        "hint": null,
+                        "id": "0.1.1.0.2",
+                        "identifier": "chevron.forward",
+                        "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[3]/group[1]/group[0]/group[0]/button#com.apple.settings.accessibility/image#chevron.forward",
+                        "label": null,
+                        "native": {
+                          "automation_type": 43,
+                          "base_class": "UIResponder",
+                          "class": "SwiftUI.AccessibilityNode",
+                          "native_focus": false,
+                          "traits": 8589934596,
+                          "user_interaction_enabled": true,
+                          "window_context": 2833607806,
+                          "window_display": 1
+                        },
+                        "order": 13,
+                        "role": "image",
+                        "selected": false,
+                        "value": null
+                      }
+                    ],
+                    "enabled": true,
+                    "focusable": null,
+                    "focused": false,
+                    "heading": false,
+                    "hint": null,
+                    "id": "0.1.1.0",
+                    "identifier": "com.apple.settings.accessibility",
+                    "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[3]/group[1]/group[0]/group[0]/button#com.apple.settings.accessibility",
+                    "label": "Accessibility",
+                    "native": {
+                      "automation_type": 9,
+                      "base_class": "UIResponder",
+                      "class": "SwiftUI.AccessibilityNode",
+                      "native_focus": false,
+                      "traits": 8589934657,
+                      "user_interaction_enabled": true,
+                      "window_context": 2833607806,
+                      "window_display": 1
+                    },
+                    "order": 10,
+                    "role": "button",
+                    "selected": false,
+                    "value": null
+                  }
+                ],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": false,
+                "hint": null,
+                "id": "0.1.1",
+                "identifier": null,
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]/list_item[3]",
+                "label": null,
+                "native": {
+                  "automation_type": 75,
+                  "base_class": "UICollectionViewListCell",
+                  "class": "SwiftUI.ListCollectionViewCell",
+                  "native_focus": false,
+                  "traits": 146028888064,
+                  "user_interaction_enabled": true,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 9,
+                "role": "list_item",
+                "selected": false,
+                "value": null
+              }
+            ],
+            "enabled": true,
+            "focusable": null,
+            "focused": false,
+            "heading": false,
+            "hint": null,
+            "id": "0.1",
+            "identifier": null,
+            "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[1]/group[0]/group[0]/group[0]/list[0]",
+            "label": null,
+            "native": {
+              "automation_type": 32,
+              "base_class": "UICollectionView",
+              "class": "SwiftUI.UpdateCoalescingCollectionView",
+              "native_focus": false,
+              "traits": 8589934592,
+              "user_interaction_enabled": true,
+              "window_context": 2833607806,
+              "window_display": 1
+            },
+            "order": 3,
+            "role": "list",
+            "selected": false,
+            "value": null
+          },
+          {
+            "actions": [
+              "click"
+            ],
+            "bounds": {
+              "height": 114,
+              "width": 1008,
+              "x": 99,
+              "y": 2409
+            },
+            "checked": null,
+            "children": [
+              {
+                "actions": [
+                  "click"
+                ],
+                "bounds": {
+                  "height": 66,
+                  "width": 52,
+                  "x": 1007,
+                  "y": 2433
+                },
+                "checked": null,
+                "children": [],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": false,
+                "hint": null,
+                "id": "0.2.0",
+                "identifier": "Dictate",
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[2]/group[0]/group#Toolbar/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/text_field[0]/button[0]",
+                "label": "Dictate",
+                "native": {
+                  "automation_type": 9,
+                  "base_class": "UIDictationSearchButton",
+                  "class": "UIDictationSearchButton",
+                  "native_focus": false,
+                  "traits": 8589934593,
+                  "user_interaction_enabled": true,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 15,
+                "role": "button",
+                "selected": false,
+                "value": null
+              },
+              {
+                "actions": [],
+                "bounds": {
+                  "height": 56,
+                  "width": 61,
+                  "x": 138,
+                  "y": 2437
+                },
+                "checked": null,
+                "children": [],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": false,
+                "hint": null,
+                "id": "0.2.1",
+                "identifier": "magnifyingglass",
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[2]/group[0]/group#Toolbar/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/text_field[0]/image#magnifyingglass",
+                "label": "Search",
+                "native": {
+                  "automation_type": 43,
+                  "base_class": "UIImageView",
+                  "class": "UIImageView",
+                  "native_focus": false,
+                  "traits": 8589934596,
+                  "user_interaction_enabled": false,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 16,
+                "role": "image",
+                "selected": false,
+                "value": null
+              },
+              {
+                "actions": [
+                  "click"
+                ],
+                "bounds": {
+                  "height": 66,
+                  "width": 52,
+                  "x": 1007,
+                  "y": 2433
+                },
+                "checked": null,
+                "children": [],
+                "enabled": true,
+                "focusable": null,
+                "focused": false,
+                "heading": false,
+                "hint": null,
+                "id": "0.2.2",
+                "identifier": "Dictate",
+                "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[2]/group[0]/group#Toolbar/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/text_field[0]/button[1]",
+                "label": "Dictate",
+                "native": {
+                  "automation_type": 9,
+                  "base_class": "UIDictationSearchButton",
+                  "class": "UIDictationSearchButton",
+                  "native_focus": false,
+                  "traits": 8589934593,
+                  "user_interaction_enabled": true,
+                  "window_context": 2833607806,
+                  "window_display": 1
+                },
+                "order": 17,
+                "role": "button",
+                "selected": false,
+                "value": null
+              }
+            ],
+            "enabled": true,
+            "focusable": true,
+            "focused": false,
+            "heading": false,
+            "hint": null,
+            "id": "0.2",
+            "identifier": null,
+            "key": "com.apple.Preferences/UIWindow[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/group[2]/group[0]/group#Toolbar/group[0]/group[0]/group[0]/group[0]/group[0]/group[0]/text_field[0]",
+            "label": "Search",
+            "native": {
+              "automation_type": 45,
+              "base_class": "UISearchBarTextField",
+              "class": "UISearchBarTextField",
+              "native_focus": false,
+              "placeholder": "Search",
+              "traits": 146029151232,
+              "user_interaction_enabled": true,
+              "window_context": 2833607806,
+              "window_display": 1
+            },
+            "order": 14,
+            "role": "text_field",
+            "selected": false,
+            "value": "Search"
+          }
+        ],
+        "enabled": true,
+        "focusable": null,
+        "focused": false,
+        "heading": false,
+        "hint": null,
+        "id": "0",
+        "identifier": null,
+        "key": "com.apple.Preferences/UIWindow[0]",
+        "label": null,
+        "native": {
+          "automation_type": 2,
+          "base_class": "UIWindow",
+          "class": "UIWindow",
+          "native_focus": false,
+          "traits": 0,
+          "user_interaction_enabled": true,
+          "window_context": 2833607806,
+          "window_display": 1
+        },
+        "order": 0,
+        "role": "group",
+        "selected": false,
+        "value": null
+      },
+      "title": null
+    }
+  ],
+  "wire": 1
+}
