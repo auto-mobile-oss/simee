@@ -2546,8 +2546,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         row()
             .key("popout-controls")
             .w_full()
-            .h(crate::panes::TITLE_H)
-            .min_h(crate::panes::TITLE_H)
+            .h(crate::panes::title_h())
+            .min_h(crate::panes::title_h())
             .pl(pad)
             .pr(crate::panes::TOGGLE_INSET + caption)
             .gap(8.0)
@@ -3497,7 +3497,7 @@ mod tests {
         // on the window's own background with no border, and the screen sits below it.
         let at = |win: &rune::Runtime<Window>, k: &str| win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).expect(k);
         let (root, bar, screen) = (at(&win, "popout-window"), at(&win, "popout-controls"), at(&win, "popout-screen"));
-        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::TITLE_H), "{:?}", bar.rect);
+        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::title_h()), "{:?}", bar.rect);
         assert!(bar.border_color.is_none() && bar.fill.a == 0.0, "no bar of its own");
         assert!(screen.rect[1] >= bar.rect[3], "the screen is below the toolbar: {:?}", screen.rect);
         // #627: its top area moves and zooms the window from its blank part, as the main window's do.
@@ -3706,7 +3706,7 @@ mod tests {
             let lead = crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET;
             assert!((title[0] - lead).abs() < 0.5, "{h:?}: the title starts at {lead}: {title:?}");
             let end = size.0 - crate::window_frame::trailing_on(h) - crate::panes::TOGGLE_INSET;
-            let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H).collect();
+            let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h()).collect();
             assert!(!buttons.is_empty(), "{h:?}: the toolbar is in the band");
             for b in &buttons {
                 assert!(b.rect[0] + b.rect[2] <= end + 0.5, "{h:?}: {:?} ends past {end}: {:?}", b.key, b.rect);
@@ -3716,9 +3716,10 @@ mod tests {
     }
 
     /// #2017: `windows-popout` draws Windows' band on any build, as a Mac's headless run reports
-    /// its frame (the traffic lights' inset, no caption buttons): the title at the edge, every
-    /// band button before the caption buttons, the stand-ins at the top-right off Windows, and
-    /// the band's blank part moving the window.
+    /// its frame (the traffic lights' inset, no caption buttons): 48 pt tall as on a Windows
+    /// build, the title at the edge, every band button before the caption buttons and taking its
+    /// own presses, the stand-ins at the top-right off Windows, and the band's blank part moving
+    /// the window.
     #[test]
     fn the_windows_popout_scene_draws_the_windows_band() {
         use crate::host_terms::Host;
@@ -3731,13 +3732,18 @@ mod tests {
         let rect = |win: &Runtime<Window>, k: &str| {
             win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
         };
+        let band = 48.0;
+        let bar = rect(&win, "popout-controls");
+        assert_eq!((bar[1], bar[3]), (0.0, band), "Windows' 48-pt band: {bar:?}");
         let title = rect(&win, "popout-title");
         assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
         if crate::host_terms::HOST != Host::Windows {
-            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H]);
+            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, band]);
         }
         let _w = crate::shortcut_label::as_host(Host::Windows);
         crate::window_frame::assert_band_on(&mut win, Host::Windows, size.0, "popout-controls");
+        let pressed = crate::window_frame::assert_band_controls_take_presses(&mut win, "popout-controls");
+        assert!(pressed > 0, "the toolbar's buttons are in the band");
     }
 
     /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
@@ -3764,7 +3770,7 @@ mod tests {
         let keys = |win: &Runtime<Window>| -> Vec<(String, [f32; 4])> {
             win.elements()
                 .into_iter()
-                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H)
+                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h())
                 .filter_map(|e| e.key.map(|k| (k, e.rect)))
                 .collect()
         };
