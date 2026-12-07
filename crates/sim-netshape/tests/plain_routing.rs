@@ -176,9 +176,15 @@ fn flows(p: &Proxy, n: usize) -> Vec<Flow> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let f = p.flows();
-        if f.len() >= n || Instant::now() > until {
+        if f.len() >= n {
             return f;
         }
+        assert!(
+            Instant::now() <= until,
+            "only {} of {n} flows were recorded in 10 s: {:?}",
+            f.len(),
+            f.iter().map(|f| (&f.method, f.port)).collect::<Vec<_>>()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -239,6 +245,10 @@ fn a_request_body_goes_with_its_request_and_the_next_request_elsewhere() {
 
 /// Pin: a connection with one request, and a `CONNECT` tunnel, behave as before: the request goes
 /// on in origin form and the origin's close reaches the client; a tunnel carries bytes unchanged.
+/// The tunneled request says `Connection: close` so the origin ends the tunnel itself: a tunnel's
+/// flow is logged once both directions end, and a test that waits on the client's close
+/// traveling through the proxy to an origin that keeps its side open waits on the platform's
+/// half-close delivery, not on the proxy (#2170).
 #[test]
 fn a_single_request_and_a_tunnel_behave_as_before() {
     let (a, a_seen) = origin("a");
@@ -261,7 +271,7 @@ fn a_single_request_and_a_tunnel_behave_as_before() {
     t.write_all(format!("CONNECT 127.0.0.1:{a} HTTP/1.1\r\n\r\n").as_bytes()).expect("connect");
     let mut buf = Vec::new();
     assert_eq!(read_head(&mut t, &mut buf).as_deref(), Some("HTTP/1.1 200 Connection Established"));
-    t.write_all(b"GET http://elsewhere.test/x HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n").expect("tunneled");
+    t.write_all(b"GET http://elsewhere.test/x HTTP/1.1\r\nHost: elsewhere.test\r\nConnection: close\r\n\r\n").expect("tunneled");
     assert_eq!(response(&mut t, &mut buf), "ahttp://elsewhere.test/x");
     drop(t);
     assert_eq!(seen(&a_seen), ["GET /solo HTTP/1.1", "GET http://elsewhere.test/x HTTP/1.1"]);

@@ -327,18 +327,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
          `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), \
          `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
-         long the last change should take, null for the view's own) and `views` (the names `scene_set` takes)",
+         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own) and `views` (the names `scene_set` takes)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
-         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long); `reset` returns \
+         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
+         and `ease` along which curve (`linear`, `in_out_cubic`, `out_cubic` or `in_cubic`; without it the desktop picks: in-out from \
+         rest, out when it interrupts a motion); `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
          desktop follows the scene, and its own drags and keys write back to it",
     ),
@@ -348,7 +350,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
          flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
          (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \
-         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `at_ms` (when it starts; else when the step before ends), \
+         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
          `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: \
          `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the \
          way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, \
@@ -372,11 +374,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), path?; iOS: set?",
+        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?; iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
-         `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. Studio light \
+         `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the \
+         scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 \
+         ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the \
+         change ends. Studio light \
          only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
     ),
     (
@@ -4421,6 +4426,7 @@ pub(crate) mod tests {
         let mut render = ask.clone();
         render["transparent"] = json!(true);
         let r = call(&mut s, "scene_render", &render).expect("render");
+        assert!(r.get("progress").is_none(), "no `at_ms`: where the change ends");
         assert_eq!((r["width"].as_u64(), r["height"].as_u64(), r["frame"].as_bool()), (Some(320), Some(200), Some(false)));
         assert!(r["frame_error"].as_str().is_some_and(|e| !e.is_empty()), "{r}");
         use base64::Engine as _;
@@ -4433,6 +4439,35 @@ pub(crate) mod tests {
         assert!(e.contains("doesn't fold"), "{e}");
         let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "width": 1})).expect_err("too small");
         assert!(e.contains("`width`"), "{e}");
+        // #2154: a moment of an eased change, drawn transparent so the body's silhouette counts.
+        // Half a linear flip back over shows the body edge on; in-cubic has turned an eighth.
+        let covered = |r: &Value| {
+            let png = base64::engine::general_purpose::STANDARD.decode(r["png"].as_str().expect("png")).expect("base64");
+            let f = sim_core::frame::decode_png(&png).expect("a PNG");
+            f.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count()
+        };
+        let render_at = |s: &mut Session, ms: u64| {
+            let mut a = render.clone();
+            a["at_ms"] = json!(ms);
+            call(s, "scene_render", &a).expect("render at")
+        };
+        let back = json!({"device": "p", "platform": "android", "flip": false, "duration_ms": 1000, "ease": "linear"});
+        call(&mut s, "scene_set", &back).expect("flip back");
+        let (start, mid, end) = (render_at(&mut s, 0), render_at(&mut s, 500), render_at(&mut s, 1000));
+        let progress = |r: &Value| r["progress"].as_f64();
+        assert_eq!((progress(&start), progress(&mid), progress(&end)), (Some(0.0), Some(0.5), Some(1.0)));
+        assert!(covered(&mid) * 4 < covered(&start), "edge on at half a linear flip: {} vs {}", covered(&mid), covered(&start));
+        call(&mut s, "scene_set", &json!({"device": "p", "platform": "android", "flip": true, "duration_ms": 0})).expect("over");
+        let mut slow = back.clone();
+        slow["ease"] = json!("in_cubic");
+        call(&mut s, "scene_set", &slow).expect("flip back, in-cubic");
+        let slow = render_at(&mut s, 500);
+        assert_eq!(progress(&slow), Some(0.125));
+        assert!(covered(&slow) > covered(&mid) * 2, "in-cubic has turned an eighth: still broad");
+        let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "at_ms": -1})).expect_err("negative");
+        assert!(e.contains("`at_ms`"), "{e}");
+        let e = call(&mut s, "scene_set", &json!({"yaw": 3, "ease": "bounce"})).expect_err("unknown ease");
+        assert!(e.contains("unknown ease `bounce`"), "{e}");
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }

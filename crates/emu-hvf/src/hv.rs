@@ -34,6 +34,8 @@ pub struct SysReg(pub u16);
 
 impl SysReg {
     pub const MPIDR_EL1: SysReg = SysReg(0xc005);
+    /// The feature register the guest reads BTI, SSBS and MTE from.
+    pub const ID_AA64PFR1_EL1: SysReg = SysReg(0xc021);
     pub const SCTLR_EL1: SysReg = SysReg(0xc080);
     // The EL1&0 translation registers the profiler's page-table walk reads.
     pub const TTBR0_EL1: SysReg = SysReg(0xc100);

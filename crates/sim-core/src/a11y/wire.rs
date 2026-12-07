@@ -391,6 +391,10 @@ pub struct DiffFrame {
     /// iOS: whether automation mode was on at the read, on every diff as on every observe frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<bool>,
+    /// iOS: what led to the read (`watch::Causes`'s entries, each with its `source` and `count`);
+    /// absent when the reader doesn't say. Not a change by itself, and not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causes: Option<Vec<Value>>,
     pub windows: WindowChanges,
     /// Every window id, topmost first; present when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -982,6 +986,7 @@ impl Frame {
             device_uptime_ms: num("device_uptime_ms"),
             read_ms: num("read_ms"),
             automation: next.head.get("automation").and_then(Value::as_bool),
+            causes: None,
             windows,
             order: (self.order != next.order).then(|| next.order.clone()),
             displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),

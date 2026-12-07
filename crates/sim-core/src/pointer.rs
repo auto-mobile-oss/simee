@@ -32,7 +32,15 @@
 //! after another process had moved the pointer would land off by the other's move. So each one
 //! marks the device as its own ([`Mover`], in a file all of them share) before it moves the
 //! pointer, and moves on from its record only while the mark is still the one it wrote; any other
-//! mark homes first ([`HeldPointer::start`]).
+//! mark homes first ([`HeldPointer::start`]). A process that holds a button (`pointer {down}` on a
+//! server) says so in its mark ([`Press::Held`]) and keeps the mark's lock until it lets go: no
+//! other process may home or move the pointer then, since with the button held that would drag,
+//! and the holder's next `move` or `up` would start from the wrong point. A `scroll` scrolls with
+//! touches instead, and a `pointer` call is refused ([`held_elsewhere`]). A call that only presses
+//! a button for its own length (a `click`, a drag) says [`Press::Pressing`]: others wait the few
+//! milliseconds for it, as for a move. The lock goes with the holder's process, so a holder that
+//! exits (or crashes mid-click) frees the pointer; the next process lets go of the buttons it may
+//! have left down before it homes ([`Mover::left_down`]).
 
 use std::time::Duration;
 
@@ -127,23 +135,93 @@ pub struct Mover {
     pub owner: u64,
     /// Counts every move of the device's pointer, by any process.
     pub seq: u64,
+    /// What the process does with the pointer buttons: written before a call that may press one
+    /// and again once the call ends.
+    pub press: Press,
+}
+
+/// What a [`Mover`] says of the pointer buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Press {
+    /// Nothing held (a mark written before #2192 reads so).
+    #[default]
+    Up,
+    /// A call that presses and lets go within itself (a `click`, a drag) is running: another
+    /// process waits for its lock as for a move.
+    Pressing,
+    /// The process holds (or, after a failed call, may hold) a button between calls: another
+    /// process that finds the lock taken doesn't wait ([`held_elsewhere`]).
+    Held,
+}
+
+impl Press {
+    /// What a call writes before it moves the pointer: `Held` while a button is (or may be) held
+    /// from before it, `Pressing` when it presses one (`pressing`: a `click`, `down` or a drag),
+    /// else `Up`.
+    pub fn during(held: Held, pressing: bool) -> Self {
+        match held {
+            Held::Down { .. } | Held::Lost => Self::Held,
+            Held::Nothing if pressing => Self::Pressing,
+            Held::Nothing => Self::Up,
+        }
+    }
+
+    /// What a call writes once it ends, leaving `held`: a failed call (`Lost`) may have left a
+    /// button down, so the next process lets go of it ([`Mover::left_down`]).
+    pub fn after(held: Held) -> Self {
+        if held == Held::Nothing { Self::Up } else { Self::Held }
+    }
 }
 
 impl Mover {
     /// The mark process `owner` writes before it moves the pointer, after the `last` one read.
     pub fn next(last: Option<Mover>, owner: u64) -> Self {
-        Self { owner, seq: last.map_or(1, |m| m.seq.wrapping_add(1)) }
+        Self { owner, seq: last.map_or(1, |m| m.seq.wrapping_add(1)), press: Press::Up }
+    }
+
+    /// Whether `self` and `other` mark the same move, whatever each says is held (the holder
+    /// rewrites that once its call ends).
+    pub fn same_move(self, other: Mover) -> bool {
+        self.owner == other.owner && self.seq == other.seq
+    }
+
+    /// Whether this mark, found unlocked by a process that holds nothing itself, says a button may
+    /// still be down: its writer exited (or crashed) holding one or mid-click, or its idle worker
+    /// let go while holding one, whoever wrote it (this process too). The guest may still hold
+    /// it, so the process lets go of the buttons before it homes, or the homing would drag.
+    pub fn left_down(self) -> bool {
+        self.press != Press::Up
     }
 
     /// A mark as [`Mover::render`] writes it; `None` for anything else (a missing or torn file).
     pub fn parse(s: &str) -> Option<Self> {
-        let (owner, seq) = s.trim().split_once(' ')?;
-        Some(Self { owner: owner.parse().ok()?, seq: seq.parse().ok()? })
+        let mut fields = s.trim().split(' ');
+        let (owner, seq) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+        let press = match fields.next() {
+            None => Press::Up,
+            Some("pressing") => Press::Pressing,
+            Some("held") => Press::Held,
+            Some(_) => return None,
+        };
+        fields.next().is_none().then_some(Self { owner, seq, press })
     }
 
     pub fn render(self) -> String {
-        format!("{} {}\n", self.owner, self.seq)
+        match self.press {
+            Press::Up => format!("{} {}\n", self.owner, self.seq),
+            Press::Pressing => format!("{} {} pressing\n", self.owner, self.seq),
+            Press::Held => format!("{} {} held\n", self.owner, self.seq),
+        }
     }
+}
+
+/// Whether process `owner`, finding the device's pointer mark locked by another process, must not
+/// move the pointer: the mark (`text`, read without the lock) says its holder holds a button, so a
+/// homing would drag and the holder's next move would start from the wrong point. `false` while
+/// the holder only moves the pointer or presses within its call ([`Press::Pressing`]: the caller
+/// waits for the lock instead), or when the mark is this process's own or unreadable.
+pub fn held_elsewhere(text: &str, owner: u64) -> bool {
+    Mover::parse(text).is_some_and(|m| m.press == Press::Held && m.owner != owner)
 }
 
 /// A device's [`Held`] state and where its pointer is, kept for the boot they were made in: a
@@ -184,7 +262,8 @@ impl HeldPointer {
         if let Held::Down { at, .. } = self.get(boot) {
             return Some(at);
         }
-        let place = self.place.filter(|_| boot.is_some() && boot == self.boot && last.is_some() && last == self.mover)?;
+        let same = matches!((last, self.mover), (Some(last), Some(mine)) if last.same_move(mine));
+        let place = self.place.filter(|_| boot.is_some() && boot == self.boot && same)?;
         (place.epoch == epoch.into() && place.moves < REHOME_EVERY).then_some(place.at)
     }
 
@@ -353,7 +432,7 @@ mod tests {
     use crate::hid::Orientation;
 
     /// The mark this process wrote for its last move, and still the device's.
-    const MINE: Option<Mover> = Some(Mover { owner: 1, seq: 1 });
+    const MINE: Option<Mover> = Some(Mover { owner: 1, seq: 1, press: Press::Up });
 
     fn sum(moves: &[(f64, f64)]) -> (f64, f64) {
         moves.iter().fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy))
@@ -594,12 +673,20 @@ mod tests {
     #[test]
     fn marks_round_trip_and_count_moves() {
         let a = Mover::next(None, 7);
-        assert_eq!(a, Mover { owner: 7, seq: 1 });
+        assert_eq!(a, Mover { owner: 7, seq: 1, press: Press::Up });
         let b = Mover::next(Some(a), 9);
-        assert_eq!(b, Mover { owner: 9, seq: 2 });
+        assert_eq!(b, Mover { owner: 9, seq: 2, press: Press::Up });
         assert_eq!(Mover::parse(&b.render()), Some(b));
-        assert_eq!(Mover::next(Some(b), 9), Mover { owner: 9, seq: 3 }, "the same process's next move is a new mark");
-        for torn in ["", "9", "9 ", "x 2", "9 2 3"] {
+        assert_eq!(b.render(), "9 2\n", "a mark that holds nothing reads as before");
+        let held = Mover { press: Press::Held, ..b };
+        assert_eq!(held.render(), "9 2 held\n");
+        assert_eq!(Mover::parse(&held.render()), Some(held));
+        assert!(held.same_move(b), "the holder's rewrite once its call ends is the same move");
+        let pressing = Mover { press: Press::Pressing, ..b };
+        assert_eq!(pressing.render(), "9 2 pressing\n");
+        assert_eq!(Mover::parse(&pressing.render()), Some(pressing));
+        assert_eq!(Mover::next(Some(b), 9), Mover { owner: 9, seq: 3, press: Press::Up }, "the same process's next move is a new mark");
+        for torn in ["", "9", "9 ", "x 2", "9 2 3", "9 2 held x", "9 2  held", "9 2 press"] {
             assert_eq!(Mover::parse(torn), None, "{torn:?}");
         }
     }
@@ -618,6 +705,66 @@ mod tests {
         assert_eq!(state.start(boot, 0, None), None, "an unreadable mark");
         state.set(boot, Held::Nothing, Some(at), true, 0, None);
         assert_eq!(state.start(boot, 0, None), None, "a call that wrote no mark");
+    }
+
+    /// A held button in another live process's mark keeps others off the pointer; one this
+    /// process wrote, or one that holds nothing, doesn't.
+    #[test]
+    fn a_button_held_elsewhere_keeps_others_off_the_pointer() {
+        let server = Mover { owner: 1, seq: 4, press: Press::Held };
+        let clicking = Mover { press: Press::Pressing, ..server };
+        assert!(held_elsewhere(&server.render(), 2), "another process holds a button");
+        assert!(!held_elsewhere(&server.render(), 1), "this process's own hold");
+        assert!(!held_elsewhere(&Mover { press: Press::Up, ..server }.render(), 2), "only moving: wait for it");
+        assert!(!held_elsewhere(&clicking.render(), 2), "a click or drag in progress: wait for it");
+        assert!(!held_elsewhere("", 2), "no mark yet");
+        assert!(!held_elsewhere("1 4 he", 2), "a torn mark");
+        assert!(server.left_down(), "a holder that exited may have left the button down");
+        assert!(clicking.left_down(), "so may one that crashed mid-click");
+        assert!(!Mover { press: Press::Up, ..server }.left_down());
+    }
+
+    /// What a call writes before it moves the pointer and once it ends.
+    #[test]
+    fn a_call_marks_what_it_presses() {
+        let down = Held::Down { at: Point::new(1.0, 2.0), buttons: 1 };
+        assert_eq!(Press::during(Held::Nothing, false), Press::Up, "a move");
+        assert_eq!(Press::during(Held::Nothing, true), Press::Pressing, "a click, a drag or a down");
+        assert_eq!(Press::during(down, false), Press::Held, "a move or up with a button held");
+        assert_eq!(Press::during(Held::Lost, true), Press::Held);
+        assert_eq!(Press::after(Held::Nothing), Press::Up);
+        assert_eq!(Press::after(down), Press::Held);
+        assert_eq!(Press::after(Held::Lost), Press::Held, "the next process lets go of what a failure may have left");
+    }
+
+    /// #2192: a server holds `down`, and the desktop scrolls with the wheel. Homing through the
+    /// held button would drag, and the server's `up` would land off its point: the desktop finds
+    /// the button held in the mark and leaves the pointer alone, so the server's drag ends where
+    /// it was sent.
+    #[test]
+    fn a_held_button_is_not_homed_through_by_another_process() {
+        let screen = Size::new(1032.0, 1376.0);
+        let boot = BootKey::of(true, Some(1), None);
+        let (press, release) = (Point::new(300.0, 400.0), Point::new(600.0, 500.0));
+        let run = |honor: bool| {
+            let mut real = Point::new(517.0, 63.0);
+            let mut server = HeldPointer::default();
+            let from = server.start(boot, 0, None);
+            let mark = Mover { press: Press::Held, ..Mover::next(None, 1) };
+            real = play(real, &path(from, press, screen), screen);
+            server.set(boot, Held::Down { at: press, buttons: 1 }, Some(press), true, 0, Some(mark));
+            // The desktop's scroll at another point.
+            let desktop = HeldPointer::default();
+            if !(honor && held_elsewhere(&mark.render(), 2)) {
+                let from = desktop.start(boot, 0, Some(mark));
+                real = play(real, &path(from, Point::new(900.0, 1200.0), screen), screen);
+            }
+            let from = server.start(boot, 0, Some(mark));
+            real = play(real, &path(from, release, screen), screen);
+            (real.x - release.x).abs() < 1e-6 && (real.y - release.y).abs() < 1e-6
+        };
+        assert!(run(true), "the held button keeps the desktop off the pointer");
+        assert!(!run(false), "homing through it moves the server's drag");
     }
 
     /// Two processes (a server and the desktop, say) take turns moving one pointer, each to its

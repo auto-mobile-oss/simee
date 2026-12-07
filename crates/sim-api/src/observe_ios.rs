@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use sim_core::a11y::ios_ax::Observation;
+use sim_core::a11y::ios_ax::{AppOrder, Observation};
 use sim_core::a11y::ios_wire::{self, Read};
-use sim_core::a11y::watch::Cause;
 use sim_core::a11y::watch::pokes;
+use sim_core::a11y::watch::{Cause, Causes};
 use sim_core::a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
@@ -45,6 +45,9 @@ pub(crate) struct Helper {
     udid: Arc<str>,
     epoch: Arc<AtomicU64>,
     seq: Arc<AtomicU64>,
+    /// The apps on screen front to back, as this device's reads have seen them come on screen
+    /// (`observe` and the feed alike; a restart keeps it: it is the screen's, not the helper's).
+    order: Arc<Mutex<AppOrder>>,
 }
 
 impl Helper {
@@ -54,6 +57,7 @@ impl Helper {
             udid: Arc::from(udid),
             epoch: Arc::new(AtomicU64::new(new_epoch())),
             seq: Arc::new(AtomicU64::new(0)),
+            order: Arc::new(Mutex::new(AppOrder::default())),
         }
     }
 
@@ -66,9 +70,12 @@ impl Helper {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    /// `o` as an observe frame: the next read of this helper's epoch, captured now. `server` is
-    /// this helper's, locked.
+    /// `o` as an observe frame: the next read of this helper's epoch, captured now, its apps front
+    /// to back ([`AppOrder`]). `server` is this helper's, locked.
     fn frame(&self, server: &AxServer, o: &Observation) -> Value {
+        let mut o = o.clone();
+        self.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
+        let o = &o;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = sim_hostclock::mono_ns();
         let epoch = format!("{:016x}", self.epoch());
@@ -256,6 +263,9 @@ struct IosStream {
     automation: Option<bool>,
     /// The helper's epoch the watch was started on.
     epoch: u64,
+    /// The causes of changes the wire didn't see (only what isn't sent moved): the next diff
+    /// carries them too.
+    held: Causes,
 }
 
 impl IosStream {
@@ -270,7 +280,7 @@ impl IosStream {
             Frame::new(&helper.frame(&server, watch.current())).map_err(|e| coded(code::EXTRACT, e))?
         };
         let automation = watch.current().automation;
-        Ok(IosStream { watch, helper, frame, automation, epoch })
+        Ok(IosStream { watch, helper, frame, automation, epoch, held: Causes::default() })
     }
 
     /// Whether the helper was restarted since the watch started.
@@ -317,12 +327,15 @@ impl Stream for IosStream {
             self.helper.frame(&server, &change.observation)
         };
         let next = Frame::new(&value).map_err(|e| coded(code::EXTRACT, e))?;
-        let diff = self.frame.diff(&next);
+        let mut diff = self.frame.diff(&next);
+        self.held.merge(change.causes);
         // A read the watch counts as a change but the wire doesn't (only what isn't sent moved):
         // the frame stays, and the next diff starts from it (a skipped `seq` is allowed).
         if diff.is_empty() && change.observation.automation == self.automation {
             return Ok(None);
         }
+        // What led to the read (#2119): simee's own calls, the device's notifications, a retry.
+        diff.causes = Some(std::mem::take(&mut self.held).to_wire());
         let diff = serde_json::to_value(&diff).map_err(|e| coded(code::EXTRACT, e.to_string()))?;
         self.frame = next;
         self.automation = change.observation.automation;
