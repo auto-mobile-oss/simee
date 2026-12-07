@@ -593,12 +593,12 @@ mod tests {
         );
     }
 
-    /// A missing video file is an I/O error naming it on the hosts that play `video:` (macOS and
-    /// Linux), and Unsupported, saying where it plays, on the rest.
+    /// A missing video file is an I/O error naming it on the hosts that play `video:` (macOS,
+    /// Linux and Windows), and Unsupported, saying where it plays, on the rest.
     #[test]
     fn a_video_file_that_is_not_there_says_so_or_where_video_plays() {
         let err = open(&SourceSpec::Video("/tmp/clip-that-is-not-there.mp4".into())).err();
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             assert!(matches!(&err, Some(Error::Io(m)) if m.contains("/tmp/clip-that-is-not-there.mp4")), "{err:?}");
         } else {
             assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains("macOS") && m.contains("Linux")), "{err:?}");
