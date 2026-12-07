@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Picks a runner for each of CI's two macOS jobs, `lint-test` and `emu-desktop`: the owner's Mac
-# (runners labeled `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
+# Picks a runner for a pull request's one macOS job, `lint-test`: the owner's Mac (runners labeled
+# `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
 # macOS runners".
 #
 # CI's `mac-route` job runs the base branch's copy of this script (checked out alone, from the
@@ -13,26 +13,21 @@
 # main.
 #
 # A runner is free when, with SIMEE_MAC_RUNNER_READ_TOKEN (fine-grained, Administration: read),
-# a `simee-mac` runner is online and idle; they are handed out in job order (lint-test first).
-# Without the token every job is hosted, as is a token whose API call fails or an unreadable
-# answer: hosted never queues, so a sleeping Mac never holds a run. The script doesn't read the
-# pull request's scope (its job's outputs apply it), so it answers for both cases:
-#   lint_test            lint-test's route;
-#   emu_desktop          emu-desktop's route when lint-test runs too;
-#   emu_desktop_alone    emu-desktop's route when lint-test doesn't run.
+# a `simee-mac` runner is online and idle. Without the token the job is hosted, as it is for a
+# token whose API call fails or an unreadable answer: hosted never queues, so a sleeping Mac never
+# holds a run.
 #
 # Usage: bash scripts/ci/mac-pool-routing.sh
 # Env:   SIMEE_MAC_POOL_ENABLED and ELIGIBLE (both `true`, or every job is hosted: a second check
 #        of the workflow's expression), SIMEE_MAC_RUNNER_READ_TOKEN; GITHUB_REPOSITORY,
 #        GITHUB_OUTPUT, GITHUB_STEP_SUMMARY (Actions); MAC_POOL_LABEL (default simee-mac);
 #        MAC_POOL_ROUTING_TIMEOUT_SECONDS (default 30).
-# Outputs (stdout and GITHUB_OUTPUT): lint_test=, emu_desktop=, emu_desktop_alone=
-#        <self-hosted|hosted>, written together at the end.
+# Outputs (stdout and GITHUB_OUTPUT): lint_test=<self-hosted|hosted>, written at the end.
 set -euo pipefail
 
 label="${MAC_POOL_LABEL:-simee-mac}"
 timeout_seconds="${MAC_POOL_ROUTING_TIMEOUT_SECONDS:-30}"
-jobs=(lint_test emu_desktop emu_desktop_alone)
+jobs=(lint_test)
 
 summary() {
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -92,14 +87,7 @@ fi
 source="$free idle \`$label\` runner(s) online"
 
 echo "mac pool: $source"
-route() { # runners the job needs free: 1 for the first job, 2 for the second
-  if ((free >= $1)); then echo self-hosted; else echo hosted; fi
-}
-lint_test=$(route 1)
-emu_desktop=$(route 2)
-emu_desktop_alone=$(route 1)
+if ((free >= 1)); then lint_test=self-hosted; else lint_test=hosted; fi
 summary '## Mac pool routing' '' "$source." '' '| Job | Route |' '| --- | ----- |' \
-  "| \`lint-test\` | $lint_test |" \
-  "| \`emu-desktop\` beside lint-test | $emu_desktop |" \
-  "| \`emu-desktop\` alone | $emu_desktop_alone |"
-emit "lint_test=$lint_test" "emu_desktop=$emu_desktop" "emu_desktop_alone=$emu_desktop_alone"
+  "| \`lint-test\` | $lint_test |"
+emit "lint_test=$lint_test"
