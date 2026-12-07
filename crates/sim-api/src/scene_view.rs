@@ -152,7 +152,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 
 /// The frame's size as the device shows it (a folded foldable's cover screen, a landscape frame):
 /// which screen it goes on. None for a device that isn't running, which shows its first screen.
-fn shown(s: &mut Session, on: &Value) -> Option<(u32, u32)> {
+pub(crate) fn shown(s: &mut Session, on: &Value) -> Option<(u32, u32)> {
     crate::methods::dispatch(s, "screen", on).ok().and_then(|v| size_of(&v))
 }
 
@@ -220,7 +220,7 @@ fn size_of(v: &Value) -> Option<(u32, u32)> {
 
 /// The device's screen now, upright, for the drawn screen: none, with why, when it can't be read
 /// (a device that isn't running).
-fn screen_frame(s: &mut Session, platform: Platform, device: &str, p: &Value) -> (Option<Frame>, Option<String>) {
+pub(crate) fn screen_frame(s: &mut Session, platform: Platform, device: &str, p: &Value) -> (Option<Frame>, Option<String>) {
     let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
     let shot = match crate::methods::dispatch(s, "screenshot", &ask) {
         Ok(v) => v,
@@ -233,7 +233,7 @@ fn screen_frame(s: &mut Session, platform: Platform, device: &str, p: &Value) ->
 }
 
 /// The frame in a `screenshot` answer's base64 `png`.
-fn decode(shot: &Value) -> Result<Frame, String> {
+pub(crate) fn decode(shot: &Value) -> Result<Frame, String> {
     use base64::Engine as _;
     let text = shot["png"].as_str().ok_or("the screenshot came back without a PNG")?;
     let png = base64::engine::general_purpose::STANDARD.decode(text).map_err(|e| e.to_string())?;

@@ -11,6 +11,7 @@ the H.264 encoder (safe; its FFI is `sim-coresim`'s `videotoolbox.rs` behind the
 - `examples/publish_device.rs` (a device to WHIP). Linux and Windows: `openh264.rs` (`OpenH264Encoder`, OpenH264 built from source, behind the off-by-default `openh264` feature so the Linux cross-clippy from macOS needs no C++ toolchain)
 - `i420.rs` (BGRA/RGBA to BT.709 I420 and the `max_size` downscale, on reused buffers)
 - `linux_source.rs`
+- `offline.rs` (`RgbaEncoder`: RGBA pictures to access units on the host's encoder for a file made frame by frame, #2155)
 - `pacing.rs` (fps cap, idle heartbeat, strictly increasing PTS)
 - `source.rs` (`IosSource` wraps the framebuffer IOSurface, `AndroidSource` copies emu's ring frames into an IOSurface pool; macOS)
 - `stream.rs` (the loop: `Source`, `Encoder`, `Controls`)
