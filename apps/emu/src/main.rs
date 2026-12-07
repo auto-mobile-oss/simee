@@ -313,7 +313,7 @@ fn switch_on(var: Option<&str>) -> bool {
 /// image's golden user data (`golden.rs`) unless `-no-golden`; with `-require-golden` the exit
 /// status says whether there is one.
 fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
-    let mut spec = emu_avd::NewAvd::for_image(name, sysdir);
+    let mut spec = env.new_avd_for_image(name, sysdir);
     // The profile first, so an explicit -lcd, -cores or -memory still wins over it.
     if let Some(profile) = &opts.profile {
         spec = spec.with_profile(profile)?;
