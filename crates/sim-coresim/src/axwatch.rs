@@ -9,6 +9,8 @@
 //! triggers have been quiet; when the device's automation mode is already on, the helper's settle
 //! actions stand in for the quiet wait), settle, read, hash, and yield a [`Change`] when the screen
 //! differs from the last one yielded. A static screen gets no read at all: there is no idle poll.
+//! The one read without a trigger is a retry after a read in which a process couldn't be read
+//! (`sim_core::a11y::watch::Retry`: backing off, and only for a bounded time).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -16,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::a11y::ios_ax::Observation;
 use sim_core::a11y::watch::pokes::{self, Event};
-use sim_core::a11y::watch::{Causes, Debounce, Outcome, Settle, Settled, Timings, keep_failed, observation_hashes};
+use sim_core::a11y::watch::{Cause, Causes, Debounce, Outcome, Retry, Settle, Settled, Timings, keep_failed, observation_hashes};
 
 use crate::axserver::{AxServer, Triggers};
 use crate::{Device, Error, Result};
@@ -51,6 +53,7 @@ pub struct Watch {
     rx: mpsc::Receiver<Event>,
     _poked: Option<pokes::Subscription>,
     debounce: Debounce,
+    retry: Retry,
     settle: Settle,
     current: Observation,
     ended: Option<String>,
@@ -84,8 +87,10 @@ impl Watch {
         drop(helper);
         let (structural, full) = observation_hashes(&current);
         debounce.base(started, structural, full);
+        let mut retry = Retry::default();
+        retry.after_read(Instant::now(), !current.errors.is_empty());
         let settle = if automation { Settle::Actions } else { Settle::Quiet };
-        Ok(Self { server, rx, _triggers: triggers, _poked: poked, debounce, settle, current, ended: None, reads: 1 })
+        Ok(Self { server, rx, _triggers: triggers, _poked: poked, debounce, retry, settle, current, ended: None, reads: 1 })
     }
 
     /// The helper this watch reads through.
@@ -129,6 +134,9 @@ impl Watch {
             // change nothing (a playing video's 4002s), or reads slower than the debounce, can't
             // hold the caller past it.
             let now = Instant::now();
+            if self.retry.take(now) {
+                self.debounce.trigger(now, Cause::Retry);
+            }
             let due = self.debounce.due(self.settle);
             let due_now = due.is_some_and(|at| at <= now);
             if now >= until && (read_once || !due_now) {
@@ -141,7 +149,7 @@ impl Watch {
                 }
                 continue;
             }
-            let wake = due.map_or(until, |at| at.min(until));
+            let wake = [due, self.retry.due()].into_iter().flatten().fold(until, Instant::min);
             match self.rx.recv_timeout(wake.saturating_duration_since(now)) {
                 Ok(event) => self.take(event),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -173,6 +181,7 @@ impl Watch {
         keep_failed(&self.current, &mut observation);
         self.reads += 1;
         let read_ended = Instant::now();
+        self.retry.after_read(read_ended, !observation.errors.is_empty());
         let (structural, full) = observation_hashes(&observation);
         let (outcome, causes) = self.debounce.end_read(read_ended, structural, full);
         // `automation` is outside the hashes (it isn't the screen), but a read that finds it moved
@@ -225,6 +234,8 @@ mod tests {
         delay_ms: AtomicU64,
         /// The `automation` each `observe` answers, when it says.
         automation: Mutex<Option<bool>>,
+        /// Whether `observe` answers that the app couldn't be read.
+        failing: std::sync::atomic::AtomicBool,
     }
 
     fn read_frame(conn: &mut UnixStream) -> Option<serde_json::Value> {
@@ -283,11 +294,17 @@ mod tests {
                                     Some(on) => format!(r#""automation":{on},"#),
                                     None => String::new(),
                                 };
-                                format!(
-                                    r#"{{"t":"observe","v":1,"ms":1,{automation}"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
+                                if shown.failing.load(Ordering::SeqCst) {
+                                    format!(
+                                        r#"{{"t":"observe","v":1,"ms":1,{automation}"processes":[{{"pid":9,"bundle":"a.b","role":"app","error":"-25218"}}]}}"#
+                                    )
+                                } else {
+                                    format!(
+                                        r#"{{"t":"observe","v":1,"ms":1,{automation}"processes":[{{"pid":9,"bundle":"a.b","role":"app","tree":
                                     {{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":
                                     [{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}}}]}}"#
-                                )
+                                    )
+                                }
                             }
                         };
                         if !write_frame(&mut conn, &reply) {
@@ -369,6 +386,7 @@ mod tests {
                 let name = match &c.cause {
                     Cause::Simee { method } => method.clone(),
                     Cause::Accessibility { notification, .. } => notification.to_string(),
+                    Cause::Retry => "retry".into(),
                 };
                 (name, c.count)
             })
@@ -447,6 +465,24 @@ mod tests {
         pokes::poke("axwatch-test-automation", Cause::simee("watch"));
         assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_read_whose_app_failed_is_retried_without_a_trigger() {
+        let (server, device, _triggers) = stand_in("axwatch-test-retry");
+        device.failing.store(true, Ordering::SeqCst);
+        let mut watch = Watch::over(server, fast()).expect("watch");
+        assert!(watch.current().windows.is_empty() && watch.current().errors.len() == 1, "the app's read failed");
+        // The app's accessibility server comes up; nothing sends a trigger.
+        device.failing.store(false, Ordering::SeqCst);
+        let change = watch.next(Instant::now() + Duration::from_secs(3)).expect("next").expect("a change");
+        assert_eq!(label(&change.observation), Some("One"));
+        assert_eq!(change.causes.causes.len(), 1);
+        assert_eq!(change.causes.causes[0].cause, Cause::Retry);
+        assert_eq!(watch.reads(), 2, "the base read and one retry");
+        // A good read retries nothing: the screen is static again.
+        assert!(watch.next(Instant::now() + Duration::from_millis(1200)).expect("next").is_none());
+        assert_eq!(device.observes.load(Ordering::SeqCst), 2);
     }
 
     #[test]

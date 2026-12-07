@@ -132,6 +132,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hinge" => Num,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
+        "ease" if method == "scene_set" => Str,
+        "at_ms" if method == "scene_render" => Int,
         // scene_play (#254): a script inline, by name a demo, the row's devices
         "script" if method == "scene_play" => Doc,
         "demo" => Str,

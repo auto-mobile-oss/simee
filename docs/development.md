@@ -106,7 +106,11 @@ desktop/Cargo.toml` (or any cargo build there) and commit the lock.
 
 Setup for a contributor who works on a Windows 11 machine. Each step ends with the command that
 checks it. CI's `windows` and `desktop-windows` jobs run on `windows-latest`, which has Visual
-Studio, Git and Rust preinstalled; a clean machine needs them installed.
+Studio, Git and Rust preinstalled; a clean machine needs them installed. Whether those hosted
+runners can run a guest at all is the `Windows hypervisor probe` workflow's report
+([`windows-hypervisor-probe.yml`](../.github/workflows/windows-hypervisor-probe.yml), #247): the
+host's virtualization facts and optional features, and emu-whpx's own probe, on `windows-latest`,
+`windows-2022` and `windows-11-arm`, in each run's summary.
 
 1. **Rust.** Install [rustup](https://rustup.rs) with the default host `x86_64-pc-windows-msvc`.
    `rust-toolchain.toml` pins the toolchain and cargo installs it on first use.

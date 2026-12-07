@@ -1006,14 +1006,16 @@ enum Cmd {
     /// as the app makes it
     Prefs(prefs_cli::PrefsArgs),
     /// Every window on every display with its accessibility tree, in one read: an observe frame of
-    /// wire format v1 (docs/observe.md) as one JSON line. Android only for now (iOS: #2118)
+    /// wire format v1 (docs/observe.md) as one JSON line (iOS: app, keyboard, alert and
+    /// SpringBoard windows, read by simee's in-device helper)
     Observe(observe_cli::ObserveArgs),
     /// The device's UI as it changes: the observe frame, then each diff as a JSON line, until the
     /// feed ends, `--count` frames, or Ctrl+C (docs/observe.md "Watching")
     Watch(observe_cli::WatchArgs),
-    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back the device's
-    /// UiAutomation connection, so uiautomator and instrumentation tests can connect; ends its
-    /// watch feed. Android only for now
+    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back what it
+    /// holds: on Android the device's UiAutomation connection, so uiautomator and instrumentation
+    /// tests can connect; on iOS the accessibility helper, and an asserted automation mode. Ends
+    /// its watch feed
     ObserveStop(observe_cli::StopArgs),
     /// Run an accessibility action on one node, addressed by its window id and key from observe
     /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key

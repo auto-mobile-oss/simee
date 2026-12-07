@@ -308,6 +308,8 @@ impl VcpuThread<'_> {
         emu_hvf::host::set_frame_thread();
         let vcpu = Vcpu::new()?;
         vcpu.set_sys_reg(SysReg::MPIDR_EL1, idx as u64)?;
+        let pfr1 = vcpu.sys_reg(SysReg::ID_AA64PFR1_EL1)?;
+        vcpu.set_sys_reg(SysReg::ID_AA64PFR1_EL1, crate::vcpu::guest_id_aa64pfr1(pfr1))?;
         vcpu.set_vtimer_offset(self.vtimer_offset.get())?;
         let sctlr_reset = vcpu.sys_reg(SysReg::SCTLR_EL1)?;
         let slot = &self.hv.slots[idx];

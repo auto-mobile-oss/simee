@@ -27,8 +27,13 @@
 //! A value only needs [`Lerp`]: a straight blend, and optionally [`Lerp::near`] to pick the
 //! equivalent target closest to the start (an angle the short way round).
 
-/// How long a change of view or of the device's transform takes, seconds.
-pub const DURATION: f64 = 0.25;
+/// The curves a motion eases by: the scene's own set (`sim_core::scene::ease`), so a change the
+/// API names an `ease` for moves the same way here and in `scene_render`.
+pub use sim_core::scene::Ease;
+
+/// How long a change of view or of the device's transform takes, seconds: the scene's
+/// [`sim_core::scene::DEFAULT_DURATION_MS`].
+pub const DURATION: f64 = sim_core::scene::DEFAULT_DURATION_MS as f64 / 1000.0;
 
 /// A value [`Motion`] can move.
 pub trait Lerp: Copy {
@@ -51,31 +56,6 @@ impl Lerp for f32 {
 /// `a` at `t` 0, `b` at 1.
 pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-/// How a motion's progress follows time: `ease(0) == 0`, `ease(1) == 1`, monotonic between.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Ease {
-    Linear,
-    /// Slow out of rest and into the target: a motion from a still value.
-    #[default]
-    InOutCubic,
-    /// Fast out, slow in: a motion that interrupts another, so it moves at once instead of
-    /// pausing.
-    OutCubic,
-}
-
-impl Ease {
-    /// Progress at `t`, clamped to 0..1.
-    pub fn apply(self, t: f32) -> f32 {
-        let t = t.clamp(0.0, 1.0);
-        match self {
-            Ease::Linear => t,
-            Ease::InOutCubic if t < 0.5 => 4.0 * t * t * t,
-            Ease::InOutCubic => 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0,
-            Ease::OutCubic => 1.0 - (1.0 - t).powi(3),
-        }
-    }
 }
 
 /// A value on its way from `from` to `to` (see the module docs).
@@ -147,26 +127,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eases_start_at_zero_end_at_one_and_never_go_back() {
-        for ease in [Ease::Linear, Ease::InOutCubic, Ease::OutCubic] {
-            assert_eq!(ease.apply(0.0), 0.0, "{ease:?}");
-            assert_eq!(ease.apply(1.0), 1.0, "{ease:?}");
-            assert_eq!(ease.apply(-1.0), 0.0, "{ease:?} clamps before the start");
-            assert_eq!(ease.apply(2.0), 1.0, "{ease:?} clamps after the end");
-            let mut last = 0.0;
-            for i in 1..=100 {
-                let v = ease.apply(i as f32 / 100.0);
-                assert!(v >= last, "{ease:?} at {i}");
-                last = v;
-            }
-        }
-        // In-out is symmetric and halfway at half time; out is ahead of linear.
-        assert!((Ease::InOutCubic.apply(0.5) - 0.5).abs() < 1e-6);
-        assert!((Ease::InOutCubic.apply(0.25) + Ease::InOutCubic.apply(0.75) - 1.0).abs() < 1e-6);
-        assert!(Ease::OutCubic.apply(0.25) > 0.25);
-    }
-
-    #[test]
     fn a_motion_runs_from_its_start_to_its_target_and_then_rests() {
         let mut m = Motion::still(0.0f32);
         assert!(!m.moving(0.0));
@@ -208,7 +168,7 @@ mod tests {
         early.go_with(20.0, 0.249, 1.0, Ease::Linear);
         assert!((at_end.at(0.75) - 15.0).abs() < 1e-4, "linear: halfway at half time");
         assert!((early.at(0.749) - at_end.at(0.75)).abs() < 0.05, "{} {}", early.at(0.749), at_end.at(0.75));
-        for ease in [Ease::Linear, Ease::InOutCubic, Ease::OutCubic] {
+        for ease in Ease::ALL {
             let mut m = Motion::still(0.0f32);
             m.go_with(1.0, 2.0, 0.5, ease);
             assert!((m.at(2.1) - ease.apply(0.2)).abs() < 1e-6, "{ease:?}");

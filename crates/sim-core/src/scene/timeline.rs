@@ -12,6 +12,8 @@
 //! - `at_ms`: when it starts, from the script's start. Without it a step starts when the one
 //!   before it ends, or, with `with_previous`, when that one starts: a flip while folding is a
 //!   `hinge` step and a `flip` step, the second `with_previous`.
+//! - `ease`: how the change follows time (`linear`, `in_out_cubic`, `out_cubic`, `in_cubic`; see
+//!   [`super::Ease`]), the call's `ease`; without it the desktop picks its own.
 //! - `wait_ms`: a step that changes nothing and only takes that long (a pause).
 //! - `device`: the device the step's `flip`, `spin` and `hinge` are for (else the script's, else
 //!   the call's), so several devices can take turns in one script.
@@ -22,7 +24,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{HINGE_LIMIT_DEG, MAX_DURATION_MS, View};
+use super::{Ease, HINGE_LIMIT_DEG, MAX_DURATION_MS, View};
 
 /// A step's duration when it gives none.
 pub const DEFAULT_STEP_MS: u32 = 1_000;
@@ -53,6 +55,7 @@ pub struct Step {
     #[serde(default)]
     pub with_previous: bool,
     pub duration_ms: Option<u32>,
+    pub ease: Option<String>,
     pub wait_ms: Option<u32>,
     pub device: Option<String>,
     #[serde(default)]
@@ -142,9 +145,18 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
             (None, Some(d), _) => u64::from(d),
             (None, None, _) => u64::from(DEFAULT_STEP_MS),
         };
+        if let Some(e) = &s.ease {
+            if params.is_empty() {
+                return Err(at("`ease` is for a change; a pause takes none".into()));
+            }
+            Ease::parse_or_explain(e).map_err(at)?;
+        }
         if !params.is_empty() {
             let mut p = params;
             p.insert("duration_ms".into(), json!(ms));
+            if let Some(e) = s.ease.as_deref().and_then(Ease::parse) {
+                p.insert("ease".into(), json!(e.name()));
+            }
             actions.push(Action { at_ms: start, step: i, params: Value::Object(p) });
         }
         prev_start = start;

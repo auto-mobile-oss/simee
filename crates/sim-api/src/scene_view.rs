@@ -60,7 +60,8 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     let scene = crate::scene::snapshot();
     // The call's own angle, else the one `scene_set` keeps for the device (checked when it was set).
     let hinge = hinge.or_else(|| scene.hinge(&device).and_then(|h| describe::hinge(&body, Some(f64::from(h))).ok().flatten()));
-    let ask_of = |shown| Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(&device), size: o.size, shown, hinge };
+    let ask_of =
+        |shown| Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(&device), size: o.size, shown, hinge, angles: None };
     let on = json!({"device": device, "platform": platform, "set": p.get("set")});
     match method {
         "scene_describe" => {
@@ -80,7 +81,19 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "scene_render" => {
             let (screen, frame_error) = if o.frame { screen_frame(s, platform, &device, p) } else { (None, None) };
-            let a = ask_of(screen.as_ref().map(|f| (f.width, f.height)));
+            let mut a = ask_of(screen.as_ref().map(|f| (f.width, f.height)));
+            // A moment of the last change: its camera, turn and hinge partway, as the window eases them.
+            let moment = at_ms(p)?.map(|ms| scene.at(Some(&device), ms));
+            if let Some(m) = &moment {
+                a.pose = m.pose;
+                a.angles = Some(m.turn);
+                // The call's own angle still wins; else the change's, checked against the body.
+                if o.hinge.is_none()
+                    && let Some(h) = m.hinge
+                {
+                    a.hinge = describe::hinge(&body, Some(f64::from(h))).ok().flatten();
+                }
+            }
             let solved = describe::solve(&a)?;
             let picture = describe::render(&a, &solved, screen.as_ref(), o.transparent);
             let png = sim_core::frame::encode_png(&picture)?;
@@ -92,6 +105,9 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 out["frame_error"] = json!(e);
             }
             out["scene_revision"] = json!(scene.revision);
+            if let Some(m) = moment {
+                out["progress"] = json!(round4(m.progress));
+            }
             Ok(out)
         }
         "scene_locate" | "scene_tap" => {
@@ -138,6 +154,18 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// which screen it goes on. None for a device that isn't running, which shows its first screen.
 fn shown(s: &mut Session, on: &Value) -> Option<(u32, u32)> {
     crate::methods::dispatch(s, "screen", on).ok().and_then(|v| size_of(&v))
+}
+
+/// `scene_render`'s `at_ms`: how long after the scene's last change set off to draw it.
+fn at_ms(p: &Value) -> Result<Option<u32>, String> {
+    match p.get("at_ms") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("`at_ms` is a whole number of milliseconds, 0 or more, not {v}")),
+    }
 }
 
 /// `x` and `y`: a point of the slot, pixels from its top-left (`scene_render`'s picture).

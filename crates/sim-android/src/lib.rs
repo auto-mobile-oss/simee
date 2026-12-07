@@ -2020,6 +2020,7 @@ impl Device {
                 "selecting by word needs Ctrl, and this device's API level couldn't be determined (its image doesn't say and adb didn't answer), so its keyboard is taken to have none; select left or right by characters".into()
             }
         })?;
+        sleep(textedit::ANDROID_SELECT_SETTLE);
         self.key_events(&events)
     }
 
@@ -3318,15 +3319,19 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         let Ok(Some(ClearOutcome::Unverified { why })) = d.clear_text(&f.android) else { panic!("no dump: a warning, not null") };
         assert!(why.contains("null root node"), "uiautomator's reason is kept: {why}");
-        // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left, Backspace: 4 + 4 + 6 + 6 + 2 reports.
-        let log = wait_for(&fake.console, 22);
+        // Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with each modifier pressed once (#2213),
+        // then Backspace: 12 + 2 reports.
+        let log = wait_for(&fake.console, 14);
         let codes = sent_codes(&log);
         assert!(codes.contains(&KEY_ALT), "{codes:?}");
         assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");
         assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&111), "{codes:?}");
         fake.console.lock().expect("log").clear();
         for extent in [Extent::All, Extent::LineStart, Extent::LineEnd] {
+            // The input method is still taking the text typed before: the chord waits (#2213).
+            let started = std::time::Instant::now();
             d.select_text(&f.android, extent, 1).expect("select");
+            assert!(started.elapsed() >= textedit::ANDROID_SELECT_SETTLE, "a select settles first");
         }
         let log = wait_for(&fake.console, 20);
         let codes = sent_codes(&log);

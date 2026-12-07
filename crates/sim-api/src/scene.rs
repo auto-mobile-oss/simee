@@ -6,7 +6,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::Value;
-use sim_core::scene::{Edit, Scene, View};
+use sim_core::scene::{Ease, Edit, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -152,6 +152,7 @@ fn edit(p: &Value) -> Result<Edit, String> {
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,
         duration_ms,
+        ease: str_param(p, "ease").map(Ease::parse_or_explain).transpose()?,
     })
 }
 
@@ -194,6 +195,14 @@ mod tests {
     }
 
     #[test]
+    fn a_change_carries_its_ease() {
+        let _g = fresh();
+        let set = run("scene_set", &json!({"yaw": 12, "duration_ms": 600, "ease": "out-cubic"})).expect("set");
+        assert_eq!((set["ease"].clone(), set["duration_ms"].clone()), (json!("out_cubic"), json!(600)));
+        assert_eq!(snapshot().ease, Some(Ease::OutCubic));
+    }
+
+    #[test]
     fn publish_is_the_same_state() {
         let _g = fresh();
         publish(&udid_turn()).expect("publish");
@@ -210,6 +219,7 @@ mod tests {
         let before = snapshot();
         for (p, want) in [
             (json!({"view": "top"}), "the views are"),
+            (json!({"yaw": 1, "ease": "bounce"}), "the eases are"),
             (json!({"yaw": "left"}), "`yaw` must be a number"),
             (json!({"spin": 1.5, "device": "A"}), "`spin` must be a whole number"),
             (json!({"flip": "yes", "device": "A"}), "`flip` must be true or false"),

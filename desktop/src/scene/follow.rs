@@ -9,7 +9,7 @@ use sim_core::scene::{CameraPose, Edit, Scene, Turn as Posed};
 
 use super::View;
 use super::camera::{Camera, Turn};
-use super::motion::{DURATION, Motion};
+use super::motion::{DURATION, Ease, Motion};
 
 /// A camera pose as the view's camera.
 pub fn camera_of(p: CameraPose) -> Camera {
@@ -27,20 +27,25 @@ fn target(view: &View) -> (CameraPose, Posed) {
     (pose_of(view.camera.target()), Posed::from_angles(t.flip, t.spin))
 }
 
-/// `m` to `to`: over `secs`, or at once for none.
-fn go<T: super::motion::Lerp>(m: &mut Motion<T>, to: T, now: f64, secs: f64) {
-    if secs > 0.0 { m.go(to, now, secs) } else { m.set(to) }
+/// `m` to `to`: over `secs` along `ease` (else the motion's own choice), or at once for none.
+fn go<T: super::motion::Lerp>(m: &mut Motion<T>, to: T, now: f64, secs: f64, ease: Option<Ease>) {
+    match ease {
+        _ if secs <= 0.0 => m.set(to),
+        Some(e) => m.go_with(to, now, secs, e),
+        None => m.go(to, now, secs),
+    }
 }
 
 /// Moves `view` to `scene`, with `device`'s turn, from wherever it is at clock `now`: over the
-/// change's own `duration_ms`, else [`DURATION`]; none at all for 0.
+/// change's own `duration_ms`, else [`DURATION`]; none at all for 0. Along the change's own
+/// `ease` ([`Motion::go_with`]), else [`Motion::go`]'s choice.
 pub fn apply(view: &mut View, scene: &Scene, device: Option<&str>, now: f64) {
     let secs = scene.duration_ms.map_or(DURATION, |ms| f64::from(ms) / 1000.0);
-    go(&mut view.camera, camera_of(scene.camera), now, secs);
+    go(&mut view.camera, camera_of(scene.camera), now, secs, scene.ease);
     let turn = device.map_or_else(Posed::default, |d| scene.turn(d));
     let (flip, spin) = (turn.flip_angle_near(view.flip.target()), turn.spin_angle_near(view.spin.target()));
-    go(&mut view.flip, flip, now, secs);
-    go(&mut view.spin, spin, now, secs);
+    go(&mut view.flip, flip, now, secs, scene.ease);
+    go(&mut view.spin, spin, now, secs, scene.ease);
 }
 
 /// What the view has done that `scene` doesn't say: the camera it is going to (a yaw a whole turn
@@ -191,6 +196,46 @@ mod tests {
         assert!(!v.camera.moving(0.0) && (v.camera.at(0.0).yaw - 40f32.to_radians()).abs() < 1e-5);
         apply(&mut v, &edit(Edit { yaw: Some(90.0), duration_ms: Some(2000), ..Edit::default() }), None, 1.0);
         assert!(v.camera.moving(2.9) && !v.camera.moving(3.1));
+    }
+
+    /// #2154: a change that names its `ease` moves the window along that curve, and the window
+    /// and `scene_render {at_ms}` ([`Scene::at`]) agree on every moment of it.
+    #[test]
+    fn a_named_ease_moves_the_view_as_scene_render_draws_it() {
+        for ease in Ease::ALL {
+            let mut v = View::new(Preset::Front);
+            let mut s = Scene::default();
+            s.apply(&Edit { view: Some(Named::Front), duration_ms: Some(0), ..Edit::default() }).expect("front");
+            apply(&mut v, &s, Some("A"), 0.0);
+            let e = Edit {
+                yaw: Some(100.0),
+                pitch: Some(30.0),
+                device: Some("A".into()),
+                flip: Some(true),
+                duration_ms: Some(1000),
+                ease: Some(ease),
+                ..Edit::default()
+            };
+            s.apply(&e).expect("eased change");
+            apply(&mut v, &s, Some("A"), 2.0);
+            for ms in [0u32, 100, 250, 500, 800, 1000] {
+                let (now, m) = (2.0 + f64::from(ms) / 1000.0, s.at(Some("A"), ms));
+                let c = pose_of(v.camera.at(now));
+                assert!((c.yaw - m.pose.yaw).abs() < 1e-3 && (c.pitch - m.pose.pitch).abs() < 1e-3, "{ease:?} at {ms}: {c:?} {m:?}");
+                assert!((v.flip.at(now) - m.turn.flip).abs() < 1e-4, "{ease:?} flip at {ms}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_named_ease_holds_when_it_interrupts() {
+        let mut v = View::new(Preset::Front);
+        apply(&mut v, &edit(Edit { yaw: Some(90.0), duration_ms: Some(1000), ..Edit::default() }), None, 0.0);
+        let mid = v.camera.at(0.5).yaw;
+        apply(&mut v, &edit(Edit { yaw: Some(0.0), duration_ms: Some(1000), ease: Some(Ease::InCubic), ..Edit::default() }), None, 0.5);
+        // In-cubic hardly leaves; the out-cubic `go` picks when it interrupts would be a fifth gone already.
+        let gone = (mid - v.camera.at(0.6).yaw) / mid;
+        assert!((gone - Ease::InCubic.apply(0.1)).abs() < 1e-4, "{gone}");
     }
 
     #[test]
