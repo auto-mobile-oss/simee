@@ -2545,6 +2545,7 @@ dependencies = [
  "simee-emu-hvf",
  "simee-emu-kvm",
  "simee-emu-sparse",
+ "simee-emu-whpx",
  "simee-hostclock",
  "smoltcp",
  "thiserror 2.0.21",
@@ -2554,6 +2555,7 @@ dependencies = [
 name = "simee-emu-whpx"
 version = "0.4.0"
 dependencies = [
+ "simee-emu-hvf",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]

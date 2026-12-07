@@ -18,7 +18,9 @@
 //! to stop a run from another thread). The CPUID and MSR policy is in [`cpuid_policy`] and
 //! [`msr_read_policy`].
 use std::ffi::c_void;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use emu_hvf::GuestRam;
 
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Hypervisor::{
@@ -326,6 +328,9 @@ pub struct Partition {
     api: &'static Api,
     handle: WHV_PARTITION_HANDLE,
     apic: ApicMode,
+    /// The RAM [`Partition::map_ram`] mapped: kept until the partition is deleted (`Drop` runs
+    /// before the fields drop), so the guest never touches freed memory.
+    ram: Mutex<Vec<Arc<GuestRam>>>,
 }
 
 impl Partition {
@@ -342,7 +347,7 @@ impl Partition {
         // SAFETY: `handle` is a valid out-pointer.
         check("WHvCreatePartition", unsafe { (api.create_partition)(&mut handle) })?;
         // From here the guard deletes the partition on an early return.
-        let p = Partition { api, handle, apic: config.apic };
+        let p = Partition { api, handle, apic: config.apic, ram: Mutex::new(Vec::new()) };
         let mut prop = WHV_PARTITION_PROPERTY::default();
         prop.ProcessorCount = config.cpus;
         p.set_property("WHvSetPartitionProperty(ProcessorCount)", WHvPartitionPropertyCodeProcessorCount, &prop)?;
@@ -404,6 +409,18 @@ impl Partition {
     pub unsafe fn map(&self, host: *const u8, gpa: u64, size: u64, access: Access) -> Result<()> {
         // SAFETY: the handle is live; the caller guarantees the host range.
         check("WHvMapGpaRange", unsafe { (self.api.map_gpa_range)(self.handle, host.cast(), gpa, size, access.flags()) })
+    }
+
+    /// Maps `ram` at its guest address ([`GuestRam::base`]), readable, writable and executable, and
+    /// keeps it until the partition is deleted: the safe way to give a guest its RAM.
+    pub fn map_ram(&self, ram: &Arc<GuestRam>) -> Result<()> {
+        let host = ram.host_range(ram.base(), ram.len() as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
+        let mut kept = self.ram.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: `GuestRam` allocations are page-aligned multiples of 16 KiB, and the Arc pushed
+        // below keeps this one allocated and unmoved until after the partition is deleted.
+        unsafe { self.map(host.as_ptr(), ram.base(), ram.len(), Access::RWX)? };
+        kept.push(Arc::clone(ram));
+        Ok(())
     }
 
     /// Removes the mapping of `size` bytes at guest address `gpa`.

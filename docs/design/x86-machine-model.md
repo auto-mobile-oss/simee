@@ -1,8 +1,10 @@
 # The x86_64 machine model and its hypervisor seam
 
-Status: foundation ([#247](https://github.com/kaeawc/simee/issues/247)). The backend-neutral pieces
-in `crates/emu-vmm/src/x86/` and the `crates/emu-whpx` skeleton exist and are unit-tested; no guest
-boots on them yet. This document says what the rest is and in what order it lands.
+Status: first boot in progress ([#247](https://github.com/kaeawc/simee/issues/247),
+[#2249](https://github.com/kaeawc/simee/issues/2249)). The backend-neutral pieces in
+`crates/emu-vmm/src/x86/`, the x86 machine (`x86/machine.rs`) and its WHPX backend (`hv/whpx.rs`
+over `crates/emu-whpx`) exist; the `Windows x86 boot` workflow boots an Android x86_64 kernel with
+a probe initramfs on hosted runners. This document says what the rest is and in what order it lands.
 
 Owner decision (2026-12-01, #247): a native WHPX backend in `emu-vmm` for x86_64 guests, with the
 x86 machine model built backend-neutral so Intel Macs ([#242](https://github.com/kaeawc/simee/issues/242))
@@ -103,10 +105,18 @@ interrupt controller and boot state swapped:
 | `map_ram(&GuestRam)` | `map_ram(&GuestRam)` over `boot::ram_regions` (two regions around the hole) |
 | MMIO exits as a syndrome | MMIO and port-I/O exits, decoded by the backend; the VMM serves both through `bus.rs` (port I/O is a second bus) |
 
-The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64) and `hv_vmx` (Intel macOS) next to
-`hv_hvf` and `hv_kvm`, set by `build.rs`. `hv` (any backend) is not enabled for them until the run
-loop exists, because `machine.rs` is the arm64 machine; an x86 machine (`x86/machine.rs`) is the
-first consumer.
+The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64, set by `build.rs`) and later
+`hv_vmx` (Intel macOS) next to `hv_hvf` and `hv_kvm`. `hv` stays the arm64 machine's cfg, because
+`machine.rs` is the arm64 machine; the `hv` module is built for `hv_whpx` too, and the x86 machine
+(`x86/machine.rs`) is its consumer.
+
+What `x86/machine.rs` does today: `load` lays out the kernel, initrd, command line, ACPI tables,
+zero page, GDT and page tables and checks they fit RAM without overlapping; `Board` puts the PIC,
+PIT, RTC, PM block, COM1, the POST port and the PCI configuration ports on the port bus and the
+IOAPIC and HPET on the MMIO bus, with each ISA IRQ wired to the 8259 and to the IOAPIC input of the
+same number (IRQ 0 to GSI 2); `Timers` is the thread that polls the PIT, RTC and HPET when they ask;
+`start` maps RAM, writes the image and runs one vCPU. The 8259's output isn't delivered (Linux masks
+it before enabling interrupts), and application processors (INIT/SIPI) aren't started yet.
 
 ### WHPX (`crates/emu-whpx`)
 
@@ -175,11 +185,15 @@ claim about that backend.
    PIIX3 at 00:01.0) and `virtio/pci.rs` (modern virtio-pci, QEMU's BAR layout, MSI-X through
    `irq::MsiSink`, INTx as fallback), unit-tested; wiring them to the port bus and the IOAPIC is the
    machine's job.
-4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy (done, #2248); the x86 machine and `hv_whpx`.
+4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy (done, #2248); the x86 machine and `hv_whpx`
+   (#2249: one vCPU, the board above, `examples/x86_boot.rs`).
 5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
    host or CI runner (the #2235 probe found WHPX available on hosted `windows-latest` and
    `windows-2022` x64 runners, so CI first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
-   comparison the benchmark rules ask for.
+   comparison the benchmark rules ask for. The check (#2249) is `.github/workflows/windows-x86-boot.yml`: API 36
+   google_apis x86_64's `kernel-ranchu` with `x86/probe.rs`'s initramfs, whose `/init` prints `simee-x86-boot-ok`
+   on the 16550; the job fails without the line. Its time to the line is a hosted-runner number, not published
+   until a run meets the quiet-host rules.
 6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
 7. #242 on the same model, with a VMM local APIC.
 
