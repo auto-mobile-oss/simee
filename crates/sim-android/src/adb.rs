@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use sim_core::adb_wire::ShellOutput;
 
-/// [`Mode::pin`]'s mode: 0 is none.
+/// `Mode::pin`'s mode: 0 is none.
 static PINNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Which transport `SIMEE_ADB` asks for.
@@ -47,7 +47,7 @@ impl Mode {
         Mode::parse(std::env::var("SIMEE_ADB").ok().as_deref())
     }
 
-    /// The mode in use: `SIMEE_ADB`, unless the test fixtures pinned one ([`Mode::pin`]).
+    /// The mode in use: `SIMEE_ADB`, unless the test fixtures pinned one (`Mode::pin`).
     pub fn current() -> Mode {
         match PINNED.load(std::sync::atomic::Ordering::Relaxed) {
             1 => Mode::Auto,

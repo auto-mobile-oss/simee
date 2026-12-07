@@ -538,7 +538,10 @@ fn the_retry_after_a_dead_kept_connection_is_on_a_new_one() {
     assert_eq!(kept, 1, "the dead ones are gone, the new one kept");
 }
 
+// Windows' loopback takes the whole 64 MiB write into its buffers, so the stall needs a peer whose
+// window really fills; the push test below covers the deadline there through the fake adbd.
 #[test]
+#[cfg(not(windows))]
 fn a_write_to_a_peer_that_stopped_reading_times_out_at_the_deadline() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let tcp = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
