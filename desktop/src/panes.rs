@@ -777,7 +777,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Windows' own conventions (#2015), which macOS answers natively or not at all: F11 toggles
-/// full screen; Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs.
+/// full screen; F1 opens the documentation; Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs.
 fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     use crate::shortcut_label::{host, matches};
     if host() != crate::host_terms::Host::Windows {
@@ -785,6 +785,11 @@ fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if matches("f11", k) {
         tx.toggle_full_screen();
+        return true;
+    }
+    if matches("f1", k) {
+        crate::menubar::open_docs(s, tx);
+        tx.request_poll();
         return true;
     }
     let step = if matches("mod+tab", k) {
@@ -838,13 +843,19 @@ impl ViewItem {
 
     /// Its shortcut as the host writes it: "⌘⌥S", "Ctrl+Shift+S" on Windows.
     pub fn shortcut(self) -> String {
-        crate::shortcut_label::label(&self.chord())
+        let h = crate::shortcut_label::shown();
+        crate::shortcut_label::label_on(h, &self.chord_on(h))
     }
 
     /// Its chord in Rune's spelling: ⌘⌥ and its letter on macOS, Ctrl+Shift and its Windows
     /// letter on Windows (#2015: Ctrl+Alt is AltGr there).
     pub fn chord(self) -> String {
-        crate::shortcut_label::view_toggle(self.key(), self.windows_key())
+        self.chord_on(crate::shortcut_label::host())
+    }
+
+    /// [`ViewItem::chord`] as `h` spells it.
+    pub fn chord_on(self, h: crate::host_terms::Host) -> String {
+        crate::shortcut_label::view_toggle_on(h, self.key(), self.windows_key())
     }
 
     /// The letter of its Ctrl+Shift chord on Windows: macOS's, but Resources' is U, as
@@ -966,12 +977,18 @@ impl<S> MenuEntry<S> {
 
 /// The View menu, titled for the window as it is: macOS's menu bar, and Windows' in-window bar
 /// ([`crate::menubar`], #2018).
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
 pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
+    menu_on(s, crate::shortcut_label::host())
+}
+
+/// [`menu`] with the shortcuts `h` spells, for the bar drawn for `h`.
+pub fn menu_on(s: &State, h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
     let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| MenuEntry {
         id: a.id(),
         title: a.title(s).to_owned(),
         menu: Some("View"),
-        shortcut: a.chord(),
+        shortcut: a.chord_on(h),
         checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s),
         action,
     };
@@ -988,12 +1005,18 @@ pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
 
 /// The app menu's own items: Settings…, after About, where macOS apps put it (#1370). Rune's
 /// `set_menu` replaces every custom item, so [`sync_menu`] installs these with the View menu.
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
 pub fn app_menu() -> Vec<MenuEntry<State>> {
+    app_menu_on(crate::shortcut_label::host())
+}
+
+/// [`app_menu`] with the shortcut `h` spells.
+pub fn app_menu_on(h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
     vec![MenuEntry {
         id: "app-settings",
         title: format!("{}…", crate::settings_window::TITLE),
         menu: None,
-        shortcut: crate::shortcut_label::SETTINGS.spelling().to_owned(),
+        shortcut: crate::shortcut_label::SETTINGS.spelling_on(h).to_owned(),
         checked: false,
         action: crate::settings_window::open,
     }]
@@ -2240,6 +2263,58 @@ mod tests {
                 assert!(!s.contains(['⌘', '⌥', '⇧', '⌃']), "{:?} draws {s:?} on Windows", e.key);
             }
         }
+    }
+
+    fn emulated_windows(s: &mut State) {
+        crate::demo(s);
+        s.settings_ui.frame = Some(crate::host_terms::Host::Windows);
+    }
+
+    /// #2015, #2016: the words follow the host the window is drawn for, not the host the build
+    /// runs on: a scene emulating Windows on a macOS build says Ctrl+Shift+S, Show in File
+    /// Explorer and Exit, and the same scene without the emulation keeps the macOS glyphs.
+    #[test]
+    fn a_scene_emulating_windows_says_windows_on_any_host() {
+        use crate::host_terms::Host;
+        let _build = crate::shortcut_label::as_host(Host::Macos);
+        let words = |rt: &Runtime<State>, k: &str| help(rt, k).replace(['\u{1f}', '\u{1e}'], " ");
+        let rt = runtime(crate::demo);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List ⌘⌥S");
+        assert_eq!(crate::host_terms::show_in_files(), "Show in Finder");
+        assert_eq!(crate::host_terms::quit_without_saving(), "Quit without saving");
+        assert_eq!(crate::palette::SHORTCUT.label(), "⌘⇧P");
+
+        let rt = runtime(emulated_windows);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List Ctrl+Shift+S");
+        assert_eq!(words(&rt, "inspector-toggle"), "Hide Panel Ctrl+Shift+I");
+        assert_eq!(crate::host_terms::show_in_files(), "Show in File Explorer");
+        assert_eq!(crate::host_terms::quit_without_saving(), "Exit without saving");
+        assert_eq!(crate::palette::SHORTCUT.label(), "Ctrl+Shift+P");
+        assert_eq!(crate::sidebar::PaneId::Logs.shortcuts(), "Alt+2, Ctrl+Shift+L");
+        assert!(!crate::scene::on().contains('⌘'));
+        // The bar's lines are spelled for the frame too, so an emulated bar never says Ctrl+Alt.
+        let menus = crate::menubar::menus(&rt.state);
+        let sidebar = menus.iter().flat_map(|m| &m.rows).find_map(|r| match r {
+            crate::menubar::Row::Line(l) if l.entry.id == ViewItem::Sidebar.id() => Some(l.entry.shortcut.clone()),
+            _ => None,
+        });
+        assert_eq!(sidebar.as_deref(), Some("mod+shift+s"));
+        for e in rt.elements() {
+            for s in [&e.label, &e.help, &e.text].into_iter().flatten() {
+                assert!(!s.contains(['⌘', '⌥', '⇧', '⌃']), "{:?} draws {s:?} under the Windows frame", e.key);
+            }
+        }
+    }
+
+    /// #2015: F1 opens the documentation on Windows; macOS has no such key.
+    #[test]
+    fn on_windows_f1_opens_the_documentation() {
+        let f1 = KeyEvent { key: Key::Function(1), mods: Mods::default() };
+        let mut rt = runtime(crate::demo);
+        assert!(!windows_key(&mut rt.state, &f1, &mut Tx::default()), "macOS binds no F1");
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let handled = windows_key(&mut rt.state, &f1, &mut Tx::default());
+        assert!(handled, "F1 is Windows' help key");
     }
 
     /// #2015: Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs on Windows, round

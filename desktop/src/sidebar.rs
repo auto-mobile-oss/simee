@@ -136,10 +136,11 @@ impl PaneId {
 
     /// Its shortcuts as the host writes them: `⌘⌥2, ⌘⌥L`; `Alt+2, Ctrl+Shift+L` on Windows.
     pub fn shortcuts(self) -> String {
-        use crate::shortcut_label::{label, sidebar_pane, view_toggle};
-        let digit = self.digit().map(sidebar_pane);
-        let letter = self.letter().map(|c| view_toggle(c, c));
-        digit.into_iter().chain(letter).map(|c| label(&c)).collect::<Vec<_>>().join(", ")
+        use crate::shortcut_label::{label_on, shown, sidebar_pane_on, view_toggle_on};
+        let h = shown();
+        let digit = self.digit().map(|d| sidebar_pane_on(h, d));
+        let letter = self.letter().map(|c| view_toggle_on(h, c, c));
+        digit.into_iter().chain(letter).map(|c| label_on(h, &c)).collect::<Vec<_>>().join(", ")
     }
 
     /// What its tab and buttons say: "Logs (⌘⌥2, ⌘⌥L)".

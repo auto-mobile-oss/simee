@@ -87,8 +87,8 @@ pub const UNAVAILABLE: &str = "The 3D view needs the scene's compositor, which l
 /// What ⌘3 says once the view is on, in this host's keys: "⌘0 face on" on macOS, "Ctrl+0 face
 /// on" on Windows (#2015).
 pub fn on() -> String {
-    use crate::shortcut_label::{FACE_ON, FLIP, host, label, modifier_on};
-    let (shift, alt) = (modifier_on(host(), "shift"), modifier_on(host(), "alt"));
+    use crate::shortcut_label::{FACE_ON, FLIP, label, modifier_on, shown};
+    let (shift, alt) = (modifier_on(shown(), "shift"), modifier_on(shown(), "alt"));
     let views = ["mod+1", "mod+2", "mod+4", "mod+5"].map(label).join(" ");
     let (face, flip, left, right) = (FACE_ON.label(), FLIP.label(), label("mod+["), label("mod+]"));
     format!(
