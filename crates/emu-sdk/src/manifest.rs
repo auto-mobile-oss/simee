@@ -32,6 +32,14 @@ impl Host {
         Host { os: "windows", arch: "x64" },
     ];
 
+    /// The architecture a Linux or Windows archive with no `host-arch` is for: x64. The
+    /// repository's convention is that every arch-split package names both architectures, so an
+    /// unnamed one predates the split (`platform-tools-*-linux.zip` is an x86_64 `adb`). Darwin
+    /// archives with none are universal, so any architecture runs them.
+    pub fn unnamed_arch(os: &str) -> Option<&'static str> {
+        (os != "macosx").then_some("x64")
+    }
+
     /// The machine this binary runs on, for host tools such as platform-tools.
     pub fn current() -> Host {
         let os = if cfg!(target_os = "macos") {
@@ -133,7 +141,15 @@ pub struct Archive {
 
 impl Archive {
     pub fn runs_on(&self, host: Host) -> bool {
-        self.host_os.as_deref().is_none_or(|o| o == host.os) && self.host_arch.as_deref().is_none_or(|a| a == host.arch)
+        let os_ok = self.host_os.as_deref().is_none_or(|o| o == host.os);
+        // An archive that names no OS is for every host; one that names an OS and no arch is
+        // for that OS's default ([`Host::unnamed_arch`]).
+        let arch_ok = match (self.host_arch.as_deref(), self.host_os.as_deref()) {
+            (Some(a), _) => a == host.arch,
+            (None, Some(os)) => Host::unnamed_arch(os).is_none_or(|a| a == host.arch),
+            (None, None) => true,
+        };
+        os_ok && arch_ok
     }
 }
 
