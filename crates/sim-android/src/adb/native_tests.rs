@@ -34,6 +34,8 @@ struct Opts {
     drop_send: bool,
     /// Stops reading from the host at the first `SEND`, for good.
     stall_send: bool,
+    /// Answers `CNXN` with `CNXN`, as an adbd with `ro.adb.secure=0`: no `AUTH`.
+    no_auth: bool,
 }
 
 #[derive(Default)]
@@ -115,8 +117,10 @@ impl Dev {
         let cnxn = self.recv()?;
         assert_eq!(cnxn.command, wire::A_CNXN);
         let token: Vec<u8> = (0..wire::TOKEN_SIZE as u8).map(|b| b.wrapping_mul(7)).collect();
-        self.send(Message::new(wire::A_AUTH, wire::AUTH_TOKEN, 0, token.clone()))?;
-        loop {
+        if !self.opts.no_auth {
+            self.send(Message::new(wire::A_AUTH, wire::AUTH_TOKEN, 0, token.clone()))?;
+        }
+        while !self.opts.no_auth {
             let auth = self.recv()?;
             assert_eq!(auth.command, wire::A_AUTH);
             match auth.arg0 {
@@ -570,6 +574,35 @@ fn an_unknown_key_is_not_run_and_is_offered_only_without_a_fallback() {
     assert!(matches!(alone.shell("echo x", Duration::from_secs(2)), Err(OpError::NotRun(_))));
     assert!(adbd.state().offered_key, "offered, as adb does");
     assert!(adbd.state().services.is_empty());
+}
+
+#[test]
+fn a_device_that_asks_for_no_signature_never_reads_or_makes_the_host_key() {
+    let adbd = FakeAdbd::start(Opts { no_auth: true, ..Opts::default() });
+    let home = scratch("no-auth");
+    let android = home.join(".android");
+    let adb = NativeAdb { key_dir: Some(android.clone()), ..NativeAdb::new(adbd.port, "emulator-test", true) };
+    assert_eq!(adb.shell_output("echo hi", LIMIT).expect("shell").stdout, b"hi\n");
+    assert!(!android.exists(), "no key read or made");
+
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+    let nobody = NativeAdb { key_dir: Some(android.clone()), ..NativeAdb::new(port, "emulator-x", true) };
+    assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
+    assert!(!android.exists(), "a refused connect touches no key either");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let home = scratch("host-key");
+    let android = home.join(".android");
+    std::fs::create_dir_all(&android).expect("dir");
+    std::fs::write(android.join("adbkey"), PEM).expect("key");
+    let adb = NativeAdb { key_dir: Some(android), ..NativeAdb::new(adbd.port, "emulator-test", true) };
+    assert_eq!(adb.shell_output("echo hi", LIMIT).expect("signed with the host key").stdout, b"hi\n");
+    assert!(!adbd.state().offered_key);
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

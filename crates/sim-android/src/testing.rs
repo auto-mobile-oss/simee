@@ -141,6 +141,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
 }
 
 fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bool) -> FakeEmulator {
+    // The fake runs no adbd: its tests use the fake adb binary, never the native client.
+    crate::adb::Mode::pin(crate::adb::Mode::Binary);
     let running = android.running_dir.clone().expect("running dir");
     // The process [`fake_exiting_emulator`] advertises, and its advertisement: ended by `kill`.
     let exiting: Exiting = Arc::new(Mutex::new(exits.then(|| {

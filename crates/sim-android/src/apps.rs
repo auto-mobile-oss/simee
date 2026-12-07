@@ -109,7 +109,7 @@ impl Device {
     pub fn adb(&self, android: &Android) -> Result<Adb, String> {
         let running = self.running()?;
         let serial = running.serial();
-        let native = crate::adb::Mode::from_env().native(running.adb_port, &serial, running.simee);
+        let native = crate::adb::Mode::current().native(running.adb_port, &serial, running.simee);
         match (android.adb(), native) {
             (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
             // Nothing to fall back to: the native client's own error is the one to report. Calls

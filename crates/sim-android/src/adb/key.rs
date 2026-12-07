@@ -113,16 +113,21 @@ impl AdbKey {
 
     /// The host's key ([`android_dir`]), loaded once per process.
     pub fn host() -> Result<Arc<AdbKey>, String> {
-        static KEY: Mutex<Option<(PathBuf, Arc<AdbKey>)>> = Mutex::new(None);
         let dir = android_dir().ok_or("no home directory for adb's key (HOME is unset)")?;
+        AdbKey::host_in(&dir)
+    }
+
+    /// The key in `dir` ([`AdbKey::load_or_create`]), kept for the next call with the same `dir`.
+    pub fn host_in(dir: &Path) -> Result<Arc<AdbKey>, String> {
+        static KEY: Mutex<Option<(PathBuf, Arc<AdbKey>)>> = Mutex::new(None);
         let mut cached = KEY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((d, key)) = cached.as_ref()
             && *d == dir
         {
             return Ok(key.clone());
         }
-        let key = Arc::new(AdbKey::load_or_create(&dir)?);
-        *cached = Some((dir, key.clone()));
+        let key = Arc::new(AdbKey::load_or_create(dir)?);
+        *cached = Some((dir.to_path_buf(), key.clone()));
         Ok(key)
     }
 }

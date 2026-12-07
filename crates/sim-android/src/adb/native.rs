@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,8 +40,11 @@ pub struct NativeAdb {
     /// instead. Without that the device is offered the key when it refuses the signature (adb's
     /// own behavior, which shows the device's user a prompt).
     pub fallback: bool,
-    /// The host key; `None` is the user's ([`AdbKey::host`]).
+    /// The host key; `None` is the one in `key_dir`. Loaded (or made) only when the device asks
+    /// for a signature, so a refused connect or an unsecured adbd never touches it.
     pub key: Option<Arc<AdbKey>>,
+    /// Where the host key lives when `key` is `None`; `None` is the user's ([`AdbKey::host`]).
+    pub key_dir: Option<PathBuf>,
 }
 
 /// A connection that finished its handshake.
@@ -180,7 +183,7 @@ impl Chan {
 impl NativeAdb {
     /// adb at 127.0.0.1:`port` (emu's adb port), for the device `serial`.
     pub fn new(port: u16, serial: &str, fallback: bool) -> NativeAdb {
-        NativeAdb { addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), serial: serial.into(), fallback, key: None }
+        NativeAdb { addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), serial: serial.into(), fallback, key: None, key_dir: None }
     }
 
     fn what(&self, op: &str) -> String {
@@ -190,7 +193,10 @@ impl NativeAdb {
     fn key(&self) -> Result<Arc<AdbKey>, String> {
         match &self.key {
             Some(k) => Ok(k.clone()),
-            None => AdbKey::host(),
+            None => match &self.key_dir {
+                Some(dir) => AdbKey::host_in(dir),
+                None => AdbKey::host(),
+            },
         }
     }
 
@@ -198,7 +204,6 @@ impl NativeAdb {
     fn connect(&self, deadline: Instant) -> Result<Conn, OpError> {
         let not_run = |why: String| OpError::NotRun(format!("adb at {}: {why}", self.addr));
         let deadline = deadline.min(Instant::now() + HANDSHAKE);
-        let key = self.key().map_err(not_run)?;
         let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
         let tcp = TcpStream::connect_timeout(&self.addr, left).map_err(|e| not_run(e.to_string()))?;
         let _ = tcp.set_nodelay(true);
@@ -207,24 +212,34 @@ impl NativeAdb {
         let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
         let mut hs = Handshake::default();
         conn.send(&hs.start(), deadline).map_err(|e| not_run(e.text()))?;
-        let mut signed: Result<(), String> = Ok(());
-        let mut sign = |token: &[u8]| match key.sign(token) {
-            Ok(sig) => sig,
-            Err(e) => {
-                signed = Err(e);
-                Vec::new()
-            }
-        };
+        // The key is read (or made) only once the device asks for a signature.
+        let mut key: Option<Arc<AdbKey>> = None;
         loop {
             let msg = conn.recv(deadline).map_err(|e| not_run(format!("no handshake ({})", e.text())))?;
-            match hs.on(msg, &mut sign, key.public_line(), !self.fallback).map_err(|e| not_run(e.to_string()))? {
+            if msg.command == wire::A_AUTH && key.is_none() {
+                key = Some(self.key().map_err(not_run)?);
+            }
+            let mut signed: Result<(), String> = Ok(());
+            let mut sign = |token: &[u8]| match key.as_ref().map(|k| k.sign(token)) {
+                Some(Ok(sig)) => sig,
+                Some(Err(e)) => {
+                    signed = Err(e);
+                    Vec::new()
+                }
+                None => {
+                    signed = Err("no host key".into());
+                    Vec::new()
+                }
+            };
+            let public = key.as_ref().map_or("", |k| k.public_line());
+            let step = hs.on(msg, &mut sign, public, !self.fallback).map_err(|e| not_run(e.to_string()))?;
+            signed.map_err(not_run)?;
+            match step {
                 Step::Send(m) => conn.send(&m, deadline).map_err(|e| not_run(e.text()))?,
                 Step::Online(device) => {
                     conn.dec.check = device.checks_sums();
                     conn.dec.max_payload = wire::MAX_PAYLOAD.max(device.max_payload);
                     conn.device = device;
-                    drop(sign);
-                    signed.map_err(not_run)?;
                     return Ok(conn);
                 }
             }

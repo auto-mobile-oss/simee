@@ -19,6 +19,9 @@ use std::time::Duration;
 
 use sim_core::adb_wire::ShellOutput;
 
+/// [`Mode::pin`]'s mode: 0 is none.
+static PINNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Which transport `SIMEE_ADB` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -42,6 +45,28 @@ impl Mode {
 
     pub fn from_env() -> Mode {
         Mode::parse(std::env::var("SIMEE_ADB").ok().as_deref())
+    }
+
+    /// The mode in use: `SIMEE_ADB`, unless the test fixtures pinned one ([`Mode::pin`]).
+    pub fn current() -> Mode {
+        match PINNED.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Mode::Auto,
+            2 => Mode::Native,
+            3 => Mode::Binary,
+            _ => Mode::from_env(),
+        }
+    }
+
+    /// Pins this process's mode over `SIMEE_ADB`: the fake emulators advertise simee's emu but
+    /// run no adbd, so their tests use the binary (a fake) and never reach for the host's key.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pin(mode: Mode) {
+        let n = match mode {
+            Mode::Auto => 1,
+            Mode::Native => 2,
+            Mode::Binary => 3,
+        };
+        PINNED.store(n, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The native transport for a device on adb port `adb_port`, if this mode uses one there:
