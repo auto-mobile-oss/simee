@@ -9,6 +9,7 @@ alias simee=target/debug/simee
 
 simee list                                   # every device, grouped by runtime, labeled
 simee list --platform android --form-factor watch
+simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
 simee doctor                                 # chip, macOS, Xcode, hypervisor; each feature on or off and why (--json)
 ```
