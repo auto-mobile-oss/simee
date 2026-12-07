@@ -149,8 +149,9 @@ to standard-frame windows and so not to any simee window.
 
 - `menubar.rs`: the bar, built every frame from the same `panes::MenuEntry` items macOS installs
   (`panes::menu`, `panes::app_menu`) plus New Device, Exit, Full Screen, `device_menu::entries` and
-  Help, so checked and enabled states follow the panes. `on_key` and `preview` bind Alt alone, F10,
-  Alt+letter (never AltGr, which is Ctrl+Alt) and the arrows; `compact` folds the titles below
+  Help, so checked and enabled states follow the panes. Rune's `El::on_menu_bar_key` takes Alt alone,
+  F10 and Alt+letter (never AltGr, which is Ctrl+Alt; anomalyco/rune#3877, #2007), underlines follow
+  Windows' "Underline access keys", and `on_key` handles the arrows while a title has focus; `compact` folds the titles below
   `COMPACT_BELOW` (640 pt of stage). Not drawn on macOS or Linux, nor in the grid layout.
 - macOS's menu bar is unchanged (`panes.rs`, `sync_menu`).
 
@@ -158,8 +159,6 @@ to standard-frame windows and so not to any simee window.
 
 - The pop-out's View menu in its band (`popout::menu`; `menubar.rs` says so). Owner: #2018.
 - The grid layout has no bar yet (its band has no room). Owner: #2018.
-- Rune's `Menubar` has no Windows keyboard model; simee's bindings in `menubar.rs` are the
-  workaround until anomalyco/rune#3877 lands. Owner: #2007.
 - Casing: the items are title case ("Hide Device List", "Frame Rate"), macOS's. See
   [Terminology](#10-terminology). Owner: #2016.
 
@@ -456,7 +455,7 @@ Not yet scenes: `windows-focus` (focus rectangles, `Cx::force_focus_rings`), `wi
 |---|---|---|---|
 | #2005: Windows accent | anomalyco/rune#3875 | Fixed | `Cx::accent()`; Windows' default where Rune reports its fallback |
 | #2006: "Always show scrollbars" | anomalyco/rune#3876 | Rune reads it | Nothing to read it yet: the panes draw no scroll bars |
-| #2007: `Menubar` keyboard model | anomalyco/rune#3877 | Open | Binds Alt, F10 and Alt+letter in `menubar.rs`, draws underlines |
+| #2007: `Menubar` keyboard model | anomalyco/rune#3877 | Fixed in the pin (b8dc90cf) | `menubar.rs` uses `El::on_menu_bar_key`; the shim is gone |
 | Native menu bar skips custom-titlebar windows | anomalyco/rune#3168 | By design | Draws its own bar in the band |
 | Caption buttons draw only in a Windows window | (not filed) | | `stand_in_caption` in scenes |
 | One-stroke focus ring | (not filed) | | 2-pt ring 1 pt out; the gap stands in for the inner stroke |
@@ -480,7 +479,6 @@ By owning issue; each item is in its section above.
   scroll bars once a pane draws them.
 - **#2025:** the pop-out's theme and accent; per-monitor DPI moves on hardware.
 - **#2013:** the Start menu shortcut and Scoop.
-- **#2007 (upstream):** Rune's `Menubar` keyboard model, then drop simee's bindings.
 
 ## Owner decisions
 
