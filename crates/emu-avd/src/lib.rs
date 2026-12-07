@@ -835,7 +835,7 @@ impl Env {
     }
 
     /// [`NewAvd::for_image`], with the form factor read from the image's own tag
-    /// ([`Env::avd_image_ids`]) rather than from the path, so an image kept outside the SDK's
+    /// (`Env::avd_image_ids`) rather than from the path, so an image kept outside the SDK's
     /// layout still gets its watch, TV or headset shape.
     pub fn new_avd_for_image(&self, name: &str, sysdir: &str) -> NewAvd {
         let Ok(image) = self.avd_image_ids(sysdir) else {
