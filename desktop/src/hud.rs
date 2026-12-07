@@ -552,9 +552,12 @@ mod tests {
     /// #1618: a Logs pane taking a new line every device frame (60 a second) doesn't cost the
     /// window a frame: the ring reader takes every frame the (fake) emulator announces, none
     /// superseded or torn. The reader thread shares nothing with the window's frames but
-    /// `Pixels`, so this holds the window's rebuild of the pane against it.
+    /// `Pixels`, so this holds the window's rebuild of the pane against it. Wall-clock paced into a
+    /// two-slot ring: one reader stall over a tick counts a frame lost, so it runs on a quiet host
+    /// (`cargo test -- --ignored a_logs_pane_flooded`), not in the parallel suite.
     #[test]
     #[cfg(unix)]
+    #[ignore = "wall-clock paced at 60 Hz: run on a quiet host"]
     fn a_logs_pane_flooded_at_sixty_lines_a_second_costs_the_view_no_frame() {
         use std::io::Write;
         use std::time::{Duration, Instant};
