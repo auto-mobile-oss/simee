@@ -37,6 +37,7 @@ impl Rig {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: Deadlines::default(),
+            native: None,
         }
     }
 

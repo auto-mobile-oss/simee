@@ -4,6 +4,7 @@
 pub mod a11y;
 pub mod accessibility;
 pub mod adb_server;
+pub mod adb_wire;
 pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;

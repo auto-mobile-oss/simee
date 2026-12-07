@@ -78,6 +78,7 @@ cat "$d/answer-$n"
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: crate::apps::Deadlines::default(),
+            native: None,
         };
         (dir, adb)
     }

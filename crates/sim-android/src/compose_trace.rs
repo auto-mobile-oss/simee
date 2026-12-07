@@ -232,7 +232,7 @@ impl Adb {
         let what = format!("adb -s {} exec-out perfetto", self.serial);
         let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
         let ran =
-            capture(Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &script]), None, limit, [MAX_TRACE, 1 << 16], &what);
+            capture(Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &script]), None, limit, [MAX_TRACE, 1 << 16], &what);
         let said = self.shell(&format!("cat {log}; rm -f {log}"), self.deadlines.query).unwrap_or_default();
         let ran = ran?;
         if ran.timed_out {
@@ -282,7 +282,7 @@ impl Adb {
                     return Err("the app's tracer flushed no trace".into());
                 }
                 capture(
-                    Command::new(&self.adb).args(["-s", &self.serial, "exec-out", &tails.join("; ")]),
+                    Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &tails.join("; ")]),
                     None,
                     self.deadlines.install,
                     [MAX_TRACE, 1 << 16],

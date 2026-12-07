@@ -1245,6 +1245,7 @@ mod tests {
                 bundletool: None,
                 pid_wait: Duration::from_millis(100),
                 deadlines: crate::apps::Deadlines::default(),
+                native: None,
             };
             let dir = root.join("avd/phone.avd/simee");
             (root, adb, auto.join("desktop-head-unit"), dir, fake)

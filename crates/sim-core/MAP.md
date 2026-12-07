@@ -8,6 +8,7 @@
 - `a11y/ios_wire.rs` (iOS observations as wire format v1 observe frames, #2180: `source: "axserver"`, structural node keys, `native.traits`, window ids from window keys, windows topmost by kind, `automation` on every frame; tests in `ios_wire_tests.rs`)
 - `a11y/watch.rs` (watch triggers, #2119: the causes a change carries and their merging, the debounce with its quiet and automation-mode settle rules, `Retry` (reading again, backing off, after a read in which a process failed), an iOS observation's structural and full hashes, the iOS helper's `watch`/`settle` frames, and `pokes`, the process's registry that hands simee's own input and app calls to a device's watchers; tests in `watch_tests.rs`)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `adb_wire.rs` (the adb wire protocol's host side, #2237: messages and checksums, the `CNXN`/`AUTH` handshake, one stream's `OPEN`/`OKAY`/`WRTE`/`CLSE`, `shell,v2` packets, `sync:` requests and replies, and the `adbkey.pub` public key structure; tests in `adb_wire_tests.rs`)
 - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
 - and `hprof.rs` (a heap dump's class histogram)
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)

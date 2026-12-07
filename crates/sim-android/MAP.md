@@ -4,6 +4,9 @@
 
 the Android backend's client: AVDs as labeled devices, system images as runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console client (`console.rs`) and the display socket client (`display.rs`)
 
+- `adb.rs` (how simee runs an adb operation on a device, #2237: `AdbOps` (`shell`, `push`, `pull`, `install`) over simee's own client or the `adb` binary, picked by `SIMEE_ADB` (`auto`: native for simee's emu, the binary as fallback when nothing ran; `native`; `binary`))
+- `adb/key.rs` (the host's adb key, `~/.android/adbkey`: loaded, or made in adb's format (2048-bit PKCS#8 PEM, mode 0600, and `adbkey.pub`), and adbd's token signed as adb signs it)
+- `adb/native.rs` (the native adb transport: TCP to emu's adb port beside any adb server, the handshake, `shell,v2`, `exec:`, `sync:` push and pull, install as push and `pm install`, kept connections and deadlines; tests against a fake adbd in `native_tests.rs`)
 - `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's processes for one window of recomposition and skip counts; docs/research/compose-inspector.md)
 - `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers started and stopped by broadcast, `perfetto` over `adb exec-out`)

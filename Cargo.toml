@@ -160,6 +160,12 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 rustls = { version = "=0.23.46", default-features = false, features = ["aws-lc-rs", "std"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+# The native adb transport's key (sim-android's `adb/key.rs`, #2237): loads and makes
+# `~/.android/adbkey` (PKCS#8 PEM, `encoding`) and signs adbd's token as PKCS#1 v1.5 over a SHA-1
+# digest given as is (`pkcs1v15`), which aws-lc-rs can't (its signing encodings are sealed and none
+# takes a SHA-1 digest). Pure Rust on crypto-bigint, constant-time, so every target and the
+# cross-target lints build it; `getrandom` for key generation and blinding.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15"] }
 # The roots HTTPS inspection checks origins against (sim-netshape's `inspect`,
 # #182): Mozilla's, as data (CDLA-Permissive-2.0). The proxy verifies an origin as a client would
 # before decrypting; one it can't verify passes through untouched.

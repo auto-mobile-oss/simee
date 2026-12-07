@@ -7,7 +7,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -89,42 +88,8 @@ pub(crate) trait Target: Shell {
 
 impl Target for Adb {
     fn push(&self, local: &Path, remote: &str) -> Result<(), String> {
-        let what = format!("adb -s {} push {} {remote}", self.serial, local.display());
-        let mut child = Command::new(&self.adb)
-            .args(["-s", &self.serial, "push"])
-            .arg(local)
-            .arg(remote)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{what}: {e}"))?;
-        // Read both streams on threads so a chatty adb can't fill a pipe while it is waited on.
-        let mut readers = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
-        let clock = HostClock;
-        let deadline = clock.now() + PUSH_TIMEOUT;
-        let status = loop {
-            match child.try_wait().map_err(|e| format!("{what}: {e}"))? {
-                Some(status) => break status,
-                None if clock.now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("`{what}` timed out after {PUSH_TIMEOUT:?}; stopped it"));
-                }
-                None => clock.sleep(Duration::from_millis(20)),
-            }
-        };
-        let text: String = readers.iter_mut().filter_map(Option::take).map(|r| r.join().unwrap_or_default()).collect();
-        if status.success() { Ok(()) } else { Err(format!("`{what}` failed: {}", text.trim())) }
+        self.push_file(local, remote, PUSH_TIMEOUT)
     }
-}
-
-fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = r.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    })
 }
 
 /// Dispatches [`METHODS`].
@@ -572,6 +537,7 @@ esac"#,
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         let files = host_files(&json!({"paths": [a]}), Platform::Android, Some(34)).expect("files");
         let r = add(&adb, Some(34), &files, "simee", &Fake::default()).expect("add");
