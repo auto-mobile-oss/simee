@@ -125,12 +125,31 @@ partitions, GPA mappings and vCPUs behind `winhvplatform.dll`.
   the local APIC in the platform, everything else in the VMM.
 - Guest RAM is host memory mapped with `WHvMapGpaRange` (the crate's `Partition::map`, `unsafe`
   because the host range must outlive the mapping). On Windows `emu-hvf`'s `GuestRam` is `VirtualAlloc`.
-- Exits: `HLT`, port I/O and unmapped memory are decoded (`Exit`); MSR, CPUID and exception exits come
-  with the first boot. Interrupt injection uses `WHvRequestInterrupt` (MSI-style: the IOAPIC's output).
+- Partition setup (`Config`) also turns on the extended exits: CPUID for the leaves in the exit list
+  (leaf 1, whose defaults carry each vCPU's APIC ID), MSRs the platform doesn't implement, and the
+  exceptions in an optional bitmap.
+- Exits (`Exit`): `HLT`, port I/O, unmapped memory, the interrupt window, CPUID, MSR, exceptions,
+  level-triggered APIC EOI and triple fault. The platform leaves `rip` on the exiting instruction;
+  the `complete_*` calls write the result and move it past (the exit context's instruction length).
+  An MMIO exit names the address but not the width or value, so `Vcpu::emulate_mmio` runs the
+  platform's instruction emulator (`winhvemulation.dll`, as QEMU's accelerator does), which calls
+  the VMM's handler for the access; `emulate_io` does the same for string port instructions.
+- CPUID and MSR policy (`cpuid_policy`, `msr_read_policy`): the platform's CPUID answers, with leaf 1
+  saying a hypervisor is present and offering only the APIC mode the partition emulates; reads of
+  unimplemented MSRs are 0 and writes are dropped, as KVM's `ignore_msrs` and QEMU's WHPX do.
+- Registers: `Vcpu::set_registers`/`registers` by name, `gp_registers`, and `set_long_mode`, which
+  takes `LongMode`: `x86/boot.rs`'s `LongModeState` field for field (`emu-whpx` doesn't depend on
+  `emu-vmm`; its `Segment` has the same fields and attribute layout, and the GDT base and limit
+  become a `Table`), plus a busy-TSS TR and an LDT for the long-mode entry checks.
+- Interrupt injection is `Partition::request_interrupt` (`WHvRequestInterrupt`: fixed, lowest
+  priority, NMI, INIT, SIPI; physical or logical destination; edge or level), the IOAPIC's and
+  MSIs' output, delivered by the platform's xAPIC or x2APIC.
 - A stop request reaches a vCPU inside the guest through `WHvCancelRunVirtualProcessor`.
 
-Not in this crate yet: register get/set (`LongModeState` into `WHvSetVirtualProcessorRegisters`),
-interrupt injection, MSR and CPUID policy, partition reset, and the XSAVE state a snapshot needs.
+Tested on GitHub's hosted Windows runners (`.github/workflows/windows-hypervisor-probe.yml`): a guest
+entered in long mode writes to port `0x3f8`, stores to and loads from unmapped memory, takes an
+injected interrupt in its IDT handler, and reads the CPUID policy. Not in this crate yet: partition
+reset and the XSAVE state a snapshot needs.
 
 ### VMX on Hypervisor.framework (Intel Macs, #242)
 
@@ -156,10 +175,10 @@ claim about that backend.
    PIIX3 at 00:01.0) and `virtio/pci.rs` (modern virtio-pci, QEMU's BAR layout, MSI-X through
    `irq::MsiSink`, INTx as fallback), unit-tested; wiring them to the port bus and the IOAPIC is the
    machine's job.
-4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy; the x86 machine and `hv_whpx`.
+4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy (done, #2248); the x86 machine and `hv_whpx`.
 5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
-   host or CI runner (GitHub's `windows-latest` has no nested virtualization, so likely a documented
-   host first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
+   host or CI runner (the #2235 probe found WHPX available on hosted `windows-latest` and
+   `windows-2022` x64 runners, so CI first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
    comparison the benchmark rules ask for.
 6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
 7. #242 on the same model, with a VMM local APIC.
