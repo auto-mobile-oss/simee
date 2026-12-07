@@ -1765,7 +1765,8 @@ around, turns and Recenter included) and ⌘S; its console
 results and errors show on its own status line. It has a [right sidebar](#the-right-sidebar) of
 its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
 440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for
-its device on API lanes of its own, and the other panes say they're the main window's. It is saved
+its device on API lanes of its own, and the other panes say they're the main window's. Its tools
+stay docked in that sidebar: no separate tool window follows a pop-out (#287). It is saved
 by device. Its Logs pane on an Android device reads the guest's log on its own lane too
 ([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
