@@ -38,6 +38,17 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
     }
 }
 
+/// Bytes the filesystem allocated to `file`, so a sparse file counts its data only: `st_blocks` on
+/// unix, the allocation size on Windows (std has neither there). Other hosts report the length.
+pub fn allocated_bytes(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512);
+    #[cfg(windows)]
+    return windows::allocated_bytes(file);
+    #[cfg(not(any(unix, windows)))]
+    return Ok(file.metadata()?.len());
+}
+
 /// Whether `e` says the filesystem has no holes (as opposed to a bad range or descriptor).
 pub fn is_unsupported(e: &io::Error) -> bool {
     if e.kind() == io::ErrorKind::Unsupported {
@@ -250,6 +261,23 @@ mod tests {
         assert_eq!(back.len(), 3 * 65536, "length unchanged");
         assert!(back[65536..2 * 65536].iter().all(|&b| b == 0), "hole reads as zeroes");
         assert!(back[2 * 65536..].iter().all(|&b| b == 0xab));
+    }
+
+    #[test]
+    fn a_punched_file_allocates_less() {
+        let path = std::env::temp_dir().join(format!("emu-sparse-alloc-{}", std::process::id()));
+        std::fs::write(&path, vec![0xabu8; 4 << 20]).expect("fill");
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        f.sync_all().expect("sync");
+        let before = allocated_bytes(&f).expect("before");
+        let punched = punch_hole(&f, 1 << 20, 2 << 20);
+        let after = allocated_bytes(&f).expect("after");
+        let _ = std::fs::remove_file(&path);
+        assert!(before >= 4 << 20, "{before}");
+        match punched {
+            Ok(()) => assert!(before - after >= 1 << 20, "allocated {before} -> {after}"),
+            Err(e) => assert!(is_unsupported(&e), "{e}"),
+        }
     }
 
     #[test]

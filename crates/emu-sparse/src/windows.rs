@@ -1,10 +1,12 @@
 //! Windows's hole punch: `FSCTL_SET_SPARSE` then `FSCTL_SET_ZERO_DATA` through `DeviceIoControl`.
-//! This file's two `unsafe` calls are the crate's only ones on Windows.
+//! `allocated_bytes` reads the file's allocation size with `GetFileInformationByHandleEx`. This
+//! file's two `unsafe` functions are the crate's only ones on Windows.
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA};
 
@@ -38,4 +40,21 @@ fn control(handle: HANDLE, code: u32, input: *const std::ffi::c_void, input_len:
     // `returned` is written before it returns.
     let ok = unsafe { DeviceIoControl(handle, code, input, input_len, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) };
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Bytes the filesystem allocated to `file` (`FILE_STANDARD_INFO.AllocationSize`), so a sparse
+/// file counts its data only.
+#[allow(unsafe_code)]
+pub(crate) fn allocated_bytes(file: &File) -> io::Result<u64> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut info = FILE_STANDARD_INFO { AllocationSize: 0, EndOfFile: 0, NumberOfLinks: 0, DeletePending: false, Directory: false };
+    let size = std::mem::size_of::<FILE_STANDARD_INFO>() as u32;
+    // SAFETY: `handle` is the live handle `AsRawHandle` returned for a `File` the caller borrows
+    // for the whole call; FileStandardInfo writes one FILE_STANDARD_INFO into `info`, a live local
+    // of exactly `size` bytes.
+    let ok = unsafe { GetFileInformationByHandleEx(handle, FileStandardInfo, (&raw mut info).cast(), size) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::try_from(info.AllocationSize).unwrap_or(0))
 }
