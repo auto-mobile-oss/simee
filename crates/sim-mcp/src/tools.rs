@@ -88,6 +88,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",
+    // A software render of the timeline, frame by frame, and its encode: minutes for a long take.
+    "scene_record",
     // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
     "record_start",
     // Arming waits for the encoder's first IDR, as `record_start` does.

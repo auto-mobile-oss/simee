@@ -521,8 +521,8 @@ enum Cmd {
         json: bool,
     },
     /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
-    /// side), and print how old it is. A device that is off answers with the frame kept before it
-    /// shut down.
+    /// side), and print how old it is. A running device with none kept yet is captured now. A
+    /// device that is off answers with the frame kept before it shut down.
     Thumbnail {
         device: String,
         /// Where to write the PNG.
@@ -2188,7 +2188,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not refreshed: {e}")?;
             }
             if r["captured_ms"].is_null() {
-                anyhow::bail!("{} has no frame yet", r["device"].as_str().unwrap_or("the device"));
+                anyhow::bail!("{}", no_thumbnail(&r));
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
@@ -3081,6 +3081,17 @@ fn form_factors_text(rows: &Value) -> String {
 }
 
 /// `safe-area`'s lines: the source and turn, the insets in pixels and points, each cutout.
+/// Why `thumbnail` has no frame to write: a device that is off and had none kept, or a running
+/// device whose capture failed (its reason already printed as "not refreshed").
+fn no_thumbnail(r: &Value) -> String {
+    let device = r["device"].as_str().unwrap_or("the device");
+    if r["running"] == true {
+        format!("{device} has no frame: its screen couldn't be captured")
+    } else {
+        format!("{device} is off and has no kept frame: one is kept when simee shuts it down, or by `simee thumbnail` while it runs")
+    }
+}
+
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
@@ -3393,6 +3404,14 @@ mod tests {
             }
             _ => panic!("not exec"),
         }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_says_whether_the_device_is_off() {
+        let off = no_thumbnail(&json!({"device": "pixel", "running": false, "captured_ms": null}));
+        assert!(off.starts_with("pixel is off and has no kept frame"), "{off}");
+        let failed = no_thumbnail(&json!({"device": "pixel", "running": true, "captured_ms": null}));
+        assert_eq!(failed, "pixel has no frame: its screen couldn't be captured");
     }
 
     #[test]

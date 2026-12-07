@@ -19,8 +19,10 @@ pub mod camera;
 pub mod describe;
 pub mod ease;
 pub mod frame;
+pub mod motion;
 pub mod pick;
 pub mod raster;
+pub mod record;
 pub mod timeline;
 
 use std::collections::BTreeMap;

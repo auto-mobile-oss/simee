@@ -519,6 +519,8 @@ pub fn labels(steps: &[Planned]) -> Vec<&str> {
 
 fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
+    // A failed step doesn't stop the rest (scripts/check.sh does the same): the list is the end of the run.
+    let mut failed: Vec<&str> = Vec::new();
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
@@ -538,11 +540,11 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         Ok(_) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
                             print_fix(step);
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                         Err(e) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                     }
                     continue;
@@ -556,15 +558,19 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
                         println!("\n  rerun: {}", rerun(step));
                         print_fix(step);
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                     Err(e) => {
                         println!("FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.program, rerun(step));
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                 }
             }
         }
+    }
+    if !failed.is_empty() {
+        println!("check: FAILED: {} step(s): {}", failed.len(), failed.join(", "));
+        return Err(Failure::Check);
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
