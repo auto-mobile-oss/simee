@@ -226,3 +226,7 @@ menu that opens the desktop, and `scoop uninstall simee` removes it. `autoupdate
 need no change: the zip keeps its name and layout, and the desktop is inside it. If the manifest
 lists files in `bin` by a `simee-v$version-x86_64-pc-windows-msvc` subdirectory, the shortcut
 target takes the same `extract_dir`-relative path as `simee.exe`.
+
+`windows-install.yml` installs each release through the bucket's manifest on a fresh runner
+(#2252). Until the bucket carries `shortcuts`, that check adds the entry above to its copy and
+warns, so the warning in a release's run is the reminder to make this change.

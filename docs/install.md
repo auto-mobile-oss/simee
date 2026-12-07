@@ -49,7 +49,10 @@ The `.msi` installs for the current user only, with no administrator prompt, int
 `simee-desktop.exe`. It adds that folder to your user `PATH` (open a new terminal to pick it up)
 and a **simee** entry to the Start menu, which opens the desktop. A newer `.msi` replaces the
 installed version; **Settings → Apps → Installed apps → simee → Uninstall** removes it, its
-Start menu entry and its `PATH` entry.
+Start menu entry and its `PATH` entry. Uninstalling (the MSI or `scoop uninstall simee`) leaves
+`%LOCALAPPDATA%\simee`, simee's state folder (your devices' records, recordings, the desktop's
+settings): delete it by hand to remove everything. CI installs, opens and uninstalls each release
+both ways on a fresh Windows runner ([development.md](development.md#developing-on-windows)).
 
 The installer and the programs are not yet code-signed, so SmartScreen stops the first run with
 "Windows protected your PC": choose **More info**, then **Run anyway**. The same applies to
