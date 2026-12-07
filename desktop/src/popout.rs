@@ -3223,7 +3223,11 @@ fn press(w: &mut Window, button: Button, t: f64, tx: &mut Tx) {
     let Some(d) = &w.device else { return };
     if let Some(sc) = &d.screen {
         match button.android_key() {
-            Some(key) => sc.key(key),
+            Some(key) => {
+                if let Err(e) = sc.key(key) {
+                    w.status = Some(crate::controls::failure(button.as_str(), e));
+                }
+            }
             None => w.status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
         }
         return;

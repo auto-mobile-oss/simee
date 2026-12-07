@@ -302,10 +302,17 @@ impl Screen {
     }
 
     fn send(&self, input: &Input) {
+        self.try_send(input);
+    }
+
+    /// Whether the display socket took the line.
+    fn try_send(&self, input: &Input) -> bool {
         let mut link = self.link.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if link.send(input).is_err() {
+        let sent = link.send(input).is_ok();
+        if !sent {
             self.alive.store(false, Ordering::Relaxed);
         }
+        sent
     }
 
     /// A touch at device pixels.
@@ -334,9 +341,9 @@ impl Screen {
     }
 
     /// Presses and releases a key by console name or Linux keycode.
-    pub fn key(&self, name: &str) {
+    pub fn key(&self, name: &str) -> Result<(), String> {
         crate::record::note_key(&self.udid, name);
-        self.send(&Input::Key(name.to_owned()));
+        if self.try_send(&Input::Key(name.to_owned())) { Ok(()) } else { Err("the emulator's display socket is closed".into()) }
     }
 
     /// Turns the rotary input.
