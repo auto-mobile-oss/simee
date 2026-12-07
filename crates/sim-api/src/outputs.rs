@@ -385,6 +385,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             devices?: [string], timeline?: [{at_ms: number, step: number, set: object}], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
+    (
+        "scene_record",
+        r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
+            stopping?: boolean, stopped?: boolean}"#,
+    ),
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load}"),

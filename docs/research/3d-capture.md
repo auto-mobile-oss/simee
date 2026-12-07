@@ -268,8 +268,8 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
 
 | Field | Status |
 | --- | --- |
-| `output` (`fps`, `size`, `renderer`, `path`, `frames_dir`) | proposed (gap 4) |
-| `source` (`synthetic`, `live`, `{"recording": "<id>"}`, `{"recording": "perform"}`) | proposed (gap 3) |
+| `output` (`fps`, `width`, `height`, `renderer`, `path`, `frames_dir`) | built, software path (#2155; `width` and `height` as `scene_render` takes them, `gpu` refused until phase 4) |
+| `source` (`synthetic`, `live`, `{"recording": "<id>"}`) | built (#2155); `{"recording": "perform"}` proposed (gap 3) |
 | `studio` | proposed (gap 1) |
 | step `lens_mm`, `focus`, `focus_mm`, `f_number` | proposed (gap 1) |
 | step `ease` | proposed (gap 5) |
@@ -298,7 +298,7 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
    Rune's `--video` and `--out`. Add `ease`. The smallest useful demo: `phone_tour` and
    `foldable_tour` as 1080p MP4s from one command, replacing the orbit-drag input scripts in
    `scripts/media/loops.sh`. Synthetic screens.
-2. **`scene_record`, software path.** Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
+2. **`scene_record`, software path** (done, #2155: `sim_core::scene::motion` and `::record`, `sim_encode::offline`, `sim-api`'s `scene_record.rs`; docs/api.md "Recording a timeline"). Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
    plan per frame, raster, encode with `sim-encode`, mux with `sim_core::fmp4`. Sources:
    synthetic and a recording (frame-exact). An MCP client gets a video on any host.
 3. **Lens and depth of field.** `lens_mm`, `focus`, `f_number` in `sim_core::scene::camera`;

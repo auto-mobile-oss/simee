@@ -359,6 +359,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          how far the run is, and `stop` ends it at its next step (the scene stays where it is). One run at a time per process",
     ),
     (
+        "scene_record",
+        "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
+        "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
+         `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run. Each step \
+         is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
+         is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
+         OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
+         sequence (`frame-000001.png`, ...), either or both. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
+         (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
+         (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
+         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take restarts a motion only when its target changes; the desktop window restarts every motion on \
+         each scene change, so steps that overlap can land at different times in the window and in a take (#2309). One take at a time \
+         per process",
+    ),
+    (
         "scene_describe",
         "device, width?(1280), height?(800), hinge?; iOS: set?",
         "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene \
@@ -2078,6 +2096,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "scene_tap",
     // A scripted run of the scene: `scene_set` on a timeline (#254).
     "scene_play",
+    // The timeline rendered to a video in software.
+    "scene_record",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -3761,6 +3781,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // The device's body, finish and turn: resolved there.
         m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
         "scene_play" => crate::scene_play::call(s, p),
+        "scene_record" => crate::scene_record::call(s, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -4198,7 +4219,7 @@ pub(crate) mod tests {
 
     /// [`android_session`] under `/tmp`, for a fake emulator: its display socket's path must fit
     /// a unix socket address (104 bytes on macOS).
-    fn short_android_session(tag: &str) -> (Session, std::path::PathBuf) {
+    pub(crate) fn short_android_session(tag: &str) -> (Session, std::path::PathBuf) {
         android_session_in(std::path::Path::new("/tmp"), tag)
     }
 
@@ -6622,6 +6643,10 @@ pub(crate) mod tests {
         (
             "scene_play",
             "wants a `script`, a `demo`, `stop` or `status`, none required alone, and plays on a clock: scene_play/tests.rs runs it",
+        ),
+        (
+            "scene_record",
+            "wants a `device`, an `output` and a `script` or a `demo`, and renders frames on a clock: scene_record/tests.rs runs it",
         ),
         ("shutdown", "signals the advertised process, which is this one"),
         ("delete", "refuses a running device before it reads parameters"),
