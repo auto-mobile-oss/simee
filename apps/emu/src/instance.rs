@@ -1187,6 +1187,20 @@ fn sound(xr: bool, car: bool, feature: bool) -> bool {
     }
 }
 
+/// The ranchu audio HAL's switch (`ro.boot.audio.tinyalsa.simulate_input`) that makes the
+/// built-in mic a generated tone instead of ALSA card 0's capture PCM.
+const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
+
+/// Whether the guest's mic is the HAL's generated tone ([`SIMULATE_INPUT`]): API 30, whose only
+/// sound driver is Intel HDA, which emu doesn't model (stock does; #2269), so it has no card 0.
+/// Without it the HAL asserts (`!mSource`) and restarts each time something opens the mic, about
+/// every 5 s, leaving a tombstone each time (#2094); playback already falls back to a null sink.
+/// API 29's HAL is the older `audio.primary.goldfish`, which doesn't read the switch (with no card
+/// it opens no device at all), and API 31 and later are left alone.
+fn simulated_mic(api: Option<u32>) -> bool {
+    api == Some(30)
+}
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     let mut bc = BootConfig::new();
@@ -1226,6 +1240,9 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         for (k, v) in guest_graphics(&guest_egl(avd), AngleImage::of(avd)) {
             bc.set(k, v);
         }
+    }
+    if simulated_mic(avd.api_level()) {
+        bc.set(SIMULATE_INPUT, "1");
     }
     if opts.no_boot_anim {
         bc.set("androidboot.debug.sf.nobootanimation", "1");
@@ -1719,6 +1736,26 @@ mod tests {
         assert!(new.cmdline.split(' ').any(|w| w == "bootconfig") && !new.cmdline.contains("qemu.avd_name"), "{}", new.cmdline);
         let phone = plan(&s, "phone");
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
+    }
+
+    /// API 30 has no sound card under emu, so its audio HAL gets a generated mic instead of
+    /// aborting on card 0's capture PCM (#2094); no other image is told to.
+    #[test]
+    fn only_api_30_gets_the_simulated_mic() {
+        let s = sdk("mic");
+        add_image(&s, "q", 29, "");
+        add_image(&s, "r", 30, "");
+        add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
+        let words = |name: &str| plan(&s, name).cmdline.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let switch = format!("{SIMULATE_INPUT}=1");
+        assert!(words("r").contains(&switch), "API 30 takes it on its command line");
+        assert!(!words("q").contains(&switch), "API 29's HAL doesn't read it");
+        for name in ["s", "phone", "car", "glasses"] {
+            let p = plan(&s, name);
+            assert_eq!(p.bootconfig.get(SIMULATE_INPUT), None, "{name}");
+            assert!(!p.cmdline.contains(SIMULATE_INPUT), "{name}: {}", p.cmdline);
+        }
+        assert!(!simulated_mic(None), "no API level: taken as new");
     }
 
     #[test]
