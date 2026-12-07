@@ -600,8 +600,8 @@ mod tests {
         assert_eq!((lift.phase, lift.point), (Phase::Up, Point::new(600.0, 1346.0)));
         // Past the lead the finger only moves on, never back toward the touch.
         assert!(s[1..].windows(2).all(|w| w[1].point.y >= w[0].point.y), "{s:?}");
-        let travelled = lift.point.y - s[1].point.y;
-        assert!((travelled - 10.0).abs() < 1e-9, "{travelled}");
+        let traveled = lift.point.y - s[1].point.y;
+        assert!((traveled - 10.0).abs() < 1e-9, "{traveled}");
     }
 
     #[test]
