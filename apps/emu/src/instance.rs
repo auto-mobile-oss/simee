@@ -2196,8 +2196,33 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         }
     }
 
+    /// Runs `body` as test `name` of this module in a process of its own: this binary again,
+    /// with only that test. A claim's lock is shared with every child spawned while it is open
+    /// (spawning copies the file table before the exec closes it), so in the harness, where
+    /// other tests spawn children at any moment, a dropped claim can stay held for as long as
+    /// such a child takes to exec. Alone, a test sees a dropped claim freed at once.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const ALONE: &str = "SIMEE_EMU_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|v| v == name) {
+            return body();
+        }
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, m)| m);
+        let exe = std::env::current_exe().expect("test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture", "--test-threads=1"])
+            .env(ALONE, name)
+            .output()
+            .expect("running the test alone");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{name} alone: {}\n{text}", out.status);
+    }
+
     #[test]
     fn parallel_launches_claim_distinct_ports() {
+        in_own_process("parallel_launches_claim_distinct_ports", parallel_launches_claim_distinct_ports_alone);
+    }
+
+    fn parallel_launches_claim_distinct_ports_alone() {
         let dir = std::env::temp_dir().join(format!("emu-ports-{}", std::process::id()));
         // Sixteen launches at once, every pair probing free: each gets its own pair.
         let picked: Vec<(u16, std::fs::File)> = std::thread::scope(|s| {
@@ -2221,6 +2246,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[test]
     fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        in_own_process("a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses", a_configured_range_alone);
+    }
+
+    fn a_configured_range_alone() {
         let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
         let range = emu_avd::parse_ports("5700-5704").expect("range");
         // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.
