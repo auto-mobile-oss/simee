@@ -417,7 +417,7 @@ fn event(info: &ConsoleInfo, words: &[&str]) -> String {
 /// capture the display stream shares, so a screenshot of a frame already streamed reads nothing
 /// back.
 fn screenshot(info: &ConsoleInfo, path: Option<&str>) -> String {
-    let Some(display) = &info.display else { return "KO: no display (started with -gpu off?)".into() };
+    let Some(display) = &info.display else { return "KO: no display (no renderer installed?)".into() };
     if display.frames() == 0 {
         return "KO: no frame presented yet".into();
     }
@@ -2728,7 +2728,7 @@ mod tests {
             Ok(exact.into())
         );
         assert_eq!(sim_core::clipboard::MAX_BYTES, emu_vmm::pipe::clipboard::MAX);
-        assert_eq!(run(&info, "screenshot"), "KO: no display (started with -gpu off?)");
+        assert_eq!(run(&info, "screenshot"), "KO: no display (no renderer installed?)");
     }
 
     /// sim-android's typed controls (#160) against this console: every command it formats is one

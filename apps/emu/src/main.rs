@@ -488,7 +488,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = env.load(name)?;
-    let renderer = if cfg!(boots) { instance::renderer(&avd, opts) } else { None };
+    let renderer = if cfg!(any(hv_hvf, soft)) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
     let missing = plan.missing();
