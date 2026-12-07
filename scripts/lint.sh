@@ -7,7 +7,8 @@
 #
 # Each tool, and what it reads:
 #   - shellcheck: every shell script in the tree (.shellcheckrc)
-#   - shfmt: the same scripts, as a diff against the style .editorconfig sets
+#   - shfmt: the same scripts, as a diff against the style .editorconfig sets. When the local
+#     version differs from the one CI pins, only the scripts changed since the merge base
 #   - lychee: the Markdown's links to files in the tree and their anchors, offline (lychee.toml)
 #   - typos: code and docs (_typos.toml)
 #   - actionlint: the workflows, with shellcheck over their `run:` blocks when it is installed
@@ -40,6 +41,38 @@ shell_files() {
   done | xargs -0 shfmt --apply-ignore -f
 }
 
+# The shfmt version CI pins (.github/workflows/ci.yml's docs-scripts job). A different local one
+# formats some constructs differently (3.15 wants `;` before a one-line function's `}`), so on a
+# mismatch shfmt only judges the scripts this change touches, and says so (#2322).
+pinned_shfmt() {
+  sed -n 's/.*shfmt@\([0-9][0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1
+}
+# Shell scripts changed since the merge base with origin/main, plus uncommitted and new ones.
+changed_shell_files() {
+  local base changed
+  base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || echo HEAD)
+  changed=$( (
+    git diff --name-only "$base"...HEAD
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  ) 2>/dev/null | sort -u)
+  shell_files | while IFS= read -r f; do
+    grep -qxF "$f" <<<"$changed" && printf '%s\n' "$f"
+  done
+}
+run_shfmt() {
+  local pin have files
+  pin=$(pinned_shfmt)
+  have=$(shfmt --version 2>/dev/null | sed 's/^v//')
+  if [[ -z $pin || $pin == "$have" ]]; then
+    shell_files | xargs shfmt -d
+    return
+  fi
+  echo "lint: shfmt: local $have, CI pins $pin; checking only the scripts changed since the merge base (CI checks them all)" >&2
+  files=$(changed_shell_files)
+  [[ -z $files ]] || printf '%s\n' "$files" | xargs shfmt -d
+}
+
 failed=0
 for tool in "${tools[@]}"; do
   needs=("$tool")
@@ -59,7 +92,7 @@ for tool in "${tools[@]}"; do
   fi
   case $tool in
     shellcheck) shell_files | xargs shellcheck ;;
-    shfmt) shell_files | xargs shfmt -d ;;
+    shfmt) run_shfmt ;;
     lychee) lychee . ;;
     typos) typos ;;
     actionlint) actionlint ;;
