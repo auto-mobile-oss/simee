@@ -62,6 +62,7 @@ sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["open
 
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
+emu-avd = { package = "simee-emu-avd", path = "../crates/emu-avd" }
 png = { version = "0.17", default-features = false }
 # The environment's per-frame tests count the allocations a frame makes (none, #1440): a global
 # allocator counting this thread's, installed in the test binaries only.
