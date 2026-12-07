@@ -8,6 +8,12 @@
 //!   HPET), built for a CPU count and placed at a guest address.
 //! - [`boot`]: the 64-bit Linux boot protocol: reading a bzImage's setup header, the e820 map, the
 //!   zero page, the GDT and identity page tables, and the vCPU state the kernel is entered with.
+//! - [`inject`]: the injection seam: [`inject::Interrupt`] messages a WHPX or VMM local APIC delivers.
+//! - [`ioapic`]: the IOAPIC's registers and redirection table, and `gsi(n)` lines into it.
+//! - [`hpet`]: the HPET's counter and comparators on the guest clock, raising IOAPIC inputs.
 pub mod acpi;
 pub mod boot;
+pub mod hpet;
+pub mod inject;
+pub mod ioapic;
 pub mod layout;
