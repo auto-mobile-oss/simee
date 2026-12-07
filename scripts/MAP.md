@@ -4,6 +4,7 @@
 
 - `android-bench.sh`
 - `android-jank.sh` (frame pacing under launcher swipes)
+- `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
