@@ -1,0 +1,95 @@
+name: Windows hypervisor probe
+
+# Whether GitHub's hosted Windows runners can run a guest under the Windows Hypervisor Platform
+# (#247): the answer decides whether emu's Windows backend, and later an Android device and API
+# exploration on Windows, can run on hosted runners or needs a self-hosted Windows machine. It
+# reports and never fails on a missing hypervisor: the step summary has the host's virtualization
+# facts, the optional features, and on x64 emu-whpx's own probe (`whpx: ...`), whose
+# `cancel_stops_a_run_in_progress` test runs a vCPU when the platform is there.
+# windows-11-arm (Snapdragon) is in the matrix for #247's option 2, arm64 guests on Windows on Arm;
+# emu-whpx is x86_64 only, so that leg reports the host facts alone.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/emu-whpx/**"
+      - ".github/workflows/windows-hypervisor-probe.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/emu-whpx/**"
+      - ".github/workflows/windows-hypervisor-probe.yml"
+
+concurrency:
+  group: windows-hypervisor-probe-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Host virtualization facts
+        shell: pwsh
+        run: |
+          $out = [System.Collections.Generic.List[string]]::new()
+          $out.Add("## ${{ matrix.runner }}")
+          $out.Add('')
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $out.Add("- OS: $($os.Caption) $($os.Version) ($($os.OSArchitecture))")
+          $out.Add("- Model: $($cs.Manufacturer) $($cs.Model)")
+          $out.Add("- HypervisorPresent: $($cs.HypervisorPresent)")
+          foreach ($p in Get-CimInstance Win32_Processor) {
+            $out.Add("- CPU: $($p.Name), $($p.NumberOfLogicalProcessors) logical; VirtualizationFirmwareEnabled=$($p.VirtualizationFirmwareEnabled), VMMonitorModeExtensions=$($p.VMMonitorModeExtensions), SLAT=$($p.SecondLevelAddressTranslationExtensions)")
+          }
+          try {
+            $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+            $out.Add("- VBS: VirtualizationBasedSecurityStatus=$($dg.VirtualizationBasedSecurityStatus), AvailableSecurityProperties=$($dg.AvailableSecurityProperties -join ',')")
+          } catch { $out.Add("- VBS: not readable ($($_.Exception.Message))") }
+          foreach ($f in 'HypervisorPlatform', 'VirtualMachinePlatform', 'Microsoft-Hyper-V', 'Microsoft-Hyper-V-Hypervisor') {
+            try {
+              $st = (Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop).State
+            } catch { $st = "not readable ($($_.Exception.Message))" }
+            $out.Add("- Optional feature ${f}: $st")
+          }
+          $dll = Test-Path "$env:SystemRoot\System32\WinHvPlatform.dll"
+          $out.Add("- WinHvPlatform.dll present: $dll")
+          $out.Add('')
+          $out.Add('```')
+          (systeminfo | Select-String -Pattern 'Hyper-V|hypervisor|Virtualization' -Context 0,4) | ForEach-Object { $out.Add($_.ToString()) }
+          $out.Add('```')
+          $out | ForEach-Object { Write-Host $_ }
+          $out | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - if: ${{ matrix.runner != 'windows-11-arm' }}
+        uses: ./.github/actions/rust-toolchain
+      # emu-whpx's tests: the probe report (ignored elsewhere) and, where the platform is present,
+      # a vCPU that runs and is canceled. A test failure fails the leg; a missing hypervisor doesn't.
+      - name: emu-whpx probe
+        if: ${{ matrix.runner != 'windows-11-arm' }}
+        shell: pwsh
+        run: |
+          $log = cargo test --locked -p simee-emu-whpx -- --include-ignored --nocapture --test-threads 1 2>&1
+          $code = $LASTEXITCODE
+          $log | ForEach-Object { Write-Host $_ }
+          $line = ($log | Select-String -Pattern '^whpx: ' | Select-Object -First 1)
+          if (-not $line) { $line = 'whpx: no report (see the log)' }
+          "`n**emu-whpx:** ``$line`` (cargo test exit $code)`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $code
