@@ -65,7 +65,9 @@ pub trait GuestNanos: Send + Sync {
 
 impl GuestNanos for GuestClock {
     /// The host's monotonic clock moved by however far the guest's clock leads it (freezes,
-    /// steps and rates, #187).
+    /// steps and rates, #187). The two are separate reads, so while the clock is frozen or runs
+    /// at another rate this can step back by the time between them; [`Hpet`] clamps what it
+    /// reads to never go back.
     fn now_ns(&self) -> u64 {
         sim_hostclock::mono_ns().saturating_add_signed(self.lead_ns())
     }
@@ -95,12 +97,21 @@ struct State {
     counter: u64,
     enabled_at: u64,
     timers: [Timer; N],
+    /// The latest time read: a reading behind it (two threads' reads landing out of order, or
+    /// the guest clock's own jitter) is taken as no time passed, so the counter never runs back.
+    last_now: u64,
 }
 
 /// A line change to make once the state lock is released.
 type Action = (usize, bool);
 
 impl State {
+    /// `raw`, read under the state lock, clamped to never go back.
+    fn now(&mut self, raw: u64) -> u64 {
+        self.last_now = self.last_now.max(raw);
+        self.last_now
+    }
+
     fn enabled(&self) -> bool {
         self.config & ENABLE_CNF != 0
     }
@@ -266,6 +277,10 @@ impl State {
 /// The HPET block. Its inputs are lines into the IOAPIC, indexed by GSI.
 pub struct Hpet {
     state: Mutex<State>,
+    /// Held from computing line changes until they are made, so they reach the lines in the
+    /// order the state changed: a guest's status clear can't be overtaken by an earlier raise
+    /// and leave a level line stuck high. Taken before `state`, and released after it.
+    lines: Mutex<()>,
     clock: Arc<dyn GuestNanos>,
     gsis: Vec<Arc<dyn IrqLine>>,
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -280,7 +295,8 @@ impl Hpet {
     /// passes `ioapic.gsi(n)` for every input, or its own line where a PIC shares one).
     pub fn new(clock: Arc<dyn GuestNanos>, gsis: Vec<Arc<dyn IrqLine>>) -> Hpet {
         Hpet {
-            state: Mutex::new(State { config: 0, isr: 0, counter: 0, enabled_at: 0, timers: [Timer::default(); N] }),
+            state: Mutex::new(State { config: 0, isr: 0, counter: 0, enabled_at: 0, timers: [Timer::default(); N], last_now: 0 }),
+            lines: Mutex::new(()),
             clock,
             gsis,
             waker: Mutex::new(None),
@@ -295,10 +311,11 @@ impl Hpet {
     /// Fires every timer that came due, and returns the guest time (in [`GuestNanos`]'s
     /// nanoseconds) to poll again at, or `None` while no timer is armed.
     pub fn poll(&self) -> Option<u64> {
-        let now = self.clock.now_ns();
         let mut out = Vec::new();
+        let _lines = locked(&self.lines);
         let next = {
             let mut s = locked(&self.state);
+            let now = s.now(self.clock.now_ns());
             s.sync(now, &mut out);
             s.update_lines(&mut out);
             s.next_deadline(now)
@@ -307,7 +324,8 @@ impl Hpet {
         next
     }
 
-    /// Drives lines outside the state lock: an IOAPIC delivers while it is called.
+    /// Drives lines outside the state lock (an IOAPIC delivers while it is called), under the
+    /// lines lock the caller holds.
     fn apply(&self, out: Vec<Action>) {
         for (gsi, level) in out {
             if let Some(line) = self.gsis.get(gsi) {
@@ -327,22 +345,29 @@ fn split(offset: u64, len: usize) -> (u64, u32, u64) {
 impl MmioDevice for Hpet {
     fn read(&self, offset: u64, data: &mut [u8]) {
         let (reg, shift, _) = split(offset, data.len());
-        let v = locked(&self.state).read(reg, self.clock.now_ns());
+        let v = {
+            let mut s = locked(&self.state);
+            let now = s.now(self.clock.now_ns());
+            s.read(reg, now)
+        };
         set_le(data, v >> shift);
     }
 
     fn write(&self, offset: u64, data: &[u8]) {
         let (reg, shift, mask) = split(offset, data.len());
         let val = le_value(data) << shift;
-        let now = self.clock.now_ns();
         let mut out = Vec::new();
         {
-            let mut s = locked(&self.state);
-            s.sync(now, &mut out);
-            s.write(reg, val, mask, now);
-            s.update_lines(&mut out);
+            let _lines = locked(&self.lines);
+            {
+                let mut s = locked(&self.state);
+                let now = s.now(self.clock.now_ns());
+                s.sync(now, &mut out);
+                s.write(reg, val, mask, now);
+                s.update_lines(&mut out);
+            }
+            self.apply(out);
         }
-        self.apply(out);
         let waker = locked(&self.waker).clone();
         if let Some(wake) = waker {
             wake();
@@ -371,6 +396,11 @@ mod tests {
     impl FakeClock {
         fn advance(&self, ns: u64) {
             self.0.fetch_add(ns, Ordering::SeqCst);
+        }
+
+        /// Moves the clock back by `ns`: a reading taken earlier and used late.
+        fn rewind(&self, ns: u64) {
+            self.0.fetch_sub(ns, Ordering::SeqCst);
         }
     }
 
@@ -568,6 +598,84 @@ mod tests {
         }));
         w32(&r.hpet, GEN_CONF, ENABLE_CNF as u32);
         assert_eq!(woke.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_reading_behind_the_last_one_fires_nothing_and_the_counter_never_runs_back() {
+        let r = rig(&[]);
+        w64(&r.hpet, conf(2), TN_INT_ENB | TN_32BIT | 20 << TN_ROUTE_SHIFT);
+        w64(&r.hpet, conf(0), TN_INT_ENB | TN_PERIODIC | TN_VAL_SET | TN_32BIT | 2 << TN_ROUTE_SHIFT);
+        w32(&r.hpet, GEN_CONF, ENABLE_CNF as u32);
+        r.clock.advance(1_000);
+        let now = r32(&r.hpet, MAIN_COUNTER);
+        // A vCPU arms both comparators at T + 50 ns...
+        w32(&r.hpet, cmp(2), now + 1_000);
+        w32(&r.hpet, cmp(0), now + 1_000);
+        w32(&r.hpet, cmp(0), 1_000);
+        let counter = r64(&r.hpet, MAIN_COUNTER);
+        // ...then a poll that read T runs: the comparators are ahead, so nothing is due.
+        r.clock.rewind(50);
+        assert!(r.hpet.poll().is_some());
+        assert!(r.rec.take().is_empty(), "nothing fired early");
+        assert_eq!(r32(&r.hpet, cmp(0)), now + 1_000, "the periodic comparator stayed put");
+        assert_eq!(r64(&r.hpet, MAIN_COUNTER), counter, "the counter did not run back");
+        // Time catching up past the comparators fires each once.
+        r.clock.advance(50 + 10_000);
+        r.hpet.poll();
+        let mut fired = r.rec.take();
+        fired.sort_unstable();
+        assert_eq!(fired, vec![0x30 + 2, 0x30 + 20]);
+        assert_eq!(r32(&r.hpet, cmp(0)), now + 2_000);
+    }
+
+    /// A line that records each level it is set to, and holds the first raise until `release`
+    /// fires or a timeout passes.
+    struct SlowLine {
+        levels: Mutex<Vec<bool>>,
+        raising: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl IrqLine for SlowLine {
+        fn set(&self, level: bool) {
+            if level && locked(&self.levels).is_empty() {
+                let _ = self.raising.send(());
+                let _ = locked(&self.release).recv_timeout(std::time::Duration::from_millis(300));
+            }
+            locked(&self.levels).push(level);
+        }
+    }
+
+    #[test]
+    fn a_status_clear_is_not_overtaken_by_an_earlier_raise() {
+        let (raising_tx, raising_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let line = Arc::new(SlowLine { levels: Mutex::new(Vec::new()), raising: raising_tx, release: Mutex::new(release_rx) });
+        let clock = Arc::new(FakeClock(AtomicU64::new(1_000_000)));
+        let gsis = (0..IOAPIC_GSIS).map(|_| line.clone() as Arc<dyn IrqLine>).collect();
+        let hpet = Arc::new(Hpet::new(clock.clone(), gsis));
+        w64(&hpet, conf(1), TN_INT_ENB | TN_INT_LEVEL | 16 << TN_ROUTE_SHIFT);
+        w32(&hpet, GEN_CONF, ENABLE_CNF as u32);
+        w64(&hpet, cmp(1), 10);
+        clock.advance(100);
+        // The poll fires the timer and stalls while it raises the line; the guest clears the
+        // status meanwhile. Without ordering the clear's lowering lands first and the late raise
+        // leaves the line high; with it the clear waits for the raise.
+        let poller = {
+            let hpet = hpet.clone();
+            std::thread::spawn(move || hpet.poll())
+        };
+        raising_rx.recv().expect("the poll raises the line");
+        let clearer = {
+            let hpet = hpet.clone();
+            std::thread::spawn(move || {
+                w64(&hpet, GINTR_STA, 1 << 1);
+                let _ = release_tx.send(());
+            })
+        };
+        poller.join().expect("poll");
+        clearer.join().expect("clear");
+        assert_eq!(*locked(&line.levels), vec![true, false], "raised, then lowered: the line ends low");
     }
 
     #[test]
