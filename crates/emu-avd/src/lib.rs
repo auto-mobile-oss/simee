@@ -796,6 +796,8 @@ impl NewAvd {
 struct AvdImageIds {
     target: String,
     tag: String,
+    /// The full `SystemImage.TagId` list when the image has several tags (`tag.ids`).
+    tag_ids: Option<String>,
     abi: String,
 }
 
@@ -817,17 +819,26 @@ impl Env {
             [.., "system-images", target, tag, abi] => Some((target.to_string(), tag.to_string(), abi.to_string())),
             _ => None,
         };
+        // Inside the SDK layout the path is what avdmanager names the AVD from (the canary's
+        // `google_apis_ps16k`, an `-ext<N>` target): it wins over the image's own metadata.
+        if let Some((target, tag, abi)) = from_path {
+            return Ok(AvdImageIds { target, tag, tag_ids: None, abi });
+        }
         let pick = |vals: [Option<&String>; 2]| vals.into_iter().flatten().find(|v| !v.is_empty()).cloned();
-        let abi =
-            pick([source.get("SystemImage.Abi"), build.get("ro.product.cpu.abi")]).or_else(|| from_path.as_ref().map(|p| p.2.clone()));
+        let abi = pick([source.get("SystemImage.Abi"), build.get("ro.product.cpu.abi")]);
         let api = pick([source.get("AndroidVersion.ApiLevel"), build.get("ro.build.version.sdk")]);
-        let target = api.map(|a| format!("android-{a}")).or_else(|| from_path.as_ref().map(|p| p.0.clone()));
-        let tag = source.get("SystemImage.TagId").filter(|t| !t.is_empty()).cloned().or_else(|| from_path.as_ref().map(|p| p.1.clone()));
+        let ext = source
+            .get("AndroidVersion.ExtensionLevel")
+            .filter(|e| !e.is_empty() && source.get("AndroidVersion.IsBaseSdk").is_none_or(|b| b == "false"));
+        let target = api.map(|a| format!("android-{a}{}", ext.map(|e| format!("-ext{e}")).unwrap_or_default()));
+        let tag_list = source.get("SystemImage.TagId").filter(|t| !t.is_empty());
+        let tag = tag_list.and_then(|t| t.split(',').map(str::trim).find(|t| !t.is_empty())).map(str::to_owned);
+        let tag_ids = tag_list.filter(|t| t.contains(',')).cloned();
         // build.prop carries no tag: an image with an ABI but no tag is a plain one, as the SDK's
         // own `default` images.
         let tag = tag.or_else(|| abi.is_some().then(|| "default".to_owned()));
         match (target, tag, abi) {
-            (Some(target), Some(tag), Some(abi)) => Ok(AvdImageIds { target, tag, abi }),
+            (Some(target), Some(tag), Some(abi)) => Ok(AvdImageIds { target, tag, tag_ids, abi }),
             _ => Err(Error::Config(format!(
                 "system image dir '{sysdir}' has no source.properties or build.prop naming its ABI and is not under system-images/<target>/<tag>/<abi>"
             ))),
@@ -861,6 +872,7 @@ impl Env {
         }
         let image = self.avd_image_ids(&spec.sysdir)?;
         let (target, tag, abi) = (image.target.as_str(), image.tag.as_str(), image.abi.as_str());
+        let tag_ids = image.tag_ids.as_deref().map(|t| format!("tag.ids={t}\n")).unwrap_or_default();
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
@@ -872,7 +884,7 @@ impl Env {
             "AvdId={name}\navd.ini.displayname={name}\nabi.type={abi}\nhw.cpu.arch={arch}\nhw.cpu.ncore={cores}\n\
              hw.ramSize={ram}\nhw.lcd.width={w}\nhw.lcd.height={h}\nhw.lcd.density={dpi}\nhw.gpu.enabled=yes\n\
              hw.gpu.mode=auto\nhw.keyboard=yes\nhw.mainKeys={main_keys}\nhw.dPad={dpad}\nhw.trackBall=no\n\
-             hw.sdCard=no\nimage.sysdir.1={sysdir}\ntag.id={tag}\ndisk.dataPartition.size={data}G\n",
+             hw.sdCard=no\nimage.sysdir.1={sysdir}\ntag.id={tag}\n{tag_ids}disk.dataPartition.size={data}G\n",
             name = spec.name,
             cores = spec.cores,
             ram = spec.ram_mb,
@@ -1448,6 +1460,46 @@ mod tests {
         assert_eq!(cfg.get("hw.cpu.arch").map(String::as_str), Some("arm64"));
         assert_eq!(cfg.get("tag.id").map(String::as_str), Some("google_apis"));
         assert!(std::fs::read_to_string(tmp.join("avd/p.ini")).expect("pointer").contains("target=android-36"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_names_an_in_layout_image_from_its_path_not_its_metadata() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-lay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        let rel = "system-images/android-34-ext9/android-automotive/arm64-v8a";
+        std::fs::create_dir_all(tmp.join("sdk").join(rel)).expect("mkdir");
+        std::fs::write(
+            tmp.join("sdk").join(rel).join("source.properties"),
+            "SystemImage.Abi=arm64-v8a\nSystemImage.TagId=android-automotive,google_apis\nAndroidVersion.ApiLevel=34\nAndroidVersion.ExtensionLevel=9\nAndroidVersion.IsBaseSdk=false\n",
+        )
+        .expect("props");
+        env.create_avd(&NewAvd::new("lay", rel)).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/lay.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-automotive"));
+        assert_eq!(cfg.get("tag.ids"), None);
+        assert!(std::fs::read_to_string(tmp.join("avd/lay.ini")).expect("pointer").contains("target=android-34-ext9\n"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_outside_the_layout_keeps_the_first_tag_the_list_and_the_extension() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        let img = tmp.join("out/image");
+        std::fs::create_dir_all(&img).expect("mkdir");
+        std::fs::write(
+            img.join("source.properties"),
+            "SystemImage.Abi=x86_64\nSystemImage.TagId=android-automotive,google_apis\nAndroidVersion.ApiLevel=34\nAndroidVersion.ExtensionLevel=9\nAndroidVersion.IsBaseSdk=false\n",
+        )
+        .expect("props");
+        env.create_avd(&NewAvd::new("ext", &img.to_string_lossy())).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/ext.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-automotive"));
+        assert_eq!(cfg.get("tag.ids").map(String::as_str), Some("android-automotive,google_apis"));
+        assert!(std::fs::read_to_string(tmp.join("avd/ext.ini")).expect("pointer").contains("target=android-34-ext9\n"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
