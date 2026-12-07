@@ -572,6 +572,18 @@ impl Avd {
         std::fs::read_to_string(self.sysdir.join("build.prop")).map(|t| parse_ini(&t)).unwrap_or_default()
     }
 
+    /// The system image's `vendor-build.prop` (newer SDK images ship it beside `vendor.img`);
+    /// empty if absent.
+    pub fn vendor_build_props(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(self.sysdir.join("vendor-build.prop")).map(|t| parse_ini(&t)).unwrap_or_default()
+    }
+
+    /// Whether the `uwb` port is a plain named port rather than a console, decided as stock
+    /// does: from `vendor-build.prop` ([`uwb_serial_port`]).
+    pub fn uwb_serial_port(&self) -> bool {
+        uwb_serial_port(&self.vendor_build_props())
+    }
+
     /// Whether the image is Android Automotive, decided as stock does: from `build.prop`. An
     /// image without one falls back to its tag (`android-automotive*`).
     pub fn is_car(&self) -> bool {
@@ -1336,6 +1348,15 @@ pub fn is_car_build(props: &BTreeMap<String, String>) -> bool {
     ["ro.product.name", "ro.product.system.name", "ro.build.flavor"].iter().any(|k| props.get(*k).is_some_and(|v| v.contains("car")))
 }
 
+/// Stock's UWB port choice (`emulator` 37.2 reads `ro.vendor.uwb.dev` from the image's
+/// `vendor-build.prop`): the canary images set it to `/dev/uwb0`, which `init.ranchu.rc` links to
+/// the port's `/dev/vportNpM`, so the port must be a `virtserialport` (the kernel won't open a
+/// console port's vport: ENXIO, and the HAL aborts every 5 s). Images without it (API 37 and
+/// older) open `/dev/hvc2`, a `virtconsole`.
+pub fn uwb_serial_port(vendor_props: &BTreeMap<String, String>) -> bool {
+    vendor_props.get("ro.vendor.uwb.dev").is_some_and(|d| d == "/dev/uwb0")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1636,6 +1657,17 @@ mod tests {
     }
 
     #[test]
+    fn the_uwb_port_is_serial_only_where_vendor_build_prop_names_uwb0() {
+        let props = |t: &str| parse_ini(t);
+        // android-canary-20261104's vendor-build.prop.
+        assert!(uwb_serial_port(&props("ro.vendor.uwb.dev=/dev/uwb0\nro.vendor.build.id=CP2A\n")));
+        // API 37 and older ship no vendor-build.prop: hvc2, a console port, as before.
+        assert!(!uwb_serial_port(&BTreeMap::new()));
+        assert!(!uwb_serial_port(&props("ro.vendor.build.id=BP4A\n")));
+        assert!(!uwb_serial_port(&props("ro.vendor.uwb.dev=/dev/hvc2\n")));
+    }
+
+    #[test]
     fn car_images_are_found_from_build_prop() {
         let props = |text: &str| parse_ini(text);
         assert!(is_car_build(&props("ro.product.name=sdk_car_arm64\n")));
@@ -1828,6 +1860,10 @@ mod tests {
         assert!(!car.is_car(), "build.prop wins");
         std::fs::write(car_sys.join("build.prop"), "# begin build properties\nro.build.flavor=sdk_car_arm64-userdebug\n").expect("write");
         assert!(car.is_car());
+        // The UWB port: a console unless the image's vendor-build.prop names /dev/uwb0.
+        assert!(!car.uwb_serial_port(), "no vendor-build.prop");
+        std::fs::write(car_sys.join("vendor-build.prop"), "ro.vendor.uwb.dev=/dev/uwb0\n").expect("write");
+        assert!(car.uwb_serial_port());
 
         // Android XR: the headset's screen, 4 GiB and landscape; glasses get theirs and 2 GiB.
         let xr_sys = sdk.join("system-images/android-34/google-xr/arm64-v8a");

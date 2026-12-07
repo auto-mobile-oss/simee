@@ -55,6 +55,13 @@ failed: -110`), then the HAL's and the stack's, and `com.google.android.bluetoot
   `File exists` on stock too, and the HAL opens the tty `hvc2` itself. The `uwb` port must
   therefore be a *console* port that is also named, and the guest's third console port (stock:
   `vport8p2`, after hvc0 and logcat's hvc1).
+- Canary images (android-canary-20261104) changed this: `init.ranchu.rc` links
+  `${vendor.qemu.vport.uwb}` to `/dev/uwb0` and the HAL opens that, `vendor-build.prop` sets
+  `ro.vendor.uwb.dev=/dev/uwb0`, and stock 37.2.13 reads the property and makes the port a
+  `virtserialport` (`-device virtserialport,chardev=uwb,name=uwb`). The kernel refuses to open a
+  console port's `/dev/vportNpM` (ENXIO), so a console `uwb` port there made the HAL abort every
+  5 s (`failed to open the serial device`, about 12 tombstones a minute, #2233). emu makes the
+  same choice (`emu_avd::uwb_serial_port`).
 - The HAL (AOSP's Rust `uwb_default_hal`) reads UCI frames from the tty and hands them to the
   stack. Opening and `coreInit` need nothing from the chip. Android's `uwb_core` injects the
   device-ready notification itself (a workaround for b/243140882 in `uci_hal_android.rs`), then

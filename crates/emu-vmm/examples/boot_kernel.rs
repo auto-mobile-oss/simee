@@ -44,6 +44,7 @@ fn main() -> std::process::ExitCode {
         profiler: Arc::default(),
         telephony: Arc::default(),
         bt_netsim: None,
+        uwb_serial: false,
         network: Arc::default(),
         nat_flows: Arc::default(),
         net_segment: None,

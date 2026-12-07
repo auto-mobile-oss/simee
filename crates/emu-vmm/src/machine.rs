@@ -435,6 +435,9 @@ pub struct MachineConfig {
     pub telephony: Arc<telephony::Telephony>,
     /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
     pub bt_netsim: Option<Arc<crate::bt::netsim::Link>>,
+    /// The `uwb` port is a plain named port, not a console (images whose HAL opens `/dev/uwb0`,
+    /// `emu_avd::uwb_serial_port`); false: hvc2, as through API 37.
+    pub uwb_serial: bool,
     /// The console's network conditions: the guest's NAT shapes its traffic by them, live.
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NATs started: the console's `network flows`.
@@ -718,8 +721,9 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
             PortSpec { name: String::new(), backend: Box::new(Sink) },
             PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
             PortSpec { name: String::new(), backend: logcat },
-            // A named console port, so the guest's third console (hvc2), where the UWB HAL looks.
-            PortSpec { name: "uwb".into(), backend: Box::new(crate::bt::UwbPort::default()) },
+            // A named console port, so the guest's third console (hvc2), where the UWB HAL looks;
+            // a plain named port for images whose HAL opens `/dev/uwb0` (the port's vport).
+            PortSpec { name: "uwb".into(), backend: Box::new(crate::bt::UwbPort::new(cfg.uwb_serial)) },
             // Stable per AVD: its disks' paths. Bridged to netsimd when the device joined one.
             PortSpec {
                 name: "bluetooth".into(),
