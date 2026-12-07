@@ -38,15 +38,16 @@ pub enum Readout {
     /// Nothing sampled yet.
     Waiting,
     /// The device's frames: `fps` in the last second (`idle` when none), `long` over the window,
-    /// and the frames this window took in the last second.
-    Live { fps: u32, idle: bool, long: u32, view: Option<u32> },
+    /// and the frames this window took in the last second. `lost` is an Android device's ring
+    /// reader's `(superseded, torn)` frame counts so far (#1618), none for iOS.
+    Live { fps: u32, idle: bool, long: u32, view: Option<u32>, lost: Option<(u64, u64)> },
     /// The monitor can't be read, and why (shown as `—`, never as a different layout).
     Unavailable(String),
 }
 
 impl Readout {
-    fn of(r: &Rollup, view: Option<u32>) -> Readout {
-        Readout::Live { fps: r.fps.round() as u32, idle: r.idle, long: r.long, view }
+    fn of(r: &Rollup, view: Option<u32>, lost: Option<(u64, u64)>) -> Readout {
+        Readout::Live { fps: r.fps.round() as u32, idle: r.idle, long: r.long, view, lost }
     }
 
     /// The first line: the rate, `idle` for a still screen, `—` when unknown.
@@ -61,7 +62,8 @@ impl Readout {
     /// The second line: long frames over the window and the view's rate, or why it's unknown.
     pub fn detail(&self) -> String {
         match self {
-            Readout::Live { long, view: Some(v), .. } => format!("jank {long} · view {v}"),
+            Readout::Live { long, view: Some(v), lost: Some((s, t)), .. } => format!("jank {long} · view {v} · sup {s} · torn {t}"),
+            Readout::Live { long, view: Some(v), lost: None, .. } => format!("jank {long} · view {v}"),
             Readout::Live { long, view: None, .. } => format!("jank {long}"),
             Readout::Waiting => "measuring".into(),
             Readout::Unavailable(why) => why.clone(),
@@ -82,7 +84,7 @@ pub enum Source<'a> {
     /// An iOS device's capture-thread monitor, and the frames the window took so far.
     Ios { monitor: &'a Mutex<FrameMonitor>, view_frames: u64 },
     /// An Android device by AVD name, found through `backend` for its console.
-    Android { udid: &'a str, backend: Option<&'a sim_android::Android>, view_frames: u64 },
+    Android { udid: &'a str, backend: Option<&'a sim_android::Android>, view_frames: u64, lost: (u64, u64) },
     /// A headless scene's fixed rollup.
     Fixed(Rollup),
     /// No running device.
@@ -187,11 +189,11 @@ impl Hud {
                 let r = monitor.lock().map(|m| m.rollup(now_ns(), WINDOW_S));
                 let v = view(self, view_frames);
                 match r {
-                    Ok(r) => Readout::of(&r, v),
+                    Ok(r) => Readout::of(&r, v, None),
                     Err(_) => Readout::Unavailable("monitor unreadable".into()),
                 }
             }
-            Source::Android { udid, backend, view_frames } => {
+            Source::Android { udid, backend, view_frames, lost } => {
                 let Some(backend) = backend else { return Readout::Unavailable("no Android SDK".into()) };
                 if self.feed.as_ref().is_none_or(|f| f.udid != udid) {
                     self.feed = Some(Feed::start(backend.clone(), udid));
@@ -200,13 +202,13 @@ impl Hud {
                 let v = view(self, view_frames);
                 match self.feed.as_ref().and_then(Feed::latest) {
                     None => Readout::Waiting,
-                    Some(Ok(r)) => Readout::of(&r, v),
+                    Some(Ok(r)) => Readout::of(&r, v, Some(lost)),
                     Some(Err(why)) => Readout::Unavailable(short_reason(&why)),
                 }
             }
             Source::Fixed(r) => {
                 self.feed = None;
-                Readout::of(&r, Some(r.fps.round() as u32))
+                Readout::of(&r, Some(r.fps.round() as u32), None)
             }
             Source::Nothing => {
                 self.feed = None;
@@ -226,7 +228,9 @@ pub fn poll_main(s: &mut crate::State, t: f64, tx: &mut Tx) -> bool {
     let source = match (&s.live, &s.screen) {
         _ if popped => Source::Nothing,
         (Some(l), _) => Source::Ios { monitor: &l.shared.monitor, view_frames: u64::from(l.shared.frames.load(Ordering::Relaxed)) },
-        (None, Some(sc)) => Source::Android { udid: &sc.udid, backend: s.android_backend.as_ref(), view_frames: sc.frames_read() },
+        (None, Some(sc)) => {
+            Source::Android { udid: &sc.udid, backend: s.android_backend.as_ref(), view_frames: sc.frames_read(), lost: sc.frames_lost() }
+        }
         (None, None) => s.hud_scene.map_or(Source::Nothing, Source::Fixed),
     };
     s.hud.poll(on && !popped, t, source, tx)
@@ -340,17 +344,29 @@ mod tests {
 
     #[test]
     fn the_readout_says_the_rate_idle_or_why_not() {
-        let live = Readout::of(&rollup(59.6, 0), Some(58));
+        let live = Readout::of(&rollup(59.6, 0), Some(58), None);
         assert_eq!((live.rate(), live.detail()), ("60 fps".to_owned(), "jank 0 · view 58".to_owned()));
         assert_eq!(live.jank(), Some(Jank::Smooth));
-        let idle = Readout::of(&rollup(0.0, 0), None);
+        let idle = Readout::of(&rollup(0.0, 0), None, None);
         assert_eq!((idle.rate(), idle.detail()), ("idle".to_owned(), "jank 0".to_owned()), "a still screen isn't 0 fps in red");
-        let some = Readout::of(&rollup(48.0, 2), None);
+        let some = Readout::of(&rollup(48.0, 2), None, None);
         assert_eq!(some.jank(), Some(Jank::Some));
-        assert_eq!(Readout::of(&rollup(30.0, 5), None).jank(), Some(Jank::Bad));
+        assert_eq!(Readout::of(&rollup(30.0, 5), None, None).jank(), Some(Jank::Bad));
         let gone = Readout::Unavailable("stock emulator: no monitor".into());
         assert_eq!((gone.rate(), gone.detail(), gone.jank()), ("— fps".to_owned(), "stock emulator: no monitor".to_owned(), None));
         assert_eq!(Readout::Waiting.rate(), "— fps");
+    }
+
+    /// #1618: an Android device's HUD says the frames its ring reader passed over next to `view`,
+    /// so a measurement says why a frame didn't reach the window; iOS has no such counts.
+    #[test]
+    fn an_android_readout_says_the_frames_its_reader_passed_over() {
+        let android = Readout::of(&rollup(52.0, 4), Some(34), Some((12, 3)));
+        assert_eq!(android.detail(), "jank 4 · view 34 · sup 12 · torn 3");
+        let clean = Readout::of(&rollup(60.0, 0), Some(60), Some((0, 0)));
+        assert_eq!(clean.detail(), "jank 0 · view 60 · sup 0 · torn 0", "zero is said too: it's the evidence");
+        assert_eq!(Readout::of(&rollup(60.0, 0), Some(60), None).detail(), "jank 0 · view 60");
+        assert_eq!(Readout::of(&rollup(60.0, 0), None, Some((1, 1))).detail(), "jank 0", "no view rate yet: no counts either");
     }
 
     #[test]
@@ -531,5 +547,97 @@ mod tests {
         assert_eq!(short_reason("Pixel is running under the stock emulator (emulator-5554, PID 1); x"), "stock emulator: no monitor");
         assert_eq!(short_reason("Pixel's emu predates the frame monitor: boot it"), "emu too old: no monitor");
         assert_eq!(short_reason("connection refused (os error 61)"), "connection refused");
+    }
+
+    /// #1618: a Logs pane taking a new line every device frame (60 a second) doesn't cost the
+    /// window a frame: the ring reader takes every frame the (fake) emulator announces, none
+    /// superseded or torn. The reader thread shares nothing with the window's frames but
+    /// `Pixels`, so this holds the window's rebuild of the pane against it.
+    #[test]
+    #[cfg(unix)]
+    fn a_logs_pane_flooded_at_sixty_lines_a_second_costs_the_view_no_frame() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        use emu_avd::display_link::Listener;
+        use sim_core::hostfs::FileExt;
+        use sim_core::stream::{FrameHeader, Record, ring};
+
+        const FRAMES: u64 = 120;
+        const TICK: Duration = Duration::from_micros(16_667);
+        crate::state_dir::tests::isolate();
+        let dir = std::path::PathBuf::from("/tmp").join(format!("rs-hud-flood-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let ring_path = dir.join("simee/frames-1-0.ring");
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let n = sent.clone();
+        // A guest drawing at 60 Hz: one frame per tick into a two-slot ring, announced on the socket.
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let layout = ring::Layout::new(2, 8);
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&ring_path).expect("ring");
+            file.set_len(layout.file_len()).expect("len");
+            file.write_all_at(&layout.encode(), 0).expect("header");
+            let path = ring_path.to_str().expect("utf8").as_bytes();
+            let mut announce = Record::Ring { path_len: path.len() as u32 }.encode().to_vec();
+            announce.extend(path);
+            conn.write_all(&announce).expect("ring record");
+            let start = Instant::now();
+            for frame in 1..=FRAMES {
+                let slot_n = (frame % 2) as u32;
+                let slot = ring::Slot { seq: 2 * frame, frame, width: 2, height: 1, device_width: 4, device_height: 2, len: 8 };
+                file.write_all_at(&slot.encode(), layout.slot_header_offset(slot_n)).expect("slot");
+                file.write_all_at(&[(frame as u32).to_le_bytes(); 2].concat(), layout.slot_data_offset(slot_n)).expect("pixels");
+                let msg = Record::Shared { header: FrameHeader::new(2, 1, 4, 2, frame).expect("size"), slot: slot_n }.encode();
+                conn.write_all(&msg).expect("announce");
+                n.store(frame, Ordering::Relaxed);
+                std::thread::sleep((start + TICK * frame as u32).saturating_duration_since(Instant::now()));
+            }
+            // Holds the connection open: the reader waits for the next frame, it doesn't see EOF.
+            std::thread::sleep(Duration::from_millis(300));
+        });
+
+        let mut rt = window(
+            |s| {
+                crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, true, true);
+                s.prefs.current.frame_rate = true;
+            },
+            (1340.0, 900.0),
+        );
+        rt.update(|s, _| {
+            let console = crate::work::Worker::start(
+                "test-console",
+                crate::android::lookup(sim_android::Android::default(), "pixel_9".into()),
+                s.outbox.clone(),
+            );
+            s.offline = false;
+            s.offline_screen = false;
+            s.visible = true;
+            s.screen = Some(crate::android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+        });
+        let start = Instant::now();
+        for i in 1..=FRAMES {
+            // The guest's `logCompositionFallback`: a new line with every frame.
+            rt.state.debug.logs.push(format!(
+                "12-07 10:00:{:02}.{:03} 1 1 D RanchuHwc: logCompositionFallback frame {i}",
+                i / 60,
+                i % 60 * 16
+            ));
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep((start + TICK * i as u32).saturating_duration_since(Instant::now()));
+        }
+        assert!(rt.state.debug.logs.len() > 100, "the pane kept taking lines: {}", rt.state.debug.logs.len());
+        let sc = rt.state.screen.as_ref().expect("the screen");
+        let t = Instant::now();
+        while sc.frames_read() < FRAMES && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(sent.load(Ordering::Relaxed), FRAMES, "the guest sent them all");
+        assert_eq!((sc.frames_read(), sc.frames_lost()), (FRAMES, (0, 0)), "the view took every frame, none superseded or torn");
+        server.join().expect("server");
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
