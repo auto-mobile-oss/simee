@@ -9,10 +9,12 @@
 // serves frames on the abstract socket `simee-ui`.
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests are
-// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}. It answers in the observe/watch wire format
+// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, and the actions (#2115)
+// {"op":"act","window","key","action","bundle","expect"?} and {"op":"global","action","id"}, answered
+// {"t":"acted","accepted","offered"?} or an error ("stale" when the window or key is gone). It answers in the observe/watch wire format
 // v1 (docs/observe.md): observe frames and diff frames, told apart by "frame", with every envelope
 // field but `device` and `captured_ns`, which only the host knows and the client stamps on receipt.
-// Its own replies carry "t": "pong", "unwatched", "released" or "error". `sim_core::a11y::wire` is
+// Its own replies carry "t": "pong", "unwatched", "released", "acted" or "error". `sim_core::a11y::wire` is
 // the Rust side: the same hash, and the receiver that applies the diffs.
 //
 // A frame's nodes and windows are built once as values (`obj()`: sorted maps, lists, strings,
@@ -41,6 +43,7 @@ import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -88,8 +91,8 @@ public final class SimeeUi {
     static final long QUICK_MS = 5;
     static final long ANIMATION_MS = 100;
     static final long INTERVAL_MS = 250;
-    /** The largest request accepted; requests are a few bytes. */
-    static final int MAX_REQUEST = 64 * 1024;
+    /** The largest request accepted (`sim_core::a11y::act::MAX_REQUEST`): room for a long `set_text`. */
+    static final int MAX_REQUEST = 1 << 20;
     /**
      * How deep a tree is read (the root is 0): a deeper subtree is left out. The Rust receiver
      * parses with serde_json's nesting limit of 128, which a node 56 levels down still fits with
@@ -1345,6 +1348,220 @@ public final class SimeeUi {
         return sb.append('}').toString();
     }
 
+    // ---- Actions (#2115) ----------------------------------------------------------------------
+
+    /**
+     * Node and global actions. `sim_core::a11y::act` checks a request's action and arguments and
+     * sends the arguments as the typed Bundle entries the framework reads; this resolves the node
+     * and performs. A node is found by its key the way `extract` gives keys (a pre-order walk of
+     * its window to the same depth, `#n` for a key already used), so a key the window no longer
+     * holds is `stale` and nothing is performed. A key names a View, and a recycled list row keeps
+     * its View (and key) when it is rebound to other data: `expect` (the node's label, value or
+     * identifier as observe gave them) is compared with the node found, and a difference is
+     * `stale` too.
+     */
+    static final class Act {
+        static final Map<String, Integer> BY_NAME = new HashMap<>();
+
+        static synchronized int idOf(String name) {
+            if (BY_NAME.isEmpty()) {
+                for (Map.Entry<Integer, String> e : ACTIONS.entrySet()) {
+                    BY_NAME.put(e.getValue(), e.getKey());
+                }
+            }
+            Integer id = BY_NAME.get(name);
+            return id == null ? -1 : id;
+        }
+
+        static String acted(boolean accepted, Boolean offered) {
+            return "{\"t\":\"acted\",\"accepted\":" + accepted + (offered == null ? "" : ",\"offered\":" + offered) + "}";
+        }
+
+        static String global(JSONObject request) {
+            int id = request.optInt("id", -1);
+            if (id <= 0) {
+                return error("bad_request", "`global` needs the action's `id`");
+            }
+            try {
+                return acted(ua.performGlobalAction(id), null);
+            } catch (RuntimeException e) {
+                return error("extract", "performGlobalAction(" + id + ") threw " + describe(e));
+            }
+        }
+
+        static String node(JSONObject request) {
+            if (!request.has("window") || !request.has("key")) {
+                return error("bad_request", "`act` needs `window` and `key`");
+            }
+            long windowId = request.optLong("window");
+            String key = request.optString("key", "");
+            String action = request.optString("action", "");
+            Bundle bundle;
+            try {
+                bundle = bundle(request.optJSONArray("bundle"));
+            } catch (Exception e) {
+                return error("bad_request", "`act`'s bundle: " + describe(e));
+            }
+            AccessibilityNodeInfo target;
+            try {
+                AccessibilityWindowInfo w = windowById(windowId);
+                if (w == null) {
+                    return error("stale", "window " + windowId + " is gone: observe again for its current windows");
+                }
+                AccessibilityNodeInfo root = w.getRoot();
+                target = root == null ? null : find(root, key);
+                if (target == null) {
+                    return error("stale", "window " + windowId + " has no node `" + key + "` now: observe again for its current keys");
+                }
+                JSONObject expect = request.optJSONObject("expect");
+                if (expect != null) {
+                    String differs = differs(target, expect);
+                    if (differs != null) {
+                        return error("stale", "node `" + key + "` of window " + windowId + " no longer shows the `expect`ed "
+                                + differs + " (a recycled view rebound to other data?): observe again");
+                    }
+                }
+            } catch (RuntimeException e) {
+                return error("extract", "finding the node threw " + describe(e));
+            }
+            int id = -1;
+            boolean offered = false;
+            List<AccessibilityNodeInfo.AccessibilityAction> list = target.getActionList();
+            if (action.startsWith("custom:")) {
+                String want = action.substring("custom:".length());
+                // By label first, as observe names it; then by numeric id.
+                if (list != null) {
+                    for (AccessibilityNodeInfo.AccessibilityAction a : list) {
+                        if (!ACTIONS.containsKey(a.getId()) && want.equals(nz(a.getLabel()))) {
+                            id = a.getId();
+                            break;
+                        }
+                    }
+                    if (id == -1) {
+                        // Only a custom action's id: `custom:16` must not perform the standard `click`.
+                        for (AccessibilityNodeInfo.AccessibilityAction a : list) {
+                            if (!ACTIONS.containsKey(a.getId()) && Integer.toString(a.getId()).equals(want)) {
+                                id = a.getId();
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (id == -1) {
+                    return acted(false, false);
+                }
+                offered = true;
+            } else {
+                id = idOf(action);
+                if (id == -1) {
+                    return error("bad_request", "unknown action `" + action + "` on API " + Build.VERSION.SDK_INT);
+                }
+                if (list != null) {
+                    for (AccessibilityNodeInfo.AccessibilityAction a : list) {
+                        if (a.getId() == id) {
+                            offered = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            try {
+                return acted(target.performAction(id, bundle), offered);
+            } catch (RuntimeException e) {
+                return error("extract", "performAction(" + action + ") threw " + describe(e));
+            }
+        }
+
+        /** The first `expect` field (label, value, identifier) the node shows otherwise, or null when all match. */
+        static String differs(AccessibilityNodeInfo node, JSONObject expect) {
+            TreeMap<String, Object> now = fields(node, node.getChildCount() > 0, null);
+            for (String name : new String[] {"label", "value", "identifier"}) {
+                if (!expect.has(name)) {
+                    continue;
+                }
+                Object want = expect.isNull(name) ? null : expect.optString(name, null);
+                Object have = now.get(name);
+                if (want == null ? have != null : !want.equals(have)) {
+                    return name;
+                }
+            }
+            return null;
+        }
+
+        static Bundle bundle(org.json.JSONArray entries) throws Exception {
+            if (entries == null || entries.length() == 0) {
+                return null;
+            }
+            Bundle b = new Bundle();
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject e = entries.getJSONObject(i);
+                String k = e.getString("key");
+                String type = e.getString("type");
+                switch (type) {
+                    case "chars": b.putCharSequence(k, e.getString("value")); break;
+                    case "string": b.putString(k, e.getString("value")); break;
+                    case "int": b.putInt(k, e.getInt("value")); break;
+                    case "float": b.putFloat(k, (float) e.getDouble("value")); break;
+                    case "bool": b.putBoolean(k, e.getBoolean("value")); break;
+                    default: throw new IllegalArgumentException("an entry of type `" + type + "`");
+                }
+            }
+            return b;
+        }
+
+        static AccessibilityWindowInfo windowById(long id) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                SparseArray<List<AccessibilityWindowInfo>> all = ua.getWindowsOnAllDisplays();
+                for (int i = 0; i < all.size(); i++) {
+                    for (AccessibilityWindowInfo w : all.valueAt(i)) {
+                        if (w.getId() == id) {
+                            return w;
+                        }
+                    }
+                }
+                return null;
+            }
+            for (AccessibilityWindowInfo w : ua.getWindows()) {
+                if (w.getId() == id) {
+                    return w;
+                }
+            }
+            return null;
+        }
+
+        /** The node `key` names: `extract`'s keys, given in the same pre-order to the same depth. */
+        static AccessibilityNodeInfo find(AccessibilityNodeInfo root, String key) {
+            Win keys = new Win();
+            return find(root, key, keys, "0", 0);
+        }
+
+        static AccessibilityNodeInfo find(AccessibilityNodeInfo n, String key, Win keys, String path, int depth) {
+            if (keyOf(n, path, keys).equals(key)) {
+                return n;
+            }
+            if (depth >= MAX_DEPTH) {
+                return null;
+            }
+            int count = n.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child;
+                try {
+                    child = n.getChild(i);
+                } catch (RuntimeException e) {
+                    child = null;
+                }
+                if (child == null) {
+                    continue;
+                }
+                AccessibilityNodeInfo hit = find(child, key, keys, path + "." + i, depth + 1);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+            return null;
+        }
+    }
+
     // ---- Clients -----------------------------------------------------------------------------
 
     static final class Client implements Runnable {
@@ -1518,14 +1735,14 @@ public final class SimeeUi {
                     }
                     byte[] body = new byte[len];
                     in.readFully(body);
-                    String op;
+                    JSONObject request;
                     try {
-                        op = new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("op", "");
+                        request = new JSONObject(new String(body, StandardCharsets.UTF_8));
                     } catch (Exception e) {
                         send(error("bad_request", "a request isn't a JSON object: " + e.getMessage()));
                         continue;
                     }
-                    handle(op);
+                    handle(request.optString("op", ""), request);
                 }
             } catch (IOException e) {
                 // The peer went away.
@@ -1542,8 +1759,14 @@ public final class SimeeUi {
             }
         }
 
-        void handle(String op) {
+        void handle(String op, JSONObject request) {
             switch (op) {
+                case "act":
+                    send(Act.node(request));
+                    break;
+                case "global":
+                    send(Act.global(request));
+                    break;
                 case "observe":
                     try {
                         send(full(extract()));
@@ -1594,7 +1817,7 @@ public final class SimeeUi {
                     release();
                     break;
                 default:
-                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, release"));
+                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, release, act, global"));
             }
         }
     }

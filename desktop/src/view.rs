@@ -930,7 +930,7 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `k` is one of Windows' own window shortcuts that the device would otherwise be sent:
-/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, or F11. False off Windows, so
+/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, F1 or F11. False off Windows, so
 /// macOS's Option+letter and every other host's keys still reach the device.
 fn windows_window_key(k: &KeyEvent) -> bool {
     use rune::Key;
@@ -941,7 +941,7 @@ fn windows_window_key(k: &KeyEvent) -> bool {
     match &k.key {
         Key::Text(t) => m.alt && !m.ctrl && !m.cmd && !m.logo && !m.shift && t.len() == 1 && t.chars().all(|c| c.is_ascii_digit()),
         Key::Tab => (m.ctrl || m.cmd) && !m.alt && !m.logo,
-        Key::Function(11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
+        Key::Function(1 | 11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
         _ => false,
     }
 }

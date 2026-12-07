@@ -67,6 +67,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
+        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
+        "window" if method == "act" => Int,
+        "args" | "expect" if method == "act" => Obj,
+        "display" if method == "hit_test" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
@@ -88,7 +92,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" => Bool,
+        "ui_trace" | "settle_trace" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
@@ -562,7 +566,7 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision", "hit_test"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {

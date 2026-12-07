@@ -48,6 +48,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("settle_cpu_pct", "it tunes the settle wait"),
     ("settle_window_s", "it tunes the settle wait"),
     ("settle_timeout_s", "it tunes the settle wait"),
+    ("settle_trace", "it traces the settle wait"),
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
@@ -510,13 +511,18 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
-    let mut clock = crate::settle::Host(std::time::Instant::now());
+    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: Duration::from_secs(1) };
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
-    let crate::settle::Settled { at, settler } = crate::settle::wait(rule, timeout, false, sample, &mut clock);
+    let settler = crate::settle::settler(rule, false, traced);
+    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
     let settle_s = at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?;
     let mut result = json!({"settle_s": crate::settle::round(settle_s)});
     crate::settle::put_load(&mut result, &settler);
+    if traced {
+        crate::settle::put_trace(&mut result, &settler, rule);
+    }
     Ok(result)
 }
 

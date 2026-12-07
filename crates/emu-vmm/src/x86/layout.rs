@@ -16,7 +16,7 @@ pub const IOAPIC_GSIS: u32 = 24;
 pub const HPET_TIMERS: u8 = 3;
 
 /// The ACPI fixed-hardware ports: PM1a event block (status at +0, enable at +2), PM1a control
-/// block and the 32-bit PM timer, at stock's addresses (the guest logs `PM-Timer IO Port: 0x608`).
+/// block and the 24-bit PM timer, at stock's addresses (the guest logs `PM-Timer IO Port: 0x608`).
 pub const PM1A_EVT: u16 = 0x600;
 pub const PM1A_CNT: u16 = 0x604;
 pub const PM_TMR: u16 = 0x608;

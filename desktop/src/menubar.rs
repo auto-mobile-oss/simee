@@ -140,28 +140,25 @@ fn entry(
 
 /// The four menus as the window is now.
 pub fn menus(s: &State) -> Vec<Menu> {
-    let quit = crate::window_frame::host().terms().quit;
+    let host = crate::window_frame::host();
+    let quit = host.terms().quit;
     // File: New Device, Settings (macOS's app menu item), Exit.
     let mut file = vec![Row::Line(Line::new(entry("file-new-device", "New Device…", "File", "", |s, _| crate::new_device::open(s))))];
-    file.extend(crate::panes::app_menu().into_iter().map(|e| Row::Line(Line::new(MenuEntry { menu: Some("File"), ..e }))));
+    file.extend(crate::panes::app_menu_on(host).into_iter().map(|e| Row::Line(Line::new(MenuEntry { menu: Some("File"), ..e }))));
     file.push(Row::Separator);
     let mut exit = Line::new(entry("file-exit", quit, "File", "alt+f4", exit));
     exit.access = Some('x');
     file.push(Row::Line(exit));
 
     // View: macOS's View menu, then Full Screen.
-    let mut view: Vec<Row> = crate::panes::menu(s).into_iter().map(|e| Row::Line(Line::new(e))).collect();
+    let mut view: Vec<Row> = crate::panes::menu_on(s, host).into_iter().map(|e| Row::Line(Line::new(e))).collect();
     view.push(Row::Separator);
     let mut full = entry("view-full-screen", "Full Screen", "View", "f11", |_, tx| tx.toggle_full_screen());
     full.checked = crate::panes::window_placement().is_some_and(|p| p.full_screen);
     view.push(Row::Line(Line::new(full)));
 
     let help = vec![
-        Row::Line(Line::new(entry("help-docs", "simee Help", "Help", "", |s, tx| {
-            if let Err(e) = tx.open_url(DOCS_URL) {
-                s.status = Some(format!("couldn't open the documentation: {e:?}"));
-            }
-        }))),
+        Row::Line(Line::new(entry("help-docs", "simee Help", "Help", "f1", open_docs))),
         Row::Separator,
         Row::Line(Line::new(entry("help-about", "About simee", "Help", "", |s, _| {
             s.status = Some(format!("simee desktop {}", env!("CARGO_PKG_VERSION")));
@@ -177,6 +174,13 @@ pub fn menus(s: &State) -> Vec<Menu> {
             Menu { title, rows }
         })
         .collect()
+}
+
+/// Help > simee Help, and F1 on Windows: the documentation in the browser.
+pub fn open_docs(s: &mut State, tx: &mut Tx) {
+    if let Err(e) = tx.open_url(DOCS_URL) {
+        s.status = Some(format!("couldn't open the documentation: {e:?}"));
+    }
 }
 
 /// Exit: as the window's close button, asking first when a kept ring would go.
@@ -197,7 +201,7 @@ fn device(s: &State) -> Vec<Row> {
         return vec![Row::Line(none)];
     };
     let line = |i: &device_menu::Item| {
-        let shortcut = if i.pick == Pick::OwnWindow { crate::shortcut_label::POP_OUT.spelling() } else { "" };
+        let shortcut = if i.pick == Pick::OwnWindow { crate::shortcut_label::POP_OUT.spelling_on(crate::window_frame::host()) } else { "" };
         let mut e = entry(device_id(i.pick), i.label.clone(), "Device", shortcut, device_action(i.pick));
         e.checked = i.checked;
         Row::Line(Line { entry: e, why: i.why.clone(), access: Some(i.letter) })
@@ -885,7 +889,7 @@ mod tests {
         for (i, (title, _)) in MENUS.iter().enumerate() {
             let k = title_key(i);
             let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k.as_str())).unwrap_or_else(|| panic!("{title}")).rect;
-            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::TITLE_H, "{title} is in the title band: {r:?}");
+            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::title_h(), "{title} is in the title band: {r:?}");
             assert!(r[0] + r[2] <= WIDE.0 - crate::window_frame::trailing_on(Host::Windows), "{title}: clear of the caption buttons");
         }
         alt_tap(&mut rt);

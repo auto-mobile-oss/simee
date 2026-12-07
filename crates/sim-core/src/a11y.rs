@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod act;
 pub mod ax;
 pub mod ios_automation;
 pub mod ios_ax;

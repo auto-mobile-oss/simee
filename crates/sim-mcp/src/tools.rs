@@ -58,6 +58,10 @@ pub const LONG_RUNNING: &[&str] = &[
     // watch feed's end (up to 10 s), the helper's exit (up to 1 s, then a kill) and an assert's
     // restore (a setter run of up to 10 s, retried once). Typically about 1 s.
     "observe_stop",
+    // The first call on a device may build and start the UI reader, as `observe`'s does (#2115).
+    "act",
+    "global_action",
+    "hit_test",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",

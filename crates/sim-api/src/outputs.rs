@@ -737,6 +737,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
+    ("global_action", "{accepted: boolean, action: string}"),
+    ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

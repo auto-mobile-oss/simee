@@ -13,7 +13,7 @@
 //! is logged with its [`Cause`] ([`Change`]): on stderr, and in [`Panes::changes`].
 //!
 //! The window is seamless (#607): there is no title bar across it. Each column (the list, the
-//! stage, the panel) runs from the window's top edge to its bottom, with a [`TITLE_H`] top area of
+//! stage, the panel) runs from the window's top edge to its bottom, with a [`title_h`] top area of
 //! its own that moves the window, under macOS's transparent titlebar ([`CHROME`]). Columns are
 //! told apart by their tone and a hairline on each pane's inner edge, never by a horizontal rule.
 //! Each pane's toggle sits in that pane's top area while it's open (the list's beside the traffic
@@ -122,21 +122,29 @@ pub const MIN_WINDOW: (f32, f32) = (STAGE_MIN, 560.0);
 /// The drag handle's width; it straddles the pane's inner edge.
 pub const HANDLE: f32 = 8.0;
 
-/// The height of every column's top area (#607): the macOS traffic lights sit centered in it
-/// ([`TRAFFIC_LIGHTS`]), with the panes' toggles and the stage's toolbar beside them, and its
-/// empty parts move the window. A pop-out's toolbar is the same height. On Windows it is the
-/// window's title band, 48 pt tall (#2017, [`crate::window_frame::title_h_on`]).
+/// This build's top area's height ([`title_h`] on a frame that emulates no other host's): what a
+/// native window's size is worked out with before any view builds (a pop-out's fit, the main
+/// window's), 40 pt, or 48 on a Windows build (#2017, [`crate::window_frame::title_h_on`]).
 pub const TITLE_H: f32 = crate::window_frame::title_h_on(crate::host_terms::HOST);
 
-/// Where macOS draws the close button (its top-left, in points): 16 in, and centered in
-/// [`TITLE_H`], as Claude desktop places its traffic lights in a taller top area. macOS's own
+/// The height of every column's top area (#607) in the frame being built: the macOS traffic
+/// lights sit centered in it ([`TRAFFIC_LIGHTS`]), with the panes' toggles and the stage's toolbar
+/// beside them, and its empty parts move the window. A pop-out's toolbar is the same height. On
+/// Windows it is the window's title band, 48 pt tall (#2017), in a scene that emulates Windows'
+/// frame on another host too ([`crate::window_frame::host`]).
+pub fn title_h() -> f32 {
+    crate::window_frame::title_h_on(crate::window_frame::host())
+}
+
+/// Where macOS draws the close button (its top-left, in points): 16 in, and centered in its
+/// 40-pt top area, as Claude desktop places its traffic lights in a taller top area. macOS's own
 /// top area on every build, so the value is the same wherever it is read.
 pub const TRAFFIC_LIGHTS: (f32, f32) =
     (16.0, (crate::window_frame::title_h_on(crate::host_terms::Host::Macos) - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
 
 /// The main window's and the pop-outs' frame (#607): on macOS the content runs to the window's
 /// top edge under a transparent titlebar, only `.window_drag()` areas move the window (so the
-/// controls in the top areas take presses), and the traffic lights sit in [`TITLE_H`]. Windows
+/// controls in the top areas take presses), and the traffic lights sit in [`title_h`]. Windows
 /// draws its title band through Rune's titlebar instead, and Linux keeps its native frame
 /// ([`crate::window_frame`], #2017).
 pub const CHROME: rune::Chrome = rune::Chrome { full_size_content: true, traffic_lights: Some(TRAFFIC_LIGHTS), drag_regions: true };
@@ -495,8 +503,8 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
     if shown(s, Side::Inspector) {
         let w = shown_width(s, Side::Inspector);
         // The panel runs to the window's top edge, its toggle at the top-right over its first
-        // [`TITLE_H`] points (#601).
-        let panel = platform.pt(TITLE_H).child(inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None));
+        // [`title_h`] points (#601).
+        let panel = platform.pt(title_h()).child(inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None));
         let pane = panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0)));
         root = root.child(motion(pane, Edge::Trailing));
     }
@@ -541,7 +549,7 @@ pub fn sliding<R>(s: &mut State, tx: &mut Tx, act: impl FnOnce(&mut State) -> R)
 /// can't cover them and a modal's scrim, which comes later still, dims them (#846). The list's
 /// is still the first Tab stop, as it was in the list's top area.
 fn toggles(s: &State, t: Theme, leading: f32) -> [El; 2] {
-    let top = Some((TITLE_H - TOGGLE_SIZE.1) / 2.0);
+    let top = Some((title_h() - TOGGLE_SIZE.1) / 2.0);
     let list = pane_toggle(s, Side::Sidebar, t).pin(Some(leading.max(0.0) + TOGGLE_INSET), top, None, None).tab_index(1);
     let panel = pane_toggle(s, Side::Inspector, t).pin(None, top, Some(trailing_inset()), None);
     [list, panel]
@@ -563,9 +571,9 @@ pub fn pane_fill(t: Theme) -> rune::Color {
     t.card
 }
 
-/// A column's top area: [`TITLE_H`] tall, moving the window from its empty parts.
+/// A column's top area: [`title_h`] tall, moving the window from its empty parts.
 fn top_bar(key: &str) -> El {
-    drag_band(row().key(key.to_owned()).h(TITLE_H).min_h(TITLE_H).gap(8.0).center_y())
+    drag_band(row().key(key.to_owned()).h(title_h()).min_h(title_h()).gap(8.0).center_y())
 }
 
 /// The list's top area (#601): its toggle beside the traffic lights (`leading` is what they take,
@@ -616,14 +624,28 @@ pub fn drag_band(band: El) -> El {
     if crate::window_frame::draws_band(crate::window_frame::host()) { band.window_drag() } else { band }
 }
 
-/// Test support (#627): a top area `bar` of `rt` spans the window's top, from y = 0, [`TITLE_H`]
+/// Test support (#627): a top area `bar` of `rt` spans the window's top, from y = 0, [`title_h`]
 /// tall; where simee draws the title band (macOS, Windows) a press on its blank part (no control
 /// of its own there) drags the window, and a second one zooms it. On Linux the native frame's
 /// caption does both and the bar is a plain row.
 #[cfg(test)]
 pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &str) {
     let (x, y) = top_area_blank_point(rt, bar);
-    if crate::window_frame::draws_band(crate::window_frame::host()) {
+    assert_point_moves_window(rt, bar, (x, y));
+}
+
+/// Test support (#2017): where simee draws the title band (macOS, Windows), a press at `(x, y)` of
+/// `rt` (in the band `bar`, named for the messages) drags the window and a second one zooms it; on
+/// Linux the native frame's caption does both, and a press there asks nothing of the window.
+#[cfg(test)]
+pub(crate) fn assert_point_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &str, (x, y): (f32, f32)) {
+    if !crate::window_frame::draws_band(crate::window_frame::host()) {
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), None, "{bar}: the native frame moves the window");
+        rt.pointer_up(x, y);
+        return;
+    }
+    {
         use rune::TitlebarAction;
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -643,14 +665,14 @@ pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &s
 }
 
 /// Test support: the blank point of a top area `bar` nearest its middle, checking that the bar
-/// spans the window's top, from y = 0, [`TITLE_H`] tall.
+/// spans the window's top, from y = 0, [`title_h`] tall.
 #[cfg(test)]
 pub(crate) fn top_area_blank_point<S>(rt: &rune::Runtime<S>, bar: &str) -> (f32, f32) {
     let all = rt.elements();
     let i = all.iter().position(|e| e.key.as_deref() == Some(bar)).unwrap_or_else(|| panic!("{bar} is on screen"));
     let r = all[i].rect;
-    assert_eq!((r[1], r[3]), (0.0, TITLE_H), "{bar}: from the window's top edge, a top area tall: {r:?}");
-    let y = TITLE_H / 2.0;
+    assert_eq!((r[1], r[3]), (0.0, title_h()), "{bar}: from the window's top edge, a top area tall: {r:?}");
+    let y = title_h() / 2.0;
     // Anything with a role that sits within the bar (its controls, however deep) is not blank.
     let within = |c: [f32; 4]| c[0] >= r[0] - 0.5 && c[0] + c[2] <= r[0] + r[2] + 0.5 && c[1] + c[3] <= r[1] + r[3] + 0.5;
     let controls: Vec<[f32; 4]> =
@@ -755,7 +777,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Windows' own conventions (#2015), which macOS answers natively or not at all: F11 toggles
-/// full screen; Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs.
+/// full screen; F1 opens the documentation; Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs.
 fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     use crate::shortcut_label::{host, matches};
     if host() != crate::host_terms::Host::Windows {
@@ -763,6 +785,11 @@ fn windows_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if matches("f11", k) {
         tx.toggle_full_screen();
+        return true;
+    }
+    if matches("f1", k) {
+        crate::menubar::open_docs(s, tx);
+        tx.request_poll();
         return true;
     }
     let step = if matches("mod+tab", k) {
@@ -816,13 +843,19 @@ impl ViewItem {
 
     /// Its shortcut as the host writes it: "⌘⌥S", "Ctrl+Shift+S" on Windows.
     pub fn shortcut(self) -> String {
-        crate::shortcut_label::label(&self.chord())
+        let h = crate::shortcut_label::shown();
+        crate::shortcut_label::label_on(h, &self.chord_on(h))
     }
 
     /// Its chord in Rune's spelling: ⌘⌥ and its letter on macOS, Ctrl+Shift and its Windows
     /// letter on Windows (#2015: Ctrl+Alt is AltGr there).
     pub fn chord(self) -> String {
-        crate::shortcut_label::view_toggle(self.key(), self.windows_key())
+        self.chord_on(crate::shortcut_label::host())
+    }
+
+    /// [`ViewItem::chord`] as `h` spells it.
+    pub fn chord_on(self, h: crate::host_terms::Host) -> String {
+        crate::shortcut_label::view_toggle_on(h, self.key(), self.windows_key())
     }
 
     /// The letter of its Ctrl+Shift chord on Windows: macOS's, but Resources' is U, as
@@ -944,12 +977,18 @@ impl<S> MenuEntry<S> {
 
 /// The View menu, titled for the window as it is: macOS's menu bar, and Windows' in-window bar
 /// ([`crate::menubar`], #2018).
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
 pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
+    menu_on(s, crate::shortcut_label::host())
+}
+
+/// [`menu`] with the shortcuts `h` spells, for the bar drawn for `h`.
+pub fn menu_on(s: &State, h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
     let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| MenuEntry {
         id: a.id(),
         title: a.title(s).to_owned(),
         menu: Some("View"),
-        shortcut: a.chord(),
+        shortcut: a.chord_on(h),
         checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s),
         action,
     };
@@ -966,12 +1005,18 @@ pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
 
 /// The app menu's own items: Settings…, after About, where macOS apps put it (#1370). Rune's
 /// `set_menu` replaces every custom item, so [`sync_menu`] installs these with the View menu.
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
 pub fn app_menu() -> Vec<MenuEntry<State>> {
+    app_menu_on(crate::shortcut_label::host())
+}
+
+/// [`app_menu`] with the shortcut `h` spells.
+pub fn app_menu_on(h: crate::host_terms::Host) -> Vec<MenuEntry<State>> {
     vec![MenuEntry {
         id: "app-settings",
         title: format!("{}…", crate::settings_window::TITLE),
         menu: None,
-        shortcut: crate::shortcut_label::SETTINGS.spelling().to_owned(),
+        shortcut: crate::shortcut_label::SETTINGS.spelling_on(h).to_owned(),
         checked: false,
         action: crate::settings_window::open,
     }]
@@ -1405,7 +1450,7 @@ mod tests {
     fn assert_in_place(rt: &Runtime<State>, w: f32, what: &str) {
         let (left, right) = toggles(rt);
         for r in [left, right] {
-            assert!(r[1] >= 0.0 && r[1] + r[3] <= TITLE_H + 0.5, "{what}: in the top area: {r:?}");
+            assert!(r[1] >= 0.0 && r[1] + r[3] <= title_h() + 0.5, "{what}: in the top area: {r:?}");
         }
         assert!(left[0] >= TOGGLE_INSET - 0.5 && left[0] < 120.0, "{what}: beside the traffic lights: {left:?}");
         assert!((right[0] + right[2] - (w - TOGGLE_INSET)).abs() < 0.5, "{what}: at the top-right: {right:?}");
@@ -1927,7 +1972,7 @@ mod tests {
             assert!((left[0] - (lights + TOGGLE_INSET)).abs() < 0.5, "{name}: just past the traffic lights: {left:?}");
             assert!((right[0] + right[2] - (size.0 - TOGGLE_INSET)).abs() < 0.5, "{name}: at the top-right: {right:?}");
             for r in [left, right] {
-                assert!(r[1] + r[3] <= TITLE_H + 0.5, "{name}: in the top area: {r:?}");
+                assert!(r[1] + r[3] <= title_h() + 0.5, "{name}: in the top area: {r:?}");
             }
         }
     }
@@ -1991,7 +2036,7 @@ mod tests {
             assert!((right[0] + right[2] - (size.0 - caption - TOGGLE_INSET)).abs() < 0.5, "left of the caption buttons: {right:?}");
             let caption_x = size.0 - caption;
             let all = rt.elements();
-            for e in all.iter().filter(|e| e.role == "button" && e.rect[1] < TITLE_H) {
+            for e in all.iter().filter(|e| e.role == "button" && e.rect[1] < title_h()) {
                 assert!(e.rect[0] + e.rect[2] <= caption_x + 0.5, "{:?} is under the caption buttons: {:?}", e.key, e.rect);
             }
             let bars: &[&str] =
@@ -2020,7 +2065,7 @@ mod tests {
             settle(&mut rt);
             let (_, right) = toggles(&rt);
             assert!((right[0] + right[2] - (size.0 - 139.2 - TOGGLE_INSET)).abs() < 0.5, "left of the caption buttons: {right:?}");
-            for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < TITLE_H) {
+            for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < title_h()) {
                 assert!(e.rect[0] + e.rect[2] <= size.0 - 139.2 + 0.5, "{:?} is under the caption buttons: {:?}", e.key, e.rect);
             }
         }
@@ -2218,6 +2263,58 @@ mod tests {
                 assert!(!s.contains(['⌘', '⌥', '⇧', '⌃']), "{:?} draws {s:?} on Windows", e.key);
             }
         }
+    }
+
+    fn emulated_windows(s: &mut State) {
+        crate::demo(s);
+        s.settings_ui.frame = Some(crate::host_terms::Host::Windows);
+    }
+
+    /// #2015, #2016: the words follow the host the window is drawn for, not the host the build
+    /// runs on: a scene emulating Windows on a macOS build says Ctrl+Shift+S, Show in File
+    /// Explorer and Exit, and the same scene without the emulation keeps the macOS glyphs.
+    #[test]
+    fn a_scene_emulating_windows_says_windows_on_any_host() {
+        use crate::host_terms::Host;
+        let _build = crate::shortcut_label::as_host(Host::Macos);
+        let words = |rt: &Runtime<State>, k: &str| help(rt, k).replace(['\u{1f}', '\u{1e}'], " ");
+        let rt = runtime(crate::demo);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List ⌘⌥S");
+        assert_eq!(crate::host_terms::show_in_files(), "Show in Finder");
+        assert_eq!(crate::host_terms::quit_without_saving(), "Quit without saving");
+        assert_eq!(crate::palette::SHORTCUT.label(), "⌘⇧P");
+
+        let rt = runtime(emulated_windows);
+        assert_eq!(words(&rt, "sidebar-toggle"), "Hide Device List Ctrl+Shift+S");
+        assert_eq!(words(&rt, "inspector-toggle"), "Hide Panel Ctrl+Shift+I");
+        assert_eq!(crate::host_terms::show_in_files(), "Show in File Explorer");
+        assert_eq!(crate::host_terms::quit_without_saving(), "Exit without saving");
+        assert_eq!(crate::palette::SHORTCUT.label(), "Ctrl+Shift+P");
+        assert_eq!(crate::sidebar::PaneId::Logs.shortcuts(), "Alt+2, Ctrl+Shift+L");
+        assert!(!crate::scene::on().contains('⌘'));
+        // The bar's lines are spelled for the frame too, so an emulated bar never says Ctrl+Alt.
+        let menus = crate::menubar::menus(&rt.state);
+        let sidebar = menus.iter().flat_map(|m| &m.rows).find_map(|r| match r {
+            crate::menubar::Row::Line(l) if l.entry.id == ViewItem::Sidebar.id() => Some(l.entry.shortcut.clone()),
+            _ => None,
+        });
+        assert_eq!(sidebar.as_deref(), Some("mod+shift+s"));
+        for e in rt.elements() {
+            for s in [&e.label, &e.help, &e.text].into_iter().flatten() {
+                assert!(!s.contains(['⌘', '⌥', '⇧', '⌃']), "{:?} draws {s:?} under the Windows frame", e.key);
+            }
+        }
+    }
+
+    /// #2015: F1 opens the documentation on Windows; macOS has no such key.
+    #[test]
+    fn on_windows_f1_opens_the_documentation() {
+        let f1 = KeyEvent { key: Key::Function(1), mods: Mods::default() };
+        let mut rt = runtime(crate::demo);
+        assert!(!windows_key(&mut rt.state, &f1, &mut Tx::default()), "macOS binds no F1");
+        let _windows = crate::shortcut_label::as_host(crate::host_terms::Host::Windows);
+        let handled = windows_key(&mut rt.state, &f1, &mut Tx::default());
+        assert!(handled, "F1 is Windows' help key");
     }
 
     /// #2015: Ctrl+Tab and Ctrl+Shift+Tab step through the tabs layout's tabs on Windows, round

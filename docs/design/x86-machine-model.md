@@ -35,7 +35,7 @@ choices that deviate from it are in `emu-vmm/src/x86/layout.rs`, and
 | PIC (8259) | emu's, masked after boot | the FADT declares legacy devices (IAPC `LEGACY_DEVICES`); Linux probes it, then runs on the IOAPIC |
 | Timers | PIT (8254) at ports `0x40`–`0x43` for early calibration, HPET at `0xfed00000` (3 comparators), the local APIC timer, TSC | the kernel calibrates the TSC from the PIT or HPET, and the HPET table is in the ACPI set |
 | RTC | CMOS RTC at `0x70`/`0x71`, exposing the PL031-equivalent time | the FADT's `FIX_RTC` leaves the RTC to the legacy driver |
-| Power | ACPI PM1a event `0x600`, control `0x604`, 32-bit PM timer `0x608` (3.579545 MHz), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
+| Power | ACPI PM1a event `0x600`, control `0x604`, 24-bit PM timer `0x608` (3.579545 MHz; the FADT leaves `TMR_VAL_EXT` clear, as stock does), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
 | PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared |
 | Firmware | none: the VMM is the boot loader | below |
 | RAM | below 2 GiB, then a device hole to 4 GiB (APIC, HPET, PCI BARs), the rest from 4 GiB | the guest reads the e820 map, so the cut is emu's choice (`LOW_RAM_END`) |
@@ -166,14 +166,19 @@ claim about that backend.
 
 1. Done here: this document, `x86/layout.rs`, `x86/acpi.rs`, `x86/boot.rs`, `emu-whpx`'s probe,
    partition, memory and vCPU skeleton.
-2. Port-I/O bus and the legacy devices on it (PIT, PIC, CMOS RTC, PM1, reset, the 16550 console),
-   unit-tested on Linux, as `devices/` are.
+2. Done: the port-I/O bus (`x86/pio.rs`) and the legacy devices on it (`pit.rs`, `pic.rs`,
+   `rtc.rs`, `pm.rs` with reset, `uart.rs` the 16550 console), unit-tested on every host, as
+   `devices/` are, against the sequences a Linux kernel performs on each.
 3. IOAPIC and HPET as pure models over an injection trait (done: `x86/inject.rs`, `x86/ioapic.rs`,
    `x86/hpet.rs`); the PCI host bridge and virtio-pci transport over the existing virtio queues.
+   PCI half done (#2247): `devices/pci.rs`'s `PciBus` (type 1 config access, i440FX at 00:00.0,
+   PIIX3 at 00:01.0) and `virtio/pci.rs` (modern virtio-pci, QEMU's BAR layout, MSI-X through
+   `irq::MsiSink`, INTx as fallback), unit-tested; wiring them to the port bus and the IOAPIC is the
+   machine's job.
 4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy (done, #2248); the x86 machine and `hv_whpx`.
 5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
-   host or CI runner (GitHub's `windows-latest` has no nested virtualization, so likely a documented
-   host first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
+   host or CI runner (the #2235 probe found WHPX available on hosted `windows-latest` and
+   `windows-2022` x64 runners, so CI first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
    comparison the benchmark rules ask for.
 6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
 7. #242 on the same model, with a VMM local APIC.

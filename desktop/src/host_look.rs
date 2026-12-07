@@ -393,11 +393,49 @@ fn windows_high_contrast_scene(s: &mut State) {
     s.settings_ui.contrast = Some(contrast_black());
 }
 
-/// The Windows 11 look of the main window (#2019).
+/// `scene` under the Windows look and Windows' frame, as `windows-main` draws them.
+fn as_windows(s: &mut State, scene: fn(&mut State)) {
+    scene(s);
+    s.settings_ui.look = Look::Windows;
+    s.settings_ui.frame = Some(crate::host_terms::Host::Windows);
+}
+
+/// `windows-context-menu` (#2021): a device row's menu, as a right click, Shift+F10 or the Menu
+/// key opens it, under the Windows look.
+fn windows_context_menu_scene(s: &mut State) {
+    as_windows(s, crate::device_menu::row_menu_scene);
+}
+
+/// `windows-dialog` (#2021): Delete's confirmation under the Windows look: the buttons in Windows'
+/// order.
+fn windows_dialog_scene(s: &mut State) {
+    as_windows(s, crate::device_menu::confirm_scene);
+}
+
+/// `windows-menu-open` (#2018): View opened from the keyboard (F10, then Alt+V): access keys
+/// underlined, the panes' checked states, shortcuts in Windows' spelling.
+fn windows_menu_open_scene(s: &mut State) {
+    windows_main_scene(s);
+    crate::menubar::open_menu(s, 1, true);
+}
+
+/// `windows-settings` (#2017, #2020): the Settings pages under the Windows look, drawn over the
+/// main window as every headless Settings scene is (the native window's band is Windows-only).
+fn windows_settings_scene(s: &mut State) {
+    as_windows(s, crate::settings_window::scene);
+}
+
+/// The Windows 11 look of the main window (#2019) and the scenes of
+/// `docs/design/desktop-windows.md`. Render them with `SIMEE_LOOK=windows` so the Fluent icons and
+/// Selawik are installed too (`type_ramp::apply` reads it once at start).
 pub static SCENES: &[crate::Scene] = &[
+    ("windows-context-menu", windows_context_menu_scene),
+    ("windows-dialog", windows_dialog_scene),
     ("windows-high-contrast", windows_high_contrast_scene),
     ("windows-main", windows_main_scene),
     ("windows-main-light", windows_main_light_scene),
+    ("windows-menu-open", windows_menu_open_scene),
+    ("windows-settings", windows_settings_scene),
 ];
 
 #[cfg(test)]
@@ -495,6 +533,33 @@ mod tests {
         assert_eq!(frame(windows_main_light_scene, Some(user)), light);
         assert_eq!(srgb(frame(windows_main_scene, None)), "#60cdffff", "Rune's fallback: Windows' default");
         assert_eq!(srgb(frame(windows_main_light_scene, None)), "#005fb8ff");
+    }
+
+    /// #2008: the design doc's scenes draw what it says they show, under the Windows look and
+    /// Windows' frame: the row menu, the confirmation, View open from the keyboard, Settings.
+    #[test]
+    fn the_design_docs_scenes_draw_their_subject_in_the_windows_look() {
+        use rune::{Env, Runtime};
+        for (scene, key) in [
+            (windows_context_menu_scene as fn(&mut State), "device-menu"),
+            (windows_dialog_scene, "confirm-sheet"),
+            (windows_menu_open_scene, crate::menubar::MENU_KEY),
+            (windows_settings_scene, "settings-frame"),
+        ] {
+            let mut st = crate::init();
+            scene(&mut st);
+            assert_eq!(st.settings_ui.look, Look::Windows, "{key}");
+            assert_eq!(st.settings_ui.frame, Some(crate::host_terms::Host::Windows), "{key}");
+            let mut rt = Runtime::new(st, crate::view::view, (1340.0, 870.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+            assert!(keys.iter().any(|k| k == key), "{key} is drawn");
+            assert!(
+                keys.iter().any(|k| k == "caption-stand-in") == (crate::host_terms::HOST != crate::host_terms::Host::Windows),
+                "{key}: Windows' caption buttons"
+            );
+        }
     }
 
     #[test]

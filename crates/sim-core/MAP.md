@@ -2,6 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `a11y/act.rs` (node and global actions through the observe reader, #2115: `act`'s action names and their arguments checked and turned into the typed `Bundle` entries the framework reads, `clear_text`, `custom:` actions, the global actions' ids and API levels, the reader's `acted` answer, and `hit_test`, the node an observe frame shows at a pixel; tests in `act_tests.rs`)
 - `a11y/ios_automation.rs` (iOS automation mode, #2120: the helper's `automation` request and answer, the one-shot setter's arguments and line, what an assert leaves the switches at when it stops (a reporter never writes them), and the assert marker (owner pid and start time, token, release) that claims a device and lets the next start undo a restore that didn't happen; tests in `ios_automation_tests.rs`)
 - `a11y/ios_ax.rs` (iOS observe, #2118: the accessibility helper's frames and requests, and its answer as per-window `A11yNode` trees with structural keys, window kinds, pixel bounds and focus, and `AppOrder`, the apps on screen front to back by when each came on screen; fixtures in `testdata/a11y-axserver-*`)
 - `a11y/ios_wire.rs` (iOS observations as wire format v1 observe frames, #2180: `source: "axserver"`, structural node keys, `native.traits`, window ids from window keys, windows topmost by kind, `automation` on every frame; tests in `ios_wire_tests.rs`)
@@ -85,6 +86,7 @@
 - `scene/ease.rs` (the curves a scene change eases by, #2154: `linear`, `in_out_cubic`, `out_cubic`, `in_cubic`, by name; the desktop's motion and `Scene::at` share them)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
+- `settle.rs` (when a booted device has settled: its process tree's CPU over a quiet window, the `Rule`, the `Settler` and its trace, and `replay`, another rule judged over a traced wait's samples (a shorter window against late bursts, #2184); `sim-api`'s `settle.rs` waits with it on both platforms)
 - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`)
 - `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)

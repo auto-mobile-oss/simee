@@ -680,9 +680,9 @@ fn the_native_window_draws_a_title_band_on_windows_only() {
             assert!(band.is_none(), "{h:?}: no band of its own");
             continue;
         }
-        assert_eq!(size, (SIZE.0, SIZE.1 + crate::panes::TITLE_H));
+        assert_eq!(size, (SIZE.0, SIZE.1 + crate::panes::title_h()));
         let band = band.expect("a title band on Windows");
-        assert_eq!(band, [0.0, 0.0, SIZE.0, crate::panes::TITLE_H]);
+        assert_eq!(band, [0.0, 0.0, SIZE.0, crate::panes::title_h()]);
         let title = at(&rt, "settings-window-title").expect("the title");
         assert!((title[0] - 16.0).abs() < 0.5 && title[0] + title[2] <= SIZE.0 - 138.0, "{title:?}");
         crate::panes::assert_top_area_moves_window(&mut rt, "settings-window-band");

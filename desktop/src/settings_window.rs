@@ -944,7 +944,7 @@ fn spec(w: Window) -> rune::WindowSpec<Window> {
 /// The native window's size on `h`: [`SIZE`] for the pages, and on Windows the title band above
 /// them ([`window_band`]), which takes the native title bar's place inside the window.
 pub(crate) fn window_size(h: crate::host_terms::Host) -> (f32, f32) {
-    let band = if crate::window_frame::titlebar_on(h).is_some() { crate::panes::TITLE_H } else { 0.0 };
+    let band = if crate::window_frame::titlebar_on(h).is_some() { crate::window_frame::title_h_on(h) } else { 0.0 };
     (SIZE.0, SIZE.1 + band)
 }
 
@@ -957,8 +957,8 @@ fn window_band(caption: f32, t: Theme) -> Option<El> {
     let band = row()
         .key("settings-window-band")
         .w_full()
-        .h(crate::panes::TITLE_H)
-        .min_h(crate::panes::TITLE_H)
+        .h(crate::panes::title_h())
+        .min_h(crate::panes::title_h())
         .pl(16.0)
         .pr(caption.max(0.0))
         .center_y()
@@ -1045,7 +1045,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
     let title = row()
         .key("settings-titlebar")
         .w_full()
-        .h(crate::panes::TITLE_H)
+        .h(crate::panes::title_h())
         .center()
         .child(text(m.page.title()).key("settings-title").font(type_ramp::title()).color(t.text));
     let frame = col()
@@ -1053,7 +1053,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
         .role("dialog")
         .label(TITLE)
         .w(SIZE.0)
-        .h(SIZE.1 + crate::panes::TITLE_H)
+        .h(SIZE.1 + crate::panes::title_h())
         .radius(radius::LG)
         .fill(t.bg)
         .border(1.0, t.card_border)

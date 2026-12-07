@@ -1017,6 +1017,15 @@ enum Cmd {
     /// tests can connect; on iOS the accessibility helper, and an asserted automation mode. Ends
     /// its watch feed
     ObserveStop(observe_cli::StopArgs),
+    /// Run an accessibility action on one node, addressed by its window id and key from observe
+    /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
+    /// that is gone is refused as `stale`. Android only for now (docs/observe.md "Actions")
+    Act(observe_cli::ActArgs),
+    /// Run a global action through the UI reader: back, home, recents, notifications,
+    /// quick_settings, power_dialog, lock_screen... Android only for now
+    GlobalAction(observe_cli::GlobalArgs),
+    /// The node at a screen pixel, from one observe read: its window, key and fields
+    HitTest(observe_cli::HitArgs),
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -2454,6 +2463,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
         Cmd::Watch(a) => observe_cli::watch(a, &mut call, out, err)?,
         Cmd::ObserveStop(a) => observe_cli::stop_reader(a, &mut call, out)?,
+        Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
+        Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
+        Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();

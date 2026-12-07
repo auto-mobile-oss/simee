@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 3;
+pub const RULES: u32 = 4;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -52,6 +52,8 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
         "sms" => &["text"],
         "console" => &["command", "commands"],
         "notify" => &["extras"],
+        // `act`'s arguments carry set_text's text, and `expect` what a field showed (#2115).
+        "act" => &["args", "expect"],
         _ => &[],
     }
 }
