@@ -1,7 +1,8 @@
 //! The camera feed: one device camera's linked source, served over a Unix socket (an owner-only
-//! named pipe on Windows, [`crate::link`]) to whatever reads that camera. Two readers speak it: the capture shim injected into an iOS simulator's apps
-//! (`shims/ios-camera`), and emu's camera HAL through a `feed:<socket>` source ([`open`]), which is
-//! how an Android device gets another device's screen (`device:`) without emu capturing it.
+//! named pipe on Windows, `crate::link`) to whatever reads that camera. Two readers speak it: the
+//! capture shim injected into an iOS simulator's apps (`shims/ios-camera`), and emu's camera HAL
+//! through a `feed:<socket>` source ([`open`]), which is how an Android device gets another
+//! device's screen (`device:`) without emu capturing it.
 //!
 //! A [`Feed`] listens on a socket path (by default in the device's data directory, see
 //! [`socket_path`] and [`socket_path_in`]) and serves every reader that connects: each says the
