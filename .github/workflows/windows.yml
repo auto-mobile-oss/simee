@@ -5,6 +5,8 @@ name: Windows
 # scoping stay as they are; the checks are `cargo xtask check` (xtask/), the program that does
 # what scripts/check.sh does where there is no bash. Android devices only: iOS stays macOS, and
 # booting a guest on Windows (a hypervisor backend) is a separate issue, so no test boots one.
+# `from-source` checks the from-source install (`cargo install --locked` of simee and emu) with
+# only rustup's toolchain and the MSVC build tools: no nasm, CMake, clang or Perl on PATH.
 
 on:
   push:
@@ -92,3 +94,62 @@ jobs:
         run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
+
+  # A from-source install the way a Windows user without our CI's extras does it: rustup's
+  # toolchain and the MSVC build tools, nothing else. No nasm step, and every PATH directory that
+  # holds nasm, cmake, clang, clang-cl or perl (windows-latest ships CMake, LLVM, Strawberry Perl
+  # and Git's perl) is left out of the steps below, the listing proving it. aws-lc-sys then builds
+  # with `cc` and its prebuilt NASM objects (root Cargo.toml, `prebuilt-nasm`) and blake3's
+  # assembly with MSVC's ml64. `cargo install` in its release profile, as `cargo install` does;
+  # both installs share one target directory, so emu's reuses simee's dependencies.
+  from-source:
+    runs-on: windows-latest
+    # A cold release build of simee and then emu, no cache (the release profile's dependencies
+    # are in no entry here).
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Leave out nasm, cmake, clang and perl
+        shell: pwsh
+        run: |
+          $tools = 'nasm', 'cmake', 'clang', 'clang-cl', 'perl'
+          "Before:"
+          foreach ($t in $tools) { "  ${t}:"; where.exe $t 2>$null | ForEach-Object { "    $_" } }
+          $keep = $env:PATH -split ';' | Where-Object {
+            $dir = $_
+            $dir -and -not ($tools | Where-Object { Test-Path -LiteralPath (Join-Path $dir "$_.exe") -ErrorAction SilentlyContinue })
+          }
+          $dropped = $env:PATH -split ';' | Where-Object { $_ -and $keep -notcontains $_ }
+          "Left out:"; $dropped | ForEach-Object { "  $_" }
+          "PATH=$($keep -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Prove they are gone
+        shell: pwsh
+        run: |
+          $found = $false
+          foreach ($t in 'nasm', 'cmake', 'clang', 'clang-cl', 'perl') {
+            $hits = where.exe $t 2>$null
+            if ($LASTEXITCODE -eq 0) { "::error::$t is still on PATH: $hits"; $found = $true } else { "${t}: not found" }
+          }
+          if ($found) { exit 1 }
+          cargo --version
+          rustc --version
+      - name: cargo install simee
+        shell: pwsh
+        run: cargo install --locked --path apps/simee --root "$env:RUNNER_TEMP\simee" --target-dir "$env:RUNNER_TEMP\target"
+      - name: cargo install simee-emu
+        shell: pwsh
+        run: cargo install --locked --path apps/emu --root "$env:RUNNER_TEMP\simee" --target-dir "$env:RUNNER_TEMP\target"
+      - name: Run them
+        shell: pwsh
+        run: |
+          $bin = "$env:RUNNER_TEMP\simee\bin"
+          Get-ChildItem $bin
+          & "$bin\simee.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$bin\simee.exe" list --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$bin\emu.exe" -version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
