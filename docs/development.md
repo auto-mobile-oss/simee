@@ -67,7 +67,7 @@ in CI's `emu-desktop` job and on macOS hosts:
 | --- | --- |
 | `panes::tests::a_press_on_a_toggle_never_drags_the_window`, `new_device`'s `the_window_drags_under_the_sheet`, `admission`'s `the_window_still_drags_and_zooms_under_the_sheet`, and the drag half of `panes::assert_top_area_moves_window` | Only macOS draws the window's top area itself (`panes::drag_band`, a transparent titlebar). Linux and Windows keep the native frame's caption, so there is no drag to test there. |
 | Installing the menus (`panes::sync_menu`, the pop-out's `set_menu`) | Rune has a menu bar only on macOS. The items' contents and actions are tested everywhere. |
-| `camera_tool`'s movie decoding | Movies decode with AVFoundation; elsewhere the same test checks that a movie is refused. |
+| `camera_tool`'s movie decoding | Movies decode with AVFoundation or Media Foundation; on Linux the same test checks that a movie is refused. |
 | The live iOS device, IOSurface and capture (`ios.rs`, `surface.rs`) | CoreSimulator and IOSurface exist only on macOS. `device.rs`'s stub stands in, and its press-and-settle logic is compiled for tests everywhere. |
 
 ## Checking sim-core for the website (wasm)

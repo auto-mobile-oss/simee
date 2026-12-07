@@ -189,13 +189,53 @@ pub(crate) fn transport(symbolic_link: &str) -> Option<String> {
     Some(bus.to_ascii_lowercase())
 }
 
+/// The quarter turns clockwise that make a movie upright, from its `MF_MT_VIDEO_ROTATION`: the
+/// attribute is the rotation the content has been given counter-clockwise, in degrees.
+pub(crate) fn turns_from_degrees(degrees: u32) -> u8 {
+    ((degrees / 90) % 4) as u8
+}
+
+/// Whether `rows` rows of `row_len` bytes, the first at byte `first` of a locked buffer of `len`
+/// bytes and each `pitch` bytes after the one before (a bottom-up buffer has a negative pitch),
+/// all lie inside it.
+pub(crate) fn rows_fit(first: isize, pitch: isize, rows: usize, row_len: usize, len: usize) -> bool {
+    if rows == 0 {
+        return true;
+    }
+    let (Ok(rows), Ok(row_len), Ok(len)) = (isize::try_from(rows), isize::try_from(row_len), isize::try_from(len)) else { return false };
+    let Some(last) = pitch.checked_mul(rows - 1).and_then(|d| first.checked_add(d)) else { return false };
+    let (low, high) = (first.min(last), first.max(last));
+    low >= 0 && high.checked_add(row_len).is_some_and(|end| end <= len)
+}
+
+/// A decoded RGB32 frame (`B G R X`, top row first, tightly packed) as the camera sources carry
+/// it: the unused byte made opaque, turned `turns` quarter turns clockwise. Returns the shown
+/// width and height with the pixels.
+pub(crate) fn finish_rgb32(mut rows: Vec<u8>, width: u32, height: u32, turns: u8) -> Option<(u32, u32, Vec<u8>)> {
+    if rows.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    rows.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[3] = 255);
+    if turns.is_multiple_of(4) {
+        return Some((width, height, rows));
+    }
+    crate::frame::turn(&rows, width as usize * 4, width, height, turns)
+}
+
+/// The time between a movie's frames from its `MF_MT_FRAME_RATE` (33 ms when it states none).
+pub(crate) fn frame_interval(rate: Option<u64>) -> std::time::Duration {
+    interval(rate.unwrap_or(0))
+        .map_or(std::time::Duration::from_millis(33), |i| std::time::Duration::from_secs_f64(i.num as f64 / i.den as f64))
+}
+
 #[cfg(windows)]
-pub(crate) use host::{authorization_status, cameras, open, watch};
+pub(crate) use host::{authorization_status, cameras, open, open_video, watch};
 
 #[cfg(windows)]
 mod host {
     use std::ffi::c_void;
     use std::io;
+    use std::path::Path;
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::time::Duration;
@@ -209,15 +249,22 @@ mod host {
         IMF2DBuffer2, IMFActivate, IMFAttributes, IMFMediaBuffer, IMFMediaSource, IMFMediaType, IMFSourceReader,
         MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
         MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED,
-        MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_MT_FRAME_RATE, MF_MT_FRAME_RATE_RANGE_MAX, MF_MT_FRAME_RATE_RANGE_MIN, MF_MT_FRAME_SIZE,
-        MF_MT_SUBTYPE, MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateDeviceSource,
-        MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFSTARTUP_LITE, MFStartup,
+        MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_RATE_RANGE_MAX,
+        MF_MT_FRAME_RATE_RANGE_MIN, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_PD_DURATION,
+        MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
+        MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateDeviceSource, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+        MFCreateSourceReaderFromURL, MFEnumDeviceSources, MFMediaType_Video, MFSTARTUP_LITE, MFStartup, MFVideoFormat_RGB32,
     };
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::Win32::System::Variant::{VT_I8, VT_UI8};
     use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
-    use super::{Native, fits, formats, offers, pick, pitched_len, transport, unpad};
+    use super::{
+        Native, finish_rgb32, fits, formats, frame_interval, offers, pick, pitched_len, rows_fit, transport, turns_from_degrees, unpack,
+        unpad,
+    };
     use crate::catalog::{HostCamera, classify_windows};
     use crate::error::{Error, Result};
     use crate::frame::{CameraFrame, FrameSpec, Tick};
@@ -226,6 +273,7 @@ mod host {
     use crate::source::Source;
     use crate::stream::{self, Cause, Dequeued, Device, Negotiated, Offer, Stream};
     use crate::tcc::Authorization;
+    use crate::video::{Decode, Sample};
 
     /// `MF_SOURCE_READER_FIRST_VIDEO_STREAM`.
     const FIRST_VIDEO: u32 = 0xFFFF_FFFC;
@@ -772,6 +820,238 @@ mod host {
             drop(unsafe { Box::from_raw(self.sender) });
         }
     }
+
+    // ----- movies ----------------------------------------------------------------------------
+
+    /// `MF_SOURCE_READER_ALL_STREAMS`, `MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED`.
+    const ALL_STREAMS: u32 = 0xFFFF_FFFE;
+    const FLAG_TYPE_CHANGED: u32 = 0x20;
+    /// Reads in a row that give neither a frame nor the end before the file is called broken.
+    const EMPTY_READS: usize = 1000;
+
+    /// A decoded frame, kept as the reader's buffer until it is shown (`pixels`).
+    pub(crate) struct Frame {
+        buffer: Com<IMFMediaBuffer>,
+        width: u32,
+        height: u32,
+        stride: i32,
+        turns: u8,
+    }
+
+    // SAFETY: as for the source reader: a media buffer is free-threaded, and the capture thread
+    // that owns the player is the only one that locks this one.
+    unsafe impl Send for Com<IMFMediaBuffer> {}
+
+    /// A movie's first video track through a source reader, converted to RGB32 by the reader's
+    /// video processor (hardware transforms allowed), one reader for every pass of the file: a
+    /// jump is `SetCurrentPosition`.
+    pub(crate) struct VideoReader {
+        name: String,
+        reader: Com<IMFSourceReader>,
+        interval: Duration,
+        end: Option<Duration>,
+        turns: u8,
+        width: u32,
+        height: u32,
+        stride: i32,
+    }
+
+    fn reader_for(path: &Path) -> windows::core::Result<IMFSourceReader> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let with = |hardware: bool| -> windows::core::Result<IMFSourceReader> {
+            let mut attrs = None;
+            // SAFETY: `attrs` is a valid out slot; the keys are documented source reader
+            // attributes set to 1; `wide` is NUL-terminated and outlives the call.
+            unsafe {
+                MFCreateAttributes(&mut attrs, 2)?;
+                let attrs: IMFAttributes = attrs.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+                if hardware {
+                    attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+                }
+                MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs)
+            }
+        };
+        // A machine whose hardware decoder refuses the reader still plays in software.
+        with(true).or_else(|_| with(false))
+    }
+
+    /// The geometry of the reader's current (RGB32) output type: size and row stride.
+    fn output_geometry(reader: &IMFSourceReader) -> Option<(u32, u32, i32)> {
+        // SAFETY: attribute reads on a live media type.
+        unsafe {
+            let ty = reader.GetCurrentMediaType(FIRST_VIDEO).ok()?;
+            let (w, h) = unpack(ty.GetUINT64(&MF_MT_FRAME_SIZE).ok()?);
+            let stride = ty.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).ok().filter(|s| *s != 0);
+            Some((w, h, stride.unwrap_or_else(|| i32::try_from(w.saturating_mul(4)).unwrap_or(i32::MAX))))
+        }
+    }
+
+    impl VideoReader {
+        fn open(name: &str, path: &Path) -> Result<VideoReader> {
+            start()?;
+            std::fs::metadata(path).map_err(|e| Error::Io(format!("{name}: {e}")))?;
+            let reader = reader_for(path).map_err(|e| {
+                Error::Invalid(format!("{name}: Media Foundation can't read it as a movie ({e}); is it an MP4 or MOV file?"))
+            })?;
+            // SAFETY: plain calls on the live reader and the media types it returns.
+            let (interval, turns, end) = unsafe {
+                reader.SetStreamSelection(ALL_STREAMS, false).map_err(|e| fail(name, &e))?;
+                reader
+                    .SetStreamSelection(FIRST_VIDEO, true)
+                    .map_err(|_| Error::Invalid(format!("{name} has no video track Media Foundation can read")))?;
+                let native = reader
+                    .GetNativeMediaType(FIRST_VIDEO, 0)
+                    .map_err(|_| Error::Invalid(format!("{name} has no video track Media Foundation can read")))?;
+                let (w, h) = native.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or((1, 1));
+                crate::synth::check_size_of("video", w.max(1), h.max(1)).map_err(|e| Error::Invalid(format!("{name}: {e}")))?;
+                let interval = frame_interval(native.GetUINT64(&MF_MT_FRAME_RATE).ok());
+                let turns = turns_from_degrees(native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0));
+                let wanted = MFCreateMediaType().map_err(|e| fail(name, &e))?;
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| fail(name, &e))?;
+                wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|e| fail(name, &e))?;
+                reader
+                    .SetCurrentMediaType(FIRST_VIDEO, None, &wanted)
+                    .map_err(|_| Error::Io(format!("{name}: its video track can't be decoded to RGB32")))?;
+                let end = reader
+                    .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+                    .ok()
+                    .filter(|v| v.Anonymous.Anonymous.vt == VT_UI8)
+                    .map(|v| Duration::from_nanos(v.Anonymous.Anonymous.Anonymous.uhVal.saturating_mul(100)))
+                    .filter(|d| !d.is_zero());
+                (interval, turns, end)
+            };
+            let (width, height, stride) =
+                output_geometry(&reader).ok_or_else(|| Error::Io(format!("{name}: its decoded size is unknown")))?;
+            Ok(VideoReader { name: name.to_string(), reader: Com(reader), interval, end, turns, width, height, stride })
+        }
+    }
+
+    impl Decode for VideoReader {
+        type Data = Frame;
+
+        fn next(&mut self) -> Result<Option<Sample<Frame>>> {
+            start()?;
+            for _ in 0..EMPTY_READS {
+                let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+                // SAFETY: valid out parameters on a live reader.
+                unsafe { self.reader.0.ReadSample(FIRST_VIDEO, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)) }
+                    .map_err(|e| fail(&self.name, &e))?;
+                if flags & FLAG_ERROR != 0 {
+                    return Err(Error::Capture(format!("{}: the source reader reported an error", self.name)));
+                }
+                if flags & FLAG_TYPE_CHANGED != 0
+                    && let Some((w, h, stride)) = output_geometry(&self.reader.0)
+                {
+                    (self.width, self.height, self.stride) = (w, h, stride);
+                }
+                let Some(sample) = sample else {
+                    if flags & FLAG_END_OF_STREAM != 0 {
+                        return Ok(None);
+                    }
+                    continue;
+                };
+                // SAFETY: a live sample; the contiguous buffer it returns is owned by the frame.
+                let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| fail(&self.name, &e))?;
+                let pts = Duration::from_nanos(u64::try_from(time).unwrap_or(0).saturating_mul(100));
+                let (shown_w, shown_h) = if self.turns % 2 == 1 { (self.height, self.width) } else { (self.width, self.height) };
+                let data = Frame { buffer: Com(buffer), width: self.width, height: self.height, stride: self.stride, turns: self.turns };
+                return Ok(Some(Sample { pts, width: shown_w, height: shown_h, data }));
+            }
+            Err(Error::Capture(format!("{}: the source reader gave no frames", self.name)))
+        }
+
+        fn pixels(&mut self, sample: &Sample<Frame>) -> Result<Vec<u8>> {
+            let f = &sample.data;
+            let rows = read_rows(&f.buffer.0, f.width, f.height, f.stride)
+                .ok_or_else(|| Error::Capture(format!("{}: a decoded frame's pixels can't be read", self.name)))?;
+            finish_rgb32(rows, f.width, f.height, f.turns)
+                .map(|(_, _, bgra)| bgra)
+                .ok_or_else(|| Error::Capture(format!("{}: a decoded frame has the wrong size", self.name)))
+        }
+
+        fn seek(&mut self, to: Duration) -> Result<()> {
+            start()?;
+            let mut position = PROPVARIANT::default();
+            // SAFETY: a 64-bit integer variant (`VT_I8`, in 100 ns units) owns nothing, so it
+            // needs no clearing; the reader reads it during the call only.
+            unsafe {
+                (*position.Anonymous.Anonymous).vt = VT_I8;
+                (*position.Anonymous.Anonymous).Anonymous.hVal = i64::try_from(to.as_nanos() / 100).unwrap_or(i64::MAX);
+                self.reader.0.SetCurrentPosition(&GUID::zeroed(), &position)
+            }
+            .map_err(|e| fail(&self.name, &e))
+        }
+
+        fn interval(&self) -> Duration {
+            self.interval
+        }
+
+        fn end(&self) -> Option<Duration> {
+            self.end
+        }
+    }
+
+    /// The frame's rows out of `buffer`, tightly packed and top row first: through
+    /// `IMF2DBuffer2::Lock2DSize` (which states the pitch, negative for a bottom-up buffer) or
+    /// else a flat `Lock` with the type's stride.
+    fn read_rows(buffer: &IMFMediaBuffer, width: u32, height: u32, stride: i32) -> Option<Vec<u8>> {
+        let (w, h) = (width as usize, height as usize);
+        let mut out = Vec::with_capacity(w * h * 4);
+        if let Ok(two_d) = buffer.cast::<IMF2DBuffer2>() {
+            let (mut first, mut start, mut pitch, mut len) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut::<u8>(), 0i32, 0u32);
+            // SAFETY: valid out parameters on a live buffer; on success `first` is the top row and
+            // `start..start + len` the locked memory.
+            if unsafe { two_d.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut first, &mut pitch, &mut start, &mut len) }.is_ok() {
+                // SAFETY: locked until the `Unlock2D` below; `copy_rows` checks the extent.
+                let ok = unsafe { copy_rows(first, start, len as usize, pitch as isize, w, h, &mut out) };
+                // SAFETY: balances the successful `Lock2DSize`.
+                let _ = unsafe { two_d.Unlock2D() };
+                return ok.then_some(out);
+            }
+        }
+        let (mut data, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
+        // SAFETY: `Lock` gives a pointer valid for `len` bytes until `Unlock`.
+        if unsafe { buffer.Lock(&mut data, None, Some(&mut len)) }.is_err() {
+            return None;
+        }
+        let pitch = stride as isize;
+        let top = if pitch < 0 { (h.saturating_sub(1) as isize * -pitch) as usize } else { 0 };
+        // SAFETY: `top` is checked against `len` by `copy_rows` before anything is read; the
+        // buffer stays locked until the `Unlock` below.
+        let ok = !data.is_null() && unsafe { copy_rows(data.wrapping_add(top), data, len as usize, pitch, w, h, &mut out) };
+        // SAFETY: balances the successful `Lock`.
+        let _ = unsafe { buffer.Unlock() };
+        ok.then_some(out)
+    }
+
+    /// Appends `h` rows of `w` BGRA pixels, the first at `first`, `pitch` bytes apart, to `out`.
+    ///
+    /// # Safety
+    /// `start..start + len` must be readable memory, and `first` a pointer into or at it.
+    unsafe fn copy_rows(first: *const u8, start: *const u8, len: usize, pitch: isize, w: usize, h: usize, out: &mut Vec<u8>) -> bool {
+        if first.is_null() || start.is_null() {
+            return false;
+        }
+        let offset = (first as isize).wrapping_sub(start as isize);
+        if !rows_fit(offset, pitch, h, w * 4, len) {
+            return false;
+        }
+        for y in 0..h {
+            // SAFETY: `rows_fit` checked that row `y`'s `w * 4` bytes lie inside the locked memory.
+            out.extend_from_slice(unsafe { std::slice::from_raw_parts(first.offset(y as isize * pitch), w * 4) });
+        }
+        true
+    }
+
+    /// Opens `video:<path>`: the file's first video track, converted to RGB32 and looped at its
+    /// own rate.
+    pub(crate) fn open_video(path: &Path) -> Result<Box<dyn Source>> {
+        let name = format!("video:{}", path.display());
+        let reader = VideoReader::open(&name, path)?;
+        Ok(Box::new(crate::video::Player::new(name, reader)?))
+    }
 }
 
 #[cfg(test)]
@@ -914,5 +1194,40 @@ mod tests {
         assert_eq!(unpad(&yuy2[..8], 6, convert::YUYV, 2, 2), None, "short buffer");
         assert_eq!(unpad(&yuy2, 3, convert::YUYV, 2, 2), None, "a pitch that can't hold a row");
         assert_eq!(unpad(&yuy2, 6, convert::MJPG, 2, 2), None, "compressed frames have no rows");
+    }
+
+    #[test]
+    fn a_movies_rotation_attribute_is_counter_clockwise_content_turned_back_clockwise() {
+        assert_eq!([0, 90, 180, 270, 360].map(turns_from_degrees), [0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn rows_fit_checks_both_ends_of_a_top_down_or_bottom_up_buffer() {
+        // 3 rows of 8 bytes at pitch 8 in 24 bytes, and one byte short.
+        assert!(rows_fit(0, 8, 3, 8, 24));
+        assert!(!rows_fit(0, 8, 3, 8, 23));
+        // Bottom-up: the first row is the last in memory and the pitch is negative.
+        assert!(rows_fit(16, -8, 3, 8, 24));
+        assert!(!rows_fit(16, -8, 4, 8, 24), "a fourth row would start before the buffer");
+        assert!(!rows_fit(-1, 8, 1, 8, 24));
+        assert!(rows_fit(0, 8, 0, 8, 0), "no rows need no memory");
+        assert!(!rows_fit(isize::MAX, isize::MAX, 3, 8, 24), "overflow is a refusal");
+    }
+
+    #[test]
+    fn rgb32_frames_become_opaque_and_upright() {
+        // 2x1: red and blue, the unused byte zero as the decoder leaves it.
+        let rows = vec![0, 0, 255, 0, 255, 0, 0, 0];
+        assert_eq!(finish_rgb32(rows.clone(), 2, 1, 0), Some((2, 1, vec![0, 0, 255, 255, 255, 0, 0, 255])));
+        // A quarter turn clockwise stands it on end: the left pixel is the top one.
+        assert_eq!(finish_rgb32(rows.clone(), 2, 1, 1), Some((1, 2, vec![0, 0, 255, 255, 255, 0, 0, 255])));
+        assert_eq!(finish_rgb32(rows, 3, 1, 0), None, "rows that don't match the size");
+    }
+
+    #[test]
+    fn a_movies_frame_interval_comes_from_its_rate() {
+        assert_eq!(frame_interval(rate(30, 1)), std::time::Duration::from_secs_f64(1.0 / 30.0));
+        assert_eq!(frame_interval(None), std::time::Duration::from_millis(33));
+        assert_eq!(frame_interval(rate(0, 0)), std::time::Duration::from_millis(33));
     }
 }

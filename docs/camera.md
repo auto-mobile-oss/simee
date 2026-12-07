@@ -25,7 +25,7 @@ tried again after 0.5 s, doubling to 8 s.
 | Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA, NV12 and I420 kept planar ([details](#capture-details)) | an `IMFSourceReader` on the camera's own format, one read at a time on the shared capture loop; NV12, YUY2, I420 and Motion JPEG as on Linux ([details](#capture-details)) |
 | Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) | the camera privacy settings' registry keys (machine and user, "Let desktop apps access your camera", the `LetAppsAccessCamera` policy); `ms-settings:privacy-webcam` opens the page |
 | Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all | all |
-| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) | not yet |
+| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) | an `IMFSourceReader` on the file (video processing on, hardware transforms allowed), RGB32 to BGRA, upright, looped at the file's own rate ([details](#capture-details)) |
 | Another device's screen (`device:`) | AVDs and simulators | AVDs | not yet (the feed needs a Unix socket) |
 | Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way | `CM_Register_Notification` for the camera device interface classes, debounced, then a fresh listing diffed against the last |
 
@@ -182,6 +182,15 @@ otherwise, unpadded). Types in other formats (RGB, H.264) are ignored. Closing a
 blocked on a stalled camera. An unplug (`MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED`) gives `Missing`,
 another program holding the camera (preempted, sharing violation) gives `Busy`, and access denied
 gives a permission error.
+
+**Video files (Windows):** `video:` opens the path with `MFCreateSourceReaderFromURL`, selects the
+first video stream and asks for RGB32; the reader's video processor converts, with hardware
+transforms enabled (a machine whose hardware decoder refuses the reader falls back to software).
+The player is the one macOS and Linux use. A frame stays the reader's buffer until a tick shows it,
+and is then copied out at the pitch `Lock2DSize` reports (a bottom-up buffer has a negative one),
+checked against the locked extent, made opaque and turned by the track's `MF_MT_VIDEO_ROTATION`
+(counter-clockwise degrees, so turned back clockwise). A jump or the loop is `SetCurrentPosition`.
+What plays is what Windows has codecs for: H.264 in MP4 and MOV, HEVC with the HEVC extension.
 
 **Webcam size and fps (macOS):** the `AVCaptureDevice` format nearest the request becomes
 `activeFormat`, matched on size first, then rate.
@@ -347,7 +356,7 @@ the MCP server's `camera` toolset (docs/mcp.md):
   that matches several cameras fails, listing them. A host camera is saved by its stable id
   (`webcam:<id>`), so a rename or a replug keeps the link. An `image:` or `video:` path must be
   absolute and name a file that exists when it is linked (the CLI makes a relative one
-  absolute); `video:` links on macOS and Linux only (a codec the host doesn't decode is refused
+  absolute); `video:` links on macOS, Linux and Windows only (a codec the host doesn't decode is refused
   by the emulator when it opens the file, not at the link).
 - **Saved:** links live in the device's state (`<avd>/simee/cameras.ini`, `back=<source>` and
   `front=<source>` lines). Every boot passes them to emu as `-camera-back` / `-camera-front`, so
@@ -636,8 +645,9 @@ and the relink to `qr:hello`.
 Windows (#2023): the Media Foundation capture, hot-plug and privacy status are in `sim-camera` and
 build and lint for Windows in CI, but have not been run against a real camera: the format choice,
 the frame layout and the privacy mapping are unit-tested on every host, the COM calls are not.
-`video:` files, the feed to a device and the desktop's Camera sources page on Windows are still to
-do under #2023.
+`video:` files on Windows (Media Foundation's source reader) are unit-tested for their frame layout,
+rotation and timing but haven't played a real file: the reader's rotation handling, hardware
+decode and seek accuracy are unchecked. The feed to a device waits for #250's transport.
 
 Left of #335, each in an issue of its own:
 
