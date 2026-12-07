@@ -73,6 +73,13 @@ pub fn age_label(captured_ms: Option<u64>, now_ms: u64) -> String {
     }
 }
 
+/// Whether `thumbnail` captures the screen before it answers: when asked to (`refresh`), and when
+/// the device runs but has no kept frame yet, so a running device always answers with a frame
+/// rather than "no frame yet". Never for a device that is off: a thumbnail never boots one.
+pub fn captures(refresh: bool, running: bool, kept: bool) -> bool {
+    running && (refresh || !kept)
+}
+
 /// Where an Android device's thumbnail lives: `state_dir` is its `<avd>/simee/`.
 pub fn android_path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
@@ -290,6 +297,18 @@ mod tests {
         assert_eq!(age_label(Some(now - 4 * 60_000 - 59_000), now), "4 min ago");
         assert_eq!(age_label(Some(now - 3 * 3_600_000), now), "3 h ago");
         assert_eq!(age_label(Some(0), 2 * 86_400_000 + 5), "2 d ago");
+    }
+
+    #[test]
+    fn a_running_device_without_a_kept_frame_is_captured() {
+        // (refresh, running, kept) -> captures
+        assert!(captures(false, true, false), "running, nothing kept: take one");
+        assert!(!captures(false, true, true), "running, one kept: read it");
+        assert!(captures(true, true, true), "refresh: a fresh one over the kept");
+        assert!(captures(true, true, false));
+        for (refresh, kept) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(!captures(refresh, false, kept), "off: never a boot ({refresh}, {kept})");
+        }
     }
 
     #[test]
