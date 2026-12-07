@@ -598,9 +598,15 @@ wasm, Windows and macOS std targets, nextest, `cargo-xwin`, the linters, jq 1.7 
 ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the workspace and
 `cargo nextest run --no-run` of the root workspace under the low-disk mode (`desktop/` and
 `website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
-tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build. The owner captures a Hive
-snapshot from the result (`hive_create_snapshot`) and makes it the default, so a worker starts with
-a toolchain, the root workspace's warm dependencies and the other workspaces' sources.
+tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build.
+
+**Hive environment** (`.hive/environment.yml`). Hive runs that script once on a fresh worker VM,
+saves the machine as a Snapshot and starts every later simee worker from it; a change to the file
+rebuilds it (Settings → Computers → Repository environments, where **Build environment** builds it
+ahead of a worker). A Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and
+`/var/lib` but never the checkout, so the file puts the toolchain under `/root`, skips the warm
+build and fetches the three workspaces' crates into `$CARGO_HOME` instead. Workers still build under
+the low-disk mode: the Snapshot saves setup time, not disk.
 
 ## Recovering a corrupted target dir
 
