@@ -455,3 +455,21 @@ fn the_canonical_origin_is_simee_dev_and_apostrophes_stay_plain() {
     assert!(workflow.contains("vars.SIMEE_WEB_ORIGIN || 'https://simee.dev'"));
     assert!(build.contains("quote=False"), "html.escape(value) alone turns ' into &#x27;");
 }
+
+#[test]
+fn a_code_span_over_a_line_ending_does_not_hide_the_link_after_it() {
+    let md = "Run `simee\nshutdown <avd>` then see [cli](cli.md).\n";
+    assert_eq!(resolve_links(md, "docs"), "Run `simee\nshutdown <avd>` then see [cli](/docs/cli/).\n");
+    // A link inside the wrapped span stays text, and the next paragraph starts clean.
+    let md = "`a\n[x](cli.md)` b\n\n[y](cli.md)\n";
+    assert_eq!(resolve_links(md, "docs"), "`a\n[x](cli.md)` b\n\n[y](/docs/cli/)\n");
+}
+
+#[test]
+fn a_link_right_after_a_fenced_block_is_rewritten() {
+    let md = "```\ncode\n```\nSee [cli](cli.md) and `scripts/lint.sh`.\n";
+    let out = resolve_links(md, "docs");
+    assert!(out.contains("[cli](/docs/cli/)"), "{out}");
+    assert!(out.contains("[`scripts/lint.sh`](https://github.com/kaeawc/simee/blob/main/scripts/lint.sh)"), "{out}");
+    assert!(out.starts_with("```\ncode\n```\n"));
+}
