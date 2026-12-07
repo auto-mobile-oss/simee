@@ -673,6 +673,7 @@ exit 0
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: crate::apps::Deadlines::default(),
+            native: None,
         };
         FakeDevice { dir, adb }
     }

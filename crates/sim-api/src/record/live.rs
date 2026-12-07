@@ -197,6 +197,7 @@ mod tests {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines { query: Duration::from_secs(5), ..Default::default() },
+            native: None,
         }
     }
 
@@ -226,6 +227,7 @@ mod tests {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         assert!(logcat(&adb).err().unwrap().contains("couldn't run /nonexistent/adb"));
     }

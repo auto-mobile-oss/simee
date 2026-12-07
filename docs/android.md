@@ -143,6 +143,24 @@ directory first (emu, its launcher, a clone, the `thumbnail` method) goes throug
 user's own (another user's, or a link, is left as it is). Windows has no modes: there the
 per-user directory's access list keeps it private.
 
+## simee's own adb client (#2237)
+
+simee speaks the adb protocol itself to devices its `emu` runs: straight to the guest's adbd over
+emu's adb port (the console port + 1), with no `adb` binary and no adb server on the path. emu's
+bridge makes each TCP client its own vsock connection to adbd, so these connections sit beside a
+running adb server's and `adb devices` keeps listing the device. It signs adbd's token with
+`~/.android/adbkey` (made in adb's format, mode 0600, when there is none), the key emu
+pre-authorizes, so simee and stock adb are one host to the device.
+
+Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (push, `pm install -r`,
+remove); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
+default) uses it for simee's emu and falls back to the binary when adbd can't be reached and
+nothing ran; `native` uses it for every emulator and never falls back (a device that doesn't know
+the key is offered it, as adb does); `binary` never uses it. Informal, not a published number:
+`shell echo` took about 2.3 ms against 12.7 ms through the `adb` binary (median of 20, API 35,
+2026-12-07); a 10 MiB push was slower than the binary's (28 ms against about 10 ms), since simee
+keeps one write in flight and adb uses `delayed_ack` and `sendrecv_v2`.
+
 ## Which `emu` simee starts, and AVDs the stock emulator runs
 
 `simee boot`, `simee boot-many` and the desktop start the release `emu`, because a debug guest

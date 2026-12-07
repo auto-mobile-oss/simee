@@ -35,6 +35,9 @@ pub struct Adb {
     pub pid_wait: Duration,
     /// How long each kind of adb call may take before it is stopped and reported.
     pub deadlines: Deadlines,
+    /// simee's own adb client for this device (`crate::adb`, `SIMEE_ADB`): `shell`, `push`,
+    /// `pull` and `install` go through it first; `None` runs everything through `adb`.
+    pub native: Option<crate::adb::native::NativeAdb>,
 }
 
 /// How long each kind of adb (and bundletool) call may run. One that runs longer, as on a guest
@@ -97,24 +100,83 @@ pub struct Launched {
 
 impl Device {
     /// adb for this device. Fails when it isn't running or the host has no adb.
+    /// A device simee's emu runs is reached with simee's own adb client too (`SIMEE_ADB`,
+    /// [`crate::adb`]); with that, a host with no adb binary still has `shell`, `push`, `pull` and
+    /// `install`.
     pub fn adb(&self, android: &Android) -> Result<Adb, String> {
-        let serial = self.running()?.serial();
-        let adb = android.adb().ok_or("adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH")?;
-        Ok(Adb::bound(adb, serial))
+        let running = self.running()?;
+        let serial = running.serial();
+        let native = crate::adb::Mode::from_env().native(running.adb_port, &serial, running.simee);
+        match (android.adb(), native) {
+            (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
+            // Nothing to fall back to: the native client's own error is the one to report. Calls
+            // phase 1 doesn't move yet fail as `adb` not found.
+            (None, Some(native)) => Ok(Adb {
+                native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }),
+                ..Adb::bound(PathBuf::from("adb"), serial)
+            }),
+            (None, None) => Err("adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH".into()),
+        }
     }
 }
 
 impl Adb {
     /// adb at `adb` bound to the device `serial`, with the default waits and deadlines.
     pub(crate) fn bound(adb: PathBuf, serial: String) -> Adb {
-        Adb { adb, serial, bundletool: on_path("bundletool"), pid_wait: PID_WAIT, deadlines: Deadlines::default() }
+        Adb { adb, serial, bundletool: on_path("bundletool"), pid_wait: PID_WAIT, deadlines: Deadlines::default(), native: None }
     }
 }
 
 impl Adb {
     /// Runs adb on the device with `args` after `-s <serial>`, for at most `limit`: its success
     /// and its stdout and stderr, in that order, as text.
+    /// `shell <command>`, `push <local> <remote>`, `pull <remote> <local>` and `install -r <apk>`
+    /// go through [`Adb::via`] (simee's own client first); everything else runs the binary.
     pub(crate) fn run(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
+        let ran = match *args {
+            ["shell", command] => Some(self.via(|t| t.shell(command, limit))),
+            ["push", local, remote] => Some(self.via(|t| t.push(Path::new(local), remote, limit))),
+            ["pull", remote, local] => Some(self.via(|t| t.pull(remote, Path::new(local), limit))),
+            ["install", "-r", apk] => Some(self.via(|t| t.install(Path::new(apk), limit))),
+            _ => None,
+        };
+        if let Some(ran) = ran {
+            return ran.map(|r| (r.ok, r.text));
+        }
+        self.run_binary(args, limit)
+    }
+
+    /// `op` through simee's own adb client when this device has one, then through the binary when
+    /// that client couldn't run it and may fall back.
+    pub fn via(
+        &self,
+        op: impl Fn(&dyn crate::adb::AdbOps) -> Result<crate::adb::Ran, crate::adb::OpError>,
+    ) -> Result<crate::adb::Ran, String> {
+        if let Some(native) = &self.native {
+            match op(native) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
+        op(&crate::adb::Binary { adb: &self.adb, serial: &self.serial }).map_err(crate::adb::OpError::message)
+    }
+
+    /// `adb push`, for at most `limit`: an error says what failed.
+    pub fn push_file(&self, local: &Path, remote: &str, limit: Duration) -> Result<(), String> {
+        let what = format!("adb -s {} push {} {remote}", self.serial, local.display());
+        let ran = self.via(|t| t.push(local, remote, limit))?;
+        if ran.ok { Ok(()) } else { Err(format!("`{what}` failed: {}", ran.text.trim())) }
+    }
+
+    /// `adb pull`, for at most `limit`: an error says what failed.
+    pub fn pull_file(&self, remote: &str, local: &Path, limit: Duration) -> Result<(), String> {
+        let what = format!("adb -s {} pull {remote} {}", self.serial, local.display());
+        let ran = self.via(|t| t.pull(remote, local, limit))?;
+        if ran.ok { Ok(()) } else { Err(format!("`{what}` failed: {}", ran.text.trim())) }
+    }
+
+    /// Runs the adb binary on the device with `args` after `-s <serial>`, for at most `limit`.
+    fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
         let what = format!("adb -s {} {}", self.serial, args.join(" "));
         let (ok, mut text, stderr) = output_within(Command::new(&self.adb).args(["-s", &self.serial]).args(args), limit, &what)?;
         text.push_str(&stderr);
@@ -304,7 +366,7 @@ impl Adb {
 /// stdout and stderr. Past `limit` it is killed through its own handle (so only that process,
 /// never one reusing its PID) and the error names `what`. Output is read as it comes, so the
 /// call returns once the command exits even when a process it started still holds its pipes.
-fn output_within(command: &mut Command, limit: Duration, what: &str) -> Result<(bool, String, String), String> {
+pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) -> Result<(bool, String, String), String> {
     let ran = capture(command, None, limit, [usize::MAX; 2], what)?;
     if ran.timed_out {
         return Err(format!("`{what}` timed out after {limit:?}; stopped it"));

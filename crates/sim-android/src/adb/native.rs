@@ -1,0 +1,606 @@
+//! The native adb transport (#2237): simee speaks the adb protocol to the guest's adbd itself, over
+//! emu's adb port (the console port + 1), with no `adb` binary and no adb server on the path.
+//!
+//! emu's bridge (`emu-vmm`'s `pipe/adb.rs`) makes every TCP client of that port its own vsock
+//! connection to adbd, so simee's connections sit beside a running adb server's and neither
+//! disturbs the other: `adb devices` keeps listing the device.
+//!
+//! One operation is one stream on one connection. A connection that ends its stream cleanly is
+//! kept for the next operation on the same port (a handshake costs an RSA signature and two round
+//! trips); one that fails or runs out of time is dropped. Everything the wire carries is
+//! `sim_core::adb_wire`'s; this file is the sockets and the deadlines.
+
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sim_core::adb_wire::{
+    self as wire, Decoder, Device, Event, Handshake, Message, ShellOutput, ShellPacket, ShellReader, Step, Stream, sync,
+};
+
+use super::key::AdbKey;
+use super::{AdbOps, OpError, Ran};
+
+/// How long connecting and the handshake may take before simee gives up on this way to the device.
+const HANDSHAKE: Duration = Duration::from_secs(3);
+/// Idle connections kept per port.
+const POOLED: usize = 4;
+
+/// adb over a direct connection to one device's adbd.
+#[derive(Clone, Debug)]
+pub struct NativeAdb {
+    pub addr: SocketAddr,
+    /// The device's serial, for messages.
+    pub serial: String,
+    /// Whether a caller may take this transport's [`OpError::NotRun`] as "use the adb binary"
+    /// instead. Without that the device is offered the key when it refuses the signature (adb's
+    /// own behavior, which shows the device's user a prompt).
+    pub fallback: bool,
+    /// The host key; `None` is the user's ([`AdbKey::host`]).
+    pub key: Option<Arc<AdbKey>>,
+}
+
+/// A connection that finished its handshake.
+struct Conn {
+    tcp: TcpStream,
+    dec: Decoder,
+    device: Device,
+}
+
+static POOL: Mutex<Option<HashMap<SocketAddr, Vec<Conn>>>> = Mutex::new(None);
+static NEXT_LOCAL: AtomicU64 = AtomicU64::new(1);
+
+fn next_local() -> u32 {
+    // Ids only need to differ among one connection's streams, late `CLSE`s included.
+    (NEXT_LOCAL.fetch_add(1, Ordering::Relaxed) % u64::from(u32::MAX - 1)) as u32 + 1
+}
+
+/// Why a read or a write stopped.
+enum IoStop {
+    Timeout,
+    Io(std::io::Error),
+    Wire(wire::WireError),
+}
+
+impl IoStop {
+    fn text(&self) -> String {
+        match self {
+            IoStop::Timeout => "timed out".into(),
+            IoStop::Io(e) => e.to_string(),
+            IoStop::Wire(e) => e.to_string(),
+        }
+    }
+}
+
+impl Conn {
+    fn send(&mut self, msg: &Message) -> Result<(), IoStop> {
+        self.tcp.write_all(&msg.encode()).map_err(IoStop::Io)
+    }
+
+    /// The next message, by `deadline`.
+    fn recv(&mut self, deadline: Instant) -> Result<Message, IoStop> {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            if let Some(m) = self.dec.message().map_err(IoStop::Wire)? {
+                return Ok(m);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(IoStop::Timeout);
+            }
+            self.tcp.set_read_timeout(Some(left)).map_err(IoStop::Io)?;
+            match self.tcp.read(&mut buf) {
+                Ok(0) => return Err(IoStop::Io(ErrorKind::UnexpectedEof.into())),
+                Ok(n) => self.dec.feed(&buf[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err(IoStop::Timeout),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(IoStop::Io(e)),
+            }
+        }
+    }
+}
+
+/// One open stream and the connection it runs on.
+struct Chan {
+    conn: Conn,
+    stream: Stream,
+    deadline: Instant,
+    /// Device bytes that arrived while a write waited for its `OKAY`.
+    early: Vec<u8>,
+}
+
+impl Chan {
+    /// Device bytes, acknowledged; `None` once the device closed the stream.
+    fn read(&mut self) -> Result<Option<Vec<u8>>, IoStop> {
+        if !self.early.is_empty() {
+            return Ok(Some(std::mem::take(&mut self.early)));
+        }
+        if self.stream.closed {
+            return Ok(None);
+        }
+        loop {
+            let msg = self.conn.recv(self.deadline)?;
+            match self.stream.on(msg).map_err(IoStop::Wire)? {
+                Event::Data { bytes, ack } => {
+                    self.conn.send(&ack)?;
+                    return Ok(Some(bytes));
+                }
+                Event::Closed => return Ok(None),
+                Event::Opened | Event::Writable | Event::Other => {}
+            }
+        }
+    }
+
+    /// Writes `bytes` in the device's payload size, each write after the last one's `OKAY`.
+    /// False when the device closed the stream first.
+    fn write(&mut self, bytes: &[u8]) -> Result<bool, IoStop> {
+        let max = (self.conn.device.max_payload.clamp(wire::MAX_PAYLOAD_V1, wire::MAX_PAYLOAD)) as usize;
+        for chunk in bytes.chunks(max) {
+            let msg = self.stream.write(chunk).map_err(IoStop::Wire)?;
+            self.conn.send(&msg)?;
+            while self.stream.unacked {
+                let msg = self.conn.recv(self.deadline)?;
+                match self.stream.on(msg).map_err(IoStop::Wire)? {
+                    Event::Data { bytes, ack } => {
+                        self.conn.send(&ack)?;
+                        self.early.extend_from_slice(&bytes);
+                    }
+                    Event::Closed => return Ok(false),
+                    Event::Opened | Event::Writable | Event::Other => {}
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl NativeAdb {
+    /// adb at 127.0.0.1:`port` (emu's adb port), for the device `serial`.
+    pub fn new(port: u16, serial: &str, fallback: bool) -> NativeAdb {
+        NativeAdb { addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)), serial: serial.into(), fallback, key: None }
+    }
+
+    fn what(&self, op: &str) -> String {
+        format!("adb -s {} {op}", self.serial)
+    }
+
+    fn key(&self) -> Result<Arc<AdbKey>, String> {
+        match &self.key {
+            Some(k) => Ok(k.clone()),
+            None => AdbKey::host(),
+        }
+    }
+
+    /// A new connection through its handshake, by `deadline`.
+    fn connect(&self, deadline: Instant) -> Result<Conn, OpError> {
+        let not_run = |why: String| OpError::NotRun(format!("adb at {}: {why}", self.addr));
+        let deadline = deadline.min(Instant::now() + HANDSHAKE);
+        let key = self.key().map_err(not_run)?;
+        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+        let tcp = TcpStream::connect_timeout(&self.addr, left).map_err(|e| not_run(e.to_string()))?;
+        let _ = tcp.set_nodelay(true);
+        // Not checked during the handshake: our `CNXN` already told the device it may skip them, and
+        // adbd does from its first `AUTH` on (with sums zero). Its `CNXN` says whether it's older.
+        let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
+        let mut hs = Handshake::default();
+        conn.send(&hs.start()).map_err(|e| not_run(e.text()))?;
+        let mut signed: Result<(), String> = Ok(());
+        let mut sign = |token: &[u8]| match key.sign(token) {
+            Ok(sig) => sig,
+            Err(e) => {
+                signed = Err(e);
+                Vec::new()
+            }
+        };
+        loop {
+            let msg = conn.recv(deadline).map_err(|e| not_run(format!("no handshake ({})", e.text())))?;
+            match hs.on(msg, &mut sign, key.public_line(), !self.fallback).map_err(|e| not_run(e.to_string()))? {
+                Step::Send(m) => conn.send(&m).map_err(|e| not_run(e.text()))?,
+                Step::Online(device) => {
+                    conn.dec.check = device.checks_sums();
+                    conn.dec.max_payload = wire::MAX_PAYLOAD.max(device.max_payload);
+                    conn.device = device;
+                    drop(sign);
+                    signed.map_err(not_run)?;
+                    return Ok(conn);
+                }
+            }
+        }
+    }
+
+    fn take_pooled(&self) -> Option<Conn> {
+        POOL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get_mut(&self.addr)?.pop()
+    }
+
+    fn give_back(&self, conn: Conn) {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = pool.get_or_insert_with(HashMap::new).entry(self.addr).or_default();
+        if idle.len() < POOLED {
+            idle.push(conn);
+        }
+    }
+
+    /// A connection: a pooled one, else a new one.
+    fn conn(&self, deadline: Instant) -> Result<(Conn, bool), OpError> {
+        match self.take_pooled() {
+            Some(c) => Ok((c, true)),
+            None => self.connect(deadline).map(|c| (c, false)),
+        }
+    }
+
+    /// Opens `service` (chosen once the device's features are known) by `deadline`. A pooled
+    /// connection that turns out dead before the device answered the `OPEN` (adbd restarted, `adb
+    /// root`) is replaced by a new one once: nothing ran on it.
+    fn open(&self, service: &dyn Fn(&Device) -> String, deadline: Instant, what: &str) -> Result<Chan, OpError> {
+        let mut attempt = 0;
+        loop {
+            let (mut conn, pooled) = self.conn(deadline)?;
+            let (mut stream, open) = Stream::open(next_local(), &service(&conn.device));
+            let answered = conn.send(&open).and_then(|()| {
+                loop {
+                    let msg = conn.recv(deadline)?;
+                    match stream.on(msg).map_err(IoStop::Wire)? {
+                        Event::Opened => return Ok(true),
+                        Event::Closed => return Ok(false),
+                        _ => {}
+                    }
+                }
+            });
+            match answered {
+                Ok(true) => return Ok(Chan { conn, stream, deadline, early: Vec::new() }),
+                Ok(false) => {
+                    self.give_back(conn);
+                    return Err(OpError::NotRun(format!("`{what}`: adbd refused the service")));
+                }
+                Err(IoStop::Io(_)) if pooled && attempt == 0 => attempt += 1,
+                Err(IoStop::Timeout) => return Err(OpError::Failed(format!("`{what}` timed out waiting for adbd; stopped it"))),
+                Err(e) => return Err(OpError::Failed(format!("`{what}`: {}", e.text()))),
+            }
+        }
+    }
+
+    /// Ends `chan`: a stream the device closed leaves its connection for the next call.
+    fn finish(&self, chan: Chan) {
+        if chan.stream.closed && chan.early.is_empty() {
+            self.give_back(chan.conn);
+        } else {
+            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn failed(&self, what: &str, limit: Duration, e: IoStop) -> OpError {
+        match e {
+            IoStop::Timeout => OpError::Failed(format!("`{what}` timed out after {limit:?}; stopped it")),
+            e => OpError::Failed(format!("`{what}`: {}", e.text())),
+        }
+    }
+
+    /// `shell` with its streams and exit status (`shell,v2` where the device speaks it).
+    pub fn shell_output(&self, command: &str, limit: Duration) -> Result<ShellOutput, OpError> {
+        let what = self.what(&format!("shell {command}"));
+        let deadline = Instant::now() + limit;
+        let v2 = std::cell::Cell::new(false);
+        let mut chan = self.open(
+            &|d: &Device| {
+                v2.set(d.has("shell_v2"));
+                wire::shell_service(command, v2.get())
+            },
+            deadline,
+            &what,
+        )?;
+        let mut out = ShellOutput::default();
+        let mut reader = ShellReader::default();
+        let read = (|| -> Result<(), IoStop> {
+            if v2.get() {
+                // Nothing goes to its input: say so, as adb does when its own stdin ends.
+                chan.write(&ShellPacket::encode(wire::shell_id::CLOSE_STDIN, &[]))?;
+            }
+            while let Some(bytes) = chan.read()? {
+                if v2.get() {
+                    reader.feed(&bytes);
+                    while let Some(p) = reader.packet() {
+                        out.take(p);
+                    }
+                } else {
+                    out.stdout.extend_from_slice(&bytes);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = read {
+            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+            return Err(self.failed(&what, limit, e));
+        }
+        if !v2.get() {
+            out.exit = Some(0);
+        }
+        self.finish(chan);
+        Ok(out)
+    }
+
+    /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs).
+    pub fn exec_out(&self, command: &str, limit: Duration) -> Result<Vec<u8>, OpError> {
+        let what = self.what(&format!("exec-out {command}"));
+        let deadline = Instant::now() + limit;
+        let mut chan = self.open(&|_: &Device| format!("exec:{command}"), deadline, &what)?;
+        let mut out = Vec::new();
+        loop {
+            match chan.read() {
+                Ok(Some(bytes)) => out.extend_from_slice(&bytes),
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                    return Err(self.failed(&what, limit, e));
+                }
+            }
+        }
+        self.finish(chan);
+        Ok(out)
+    }
+
+    /// Opens `sync:`.
+    fn sync(&self, deadline: Instant, what: &str) -> Result<SyncChan, OpError> {
+        Ok(SyncChan { chan: self.open(&|_: &Device| "sync:".into(), deadline, what)?, reader: sync::Reader::default() })
+    }
+
+    /// `push`: `local` to `remote` (into it, when it is a directory), with the local file's mode
+    /// and modification time.
+    pub fn push_file(&self, local: &Path, remote: &str, limit: Duration) -> Result<Ran, OpError> {
+        let what = self.what(&format!("push {} {remote}", local.display()));
+        let meta = std::fs::metadata(local).map_err(|e| OpError::NotRun(format!("{}: {e}", local.display())))?;
+        if !meta.is_file() {
+            // A directory push is recursive: the adb binary's.
+            return Err(OpError::NotRun(format!("{} isn't a file", local.display())));
+        }
+        let mut file = std::fs::File::open(local).map_err(|e| OpError::NotRun(format!("{}: {e}", local.display())))?;
+        let deadline = Instant::now() + limit;
+        let mut s = self.sync(deadline, &what)?;
+        let ran = s.push(&mut file, &meta, local, remote);
+        self.end_sync(s, ran, &what, limit)
+    }
+
+    /// `pull`: `remote` to `local` (into it, when it is a directory). Only files: a directory's
+    /// pull is the adb binary's.
+    pub fn pull_file(&self, remote: &str, local: &Path, limit: Duration) -> Result<Ran, OpError> {
+        let what = self.what(&format!("pull {remote} {}", local.display()));
+        let deadline = Instant::now() + limit;
+        let mut s = self.sync(deadline, &what)?;
+        let ran = s.pull(remote, local);
+        self.end_sync(s, ran, &what, limit)
+    }
+
+    /// `QUIT`s a sync stream and keeps its connection when that ended cleanly.
+    fn end_sync(&self, mut s: SyncChan, ran: Result<Ran, SyncStop>, what: &str, limit: Duration) -> Result<Ran, OpError> {
+        match ran {
+            Ok(ran) => {
+                let quit = (|| -> Result<(), IoStop> {
+                    if s.chan.write(&sync::quit())? {
+                        while s.chan.read()?.is_some() {}
+                    }
+                    Ok(())
+                })();
+                match quit {
+                    Ok(()) => self.finish(s.chan),
+                    Err(_) => {
+                        let _ = s.chan.conn.tcp.shutdown(Shutdown::Both);
+                    }
+                }
+                Ok(ran)
+            }
+            Err(SyncStop::NotRun(why)) => {
+                let _ = s.chan.conn.tcp.shutdown(Shutdown::Both);
+                Err(OpError::NotRun(why))
+            }
+            Err(SyncStop::Io(e)) => {
+                let _ = s.chan.conn.tcp.shutdown(Shutdown::Both);
+                Err(self.failed(what, limit, e))
+            }
+        }
+    }
+
+    /// `install -r`: the APK pushed to a scratch file, `pm install -r`, the file removed.
+    pub fn install_apk(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let deadline = Instant::now() + limit;
+        let tmp = format!("/data/local/tmp/simee-install-{}-{}.apk", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let pushed = self.push_file(apk, &tmp, limit)?;
+        if !pushed.ok {
+            return Ok(pushed);
+        }
+        let left = |d: Instant| d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+        let installed = self.shell_output(&format!("pm install -r {tmp}"), left(deadline));
+        let _ = self.shell_output(&format!("rm -f {tmp}"), HANDSHAKE);
+        let out = installed.map_err(|e| match e {
+            // The APK is on the device and pm may have run: no second try through the binary.
+            OpError::NotRun(why) => OpError::Failed(why),
+            e => e,
+        })?;
+        Ok(Ran::from_shell(&out))
+    }
+}
+
+/// A `Device` before the handshake says what it is.
+fn placeholder() -> Device {
+    Device { version: wire::VERSION, max_payload: wire::MAX_PAYLOAD_V1, banner: String::new() }
+}
+
+enum SyncStop {
+    /// Nothing changed on the device or the host: another transport may do it.
+    NotRun(String),
+    Io(IoStop),
+}
+
+impl From<IoStop> for SyncStop {
+    fn from(e: IoStop) -> Self {
+        SyncStop::Io(e)
+    }
+}
+
+struct SyncChan {
+    chan: Chan,
+    reader: sync::Reader,
+}
+
+/// The last path component of a remote or local path.
+fn base_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+impl SyncChan {
+    /// The next reply; a stream that closed first is an I/O error.
+    fn reply(&mut self) -> Result<sync::Reply, SyncStop> {
+        loop {
+            if let Some(r) = self.reader.reply().map_err(|e| SyncStop::Io(IoStop::Wire(e)))? {
+                return Ok(r);
+            }
+            match self.chan.read()? {
+                Some(bytes) => self.reader.feed(&bytes),
+                None => return Err(SyncStop::Io(IoStop::Io(ErrorKind::UnexpectedEof.into()))),
+            }
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), SyncStop> {
+        if self.chan.write(bytes)? {
+            return Ok(());
+        }
+        // Closed while we wrote: a FAIL may have come first.
+        match self.reply() {
+            Ok(sync::Reply::Fail(m)) => Err(SyncStop::Io(IoStop::Wire(wire::WireError::Refused(m)))),
+            _ => Err(SyncStop::Io(IoStop::Io(ErrorKind::UnexpectedEof.into()))),
+        }
+    }
+
+    /// `STAT`: mode, or 0 when nothing is there.
+    fn stat(&mut self, path: &str) -> Result<u32, SyncStop> {
+        self.send(&sync::stat(path).map_err(|e| SyncStop::NotRun(e.to_string()))?)?;
+        match self.reply()? {
+            sync::Reply::Stat { mode, .. } => Ok(mode),
+            other => Err(SyncStop::Io(IoStop::Wire(wire::WireError::Unexpected(format!("{other:?} for STAT"))))),
+        }
+    }
+
+    fn push(&mut self, file: &mut std::fs::File, meta: &std::fs::Metadata, local: &Path, remote: &str) -> Result<Ran, SyncStop> {
+        let mut target = remote.to_owned();
+        if self.stat(remote)? & sync::S_IFMT == sync::S_IFDIR {
+            let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            target = format!("{}/{name}", remote.trim_end_matches('/'));
+        }
+        let mode = {
+            use sim_core::hostfs::PermissionsExt;
+            match meta.permissions().mode() & 0o777 {
+                0 => 0o644,
+                m => m,
+            }
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
+        let mut batch = sync::send(&target, sync::S_IFREG | mode).map_err(|e| SyncStop::NotRun(e.to_string()))?;
+        let mut buf = vec![0u8; sync::DATA_MAX];
+        let mut sent = 0u64;
+        loop {
+            let n = match file.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                // The device has a partial file by now; nothing to fall back to.
+                Err(e) => return Err(SyncStop::Io(IoStop::Io(e))),
+            };
+            if n == 0 {
+                break;
+            }
+            batch.extend_from_slice(&sync::data(&buf[..n]));
+            sent += n as u64;
+            if batch.len() >= sync::DATA_MAX {
+                self.send(&std::mem::take(&mut batch))?;
+            }
+        }
+        batch.extend_from_slice(&sync::done(mtime));
+        self.send(&batch)?;
+        match self.reply()? {
+            sync::Reply::Okay => Ok(Ran { ok: true, text: format!("{}: 1 file pushed, {sent} bytes\n", local.display()) }),
+            sync::Reply::Fail(m) => {
+                Ok(Ran { ok: false, text: format!("adb: error: failed to copy '{}' to '{target}': {m}\n", local.display()) })
+            }
+            other => Err(SyncStop::Io(IoStop::Wire(wire::WireError::Unexpected(format!("{other:?} after DONE"))))),
+        }
+    }
+
+    fn pull(&mut self, remote: &str, local: &Path) -> Result<Ran, SyncStop> {
+        let mode = self.stat(remote)?;
+        if mode == 0 {
+            return Ok(Ran { ok: false, text: format!("adb: error: remote object '{remote}' does not exist\n") });
+        }
+        if mode & sync::S_IFMT == sync::S_IFDIR {
+            return Err(SyncStop::NotRun(format!("{remote} is a directory: simee's own adb pulls files")));
+        }
+        let target = if local.is_dir() { local.join(base_name(remote)) } else { local.to_owned() };
+        let mut file = match std::fs::File::create(&target) {
+            Ok(f) => f,
+            Err(e) => return Ok(Ran { ok: false, text: format!("adb: error: cannot create '{}': {e}\n", target.display()) }),
+        };
+        let fail = |file: std::fs::File, target: &Path| {
+            drop(file);
+            let _ = std::fs::remove_file(target);
+        };
+        if let Err(e) = self.send(&sync::recv(remote).map_err(|e| SyncStop::NotRun(e.to_string()))?) {
+            fail(file, &target);
+            return Err(e);
+        }
+        let mut got = 0u64;
+        loop {
+            match self.reply() {
+                Ok(sync::Reply::Data(bytes)) => {
+                    got += bytes.len() as u64;
+                    if let Err(e) = file.write_all(&bytes) {
+                        fail(file, &target);
+                        return Err(SyncStop::Io(IoStop::Io(e)));
+                    }
+                }
+                Ok(sync::Reply::Done) => break,
+                Ok(sync::Reply::Fail(m)) => {
+                    fail(file, &target);
+                    return Ok(Ran { ok: false, text: format!("adb: error: failed to copy '{remote}' to '{}': {m}\n", target.display()) });
+                }
+                Ok(other) => {
+                    fail(file, &target);
+                    return Err(SyncStop::Io(IoStop::Wire(wire::WireError::Unexpected(format!("{other:?} during RECV")))));
+                }
+                Err(e) => {
+                    fail(file, &target);
+                    return Err(e);
+                }
+            }
+        }
+        file.sync_all().map_err(|e| SyncStop::Io(IoStop::Io(e)))?;
+        Ok(Ran { ok: true, text: format!("{remote}: 1 file pulled, {got} bytes\n") })
+    }
+}
+
+impl AdbOps for NativeAdb {
+    fn shell(&self, command: &str, limit: Duration) -> Result<Ran, OpError> {
+        self.shell_output(command, limit).map(|o| Ran::from_shell(&o))
+    }
+
+    fn push(&self, local: &Path, remote: &str, limit: Duration) -> Result<Ran, OpError> {
+        self.push_file(local, remote, limit)
+    }
+
+    fn pull(&self, remote: &str, local: &Path, limit: Duration) -> Result<Ran, OpError> {
+        self.pull_file(remote, local, limit)
+    }
+
+    fn install(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError> {
+        self.install_apk(apk, limit)
+    }
+}
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

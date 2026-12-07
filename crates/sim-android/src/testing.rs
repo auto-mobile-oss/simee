@@ -644,6 +644,7 @@ impl AdbRig {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: crate::apps::Deadlines::default(),
+            native: None,
         }
     }
 }
