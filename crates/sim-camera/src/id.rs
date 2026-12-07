@@ -96,7 +96,8 @@ impl SourceSpec {
             }
             "device" => SourceSpec::Device(DeviceSpec::parse(rest)?),
             "feed" => {
-                if !rest.starts_with('/') {
+                // A Windows feed is a named pipe (`link::pipe_endpoint`), not a socket path.
+                if !rest.starts_with('/') && !rest.starts_with(r"\\.\pipe\") {
                     return Err(Error::Invalid(format!("feed: needs a camera feed's absolute socket path, as in feed:{}", example(kind))));
                 }
                 SourceSpec::Feed(PathBuf::from(rest))
@@ -231,6 +232,8 @@ mod tests {
             "video:/tmp/clip.mp4",
             "solid:#336699",
             "solid:red",
+            "feed:/tmp/cam.sock",
+            r"feed:\\.\pipe\simee-camera-0-cam.sock",
         ] {
             let spec = SourceSpec::parse(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_eq!(spec.to_string(), id);
@@ -256,6 +259,7 @@ mod tests {
             ("webcam:", "needs a camera id"),
             ("solid:mauve", "unknown color"),
             ("image:", "PNG or JPEG"),
+            ("feed:cam.sock", "absolute socket path"),
         ];
         for (id, want) in cases {
             let err = SourceSpec::parse(id).expect_err("must fail").to_string();
