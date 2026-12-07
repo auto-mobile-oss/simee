@@ -124,6 +124,7 @@ mod tooling_pane;
 mod tools;
 mod two_fingers;
 mod type_ramp;
+mod video_sink;
 mod view;
 mod vision_nav;
 mod wheel_scroll;
@@ -3325,6 +3326,16 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        // `--video FILE.mp4` encoded in process where ffmpeg isn't wanted or isn't there (#2164).
+        let (args, video) = match video_sink::plan(args, video_sink::Host::current()) {
+            Ok(planned) => planned,
+            Err(e) => {
+                eprintln!("simee-desktop: {e}");
+                drop(_state);
+                std::process::exit(2);
+            }
+        };
+        let video = video.map(|plan| video_sink::VideoSink::new(plan, video_sink::VideoSink::fps_in(&args)));
         // Headless runs and scenes never read or write the user's settings.
         let store = if headless() { settings::Store::default() } else { settings::Store::open_default() };
         if let Some(path) = store.path() {
@@ -3359,6 +3370,10 @@ fn main() {
                 s
             })
             .compositor(scene::Scene::default());
+        let app = match video {
+            Some(sink) => app.frame_sink(sink),
+            None => app,
+        };
         // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
         let app = host_look::configure(app, opened_at);
         // Alt pressed and released on its own focuses the in-window menu bar on Windows (#2018).

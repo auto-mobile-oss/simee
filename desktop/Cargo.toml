@@ -24,6 +24,10 @@ sim-hostclock = { package = "simee-hostclock", path = "../crates/sim-hostclock" 
 sim-camera = { package = "simee-camera", path = "../crates/sim-camera" }
 sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
+# H.264 for a headless `--video FILE.mp4` encoded in process (`src/video_sink.rs`, #2164) and the
+# recordings player's decoder; sim-api builds it already on every target, so it adds no crate. The
+# encoder is VideoToolbox on macOS and OpenH264 on Windows (below) and on Linux with `openh264`.
+sim-encode = { package = "simee-encode", path = "../crates/sim-encode" }
 serde = "1"
 serde_json = "1"
 # The grid's thumbnails come back from the API as base64 PNGs (`src/thumbs.rs`); sim-api builds it already.
@@ -49,9 +53,10 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf89
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 # The recordings player decodes with VideoToolbox (`src/player.rs`'s `VtCodec`, #1055): sim-encode's
-# safe `Decoder`. sim-api builds it already, so it adds no crate.
+# safe `Decoder`. A headless `--video FILE.mp4` encodes in process with its `VtEncoder` from an
+# IOSurface-backed pool (`src/video_sink.rs`, #2164). sim-api builds both already, so they add no crate.
 [target.'cfg(target_os = "macos")'.dependencies]
-sim-encode = { package = "simee-encode", path = "../crates/sim-encode" }
+sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim", features = ["videotoolbox"] }
 
 # Windows (#2024): OpenH264 for the recordings player's decoder (`sim_api::host_codec()`) and, once
 # #250 brings frames, the encoder behind Share and Record. Built from source by the MSVC runner's
@@ -81,6 +86,10 @@ hot = ["rune/hot"]
 # builds always have them. Off by default: the shipped release app parses no Rune flags and links
 # only its window. `cargo run --release --features tooling -- --snap shot.png --scene demo`.
 tooling = ["rune/tooling"]
+# OpenH264 on Linux (a C++ compiler builds it), so a headless `--video FILE.mp4` can encode in
+# process without ffmpeg (`src/video_sink.rs`, #2164). Windows has it always (above); macOS uses
+# VideoToolbox.
+openh264 = ["sim-encode/openh264"]
 
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` and `rune-kit` above.
