@@ -60,6 +60,8 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -abi ABI          default arm64-v8a
   -dry-run          resolve and print URL, size and sha1 without downloading; with -avd, print
                     the boot plan (cmdline, bootconfig, boot props, disks, devices) instead of booting
+  -refresh          with -provision and -list-images: fetch the repository manifests again, not
+                    the copies cached for 24 hours
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
@@ -264,6 +266,8 @@ pub struct Opts {
     pub tag: Option<String>,
     pub abi: Option<String>,
     pub dry_run: bool,
+    /// `-refresh`: fetch the SDK manifests again whatever the age of the cached copies.
+    pub refresh: bool,
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
@@ -401,6 +405,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "refresh" => o.refresh = true,
             "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;

@@ -215,6 +215,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "fault_state" => Read,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
+        // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
+        // what they did, and repeating either changes nothing more.
+        "settings" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -310,6 +313,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // holds it until `observe_stop` (iOS, #2180).
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
+    }
+    // `settings` changes the device only with put and delete (#2444).
+    if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
     }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
@@ -467,6 +474,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Simulated conditions (#165).
         "fault" | "fault_state" => Settings,
         "display_density" => Settings,
+        "settings" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

@@ -112,6 +112,9 @@ pub struct Floor {
 /// The oldest Xcode simee is tested with (26 and 27 are); older ones are unverified.
 pub const XCODE_TESTED: Version = Version::new(26, 0, 0);
 
+/// The newest Xcode simee is tested with; a newer one may have dropped a private API simee calls.
+pub const XCODE_TESTED_NEWEST: Version = Version::new(27, 2, 0);
+
 const APPLE_SILICON: &[Chip] = &[Chip::AppleSilicon];
 
 /// Every feature with a floor, in the order `simee doctor` prints them.
@@ -188,6 +191,9 @@ pub struct Host {
     pub macos: Option<Version>,
     /// The selected Xcode's version; `None` with no Xcode (or only the Command Line Tools).
     pub xcode: Option<Version>,
+    /// The newest installed Xcode app with SimulatorKit (`/Applications/Xcode-27.2.0.app`), named
+    /// in the fix when none is selected.
+    pub installed_xcode: Option<String>,
     /// `kern.hv_support`: the CPU and kernel can run Hypervisor.framework guests.
     pub hv_support: Option<bool>,
     /// Whether the `emu` binary is signed with `com.apple.security.hypervisor`; `None` when
@@ -238,9 +244,12 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
         return Some(e.strip_prefix(f.name).map_or(e.clone(), |r| r.trim_start().to_owned()));
     }
     match f.id {
-        "ios" if host.xcode.is_none() => {
-            Some("no Xcode is selected (the Command Line Tools have no simulator): `xcode-select -s` or DEVELOPER_DIR".to_owned())
-        }
+        "ios" if host.xcode.is_none() => Some(match &host.installed_xcode {
+            Some(app) => format!(
+                "no Xcode is selected (the Command Line Tools have no simulator): `simee tooling xcode {app}` or `sudo xcode-select -s {app}`"
+            ),
+            None => "no Xcode with a simulator is installed: `simee tooling setup` installs and prepares one through xcodes".to_owned(),
+        }),
         "android" if host.hv_support == Some(false) => {
             Some("kern.hv_support is 0: this Mac can't run Hypervisor.framework guests".to_owned())
         }
@@ -388,6 +397,7 @@ mod tests {
             chip: Some(Chip::AppleSilicon),
             macos: Some(Version::new(macos.0, macos.1, macos.2)),
             xcode: Some(Version::new(26, 6, 0)),
+            installed_xcode: None,
             hv_support: Some(true),
             emu_entitled: Some(true),
         }
@@ -416,6 +426,16 @@ mod tests {
 
         let no_xcode = Host { xcode: None, ..host((26, 0, 0)) };
         assert_eq!(on(&evaluate(&no_xcode)), ["android", "granule_4k"]);
+        let s = evaluate(&no_xcode);
+        assert!(s[0].reason.contains("`simee tooling setup` installs"), "{}", s[0].reason);
+        let clt = Host { installed_xcode: Some("/Applications/Xcode-27.2.0.app".into()), ..no_xcode };
+        let s = evaluate(&clt);
+        assert!(
+            s[0].reason.contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`")
+                && s[0].reason.contains("`sudo xcode-select -s /Applications/Xcode-27.2.0.app`"),
+            "{}",
+            s[0].reason
+        );
         let unsigned = Host { emu_entitled: Some(false), ..host((26, 0, 0)) };
         let s = evaluate(&unsigned);
         assert!(!s[2].on && s[2].reason.contains("com.apple.security.hypervisor"), "{}", s[2].reason);
