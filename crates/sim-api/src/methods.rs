@@ -13,7 +13,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
-use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
+use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
@@ -3587,24 +3587,32 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     }
     let launch = std::sync::Arc::new(std::sync::Mutex::new(Launch::default()));
     let (theirs, undo, ask) = (fleet.clone(), vec![udid.clone()], launch.clone());
-    let got = interruptible("boot", move |h: &Handoff<Result<Value, String>>| {
-        let hook = {
-            let ask = ask.clone();
-            move || {
-                let mut st = lock(&ask);
-                if st.canceled {
-                    return Err("not booted: boot was canceled".to_owned());
+    // The boot's own steps (#2380: service, boot requested, ...) come back here for the caller.
+    let (steps, stepped) = std::sync::mpsc::channel();
+    let relay = || stepped.try_iter().for_each(|p| crate::progress::relay(&p));
+    let got = interruptible_watching(
+        "boot",
+        move |h: &Handoff<Result<Value, String>>| {
+            let hook = {
+                let ask = ask.clone();
+                move || {
+                    let mut st = lock(&ask);
+                    if st.canceled {
+                        return Err("not booted: boot was canceled".to_owned());
+                    }
+                    st.launched = true;
+                    Ok(())
                 }
-                st.launched = true;
-                Ok(())
+            };
+            let r = crate::progress::with_relay(steps, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)));
+            // Came up after its caller left: shut down if this call booted it.
+            if h.give(r).is_some() && lock(&ask).launched {
+                theirs.shut_down(platform, &undo);
             }
-        };
-        let r = crate::progress::with_launch_hook(hook, || theirs.run("boot", &q));
-        // Came up after its caller left: shut down if this call booted it.
-        if h.give(r).is_some() && lock(&ask).launched {
-            theirs.shut_down(platform, &undo);
-        }
-    })?;
+        },
+        relay,
+    )?;
+    relay();
     if let Some(r) = got {
         return r;
     }
