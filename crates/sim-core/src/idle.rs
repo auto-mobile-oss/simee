@@ -116,6 +116,51 @@ impl Clock for HostClock {
     }
 }
 
+/// A count as a [`Probe`] seed: both halves, so a change in either moves it.
+fn fold(n: u64) -> u32 {
+    (n ^ (n >> 32)) as u32
+}
+
+/// The stock path's count (`dumpsys gfxinfo`, #2622) made honest about what a bare count can't
+/// say: an app with no frame report (its process is gone, or it hasn't drawn yet, as right after
+/// `launch`) and a different app coming to the front are both activity, not a still screen. Each
+/// moves an epoch kept in the count's high half, so the wait sees a change and restarts its quiet
+/// period; a report that never appears runs the wait to its timeout.
+#[derive(Debug, Default)]
+pub struct StockCount {
+    epoch: u32,
+    missing: bool,
+}
+
+impl StockCount {
+    /// Another app is being counted now.
+    pub fn switched(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// The count to hand [`Counted`] for one read: `frames` is the app's total, `None` with no
+    /// report. A missing report moves it on every read; the report appearing moves it once.
+    pub fn count(&mut self, frames: Option<u64>) -> u64 {
+        match frames {
+            None => {
+                (self.epoch, self.missing) = (self.epoch + 1, true);
+                u64::from(self.epoch) << 32
+            }
+            Some(n) => {
+                if std::mem::take(&mut self.missing) {
+                    self.epoch += 1;
+                }
+                u64::from(self.epoch) << 32 | (n & 0xFFFF_FFFF)
+            }
+        }
+    }
+
+    /// Whether the last read found no frame report.
+    pub fn missing(&self) -> bool {
+        self.missing
+    }
+}
+
 /// A display read as a frame counter on a poll of `every` (Android, #2448): `read` gives the
 /// count of frames presented so far, `stop` why the wait should end (canceled, device gone).
 /// Pass [`COUNTED`] as [`wait_idle`]'s `hash_every`.
@@ -153,15 +198,15 @@ where
     C: Clock,
 {
     fn seed(&mut self) -> Result<u32, String> {
-        // Compared only for equality, and a wait never sees 2^32 frames: the low bits do.
-        self.read().map(|n| n as u32)
+        // Compared only for equality: fold the high half in, where a [`StockCount`] keeps its epoch.
+        self.read().map(fold)
     }
     fn hash(&mut self) -> Result<(u32, u64), String> {
         let n = match self.last {
             Some(n) => n,
             None => self.read()?,
         };
-        Ok((n as u32, n))
+        Ok((fold(n), n))
     }
     fn wait(&mut self, at_most: Duration) {
         self.clock.sleep(at_most.min(self.every));
@@ -372,6 +417,40 @@ mod tests {
         let quiet = Duration::from_millis(1000);
         let (r, _) = replay(&samples, quiet, POLL);
         assert!(r.expect("idle").waited >= last_change(&samples) + quiet);
+    }
+
+    #[test]
+    fn a_missing_report_or_a_switched_app_is_activity_not_stillness() {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let clock = Virtual(at.clone(), Instant::now());
+        let mut stock = StockCount::default();
+        // No report for the first 500 ms, then a still app at 7 frames.
+        let read = || Ok(stock.count((at.get() >= ms(500)).then_some(7)));
+        let mut probe = Counted::new(read, || None, clock, POLL);
+        let still = wait_idle(&mut probe, QUIET, Duration::from_secs(5), COUNTED).expect("idle once it has drawn");
+        assert!(still.waited >= ms(500) + QUIET && still.waited < ms(500) + QUIET + ms(50), "{still:?}");
+
+        // Never drawn: the wait runs to its timeout and the count says why.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        let mut probe = Counted::new(|| Ok(stock.count(None)), || None, Virtual(at, Instant::now()), POLL);
+        assert!(wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED).expect_err("never drawn").contains("kept changing"));
+        drop(probe);
+        assert!(stock.missing());
+
+        // A different app in front restarts the quiet period even at an equal count.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        let switch = ms(200);
+        let read = || {
+            if at.get() == switch {
+                stock.switched();
+            }
+            Ok(stock.count(Some(7)))
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), ms(200));
+        let still = wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED).expect("idle");
+        assert!(still.waited >= switch + QUIET, "{still:?}");
     }
 
     #[test]
