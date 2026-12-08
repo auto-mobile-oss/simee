@@ -947,7 +947,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode \
          keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831)",
     ),
-    ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
+    (
+        "key",
+        "device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
+        "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
+         (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
+         maps (not META or WAKEUP); stock is `adb shell input`",
+    ),
     (
         "repair_input",
         "device, set?",
@@ -4769,7 +4775,7 @@ pub(crate) mod tests {
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
         assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
-        assert_eq!(err(&mut s, "key", json!({"device": "fold"})), "missing number parameter `usage`");
+        assert_eq!(err(&mut s, "key", json!({"device": "fold"})), "missing parameter `usage` (a HID usage) or `android_keycode`");
         assert!(err(&mut s, "fold", json!({"device": "fold"})).starts_with("give `folded`"));
         assert!(err(&mut s, "fold", json!({"device": "fold", "folded": null})).starts_with("give `folded`"), "null is absent");
         assert_eq!(err(&mut s, "fold", json!({"device": "fold", "folded": "yes"})), "`folded` must be true or false, not \"yes\"");
@@ -6543,6 +6549,8 @@ pub(crate) mod tests {
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
             "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
+            // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
+            "key" => vec![("usage", json!(0x28))],
             _ => Vec::new(),
         }
     }

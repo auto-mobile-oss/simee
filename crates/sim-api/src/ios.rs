@@ -2403,6 +2403,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             })
         }
         "key" => {
+            if p.get("android_keycode").is_some_and(|v| !v.is_null()) {
+                return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`".into());
+            }
+            crate::backend::refuse_on_bypass("key", p, "on iOS")?;
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
             let keys = [KeyEvent { usage, direction: Direction::Down }, KeyEvent { usage, direction: Direction::Up }];
             null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))

@@ -54,6 +54,7 @@
 - `ios_golden.rs` (iOS goldens, #1100: the registry `<state dir>/ios-goldens.json`, changed only under its lock by read-modify-write; a golden stale when its runtime's build changed; what `golden_ensure` does; clone names; never in `boot_many`'s set; the clone and build locks)
 - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101)
 - `ivf.rs` (the IVF container's file and frame headers: how the player's decoder frames each unit for ffmpeg; #1054)
+- `keys.rs` (Android keycodes for `key {android_keycode}`: `KEYCODE_*` names and numbers both ways, `CTRL+C` combinations, the stock path's `input keyevent|keycombination` command, and the native path's scan codes as the guest's `qwerty2.kl` maps them; #2437)
 - `log_stream.rs` (iOS `logs {stream: true}`'s kept `log stream`, #139: the compact lines' own timestamps, windows cut at them with continuation lines kept with their first, the ring's budget counting each line's overhead, and the one `predicate` every reader asks for that the device filters by)
 - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042)
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)

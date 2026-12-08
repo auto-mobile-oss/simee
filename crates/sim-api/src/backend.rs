@@ -21,6 +21,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
+    // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
+    // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
+    // keyevent|keycombination`.
+    ("key", Platform::Android, Support::Since(34), Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
