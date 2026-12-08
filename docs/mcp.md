@@ -813,6 +813,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `profile_vm`
 - `boot`
 - `boot_many`
+- `foreground`
 - `park`
 - `unpark`
 - `repair_input`
