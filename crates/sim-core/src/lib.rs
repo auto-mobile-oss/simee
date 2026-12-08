@@ -102,6 +102,8 @@ pub mod ios_display;
 pub mod ios_golden;
 pub mod ios_memory;
 pub mod ivf;
+#[cfg(not(target_family = "wasm"))]
+pub mod kernel;
 pub mod keyboard_layout;
 pub mod keys;
 pub mod launchd;
