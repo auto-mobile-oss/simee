@@ -128,6 +128,18 @@ The slowest `linux` (519 s, run 48116972237) spent 124 s in `apt-install.sh` on 
 against 18-19 s in the other two, which #2631 takes off the path. `desktop-linux` (395-425 s on
 `ubuntu-latest`) is now the longest Linux job for a change that reaches the desktop.
 
+## Install, a third Linux job and hosted macOS threads (2026-12-08)
+
+- **ffmpeg** (#2631): `apt-get install ffmpeg` was 88 packages, 40-48 s per Linux job, of which
+  3 s was the download; the rest was unpacking, triggers and a 9 s needrestart scan. The Linux jobs
+  now fetch a pinned static build (`scripts/ci/ffmpeg-fetch.sh`, BtbN's GPL 8.1, checked against
+  its SHA-256 and for the `libvpx-vp9`, `libopus` and `libx264` encoders) and fall back to the package. Every
+  other `apt-install.sh` install skips dpkg's fsyncs, needrestart and man-db's trigger.
+- **`linux-tls-off`** (#2630): `linux`'s second test run (`tls` and `inspect` off; 56 s of
+  compile, 88 s in all) is its own job, restoring `linux`'s cache entry without saving one.
+- **Hosted macOS** (#2628): `lint-test` runs 8 tests at once on a hosted runner (3 CPUs), as the
+  Linux jobs do; its tests took 481 s at nextest's default of one per CPU.
+
 ## CI linker
 
 The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust

@@ -46,6 +46,25 @@ fn screenshot_matches_the_avd_screen() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
+/// and the device unlocked; home puts the launcher in front. auto runs stock (`adb shell dumpsys`).
+#[test]
+fn foreground_names_the_resumed_activity() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    ok(&["launch", &avd, "com.android.settings"]);
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("stock")), "{f}");
+    assert!(f["activity"].as_str().is_some_and(|a| a.starts_with("com.android.settings.")), "{f}");
+    assert!(f["pid"].as_i64().is_some_and(|p| p > 0) && f["task_id"].is_i64(), "{f}");
+    assert_eq!((&f["screen_on"], &f["locked"], &f["user"]), (&serde_json::json!(true), &serde_json::json!(false), &serde_json::json!(0)));
+    assert!(f["rotation"].is_u64(), "{f}");
+    ok(&["button", &avd, "home"]);
+    let home = json(&["foreground", &avd, "--json"]);
+    assert_ne!(home["bundle_id"], f["bundle_id"], "the launcher is in front: {home}");
+    assert!(!sim(&["foreground", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };
@@ -108,6 +127,34 @@ fn settings_round_trip_in_each_namespace() {
         assert_eq!(ok(&["settings", &avd, "get", ns, &key]).trim_end(), "null");
     }
     assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `connectivity` (#2445) on a real guest, by each backend: toggles Wi-Fi, mobile data and
+/// airplane mode, reads all six back, agrees with `network_state`, and puts everything back.
+#[test]
+fn connectivity_sets_and_reads_back_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["connectivity", avd.as_str()];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    for backend in ["native", "stock"] {
+        let on = run(&["--airplane", "true", "--backend", backend]);
+        assert_eq!((on["airplane"].clone(), on["backend_used"].clone()), (true.into(), backend.into()), "{on}");
+        let state = sim_api::call_method(&mut sim_api::Session::default(), "network_state", &serde_json::json!({"device": avd}))
+            .expect("network_state");
+        assert_eq!(state["offline"], true, "airplane mode reads as offline: {state}");
+        let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
+        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
+    }
+    for radio in ["wifi", "data", "bluetooth", "nfc", "airplane", "location"] {
+        if let Some(was) = before[radio].as_bool() {
+            let flag = format!("--{radio}");
+            run(&[flag.as_str(), if was { "true" } else { "false" }]);
+        }
+    }
 }
 
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
@@ -427,4 +474,33 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
     drop(fresh);
     assert!(adb.ui_stop().expect("stop"), "the server was running");
     shell("input keyevent KEYCODE_HOME");
+}
+
+#[test]
+fn intents_and_app_links_reach_the_guest() {
+    let Some(avd) = avd() else { return };
+    let sent: serde_json::Value = serde_json::from_str(&ok(&[
+        "intent",
+        &avd,
+        "--kind",
+        "broadcast",
+        "--action",
+        "com.example.simee.PING",
+        "--extras",
+        r#"{"n": 3, "s": "x", "a": [1, 2]}"#,
+    ]))
+    .expect("json");
+    assert_eq!(
+        (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
+        (Some("broadcast"), Some(0), Some("stock"))
+    );
+    let view: serde_json::Value =
+        serde_json::from_str(&ok(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/"]))
+            .expect("json");
+    assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+    let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone"]);
+    assert!(!refused.status.success(), "a service that doesn't exist is an error");
+    // The settings app declares no autoVerify domains, so its links read back with none.
+    let links: serde_json::Value = serde_json::from_str(&ok(&["app-links", &avd, "com.android.settings", "get"])).expect("json");
+    assert_eq!(links["links"]["package"], "com.android.settings", "{links}");
 }

@@ -232,10 +232,20 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
-      # OpenH264's, ffmpeg what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG; the
-      # download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm ffmpeg mold
+      # OpenH264's (the download is bounded by the script, #1716).
+      - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
       - uses: ./.github/actions/mold
       # Every rust-cache entry is saved by main, and only by a job that finished: no
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
@@ -282,12 +292,50 @@ jobs:
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-      # The crates again with `simee` out of the selection, so `tls` and `inspect` are off: the
-      # tests of a build without them (`--no-default-features`, what the cross-clippy checks).
-      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
       - run: scripts/test-coverage-prune.sh
       # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
+
+  # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
+  # the selection so both are off: the tests of a build without them (`--no-default-features`,
+  # what the cross-clippy checks). Beside `linux` (#2630): that feature set recompiles these crates,
+  # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
+  # dependency builds it shares, so it adds no cache entry.
+  linux-tls-off:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SIMEE_REQUIRE_FFMPEG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # `linux`'s linker, so the key below is its entry's.
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
 
   # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
@@ -307,8 +355,19 @@ jobs:
         with:
           components: llvm-tools-preview
       # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
-      - run: scripts/ci/apt-install.sh ffmpeg mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
       - uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -558,7 +617,12 @@ jobs:
             echo "This change reaches no crate of .config/macos-tests.txt: no tests to run here."
             exit 0
           fi
-          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${packages[@]}"
+          # A hosted runner has 3 CPUs, and most slow tests wait rather than compute: 8 at once, as
+          # the Linux jobs run them (#2628; nextest.toml's `compute` group still holds sim-core's to
+          # one per CPU). The owner's Mac keeps nextest's default, one per CPU.
+          threads=()
+          if [[ $RUNNER_ENVIRONMENT != self-hosted ]]; then threads=(--test-threads 8); fi
+          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${packages[@]}"
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach streaming (ci-scope.py's `streaming`) and nightly. Not part of the list
@@ -849,7 +913,7 @@ jobs:
   # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

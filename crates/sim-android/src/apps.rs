@@ -122,6 +122,28 @@ impl Device {
     }
 }
 
+impl Device {
+    /// adb through simee's own client only, no `adb` binary and no adb server: what a method's
+    /// native path (#2428) runs over. Fails on a device the stock emulator runs, whose adbd simee's
+    /// client doesn't claim, so `backend: auto` falls back to [`Device::adb_stock`].
+    pub fn adb_native(&self) -> Result<Adb, String> {
+        let running = self.running()?;
+        if !running.simee {
+            return Err("simee's own adb client is for devices simee's emu runs; this one is the stock emulator's".into());
+        }
+        let serial = running.serial();
+        let native =
+            crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(running.adb_port, &serial, false) };
+        Ok(Adb { native: Some(native), ..Adb::bound(PathBuf::new(), serial) })
+    }
+
+    /// adb through the `adb` binary only: a method's stock path (#2428).
+    pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
+        let serial = self.running()?.serial();
+        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
+    }
+}
+
 impl Adb {
     /// The adb binary, or the "adb not found" error when this device has only simee's own client
     /// (`adb` is empty): what every call that still runs the binary starts with.
@@ -197,6 +219,13 @@ impl Adb {
             (true, text) => Ok(text),
             (false, text) => Err(failure(command, &text)),
         }
+    }
+
+    /// `adb shell <command>` with its output whether or not it succeeded, as the stock tool's
+    /// commands (`am`, `pm`) report refusals in their text: `(ok, output)`. The call runs through
+    /// simee's own adb client where the device has one.
+    pub fn shell_output(&self, command: &str, limit: Duration) -> Result<(bool, String), String> {
+        self.run(&["shell", command], limit)
     }
 
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
@@ -361,7 +390,8 @@ impl Adb {
 
     /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
     /// APK's signing block in three small `exec-out` reads (the end of central directory record,
-    /// the block's footer, the block), never the whole APK. Not installed is an error.
+    /// the block's footer, the block), never the whole APK. Not installed is an error; a signing
+    /// block that can't be read is [`AppSources::signing_error`].
     pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
         let package = package_name(package)?;
         let dumpsys = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
@@ -369,11 +399,15 @@ impl Adb {
             return Err(format!("`{package}` isn't installed on {}", self.serial));
         }
         let base = self.apk_paths(package)?.into_iter().next();
-        let signing_block = match &base {
-            Some(apk) => self.signing_block(apk)?,
-            None => None,
+        // Signing is extra: an unreadable or ZIP64 APK answers empty signing and says why.
+        let (signing_block, signing_error) = match &base {
+            Some(apk) => match self.signing_block(apk) {
+                Ok(block) => (block, None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
         };
-        Ok(AppSources { dumpsys, base_apk: base, signing_block })
+        Ok(AppSources { dumpsys, base_apk: base, signing_block, signing_error })
     }
 
     /// The signing block of the APK at `apk` on the device; `None` when it has none.
@@ -700,6 +734,9 @@ pub struct AppSources {
     pub base_apk: Option<String>,
     /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
     pub signing_block: Option<Vec<u8>>,
+    /// Why the signing block couldn't be read (an unreadable or ZIP64 APK); `None` when it was
+    /// read or the APK has none.
+    pub signing_error: Option<String>,
 }
 
 #[cfg(all(test, unix))]

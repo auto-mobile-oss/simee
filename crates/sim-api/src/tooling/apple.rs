@@ -53,7 +53,7 @@ pub fn setup_exec(_step: &sim_core::apple_setup::Step) -> super::setup::Exec {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, inventory, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -70,6 +70,8 @@ mod mac {
 
     /// How long a simctl call may take: CoreSimulator answers in well under a second when healthy.
     const SIMCTL: Duration = Duration::from_secs(30);
+    /// How long one listing behind an unavailable runtime's fix may take: it is a hint.
+    const HINT: Duration = Duration::from_secs(5);
     /// xcodes fetches its lists from the network.
     const XCODES: Duration = Duration::from_secs(60);
     /// `brew --version` and the like answer at once.
@@ -327,6 +329,42 @@ mod mac {
                 }
             }
         }
+    }
+
+    /// What explains an unavailable runtime (#2379): the disk images (`simctl runtime list -j`)
+    /// and, for each installed Xcode but the one simee uses, the runtimes it can run (`simctl list
+    /// runtimes -j` with its developer directory). Read-only, but each listing under another
+    /// Xcode starts a CoreSimulator service context for that developer directory, so callers ask
+    /// only for detail or on an error path ([`sim_core::runtime_why::explain`]), never on a
+    /// listing a farm repeats. The listings run at once, each within [`HINT`]; one that fails or
+    /// is late is left out (it is a hint).
+    pub fn runtime_hints() -> sim_core::runtime_why::Hints {
+        let in_use = xcode_host::developer_dir().ok();
+        let same = |d: &str| in_use.as_deref().is_some_and(|u| u.trim_end_matches('/') == d.trim_end_matches('/'));
+        let dirs: Vec<String> = xcode_host::installed_dirs().into_iter().filter(|dir| !same(dir)).collect();
+        std::thread::scope(|scope| {
+            let images = scope.spawn(|| {
+                let mut cmd = xcode_host::xcrun();
+                cmd.args(["simctl", "runtime", "list", "-j"]);
+                in_use.as_ref().and_then(|_| run(cmd, HINT, "simctl runtime list -j").ok()).and_then(|o| at::parse_runtimes(&o).ok())
+            });
+            let others: Vec<_> = dirs
+                .iter()
+                .map(|dir| {
+                    scope.spawn(move || {
+                        let mut cmd = Command::new("/usr/bin/xcrun");
+                        cmd.env("DEVELOPER_DIR", dir).args(["simctl", "list", "runtimes", "-j"]);
+                        let listed = run(cmd, HINT, "simctl list runtimes -j").ok()?;
+                        let listed = sim_core::runtime_why::parse_list_runtimes(&listed).ok()?;
+                        Some((xcode_app(dir).unwrap_or(dir).to_owned(), listed))
+                    })
+                })
+                .collect();
+            sim_core::runtime_why::Hints {
+                images: images.join().ok().flatten().unwrap_or_default(),
+                others: others.into_iter().filter_map(|h| h.join().ok().flatten()).collect(),
+            }
+        })
     }
 
     pub fn setup_probe() -> Result<setup::Probe, String> {

@@ -125,3 +125,16 @@ fn wait_idle_native_and_stock_agree_on_android() {
         assert!((300..1000).contains(&waited), "{r}");
     }
 }
+
+/// `connectivity` both ways on `device`: the same six readings and the same commands.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn connectivity_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let run = parity("connectivity", &json!({"device": avd, "location": true, "airplane": false}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let read = parity("connectivity", &json!({"device": avd}));
+    assert!(read.diffs.is_empty(), "native and stock read differently: {:?}", read.diffs);
+}

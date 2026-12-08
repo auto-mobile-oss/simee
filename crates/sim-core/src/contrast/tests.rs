@@ -756,26 +756,42 @@ fn a_shadowed_card_with_dark_text_passes_and_its_edge_is_its_own_finding() {
     assert!(report.findings().all(|r| r.rect.width >= 290), "the text passes: {:?}", report.regions);
 }
 
+/// Runs `check` on every item, spread over a few threads: the items are independent and each is
+/// the cost, so a sweep's wall time is its work over the cores (at most four) instead of the sum.
+fn for_each_parallel<T: Sync>(items: &[T], check: impl Fn(&T) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+    std::thread::scope(|scope| {
+        for k in 0..threads {
+            let check = &check;
+            scope.spawn(move || items.iter().skip(k).step_by(threads).for_each(check));
+        }
+    });
+}
+
 #[test]
 fn what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says() {
     // Light borders and shadows of several strengths round boxes of several sizes: the gray text
     // inside is a finding in every one, never swallowed by the box.
+    let mut cases = Vec::new();
     for (w, h) in [(300, 90), (200, 60), (130, 44)] {
         for radius in [0.0, 2.0, 4.0, 8.0] {
             for (edge, shadow) in [(0xee, 0xe0), (0xee, 0xee), (0xe6, 0xc8), (0xf5, 0xe0), (0xe8, 0xd8), (0xf0, 0xd2)] {
                 for off in 0..=3 {
-                    let mut f = solid(520, 260, rgb(0xffffff));
-                    let g = |v: u8| [v, v, v];
-                    let at = Rect { x: 60, y: 60, width: w, height: h };
-                    rounded(&mut f, Rect { y: at.y + off, ..at }, radius, 1.0, g(shadow), g(shadow));
-                    rounded(&mut f, at, radius, 1.0, g(edge), rgb(0xffffff));
-                    let text = draw_text(&mut f, 80, 60 + h / 2 - 10, 3, "Em", rgb(0x8e8e93));
-                    let inside = Rect { x: 62, y: 62, width: w - 4, height: h - 4 };
-                    failing_text_inside(&f, text, inside, 2.0);
+                    cases.push((w, h, radius, edge, shadow, off));
                 }
             }
         }
     }
+    for_each_parallel(&cases, |&(w, h, radius, edge, shadow, off)| {
+        let mut f = solid(520, 260, rgb(0xffffff));
+        let g = |v: u8| [v, v, v];
+        let at = Rect { x: 60, y: 60, width: w, height: h };
+        rounded(&mut f, Rect { y: at.y + off, ..at }, radius, 1.0, g(shadow), g(shadow));
+        rounded(&mut f, at, radius, 1.0, g(edge), rgb(0xffffff));
+        let text = draw_text(&mut f, 80, 60 + h / 2 - 10, 3, "Em", rgb(0x8e8e93));
+        let inside = Rect { x: 62, y: 62, width: w - 4, height: h - 4 };
+        failing_text_inside(&f, text, inside, 2.0);
+    });
 }
 
 /// The error function, to 1.5e-7 (Abramowitz and Stegun 7.1.26).
