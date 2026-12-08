@@ -435,7 +435,7 @@ mod tests {
                 sub_platform: None,
                 runner: None,
             };
-            Ok(sim_android::Device { info, avd: None, running: None })
+            Ok(sim_android::Device { info, avd: None, load_error: None, running: None })
         });
         Worker::start("test-console", find, outbox)
     }

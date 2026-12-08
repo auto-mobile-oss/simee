@@ -72,7 +72,7 @@ impl Default for Deadlines {
 pub use sim_core::startup::Kind as StartKind;
 
 /// What a call that needs the adb binary says when the host has none.
-pub const NO_ADB: &str = "adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH";
+pub const NO_ADB: &str = "adb not found: install the SDK's platform-tools (`emu -provision-package platform-tools`) or put adb on the PATH";
 use sim_core::startup::{AmStart, parse_am_start};
 
 /// The keys that leave an app: Back finishes its activity, Home sends its task to the background.

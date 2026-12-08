@@ -790,7 +790,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
 /// none, needs an SDK root that wasn't found, or puts one on a volume that isn't there (an
 /// unmounted disk) can't say: `storage` then never calls the AVD orphaned.
 fn image_missing(sdk: Option<&Path>, dir: &Path, e: &emu_avd::Error) -> bool {
-    if !matches!(e, emu_avd::Error::Config(_)) {
+    if !matches!(e, emu_avd::Error::MissingImage(_)) {
         return false;
     }
     let Ok(text) = std::fs::read_to_string(dir.join("config.ini")) else { return false };

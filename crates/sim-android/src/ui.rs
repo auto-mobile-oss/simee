@@ -113,16 +113,20 @@ impl Toolchain {
         let sdk =
             sdk_root.ok_or("the UI server is built with the Android SDK's d8 and android.jar, and no SDK was found: set ANDROID_HOME")?;
         let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
-        let d8 = by_version(&sdk.join("build-tools")).into_iter().rev().map(|d| d.join(d8_name)).find(|p| p.is_file()).ok_or_else(|| {
-            format!("the UI server is dexed with d8 and {} has none: install build-tools (`emu -provision` or sdkmanager \"build-tools;36.0.0\")", sdk.join("build-tools").display())
-        })?;
+        let d8 =
+            by_version(&sdk.join("build-tools")).into_iter().rev().map(|d| d.join(d8_name)).find(|p| p.is_file()).ok_or_else(|| {
+                format!(
+                    "the UI server is dexed with d8 and {} has none: install them with `emu -provision-package build-tools;36.0.0`",
+                    sdk.join("build-tools").display()
+                )
+            })?;
         let android_jar = by_version(&sdk.join("platforms"))
             .into_iter()
             .rev()
             .filter(|d| platform_api(d).is_some_and(|api| api >= 30))
             .map(|d| d.join("android.jar"))
             .find(|p| p.is_file())
-            .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API 30 or later) and {} has none: install one (sdkmanager \"platforms;android-36\")", sdk.join("platforms").display()))?;
+            .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API 30 or later) and {} has none: install one with `emu -provision-package platforms;android-36`", sdk.join("platforms").display()))?;
         Ok(Toolchain { javac, d8, android_jar })
     }
 
