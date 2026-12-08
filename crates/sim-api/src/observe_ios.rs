@@ -190,6 +190,16 @@ impl IosReader {
     }
 }
 
+/// One read of `udid`'s apps on screen for `foreground` (#2447), through the device's helper (kept
+/// or started, reporting) as `observe` reads: its windows front to back ([`AppOrder`]).
+pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, String> {
+    IosReader { set }.with(udid, false, |h, server| {
+        let mut o = server.observe().map_err(ios_error)?;
+        h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
+        Ok(Ok(o))
+    })
+}
+
 /// Whether a restarted helper asserts: when the one it replaces did (a feed's assert outlives a
 /// reporting call's restart), or when the call asks to.
 fn restart_asserts(was_asserting: bool, asked: bool) -> bool {

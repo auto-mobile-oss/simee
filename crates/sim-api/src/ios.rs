@@ -1749,6 +1749,23 @@ fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientati
     sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
 }
 
+/// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
+/// orientation through CoreSimulator, then the apps on screen through observe's helper.
+fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
+    use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
+    let info = device.info();
+    if device.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted; boot it first", info.name));
+    }
+    let lockstate = device.notification_state(IOS_LOCKSTATE).map_err(|e| e.to_string())?;
+    let blanked = device.notification_state(IOS_BLANKED).ok();
+    let read = device.orientation().ok().flatten();
+    let interface =
+        sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
+    let o = crate::observe_ios::on_screen(s.set()?, &info.udid)?;
+    Ok(sim_core::foreground::ios(Some(lockstate), blanked, Some(interface.as_str()), Some(&o)).to_json())
+}
+
 /// The interface orientation last known per device (UDID): its screen's own, or the one the
 /// fallback settled on, so an iPhone turned upside down without a screen that says keeps it.
 static INTERFACES: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
@@ -4565,6 +4582,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             |s| s.device(p).ok().and_then(|d| sim_core::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
             (|_: &mut Session| Ok(()), |s: &mut Session, ()| screenshot(s, p)),
             (|s: &mut Session| screenshot_stock_check(s, p), |_: &mut Session, d: Device| screenshot_stock(&d, p)),
+        ),
+        // What is in front (#2447). Two backends (#2428): native is observe's helper and
+        // SpringBoard's notification states through CoreSimulator; stock (simctl) isn't built yet.
+        "foreground" => crate::backend::run(
+            "foreground",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |s: &mut Session, d: Device| foreground(s, &d)),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("no stock foreground path yet".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> { Err("no stock foreground path yet".into()) },
+            ),
         ),
         "wait_idle" => wait_idle(s, p),
         "startup_time" => startup_time(s, p),

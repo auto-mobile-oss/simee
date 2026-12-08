@@ -61,6 +61,7 @@ pub mod finish;
 pub mod fmp4;
 pub mod fmp4_read;
 pub mod fold;
+pub mod foreground;
 pub mod form_factor;
 pub mod frame;
 pub mod frame_trace;
