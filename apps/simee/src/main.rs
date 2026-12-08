@@ -944,6 +944,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: list an app's compatibility changes, or enable, disable or reset one (`--change
+    /// target_sdk:37`: every change a target of 37 turns on).
+    AppCompat {
+        device: String,
+        /// list, enable, disable or reset.
+        action: String,
+        /// The app (its package name).
+        bundle_id: Option<String>,
+        /// A change id or name, or `target_sdk:N`.
+        #[arg(long)]
+        change: Option<String>,
+        /// auto, native (simee's adb client) or stock (the adb binary).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -2570,6 +2585,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
             }
+        }
+        Cmd::AppCompat { device, action, bundle_id, change, backend } => {
+            let mut p = json!({"device": device, "action": action});
+            for (key, value) in [("bundle_id", bundle_id), ("change", change), ("backend", backend)] {
+                if let Some(value) = value {
+                    p[key] = json!(value);
+                }
+            }
+            let r = call("app_compat", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -4400,6 +4425,7 @@ mod tests {
             "location",
             "privacy",
             "settings",
+            "app_compat",
             "memory_warning",
             "repair_input",
             "foreground",
