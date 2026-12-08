@@ -1289,8 +1289,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
          wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` \
          error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result \
-         code. Stock path only (adb's `am`); the native path (a `Context` call from the app_process server) is missing: \
-         backend native is refused, auto runs stock",
+         code. Two paths: native (API 30+) is simee's guest agent, which builds the intent from typed fields and makes \
+         the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, \
+         startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the \
+         same fields and `am`'s errors. A broadcast is native only below API 34: from 34 the system drops a result for a \
+         caller with no app, so auto runs stock there (which waits for the receivers) and native refuses",
     ),
     (
         "app_links",
@@ -1300,8 +1303,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
          verify again (`verify-app-links --re-verify`, which finishes after it returns: get reads the result); reset clears \
-         the package's state. Every action but get answers the links as they read afterwards. Stock path only (adb's `pm`); \
-         the native path (`DomainVerificationManager` from the app_process server) is missing",
+         the package's state. Every action but get answers the links as they read afterwards. Two paths: native (API 31+) is simee's guest \
+         agent calling `DomainVerificationManager` (get, and set to verified), reporting its calls as `commands`; stock \
+         is adb's `pm`. A user's selection (shell lacks UPDATE_DOMAIN_VERIFICATION_USER_SELECTION), verify, reset and \
+         the other states are `pm`'s alone: auto runs stock for them and says why. Native reads the API's coarser \
+         states: none, verified, denied, legacy_failure and verifier codes exactly; an unmodifiable verified domain reads approved, or \
+         system_configured for a system app; migrated and restored read modifiable_verified; a verified domain the user also selected reads disabled",
     ),
     (
         "biometric",
@@ -1534,22 +1541,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(report|assert)",
+        "device; iOS: set?, automation?(assert|off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
-         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: \
-         simee's accessibility helper in the simulator (built for its SDK on first use), kept per device by a long-lived \
-         process; every iOS frame says automation (whether the device's automation mode was on). automation: \"assert\" \
-         turns automation mode on and holds it until observe_stop puts the switches back (a set; report, the default, \
-         never writes them). No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
+         process; every iOS frame says automation (whether the device-wide automation mode was on). iOS turns it on (without \
+         it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the \
+         next start does); automation: off never sets it, assert fails busy instead of reading. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(report|assert)",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -1799,10 +1805,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Android fault injection over adb's shell (#165).
     (
         "fault",
-        "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|reset), \
+        "device, kind(doze|standby_bucket|inactive|battery_saver|data_saver|thermal|always_finish_activities|trim_memory|kill|storage_fill|package_disable|package_hide|selinux_permissive|readonly_data|memory_pressure|hibernate|kill_profile|reset), \
          on?, bundle_id?, pid?, bucket?(active|working_set|frequent|rare|restricted), \
          status?(none|light|moderate|severe|critical|emergency|shutdown), \
-         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?",
+         trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
         "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
          force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket; off puts back the one it \
          had, and leaves an app simee never set alone), inactive (`am set-inactive`), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
@@ -1812,7 +1818,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and \
          `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only \
          running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
-         processes; an app still running afterwards is an error saying it is in the foreground) act once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
+         processes; an app still running afterwards is an error saying it is in the foreground) act once. package_disable (`pm disable-user --user 0`, off `pm enable`), \
+         package_hide (`pm hide`, off `pm unhide`) and hibernate (`cmd app_hibernation set-state`, API 31+; off clears it) take bundle_id and read the state back, so a \
+         command that exits 0 and changed nothing is an error. selinux_permissive (`setenforce 0`, off `1`) and readonly_data (`mount -o remount,ro /data`, off `rw`) \
+         need root: a google_apis or userdebug image with adbd running as root (otherwise the error says so), and one already permissive or read-only is left alone and not put back. \
+         memory_pressure holds `mb` MiB (1 to 8192) of incompressible memory in a shell process kept for an hour at most, so the low-memory killer \
+         picks off cached apps; it returns when the memory is held, and off or a new `mb` replaces it (native: the on-device lmk-pressure helper, not built yet). \
+         kill_profile applies a named bundle of the kinds above to bundle_id (`profile`: samsung-sleeping is the restricted standby bucket, \
+         samsung-auto-disable hibernation, recents-swipe-kill `am kill`, doze-restricted Doze plus the restricted bucket; each recipe's gaps are in docs/android.md, Fault injection), \
+         each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
@@ -1835,7 +1849,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
          (deep idle forced) and idle_state, battery_saver, data_saver, thermal_override and thermal_status, \
          always_finish_activities, storage (/data's total_bytes and free_bytes), ballast_bytes (null without a ballast) \
-         and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before and inactive",
+         and packages: each app simee set a bucket on or made inactive, its bucket now, bucket_before, inactive, disabled, hidden and hibernated; plus \
+         selinux (enforcing, permissive or disabled), data_readonly and memory_pressure_mb (null without a holder)",
     ),
     // The host's half of inspection (#1372): its CA and every device given it, no device named.
     (
@@ -6808,6 +6823,9 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // Its native path is the guest agent, which the shared fake adb can't run, and it
+            // requires nothing but one of a group, so only a call that works probes it.
+            "intent" => vec![("backend", json!("stock"))],
             _ => Vec::new(),
         }
     }

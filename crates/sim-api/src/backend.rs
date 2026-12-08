@@ -60,11 +60,14 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
-    // `intent` and `app_links` (#2440). Native (missing, #2617): a `Context` / `DomainVerificationManager` call from the
-    // app_process server. Stock: adb `am start|broadcast|startservice` and `pm get-app-links|set-app-links|
-    // set-app-links-user-selection|verify-app-links|reset-app-links`.
-    ("intent", Platform::Android, Support::Missing, Support::All),
-    ("app_links", Platform::Android, Support::Missing, Support::All),
+    // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
+    // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
+    // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
+    // (get, and set to verified; a user selection (shell lacks its permission), verify, reset and the other states fall
+    // back to stock). Stock: adb `am start|broadcast|startservice` and `pm get-app-links|
+    // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
+    ("intent", Platform::Android, Support::Since(30), Support::All),
+    ("app_links", Platform::Android, Support::Since(31), Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -158,6 +161,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
         "wait_idle" => &["waited_ms", "frames", "bundle_id"],
+        // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
+        "intent" => &["command"],
+        "app_links" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
         _ => &[],

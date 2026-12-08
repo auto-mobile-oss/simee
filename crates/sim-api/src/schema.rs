@@ -321,6 +321,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "device_port" | "host_port" => Int,
         // fault (#165): an app standby bucket, `am send-trim-memory`'s level, the space storage_fill leaves.
         "bucket" | "trim_level" => Str,
+        // fault (#2514): the MiB memory_pressure holds (`profile` is typed with boot's).
+        "mb" => Int,
         // locale (#164): which of language, locale, app_language, time_zone and rtl.
         "setting" => Str,
         // add_media (#163): the host files, and Android's album under /sdcard/DCIM.

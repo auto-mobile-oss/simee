@@ -1005,14 +1005,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         ),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
-        // Intents and app links (#2440): adb's `am` and `pm`; the native path is missing.
+        // Intents and app links (#2440). Two backends (#2428): native is simee's guest agent
+        // (#2617), the intent's binder calls from API 30 and DomainVerificationManager from API
+        // 31; stock is adb's `am` and `pm`. Native's check needs only that this host has the
+        // agent's dex or can build it, and (app_links) that the action has a native path.
         "intent" => crate::backend::run(
             "intent",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
-            crate::android_intent::native("intent"),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| crate::android_intent::intent_native_check(&d, &android, p),
+                |_: &mut (), (i, adb)| crate::android_intent::send_native(&adb, &android, &i),
+            ),
             (
                 |_: &mut ()| crate::android_intent::intent_check(&d, &android, p),
                 |_: &mut (), (i, adb)| crate::android_intent::send(&adb, &i),
@@ -1023,8 +1029,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
-            crate::android_intent::native("app_links"),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| crate::android_intent::links_native_check(&d, &android, p),
+                |_: &mut (), (call, request, adb)| crate::android_intent::links_native(&adb, &android, &call, &request),
+            ),
             (
                 |_: &mut ()| crate::android_intent::links_check(&d, &android, p),
                 |_: &mut (), (call, adb)| crate::android_intent::links(&adb, d.api_level(&android), &call),
@@ -1283,7 +1292,7 @@ mod tests {
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" => json!({}),
             "app_compat" => json!({"action": "list"}),
-            "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
+            "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
@@ -1449,11 +1458,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// [`session`] on a host that can't supply simee's guest agent (its dex is missing), so
+    /// `auto` runs stock and says why.
+    fn agentless_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+        session_with(tag, |android, _| android.settings_agent_dex = Some(android.env.avd_home.with_file_name("no-such-agent.dex")))
+    }
+
     /// `intent` (#2440): each kind's `am` command line reaches adb with every value quoted, the
-    /// answer reads what `am` printed, an `am` error is an error, and only the stock path exists.
+    /// answer reads what `am` printed, and an `am` error is an error. Where the host can't supply
+    /// the guest agent, native is refused before the device and auto runs stock and says why.
     #[test]
     fn intent_sends_start_broadcast_and_service_over_adb() {
-        let (mut s, root, adb, _emulator) = session("intent");
+        let (mut s, root, adb, _emulator) = agentless_session("intent");
         let sent = |needle: &str| adb.calls().into_iter().filter(|c| c.contains(needle)).collect::<Vec<_>>();
         let b = run(
             &mut s,
@@ -1503,12 +1519,12 @@ mod tests {
         let n = adb.calls().len();
         let e = run(&mut s, "intent", json!({"kind": "start"})).expect_err("names nothing");
         assert!(e.contains("names nothing"), "{e}");
-        let e = run(&mut s, "intent", json!({"action": "a.B", "backend": "native"})).expect_err("no native path");
-        assert!(e.contains("no native path"), "{e}");
+        let e = run(&mut s, "intent", json!({"action": "a.B", "backend": "native"})).expect_err("no agent");
+        assert!(e.contains("settings agent"), "{e}");
         assert_eq!(adb.calls().len(), n, "a refused call reached no device");
-        let auto = run(&mut s, "intent", json!({"kind": "broadcast", "action": "a.B", "backend": "auto"})).expect("auto");
+        let auto = run(&mut s, "intent", json!({"kind": "start", "action": "a.B", "backend": "auto"})).expect("auto");
         assert_eq!(auto["backend_used"], "stock");
-        assert!(auto["fallback_reason"].is_string() || auto.get("fallback_reason").is_none());
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("settings agent")), "{auto}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1516,7 +1532,7 @@ mod tests {
     /// answer the links as they read afterwards; a package `pm` doesn't know is an error.
     #[test]
     fn app_links_get_set_verify_and_reset_over_pm() {
-        let (mut s, root, adb, _emulator) = session("applinks");
+        let (mut s, root, adb, _emulator) = agentless_session("applinks");
         let links = |out: &Value| out["links"].clone();
         let got = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get"})).expect("get");
         assert_eq!(links(&got)["domains"], json!([{"domain": "example.com", "state": "none"}]), "{got}");
@@ -1553,8 +1569,97 @@ mod tests {
         let e = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set"})).expect_err("state missing");
         assert!(e.contains("needs a `state`"), "{e}");
         let e =
-            run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "backend": "native"})).expect_err("no native");
-        assert!(e.contains("no native path"), "{e}");
+            run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "backend": "native"})).expect_err("no agent");
+        assert!(e.contains("settings agent"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `intent`'s native path (#2617): the intent goes to the guest agent as typed fields (no `am`
+    /// line, nothing quoted), answers in stock's shape with the call it made as its `command`,
+    /// and the agent's refusals read as `am`'s errors. `auto` prefers it.
+    #[test]
+    fn intent_native_goes_through_the_agent_with_stocks_shape() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("intent-native");
+        // The fake device is API 36: a broadcast's receivers' result can't be read natively there,
+        // so auto runs stock and says why, and native refuses before the device.
+        let b = run(&mut s, "intent", json!({"kind": "broadcast", "action": "com.example.PING"})).expect("broadcast");
+        assert_eq!(b["backend_used"], "stock", "{b}");
+        assert!(b["fallback_reason"].as_str().is_some_and(|r| r.contains("API 34")), "{b}");
+        let e = run(&mut s, "intent", json!({"kind": "broadcast", "action": "com.example.PING", "backend": "native"}))
+            .expect_err("native broadcast on 36");
+        assert!(e.contains("API 34"), "{e}");
+        assert!(agent.requests.lock().expect("requests").is_empty(), "no broadcast reached the agent");
+        let b = run(
+            &mut s,
+            "intent",
+            json!({"kind": "service", "component": "com.example.app/.Sync", "extras": {"s": "it's; rm -rf /", "l": 5000000000i64}, "user": "all"}),
+        )
+        .expect("service");
+        assert_eq!((b["backend_used"].as_str(), b["kind"].as_str()), (Some("native"), Some("service")), "{b}");
+        let sent = agent.requests.lock().expect("requests")[0].clone();
+        assert_eq!(
+            (&sent["op"], &sent["user"], &sent["v"]),
+            (&json!("intent"), &json!(-1), &json!(sim_android::settings_agent::version()))
+        );
+        assert!(
+            sent["extras"].as_array().expect("extras").contains(&json!({"key": "s", "type": "string", "value": "it's; rm -rf /"})),
+            "{sent}"
+        );
+        let wait = run(&mut s, "intent", json!({"component": "com.example.app/.Main", "wait": true, "backend": "native"})).expect("wait");
+        assert_eq!(
+            (wait["status"].as_str(), wait["launch_state"].as_str(), wait["total_time_ms"].as_u64(), wait["activity"].as_str()),
+            (Some("ok"), Some("COLD"), Some(812), Some("com.example.app/.Main")),
+            "{wait}"
+        );
+        let svc = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Sync"})).expect("service");
+        assert_eq!(svc["intent"], "Intent { cmp=com.example.app/.Sync }");
+        let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
+        assert!(gone.ends_with("Error: Not found; no service started."), "{gone}");
+        let gone = run(&mut s, "intent", json!({"component": "com.example.app/.Gone"})).expect_err("no class");
+        assert!(gone.contains("Activity class {com.example.app/.Gone} does not exist."), "{gone}");
+        let n = adb.calls().iter().filter(|c| c.contains("am ")).count();
+        assert_eq!(n, 1, "only the API 36 broadcast ran adb shell am: {:?}", adb.calls());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_links`' native path (#2617): get reads `DomainVerificationManager` through the agent
+    /// into stock's report; set to verified goes there too; a user's selection (shell lacks its
+    /// permission), verify and reset fall back to stock under auto and are refused under native,
+    /// before the device.
+    #[test]
+    fn app_links_native_reads_through_the_agent_and_falls_back_for_pms_alone() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("applinks-native");
+        let got = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "user": 0})).expect("get");
+        assert_eq!(got["backend_used"], "native", "{got}");
+        assert_eq!(got["links"]["domains"], json!([{"domain": "example.com", "state": "verified"}]), "{got}");
+        assert_eq!(
+            got["links"]["users"],
+            json!([{"user": 0, "link_handling_allowed": true, "enabled": [], "disabled": ["example.com", "none.example"]}]),
+            "{got}"
+        );
+        assert_eq!(got["links"]["signatures"], json!(["1A:2B"]));
+        let set = run(
+            &mut s,
+            "app_links",
+            json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "verified", "backend": "native"}),
+        )
+        .expect("verified");
+        assert_eq!(set["commands"][0], "DomainVerificationManager.setDomainVerificationStatus", "{set}");
+        let sel = run(
+            &mut s,
+            "app_links",
+            json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}),
+        )
+        .expect("selected");
+        assert_eq!(sel["backend_used"], "stock", "{sel}");
+        assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
+        let n = agent.requests.lock().expect("requests").len();
+        let e =
+            run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "reset", "backend": "native"})).expect_err("pm only");
+        assert!(e.contains("pm reset-app-links"), "{e}");
+        assert_eq!(agent.requests.lock().expect("requests").len(), n, "refused before the device");
+        let e = run(&mut s, "app_links", json!({"bundle_id": "com.nope", "action": "get", "backend": "native"})).expect_err("unknown");
+        assert!(e.contains("unknown package com.nope"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -19,7 +19,10 @@ cat >"$work/cargo" <<'CARGO'
 #!/usr/bin/env bash
 case "$1" in
   metadata) echo '{"packages":[{"name":"simee-a"},{"name":"simee-b"}]}' ;;
-  clean) echo "clean $*" >>"$CARGO_LOG" ;;
+  clean)
+    echo "clean $*" >>"$CARGO_LOG"
+    [ -z "${CLEAN_FAILS:-}" ] || exit 101
+    ;;
   *) exit 3 ;;
 esac
 CARGO
@@ -50,7 +53,7 @@ run() {
   out=$(cd "$repo" && bash "$here/cache-mtimes.sh" "$@" 2>&1)
   rc=$?
 }
-purged() { grep -q -- "clean --offline --profile ci --target-dir target -p simee-a -p simee-b" "$CARGO_LOG"; }
+purged() { grep -q -- "clean --profile ci --target-dir target -p simee-a -p simee-b" "$CARGO_LOG"; }
 stamp_at() {
   mkdir -p "$stamp"
   echo "$1" >"$stamp/sha"
@@ -97,6 +100,17 @@ if [ "$(mtime "$repo/crates/b/src/lib.rs")" = "$old2000" ]; then
 else
   fail "--save-if true dates tracked files 2000-01-01"
 fi
+
+# cargo clean failing (a changed Cargo.lock naming crates the registry lacks): the profile goes.
+rm -rf "$stamp"
+mkdir -p "$repo/target/ci/deps"
+CLEAN_FAILS=1 run --stamp "$stamp" --save-if true target
+if [ "$rc" = 0 ] && purged && [ ! -e "$repo/target/ci" ] && [[ $out == *"cargo clean failed"* ]]; then
+  pass "a failing cargo clean removes the profile dir"
+else
+  fail "a failing cargo clean removes the profile dir"
+fi
+mkdir -p "$repo/target/ci"
 
 # A change to one source file: only it is new, every other tracked file is dated 2000.
 git -C "$repo" checkout -q -B t "$base"
