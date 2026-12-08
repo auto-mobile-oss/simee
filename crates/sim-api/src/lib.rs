@@ -22,6 +22,7 @@ mod android;
 mod android_car;
 mod android_clipboard;
 mod android_compat;
+mod android_connectivity;
 mod android_controls;
 mod android_crash;
 mod android_fault;

@@ -220,6 +220,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
         // what they did, and repeating either changes nothing more.
         "settings" => Set,
+        // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
+        "connectivity" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -481,6 +483,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" => Settings,
+        "connectivity" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
