@@ -86,6 +86,15 @@ import org.json.JSONObject;
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /** The peers served: shell (adbd) and, on userdebug images, root. */
+    static final int SHELL_UID = 2000;
+    static final int ROOT_UID = 0;
+    /**
+     * A client that connects and sends no request is dropped after this long. It applies to the
+     * first request only: a `watch` connection then idles between requests with no limit.
+     */
+    static final int FIRST_REQUEST_TIMEOUT_MS = 10_000;
+
     /** The wire format version every frame carries. */
     static final int WIRE = 1;
     static final long QUICK_MS = 5;
@@ -213,6 +222,23 @@ public final class SimeeUi {
             try {
                 LocalSocket socket = server.accept();
                 failures = 0;
+                // Only adbd (shell, or root on userdebug images) reaches the server: any app can
+                // connect to an abstract socket, and this one reads every window and injects input.
+                // Checked before anything is read; a peer that can't be identified is refused too.
+                try {
+                    int uid = socket.getPeerCredentials().getUid();
+                    if (uid != SHELL_UID && uid != ROOT_UID) {
+                        socket.close();
+                        continue;
+                    }
+                } catch (IOException e) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // Already gone.
+                    }
+                    continue;
+                }
                 Client c = new Client(socket);
                 Thread t = new Thread(c, "simee-ui-client");
                 t.setDaemon(true);
@@ -1727,6 +1753,8 @@ public final class SimeeUi {
                 writer.setDaemon(true);
                 writer.start();
                 DataInputStream in = new DataInputStream(socket.getInputStream());
+                socket.setSoTimeout(FIRST_REQUEST_TIMEOUT_MS);
+                boolean first = true;
                 while (!closed) {
                     int len = in.readInt();
                     if (len < 0 || len > MAX_REQUEST) {
@@ -1735,6 +1763,10 @@ public final class SimeeUi {
                     }
                     byte[] body = new byte[len];
                     in.readFully(body);
+                    if (first) {
+                        first = false;
+                        socket.setSoTimeout(0);
+                    }
                     JSONObject request;
                     try {
                         request = new JSONObject(new String(body, StandardCharsets.UTF_8));

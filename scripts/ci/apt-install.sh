@@ -15,6 +15,11 @@
 #    on its own (a stale index naming versions the mirror dropped) runs `apt-get update` first.
 # 3. The install itself runs with `--no-download`, so it never waits on a mirror.
 #
+# The install is also made cheaper on a throwaway runner (#2631): dpkg skips its fsyncs
+# (`--force-unsafe-io`), needrestart's scan of every running process after the install is
+# suspended (NEEDRESTART_SUSPEND; 9 s of the old ffmpeg install), and man-db's index rebuild trigger
+# is turned off (APT_MANDB_AUTO_UPDATE names its flag file; the tests point it elsewhere).
+#
 # APT_INSTALL_TIMEOUTS is each attempt's limit in seconds, one word per attempt (default
 # "90 180 180": the first is the usual mirror, which takes 1-20 s when it is well). The tests set
 # APT_MIRRORS (the mirror list), APT_GET (the apt-get command) and SUDO (empty for no sudo).
@@ -29,7 +34,9 @@ mirrors=${APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 read -ra timeouts <<<"${APT_INSTALL_TIMEOUTS:-90 180 180}"
 read -ra sudo <<<"${SUDO-sudo}"
 read -ra apt_get <<<"${APT_GET:-apt-get}"
-apt=("${sudo[@]}" "${apt_get[@]}" -y --no-install-recommends -o Dpkg::Use-Pty=0)
+apt=("${sudo[@]}" env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive "${apt_get[@]}" -y --no-install-recommends
+  -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io)
+mandb_flag=${APT_MANDB_AUTO_UPDATE:-/var/lib/man-db/auto-update}
 
 # The mirror apt tries first: the lowest `priority:` in the list, or the first line without one.
 first_mirror() {
@@ -69,7 +76,10 @@ for limit in "${timeouts[@]}"; do
   timeout --kill-after=10 "$limit" "${apt[@]}" install --download-only "$@" || status=$?
   if [[ $status -eq 0 ]]; then
     echo "apt-install: downloaded in $((SECONDS - start))s"
+    if [[ -e $mandb_flag ]]; then "${sudo[@]}" rm -f "$mandb_flag" || true; fi
+    start=$SECONDS
     "${apt[@]}" install --no-download "$@"
+    echo "apt-install: installed in $((SECONDS - start))s"
     exit 0
   fi
   [[ $attempt -lt ${#timeouts[@]} ]] || break
