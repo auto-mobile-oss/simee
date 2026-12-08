@@ -190,6 +190,7 @@ jobs:
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/ci/test-cache-prune.sh
+      - run: bash scripts/ci/test-cache-mtimes.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       - run: bash scripts/bench/test-checkpoint.sh
@@ -249,10 +250,23 @@ jobs:
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
       # stays half built until the key next changes, and every run until then compiles the rest.
+      # The workspace crates too (`cache-workspace-crates`), with the commit they were built from in
+      # `cache-directories`: every job restoring the `linux` entry names that same path, since the
+      # paths are part of an entry's version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
@@ -330,6 +344,14 @@ jobs:
         with:
           shared-key: linux
           save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
@@ -368,9 +390,12 @@ jobs:
           fi
       - uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: linux-coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Workspace crates aren't cached here (#2629): the instrumented build would push the
+      # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
@@ -429,6 +454,14 @@ jobs:
         with:
           shared-key: linux
           save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - name: MediaMTX
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
