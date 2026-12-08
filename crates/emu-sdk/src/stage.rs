@@ -289,6 +289,13 @@ impl Moves {
     }
 }
 
+/// The note beside a package's lock file saying who holds the lock.
+fn holder_path(lock: &Path) -> PathBuf {
+    let mut p = lock.as_os_str().to_owned();
+    p.push(".holder");
+    PathBuf::from(p)
+}
+
 impl Sdk {
     /// `<sdk>/.downloads/staged`.
     pub fn staged_root(&self) -> PathBuf {
@@ -330,17 +337,20 @@ impl Sdk {
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                let holder =
-                    std::fs::read_to_string(&path).ok().and_then(|s| s.lines().next().map(str::to_owned)).filter(|h| !h.is_empty());
+                let holder = std::fs::read_to_string(holder_path(&path))
+                    .ok()
+                    .and_then(|s| s.lines().next().map(str::to_owned))
+                    .filter(|h| !h.is_empty());
                 let held = holder.map_or_else(String::new, |h| format!(", held by {h}"));
                 self.say(&format!("waiting for another install of {package} (lock {}{held})", path.display()));
                 file.lock().map_err(io(&path))?;
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(io(&path)(e)),
         }
-        // Who holds it, for the next caller that has to wait. Best effort.
+        // Who holds it, for the next caller that has to wait. Best effort. A sidecar file: Windows'
+        // lock covers the whole lock file, so a second handle can't read a note written inside it.
         let note = format!("pid {} since {}\n", std::process::id(), unix_secs(SystemTime::now()));
-        let _ = file.set_len(0).and_then(|()| std::io::Write::write_all(&mut &file, note.as_bytes()));
+        let _ = std::fs::write(holder_path(&path), note);
         Ok(PackageLock { file })
     }
 
