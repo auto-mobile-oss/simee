@@ -250,7 +250,15 @@ fn numbers(a: &[Value], key: &str) -> Result<Extra, String> {
     Err(format!("extra `{key}` is an array of mixed or unsupported elements (numbers or strings only)"))
 }
 
+/// `am`'s array flags can't send an empty array (an empty value reads as no argument).
+fn nonempty<T>(key: &str, a: Vec<T>) -> Result<Vec<T>, String> {
+    if a.is_empty() { Err(format!("extra `{key}` is an empty array, which `am` can't send")) } else { Ok(a) }
+}
+
 fn typed(key: &str, ty: &str, v: &Value) -> Result<Extra, String> {
+    if let Some(s) = v.as_str().filter(|s| s.contains('\0')) {
+        return Err(format!("extra `{key}` holds a NUL: {s:?}"));
+    }
     let ints = |v: &Value| -> Result<Vec<i32>, String> {
         let a = v.as_array().ok_or_else(|| format!("extra `{key}` ({ty}) needs an array"))?;
         a.iter()
@@ -282,10 +290,10 @@ fn typed(key: &str, ty: &str, v: &Value) -> Result<Extra, String> {
         "float" | "double" => Extra::Float(v.as_f64().ok_or_else(|| format!("extra `{key}` (float) must be a number, not {v}"))?),
         "uri" => Extra::Uri(string_of(v, &format!("extra `{key}`"))?),
         "component" => Extra::Component(string_of(v, &format!("extra `{key}`"))?),
-        "int_array" => Extra::IntArray(ints(v)?),
-        "long_array" => Extra::LongArray(longs(v)?),
-        "float_array" => Extra::FloatArray(floats(v)?),
-        "string_array" => Extra::StrArray(strs(v)?),
+        "int_array" => Extra::IntArray(nonempty(key, ints(v)?)?),
+        "long_array" => Extra::LongArray(nonempty(key, longs(v)?)?),
+        "float_array" => Extra::FloatArray(nonempty(key, floats(v)?)?),
+        "string_array" => Extra::StrArray(nonempty(key, strs(v)?)?),
         "int_list" => Extra::IntList(ints(v)?),
         "long_list" => Extra::LongList(longs(v)?),
         "float_list" => Extra::FloatList(floats(v)?),
@@ -303,6 +311,7 @@ fn typed(key: &str, ty: &str, v: &Value) -> Result<Extra, String> {
 /// other number (float) or array of one of those; or `{"type": ..., "value": ...}` for the rest.
 pub fn parse_extra(key: &str, v: &Value) -> Result<Extra, String> {
     Ok(match v {
+        Value::String(s) if s.contains('\0') => return Err(format!("extra `{key}` holds a NUL")),
         Value::String(s) => Extra::Str(s.clone()),
         Value::Null => Extra::Null,
         Value::Bool(b) => Extra::Bool(*b),
@@ -426,7 +435,7 @@ impl Intent {
             extra_args(key, extra, &mut v);
         }
         if self.flags != 0 {
-            pair(&mut v, "-f", &self.flags.to_string());
+            pair(&mut v, "-f", &(self.flags as i32).to_string());
         }
         if let Some(u) = &self.user {
             pair(&mut v, "--user", &u.arg());
@@ -687,6 +696,11 @@ mod tests {
         assert!(parse_flag(&json!(5000000000u64)).is_err());
         assert!(parse_flag(&json!(true)).is_err());
         assert_eq!(argv(json!({"action": "a.B", "flags": "ACTIVITY_NEW_TASK"}))[4..], ["-f", "268435456"]);
+        assert_eq!(argv(json!({"action": "a.B", "flags": "0x80000000"}))[4..], ["-f", "-2147483648"], "past 0x7fffffff as am's signed int");
+        let e = Intent::parse(&json!({"action": "a.B", "extras": {"k": "a\u{0}b"}})).expect_err("NUL");
+        assert!(e.contains("NUL"), "{e}");
+        let e = Intent::parse(&json!({"action": "a.B", "extras": {"k": {"type": "int_array", "value": []}}})).expect_err("empty");
+        assert!(e.contains("empty array"), "{e}");
     }
 
     #[test]

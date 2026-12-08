@@ -1221,7 +1221,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, backend?(auto|native|stock)",
         "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
          data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
-         bits), other number (float) or array of numbers or strings go by their JSON type; {type, value} names one (string, null, \
+         bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
          bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
          wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` \
@@ -1235,7 +1235,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
          state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
-         verification state (no_response, verified, approved, denied, or a code; `set-app-links`); verify asks the system to \
+         verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
          verify again (`verify-app-links --re-verify`, which finishes after it returns: get reads the result); reset clears \
          the package's state. Every action but get answers the links as they read afterwards. Stock path only (adb's `pm`); \
          the native path (`DomainVerificationManager` from the app_process server) is missing",

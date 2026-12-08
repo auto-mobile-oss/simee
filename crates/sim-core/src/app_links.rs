@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 /// The first API level with `pm get-app-links` (Android 12).
 pub const MIN_API: u32 = 31;
 
-/// The verification states `set-app-links` takes, by name: `DomainVerificationState`'s codes.
-const STATES: &[(&str, u32)] = &[("no_response", 0), ("verified", 1), ("approved", 1024), ("denied", 1025)];
+/// The verification states `set-app-links` takes, by name: `DomainVerificationState`'s codes
+/// (`STATE_NO_RESPONSE` 0, `STATE_SUCCESS` 1, `STATE_APPROVED` 2, `STATE_DENIED` 3). Codes from
+/// 1024 are verifier-defined and leave the link unverified, so they are refused.
+const STATES: &[(&str, u32)] = &[("no_response", 0), ("verified", 1), ("approved", 2), ("denied", 3)];
 
 /// What a `set` changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,23 +102,21 @@ impl Call {
         Ok(Call { package, request, user })
     }
 
-    /// The commands to run, in order (guest shell lines, the package and domains plain words).
+    /// The commands to run, in order (guest shell lines, the package and domains quoted).
     pub fn commands(&self) -> Vec<String> {
         let user = self.user.map(|u| format!(" --user {u}")).unwrap_or_default();
-        let pkg = &self.package;
+        // Every word the caller chose is quoted: the guest's shell would glob a `*` domain.
+        let pkg = &crate::intent::quote(&self.package);
+        let words = |domains: &[String]| domains.iter().map(|d| crate::intent::quote(d)).collect::<Vec<_>>().join(" ");
         match &self.request {
             Request::Get => vec![format!("pm get-app-links{user} {pkg}")],
             Request::Verify { .. } => vec![format!("pm verify-app-links --re-verify {pkg}")],
             Request::Reset => vec![format!("pm reset-app-links {pkg}")],
             Request::Set { what: Set::Verification(code), domains } => {
-                vec![format!("pm set-app-links --package {pkg} {code} {}", domains.join(" "))]
+                vec![format!("pm set-app-links --package {pkg} {code} {}", words(domains))]
             }
             Request::Set { what: Set::Selection(on), domains } => {
-                vec![format!(
-                    "pm set-app-links-user-selection --user {} --package {pkg} {on} {}",
-                    self.user.unwrap_or(0),
-                    domains.join(" ")
-                )]
+                vec![format!("pm set-app-links-user-selection --user {} --package {pkg} {on} {}", self.user.unwrap_or(0), words(domains))]
             }
         }
     }
@@ -135,9 +135,10 @@ fn parse_state(s: &str) -> Result<Set, String> {
     if let Some((_, code)) = STATES.iter().find(|(n, _)| *n == s) {
         return Ok(Set::Verification(*code));
     }
-    s.parse()
-        .map(Set::Verification)
-        .map_err(|_| format!("unknown state `{s}` (selected, unselected, no_response, verified, approved, denied, or a code)"))
+    match s.parse::<u32>() {
+        Ok(code) if code <= 3 => Ok(Set::Verification(code)),
+        _ => Err(format!("unknown state `{s}` (selected, unselected, no_response, verified, approved, denied, or a code 0 to 3)")),
+    }
 }
 
 /// One domain's verification state as `get-app-links` prints it.
@@ -315,25 +316,39 @@ com.example.app:
     #[test]
     fn each_action_builds_its_pm_command() {
         let c = |p: Value| Call::parse(&p).expect("parses").commands();
-        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "get"})), ["pm get-app-links com.a.b"]);
-        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "get", "user": 10})), ["pm get-app-links --user 10 com.a.b"]);
-        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "verify"})), ["pm verify-app-links --re-verify com.a.b"]);
-        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "reset"})), ["pm reset-app-links com.a.b"]);
+        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "get"})), ["pm get-app-links 'com.a.b'"]);
+        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "get", "user": 10})), ["pm get-app-links --user 10 'com.a.b'"]);
+        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "verify"})), ["pm verify-app-links --re-verify 'com.a.b'"]);
+        assert_eq!(c(json!({"bundle_id": "com.a.b", "action": "reset"})), ["pm reset-app-links 'com.a.b'"]);
         assert_eq!(
             c(json!({"bundle_id": "com.a.b", "action": "set", "state": "approved", "domains": ["a.com", "b.com"]})),
-            ["pm set-app-links --package com.a.b 1024 a.com b.com"]
+            ["pm set-app-links --package 'com.a.b' 2 'a.com' 'b.com'"]
         );
         assert_eq!(
             c(json!({"bundle_id": "com.a.b", "action": "set", "state": 1, "domains": "all"})),
-            ["pm set-app-links --package com.a.b 1 all"]
+            ["pm set-app-links --package 'com.a.b' 1 'all'"]
         );
         assert_eq!(
             c(json!({"bundle_id": "com.a.b", "action": "set", "state": "selected", "domains": ["a.com"]})),
-            ["pm set-app-links-user-selection --user 0 --package com.a.b true a.com"]
+            ["pm set-app-links-user-selection --user 0 --package 'com.a.b' true 'a.com'"]
         );
         assert_eq!(
             c(json!({"bundle_id": "com.a.b", "action": "set", "state": "unselected", "domains": ["a.com"], "user": 10})),
-            ["pm set-app-links-user-selection --user 10 --package com.a.b false a.com"]
+            ["pm set-app-links-user-selection --user 10 --package 'com.a.b' false 'a.com'"]
+        );
+        // A glob domain reaches the device's shell as one quoted word.
+        assert_eq!(
+            c(json!({"bundle_id": "com.a.b", "action": "set", "state": "verified", "domains": ["*.example.com", "*"]})),
+            ["pm set-app-links --package 'com.a.b' 1 '*.example.com' '*'"]
+        );
+        assert!(
+            Call::parse(&json!({"bundle_id": "com.a.b", "action": "set", "state": 1024, "domains": ["a.com"]})).is_err(),
+            "verifier codes"
+        );
+        assert!(Call::parse(&json!({"bundle_id": "com.a.b", "action": "set", "state": 4, "domains": ["a.com"]})).is_err());
+        assert_eq!(
+            c(json!({"bundle_id": "com.a.b", "action": "set", "state": "denied", "domains": ["a.com"]})),
+            ["pm set-app-links --package 'com.a.b' 3 'a.com'"]
         );
     }
 

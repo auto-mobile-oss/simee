@@ -1317,8 +1317,12 @@ mod tests {
             json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "approved"}),
         )
         .expect("set");
-        assert_eq!(links(&set)["domains"][0]["state"], "1024", "{set}");
-        assert!(adb.calls().iter().any(|c| c.contains("pm set-app-links --package com.example.app 1024 example.com")), "{:?}", adb.calls());
+        assert_eq!(links(&set)["domains"][0]["state"], "2", "{set}");
+        assert!(
+            adb.calls().iter().any(|c| c.contains("pm set-app-links --package 'com.example.app' 2 'example.com'")),
+            "{:?}",
+            adb.calls()
+        );
         let sel = run(
             &mut s,
             "app_links",
