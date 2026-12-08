@@ -729,6 +729,63 @@ enum Cmd {
     },
     /// Open a URL.
     OpenUrl { device: String, url: String },
+    /// Android: send an intent (am start, broadcast or startservice).
+    Intent {
+        device: String,
+        /// start, broadcast or service.
+        #[arg(long, default_value = "start")]
+        kind: String,
+        #[arg(long)]
+        action: Option<String>,
+        /// The data URI.
+        #[arg(long)]
+        data: Option<String>,
+        /// The MIME type.
+        #[arg(long = "type")]
+        mime: Option<String>,
+        /// A category; repeat it for more.
+        #[arg(long = "category")]
+        categories: Vec<String>,
+        /// package/class, as `am -n`.
+        #[arg(long)]
+        component: Option<String>,
+        /// Restrict to this package (`am -p`).
+        #[arg(long = "package")]
+        bundle_id: Option<String>,
+        /// Extras as a JSON object: {"k": "v", "n": 3, "b": true, "t": {"type": "uri", "value": "content://x"}}.
+        #[arg(long)]
+        extras: Option<String>,
+        /// A flag (FLAG_ACTIVITY_NEW_TASK or a number); repeat it for more.
+        #[arg(long = "flag")]
+        flags: Vec<String>,
+        /// A user id, `current` or `all`.
+        #[arg(long)]
+        user: Option<String>,
+        /// Wait for the launch and report it (start only).
+        #[arg(long)]
+        wait: bool,
+        /// `native`, `stock` or `auto` (only stock exists today).
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android 12+: get, set, verify or reset a package's app links.
+    AppLinks {
+        device: String,
+        bundle_id: String,
+        /// get, set, verify or reset.
+        action: String,
+        /// A domain to set (repeat it), or `all`.
+        #[arg(long = "domain")]
+        domains: Vec<String>,
+        /// selected, unselected, verified, approved, denied, no_response or a code (set).
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        user: Option<u32>,
+        /// `native`, `stock` or `auto` (only stock exists today).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Install an .app bundle.
     Install { device: String, path: String },
     /// Uninstall an app.
@@ -2390,6 +2447,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             input = true;
         }
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
+        Cmd::Intent { device, kind, action, data, mime, categories, component, bundle_id, extras, flags, user, wait, backend } => {
+            let fields = [
+                ("action", action.as_deref()),
+                ("data", data.as_deref()),
+                ("type", mime.as_deref()),
+                ("component", component.as_deref()),
+                ("bundle_id", bundle_id.as_deref()),
+                ("user", user.as_deref()),
+                ("backend", backend.as_deref()),
+            ];
+            let p = intent_params(&device, &kind, &fields, &categories, extras.as_deref(), &flags, wait).map_err(anyhow::Error::msg)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("intent", p)?)?)?;
+        }
+        Cmd::AppLinks { device, bundle_id, action, domains, state, user, backend } => {
+            let mut p = json!({"device": device, "bundle_id": bundle_id, "action": action});
+            if !domains.is_empty() {
+                p["domains"] = json!(domains);
+            }
+            for (k, v) in [("state", state), ("backend", backend)] {
+                if let Some(v) = v {
+                    p[k] = json!(v);
+                }
+            }
+            if let Some(u) = user {
+                p["user"] = json!(u);
+            }
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
+        }
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging } => {
@@ -3509,6 +3594,39 @@ fn pinch_line(r: &Value) -> String {
         line += &format!(", turned {turn}°");
     }
     line
+}
+
+/// `simee intent`'s parameters for the `intent` method (#2440): the text fields given, the repeated
+/// categories and flags, and `extras` read as the JSON object it must be. Only what was given is sent.
+fn intent_params(
+    device: &str,
+    kind: &str,
+    fields: &[(&str, Option<&str>)],
+    categories: &[String],
+    extras: Option<&str>,
+    flags: &[String],
+    wait: bool,
+) -> Result<Value, String> {
+    let mut p = json!({"device": device, "kind": kind});
+    for (k, v) in fields {
+        if let Some(v) = v {
+            p[*k] = json!(v);
+        }
+    }
+    if !categories.is_empty() {
+        p["categories"] = json!(categories);
+    }
+    if !flags.is_empty() {
+        p["flags"] = json!(flags);
+    }
+    if let Some(text) = extras {
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("--extras isn't JSON: {e}"))?;
+        p["extras"] = v;
+    }
+    if wait {
+        p["wait"] = json!(true);
+    }
+    Ok(p)
 }
 
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
@@ -5392,6 +5510,44 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(absolute("shot.png"), here.join("shot.png").display().to_string());
         let abs = std::env::temp_dir().join("x.png").display().to_string();
         assert_eq!(absolute(&abs), abs);
+    }
+
+    #[test]
+    fn intent_and_app_links_parse_into_their_parameters() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Intent { device, kind, action, categories, extras, flags, wait, .. }) = parse(&[
+            "intent",
+            "pixel",
+            "--kind",
+            "broadcast",
+            "--action",
+            "a.B",
+            "--category",
+            "c.D",
+            "--category",
+            "c.E",
+            "--extras",
+            r#"{"n": 3}"#,
+            "--flag",
+            "ACTIVITY_NEW_TASK",
+            "--wait",
+        ]) else {
+            panic!("intent didn't parse")
+        };
+        let p =
+            intent_params(&device, &kind, &[("action", action.as_deref()), ("data", None)], &categories, extras.as_deref(), &flags, wait)
+                .expect("params");
+        assert_eq!(
+            p,
+            json!({"device": "pixel", "kind": "broadcast", "action": "a.B", "categories": ["c.D", "c.E"], "extras": {"n": 3},
+                "flags": ["ACTIVITY_NEW_TASK"], "wait": true})
+        );
+        let e = intent_params("d", "start", &[], &[], Some("{nope"), &[], false).expect_err("not JSON");
+        assert!(e.contains("--extras isn't JSON"), "{e}");
+        assert!(matches!(
+            parse(&["app-links", "pixel", "com.a", "set", "--domain", "a.com", "--state", "selected"]),
+            Ok(Cmd::AppLinks { .. })
+        ));
     }
 
     #[test]

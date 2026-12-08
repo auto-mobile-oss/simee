@@ -692,6 +692,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("memory_warning", "null"),
     ("notify", "null"),
     ("biometric", "null"),
+    // Android intents and app links over adb (#2440).
+    (
+        "intent",
+        r#"{kind: "start"|"broadcast"|"service", command: string, intent?: string, result?: number, status?: string,
+            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, backend_used: "stock"}"#,
+    ),
+    (
+        "app_links",
+        r#"{links: {package: string, id: string|null, signatures: [string], domains: [{domain: string, state: string}],
+            users: [{user: number, link_handling_allowed: boolean|null, enabled: [string], disabled: [string]}]},
+            commands: [string], backend_used: "stock"}"#,
+    ),
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
     ("logs", "[string] | {stream_stopped: boolean, lines: [string]}"),
     (

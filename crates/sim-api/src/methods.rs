@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links",
+        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it)",
     ),
     (
         "runtimes",
@@ -1248,6 +1248,30 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          integer: int or long, other numbers: float); a protected system broadcast is refused, and a broadcast has no state",
     ),
     (
+        "intent",
+        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, backend?(auto|native|stock)",
+        "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
+         data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
+         bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
+         bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
+         float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
+         wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` \
+         error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result \
+         code. Stock path only (adb's `am`); the native path (a `Context` call from the app_process server) is missing: \
+         backend native is refused, auto runs stock",
+    ),
+    (
+        "app_links",
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
+        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+         state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
+         state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
+         verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
+         verify again (`verify-app-links --re-verify`, which finishes after it returns: get reads the result); reset clears \
+         the package's state. Every action but get answers the links as they read afterwards. Stock path only (adb's `pm`); \
+         the native path (`DomainVerificationManager` from the app_process server) is missing",
+    ),
+    (
         "biometric",
         "device, action(match|nomatch|enroll|unenroll), face?; iOS: set?; Android: finger_id?",
         "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match \
@@ -2382,6 +2406,9 @@ const ANDROID_ONLY: &[&str] = &[
     "tasks",
     "window_mode",
     "connectivity",
+    // Intents and app links over adb (`android_intent.rs`, #2440).
+    "intent",
+    "app_links",
     "phone_call",
     "sms",
     "sensor",
@@ -6696,7 +6723,15 @@ pub(crate) mod tests {
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
-            "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
+            "drag_and_drop" => vec![
+                ("from", json!({"x": 10, "y": 10})),
+                ("to", json!({"x": 10, "y": 300})),
+                ("hold_ms", json!(0)),
+                ("duration_ms", json!(1)),
+                ("release_hold_ms", json!(0)),
+            ],
+            // A recording samples for its whole duration (5 s by default).
+            "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
             _ => Vec::new(),

@@ -46,6 +46,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
         "button" if method == "stylus" => Bool,
+        // app_links (#2440): a state name or a verification code.
+        "state" if method == "app_links" => Doc,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
@@ -199,6 +201,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,
+        // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
+        // app_links' state is a name or a code.
+        "component" => Str,
+        "categories" | "domains" => Strings,
+        "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.

@@ -1465,6 +1465,20 @@ shell)
     "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
     "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
       k=${2#settings put global }; echo "$2" >> "$d/wm.log"; echo "${k#* }" > "$d/wm.setting.${k%% *}";;
+    # `intent` (#2440): a broadcast to `x.FAIL` is refused as a protected one; a
+    # service named `.Gone` isn't found.
+    "am broadcast "*"x.FAIL"*) echo "java.lang.SecurityException: Permission Denial: not allowed to send broadcast x.FAIL from pid=1, uid=2000";;
+    "am startservice "*".Gone"*) echo "Error: Not found; no service started.";;
+    "am startservice "*) printf 'Starting service: Intent { cmp=com.example.app/.Sync }\n';;
+    # `app_links` (#2440): `applinks.state` holds example.com's state (`none` at first); a `set-app-links`
+    # writes the code it was given, a verify makes it `verified` and a reset puts back `none`.
+    "pm get-app-links "*"com.nope"*) echo "Error: unknown package: com.nope" >&2; exit 1;;
+    "pm get-app-links "*)
+      printf '%s\n' 'com.example.app:' '    ID: 01234567-89ab-cdef-0123-456789abcdef' '    Signatures: [1A:2B:3C]' '    Domain verification state:' "      example.com: $(cat "$d/applinks.state" 2>/dev/null || echo none)" '    User 0:' '      Verification link handling allowed: true' '      Selection state:' '        Enabled:' "          $(cat "$d/applinks.selected" 2>/dev/null || echo none.example)";;
+    "pm set-app-links-user-selection "*) case "$2" in *" true "*) echo example.com > "$d/applinks.selected";; *) rm -f "$d/applinks.selected";; esac;;
+    "pm set-app-links "*) set -- $2; echo "$5" > "$d/applinks.state";;
+    "pm verify-app-links "*) echo verified > "$d/applinks.state";;
+    "pm reset-app-links "*) rm -f "$d/applinks.state" "$d/applinks.selected";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.
     "dumpsys activity activities | grep "*)
