@@ -4093,6 +4093,16 @@ fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Re
 
 /// Rejects a `create` whose device type isn't the requested form factor. CarPlay (auto) is valid
 /// for iOS but isn't a device type of its own.
+/// The OS name a bare runtime number means for a device type of `form_factor` (iOS when unknown).
+fn ios_family(form_factor: Option<FormFactor>) -> &'static str {
+    match form_factor {
+        Some(FormFactor::Watch) => "watchOS",
+        Some(FormFactor::Tv) => "tvOS",
+        Some(FormFactor::Vision) => "visionOS",
+        _ => "iOS",
+    }
+}
+
 fn check_form_factor(ctx: &Context, device_type: &str, form_factor: FormFactor) -> Result<(), String> {
     if form_factor == FormFactor::Auto {
         return Err("CarPlay is a display attached to an iPhone simulator, not a device type: create an iPhone, boot it, then call \
@@ -4201,13 +4211,44 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             // Checked before the device is made: an unknown name creates nothing.
             let profile = profile_param(p)?;
-            let runtime = need_str(p, "runtime")?;
             let runtimes = s.ctx()?.runtimes().map_err(err)?;
-            if !sim_core::device::runtime_installed(&runtimes, runtime) {
-                return Err(sim_core::device::runtime_not_installed(&runtimes, runtime));
-            }
+            let ff = s
+                .ctx()?
+                .device_types()
+                .map_err(err)?
+                .iter()
+                .find(|t| t.name == device_type || t.identifier == device_type)
+                .and_then(|t| t.form_factor);
+            let (runtime, picked) = match str_param(p, "runtime") {
+                Some(query) => {
+                    let os = ios_family(ff);
+                    let found = sim_core::device::resolve_runtime(&runtimes, query, os)
+                        .ok_or_else(|| sim_core::device::runtime_not_installed(&runtimes, query))?;
+                    (
+                        found.identifier.clone(),
+                        (!found.identifier.eq_ignore_ascii_case(query) && !found.name.eq_ignore_ascii_case(query))
+                            .then(|| found.name.clone()),
+                    )
+                }
+                None => {
+                    let found = sim_core::device::default_runtime(&runtimes, ff).ok_or_else(|| {
+                        format!(
+                            "no `runtime` given and no usable runtime runs `{device_type}`; {}",
+                            sim_core::device::runtime_not_installed(&runtimes, ios_family(ff))
+                        )
+                    })?;
+                    (found.identifier.clone(), Some(found.name.clone()))
+                }
+            };
+            let runtime = runtime.as_str();
             let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(err)?;
             let mut v = serde_json::to_value(d.info()).map_err(err)?;
+            if let Some(name) = picked {
+                v["runtime_picked"] = json!(format!(
+                    "{name} (the call's `runtime` {})",
+                    if str_param(p, "runtime").is_some() { "matched it" } else { "was omitted: the newest usable one" }
+                ));
+            }
             if let Some(profile) = profile {
                 v["profile"] = created_profile(&d.info(), profile);
             }
