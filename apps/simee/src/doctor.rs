@@ -76,6 +76,7 @@ pub fn report(health: Option<&Value>) -> Value {
         xcode: xc.as_ref().map(|x| x.0),
         // Looked for only when no Xcode is in use (the fix names it).
         installed_xcode: if xc.is_none() && cfg!(target_os = "macos") { installed_xcode() } else { None },
+        developer_dir_env: std::env::var_os("DEVELOPER_DIR").is_some_and(|v| !v.is_empty()),
         hv_support: m.hv_support,
         // An emu codesign couldn't read counts as unsigned: it can't be shown to be entitled.
         emu_entitled: emu.as_ref().map(|_| emu_entitled.unwrap_or(false)),
