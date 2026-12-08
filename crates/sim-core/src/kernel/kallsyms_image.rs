@@ -15,12 +15,12 @@
 //! 3. The addresses: `kallsyms_offsets` (`u32`s from `kallsyms_relative_base`, the 8 bytes before
 //!    `kallsyms_num_syms`) or, on older kernels, absolute `kallsyms_addresses`.
 //!
-//! That is the order up to Linux 6.3. From 6.4 (`scripts/kallsyms.c`) the names, markers, token
-//! table and token index come first, and the addresses (`kallsyms_offsets`,
-//! `kallsyms_relative_base`), `kallsyms_num_syms` and `kallsyms_seqs_of_names` follow
-//! `kallsyms_token_index`, which is where android15-6.6 and later keep them. Each reader validates
-//! its candidate (the markers must match the names), so the layout needs no version check. Older
-//! kernels also widen `num_syms` and the markers to 8 bytes; the search tolerates that.
+//! That is the order up to Linux 6.3. From 6.4 (`scripts/kallsyms.c`, "change the output order")
+//! only the addresses move: `kallsyms_num_syms`, names, markers, token table and token index come
+//! first, then `kallsyms_offsets` (or `kallsyms_addresses`), `kallsyms_relative_base` and
+//! `kallsyms_seqs_of_names`, each `.balign 8`. So `num_syms` is before the names in both, and the
+//! addresses are looked for in both places, each candidate checked by [`plausible`]. Older kernels
+//! also widen `num_syms` and the markers to 8 bytes; the search tolerates that.
 
 use std::collections::HashMap;
 
@@ -42,7 +42,9 @@ pub struct Sym {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Table {
-    /// `kallsyms_relative_base`, on a kernel that has one.
+    /// `kallsyms_relative_base`, on a kernel that has one. `Some(0)` is a kernel whose loader fills
+    /// the slot in at boot (4.14): `addr` is then the offset from the base, and `_text`, which is
+    /// the base, is at offset 0 or the one every address is relative to.
     pub relative_base: Option<u64>,
     pub syms: Vec<Sym>,
 }
@@ -50,12 +52,26 @@ pub struct Table {
 impl Table {
     /// Reads the tables out of `image`.
     pub fn parse(image: &[u8]) -> Result<Table, String> {
-        let tokens = find_tokens(image).ok_or("no kallsyms token table in the image")?;
-        let names = find_names(image, &tokens).ok_or("no kallsyms names table in the image")?;
-        let (relative_base, addrs) = find_addresses(image, &names).ok_or("no kallsyms address table in the image")?;
+        let candidates = find_tokens(image);
+        let mut error = "no kallsyms token table in the image";
+        for tokens in &candidates {
+            let Some(names) = find_names(image, tokens) else {
+                error = "no kallsyms names table in the image";
+                continue;
+            };
+            let Some((relative_base, addrs)) = find_addresses(image, &names, tokens) else {
+                error = "no kallsyms address table in the image";
+                continue;
+            };
+            return Table::decode(image, tokens, &names, relative_base, &addrs);
+        }
+        Err(error.into())
+    }
+
+    fn decode(image: &[u8], tokens: &Tokens, names: &Names, relative_base: Option<u64>, addrs: &[u64]) -> Result<Table, String> {
         let mut syms = Vec::with_capacity(names.count);
         let mut at = names.start;
-        for &addr in &addrs {
+        for &addr in addrs {
             let (len, head) = entry_len(image, at).ok_or("a kallsyms name is cut")?;
             let body = image.get(at + head..at + head + len).ok_or("a kallsyms name is cut")?;
             at += head + len;
@@ -103,7 +119,10 @@ impl Tokens {
     }
 }
 
-fn find_tokens(image: &[u8]) -> Option<Tokens> {
+/// Every token table the image seems to hold: other identity-mapped byte tables look like one, so
+/// a table must also have real (multi-byte) tokens, and the caller tries each in turn.
+fn find_tokens(image: &[u8]) -> Vec<Tokens> {
+    let mut found = Vec::new();
     const DIGITS: &[u8] = b"0\x001\x002\x003\x004\x005\x006\x007\x008\x009\x00";
     let mut from = 0;
     while let Some(d) = find_bytes(image, DIGITS, from) {
@@ -123,7 +142,8 @@ fn find_tokens(image: &[u8]) -> Option<Tokens> {
         if !ok {
             continue;
         }
-        for q in (end..end + 16).filter(|q| q % 2 == 0) {
+        // The index follows after alignment padding (a few bytes, or a few hundred on 4.14).
+        for q in (end..=end + leading_zeros(image, end)).filter(|q| q % 2 == 0) {
             let mut index = [0u16; 256];
             for (i, slot) in index.iter_mut().enumerate() {
                 let Some(v) = u16_at(image, q + 2 * i) else { break };
@@ -139,12 +159,13 @@ fn find_tokens(image: &[u8]) -> Option<Tokens> {
                 let stop = if i == 255 { end } else { table + index[i + 1] as usize };
                 image.get(from..stop).is_some_and(|s| s.last() == Some(&0) && !s[..s.len() - 1].contains(&0))
             });
-            if valid {
-                return Some(Tokens { table, index, index_end: q + 512 });
+            let multi = (0..255).filter(|&i| index[i + 1] - index[i] > 2).count();
+            if valid && multi >= 8 {
+                found.push(Tokens { table, index, index_end: q + 512 });
             }
         }
     }
-    None
+    found
 }
 
 /// (payload length, bytes of length prefix) of the name entry at `at`.
@@ -160,16 +181,13 @@ struct Names {
     num_syms_at: usize,
 }
 
-fn align_up(n: usize, to: usize) -> usize {
-    n.div_ceil(to) * to
+/// Zero bytes from `at`, at most 512.
+fn leading_zeros(image: &[u8], at: usize) -> usize {
+    image.get(at..).map_or(0, |s| s.iter().take(512).take_while(|&&b| b == 0).count())
 }
 
+/// `num_syms` sits right before the names in every order.
 fn find_names(image: &[u8], tokens: &Tokens) -> Option<Names> {
-    find_names_after(image, tokens).or_else(|| find_names_before(image, tokens))
-}
-
-/// The pre-6.4 order: `num_syms` right before the names.
-fn find_names_before(image: &[u8], tokens: &Tokens) -> Option<Names> {
     let end = tokens.table;
     let lo = end.saturating_sub(SEARCH_BACK);
     let mut p = end & !3;
@@ -181,63 +199,11 @@ fn find_names_before(image: &[u8], tokens: &Tokens) -> Option<Names> {
         if !(1000..4_000_000).contains(&n) || span / n < 3 || span / n > 64 {
             continue;
         }
-        for start in [p + 4, align_up(p + 4, 8)] {
-            if walk(image, start, n, end).is_some_and(|e| markers_match(image, start, n, e, end)) {
-                return Some(Names { start, count: n, num_syms_at: p });
-            }
-        }
-    }
-    None
-}
-
-/// The 6.4+ order: `num_syms` follows the offsets, which follow `kallsyms_token_index`, and the
-/// names end at the markers just before the token table.
-fn find_names_after(image: &[u8], tokens: &Tokens) -> Option<Names> {
-    let from = tokens.index_end;
-    // The offsets (or absolute addresses) take 4n or 8n bytes, plus alignment, and then the 8-byte
-    // base on a relative kernel.
-    let mut r = from.next_multiple_of(4);
-    let stop = image.len().min(from + (32 << 20));
-    while r < stop {
-        let n = u32_at(image, r)? as usize;
-        let gap = r - from;
-        if (1000..4_000_000).contains(&n)
-            && [4 * n + 8, 8 * n].iter().any(|&w| (w..=w + 16).contains(&gap))
-            && let Some(start) = names_before_markers(image, tokens, n)
-        {
-            return Some(Names { start, count: n, num_syms_at: r });
-        }
-        r += 4;
-    }
-    None
-}
-
-/// Where `n` names start, given that their markers end at the token table (up to 7 bytes of
-/// padding between): the first one whose entries and markers all agree.
-fn names_before_markers(image: &[u8], tokens: &Tokens, n: usize) -> Option<usize> {
-    let count = n.div_ceil(256);
-    for width in [4usize, 8] {
-        for pad in 0..8 {
-            let Some(markers) = tokens.table.checked_sub(pad + count * width) else { continue };
-            let Some(last) = (if width == 4 {
-                u32_at(image, markers + (count - 1) * 4).map(|v| v as usize)
-            } else {
-                u64_at(image, markers + (count - 1) * 8).map(|v| v as usize)
-            }) else {
-                continue;
-            };
-            // The last block holds the rest of the entries, two to 64 bytes each.
-            let rest = n - (count - 1) * 256;
-            for names_end in (0..8).map(|gap| markers.saturating_sub(gap)) {
-                let (far, Some(near)) = (names_end.saturating_sub(last + 64 * rest), names_end.checked_sub(last + 2 * rest)) else {
-                    continue;
-                };
-                for start in far..=near {
-                    if walk(image, start, n, markers).is_some_and(|e| markers_match(image, start, n, e, tokens.table)) {
-                        return Some(start);
-                    }
-                }
-            }
+        // The names follow `num_syms` after its padding (its upper half when it is 8 bytes wide,
+        // and on 4.14 up to the next 256-byte boundary); no entry starts with a zero length.
+        let start = p + 4 + leading_zeros(image, p + 4);
+        if walk(image, start, n, end).is_some_and(|e| markers_match(image, start, n, e, end)) {
+            return Some(Names { start, count: n, num_syms_at: p });
         }
     }
     None
@@ -262,9 +228,10 @@ fn walk(image: &[u8], start: usize, n: usize, limit: usize) -> Option<usize> {
 /// Whether the markers after `names_end` give the offset of every 256th entry.
 fn markers_match(image: &[u8], start: usize, n: usize, names_end: usize, limit: usize) -> bool {
     let count = n.div_ceil(256);
-    for align in [1, 4, 8] {
-        for width in [4usize, 8] {
-            let m = align_up(names_end, align);
+    // The markers follow the names after alignment padding, which their own leading zero may extend.
+    let run = leading_zeros(image, names_end);
+    for width in [4usize, 8] {
+        for m in (names_end..=names_end + run).filter(|m| m % width == 0) {
             if m + count * width > limit {
                 continue;
             }
@@ -303,40 +270,74 @@ fn plausible(addrs: &[u64]) -> Option<usize> {
     (!addrs.is_empty() && good * 10 >= addrs.len() * 9 && d * 50 <= addrs.len()).then_some(d)
 }
 
-fn find_addresses(image: &[u8], names: &Names) -> Option<(Option<u64>, Vec<u64>)> {
+/// Reads `n` offsets at `offsets_at` against the base at `base_at`: arm64 adds the offset; kernels
+/// with `KALLSYMS_ABSOLUTE_PERCPU` keep a non-negative one as itself and a negative one as
+/// `base - 1 - offset`. The better-sorted reading that looks like kernel pointers, with its
+/// score.
+fn relative(image: &[u8], offsets_at: usize, base_at: usize, n: usize) -> Option<((usize, u64), u64, Vec<u64>)> {
+    let base = u64_at(image, base_at)?;
+    let raw: Vec<u32> = (0..n).map(|i| u32_at(image, offsets_at + 4 * i)).collect::<Option<_>>()?;
+    if base == 0 {
+        // A relocatable kernel before the loader fills the slot in (4.14 keeps it in `.rela`): the
+        // offsets are from the base, whatever it turns out to be. Taken only when nothing else fits.
+        let addrs: Vec<u64> = raw.iter().map(|&o| u64::from(o)).collect();
+        let (min, max) = (addrs.iter().min()?, addrs.iter().max()?);
+        return (descents(&addrs) * 50 <= n && max > min).then_some(((descents(&addrs), u64::MAX), 0, addrs));
+    }
+    if base >> 48 != KERNEL_TOP {
+        return None;
+    }
+    let plain: Vec<u64> = raw.iter().map(|&o| base.wrapping_add(u64::from(o))).collect();
+    let percpu: Vec<u64> = raw
+        .iter()
+        .map(|&o| if (o as i32) >= 0 { u64::from(o) } else { base.wrapping_sub(1).wrapping_sub(i64::from(o as i32) as u64) })
+        .collect();
+    [plain, percpu]
+        .into_iter()
+        .filter_map(|addrs| {
+            let d = plausible(&addrs)?;
+            // Fewest descents, then the narrowest range: padding read as an offset is an outlier.
+            let span = addrs.iter().max().unwrap_or(&0) - addrs.iter().min().unwrap_or(&0);
+            Some(((d, span), base, addrs))
+        })
+        .min_by_key(|c| c.0)
+}
+
+fn find_addresses(image: &[u8], names: &Names, tokens: &Tokens) -> Option<(Option<u64>, Vec<u64>)> {
     let (n, p) = (names.count, names.num_syms_at);
-    // Relative: n u32 offsets, 0 or 4 bytes of padding to the base's 8-byte alignment, the 8-byte
-    // base, then num_syms. The padding is whichever reading comes out sorted.
+    let mut best: Option<((usize, u64), u64, Vec<u64>)> = None;
+    let mut consider = |c: Option<((usize, u64), u64, Vec<u64>)>| {
+        if let Some(c) = c
+            && best.as_ref().is_none_or(|b| c.0 < b.0)
+        {
+            best = Some(c);
+        }
+    };
+    // Before 6.4: n u32 offsets, 0 or 4 bytes of padding to the base's 8-byte alignment, the
+    // 8-byte base, then num_syms.
     if let Some(base_at) = p.checked_sub(8) {
-        let base = u64_at(image, base_at)?;
-        let mut best: Option<((usize, u64), Vec<u64>)> = None;
         for pad in [0, 4] {
-            let Some(offsets) = base_at.checked_sub(pad + 4 * n) else { continue };
-            let raw: Vec<u32> = (0..n).map(|i| u32_at(image, offsets + 4 * i)).collect::<Option<_>>()?;
-            // arm64 adds the offset; kernels with `KALLSYMS_ABSOLUTE_PERCPU` keep a non-negative one
-            // as itself and a negative one as `base - 1 - offset`.
-            let plain = raw.iter().map(|&o| base.wrapping_add(u64::from(o)));
-            let percpu = raw
-                .iter()
-                .map(|&o| if (o as i32) >= 0 { u64::from(o) } else { base.wrapping_sub(1).wrapping_sub(i64::from(o as i32) as u64) });
-            for addrs in [plain.collect::<Vec<_>>(), percpu.collect()] {
-                if let Some(d) = plausible(&addrs).filter(|_| base >> 48 == KERNEL_TOP) {
-                    // Fewest descents, then the narrowest range: padding read as an offset is an outlier.
-                    let span = addrs.iter().max().unwrap_or(&0) - addrs.iter().min().unwrap_or(&0);
-                    if best.as_ref().is_none_or(|(b, _)| (d, span) < *b) {
-                        best = Some(((d, span), addrs));
-                    }
-                }
+            if let Some(offsets) = base_at.checked_sub(pad + 4 * n) {
+                consider(relative(image, offsets, base_at, n));
             }
         }
-        if let Some((_, addrs)) = best {
-            return Some((Some(base), addrs));
+    }
+    // From 6.4: offsets after the token index, then the base.
+    let offsets = tokens.index_end.next_multiple_of(8);
+    consider(relative(image, offsets, (offsets + 4 * n).next_multiple_of(8), n));
+    if let Some((_, base, addrs)) = best {
+        return Some((Some(base), addrs));
+    }
+    // Absolute: n u64 addresses just before num_syms, or after the token index.
+    for from in [p.checked_sub(8 * n), Some(tokens.index_end.next_multiple_of(8))].into_iter().flatten() {
+        let abs: Option<Vec<u64>> = (0..n).map(|i| u64_at(image, from + 8 * i)).collect();
+        if let Some(abs) = abs
+            && plausible(&abs).is_some()
+        {
+            return Some((None, abs));
         }
     }
-    // Absolute: n u64 addresses just before num_syms.
-    let from = p.checked_sub(8 * n)?;
-    let abs: Vec<u64> = (0..n).map(|i| u64_at(image, from + 8 * i)).collect::<Option<_>>()?;
-    plausible(&abs).map(|_| (None, abs))
+    None
 }
 
 /// Builds kallsyms tables for tests, here and in `layout`.
@@ -348,17 +349,17 @@ pub mod testing {
         pub relative: bool,
         /// 8-byte `num_syms` and markers (4.x).
         pub wide: bool,
-        /// The 6.4+ order: the addresses, `num_syms` and `kallsyms_seqs_of_names` after
-        /// `kallsyms_token_index`, not before the names.
+        /// The 6.4+ order: `num_syms`, names, markers, tokens, then the addresses and
+        /// `kallsyms_seqs_of_names` after `kallsyms_token_index`.
         pub after: bool,
     }
 
-    /// Two-byte tokens the writer uses, at byte values 1..=5.
-    const PAIRS: [&[u8; 2]; 5] = [b"ta", b"_s", b"ru", b"in", b"it"];
+    /// Two-byte tokens the writer uses, at byte values 1..=10.
+    const PAIRS: [&[u8; 2]; 10] = [b"ta", b"_s", b"ru", b"in", b"it", b"fn", b"_t", b"sy", b"at", b"ar"];
 
     fn align(v: &mut Vec<u8>, to: usize) {
         while !v.len().is_multiple_of(to) {
-            v.push(0xcc);
+            v.push(0);
         }
     }
 
@@ -396,11 +397,14 @@ pub mod testing {
                     v.extend(a.to_le_bytes());
                 }
             }
+        };
+        let num_syms = |v: &mut Vec<u8>| {
             v.extend(if opts.wide { n.to_le_bytes().to_vec() } else { (n as u32).to_le_bytes().to_vec() });
         };
         if !opts.after {
             addresses(&mut v);
         }
+        num_syms(&mut v);
         align(&mut v, if opts.wide { 8 } else { 4 });
         let names_start = v.len();
         let mut marks = Vec::new();
@@ -432,7 +436,7 @@ pub mod testing {
         for b in 0..=255u8 {
             index.push((v.len() - table_at) as u16);
             match b {
-                1..=5 => v.extend(PAIRS[b as usize - 1]),
+                1..=10 => v.extend(PAIRS[b as usize - 1]),
                 0 => {}
                 _ => v.push(b),
             }
@@ -443,7 +447,7 @@ pub mod testing {
             v.extend(i.to_le_bytes());
         }
         if opts.after {
-            align(&mut v, 4);
+            align(&mut v, 8);
             addresses(&mut v);
             v.extend(vec![0x11; 3 * syms.len()]);
         }
@@ -497,7 +501,7 @@ mod tests {
 
     #[test]
     fn tables_in_the_6_4_order_follow_the_token_index() {
-        // android15-6.6 and later: names, markers, token table and index, then the addresses.
+        // 6.4 and later: num_syms, names, markers, token table and index, then the addresses.
         check(Options { relative: true, wide: false, after: true }, 3, 2600);
         check(Options { relative: true, wide: false, after: true }, 40, 1201);
         check(Options { relative: false, wide: false, after: true }, 9, 1500);
@@ -506,6 +510,21 @@ mod tests {
     #[test]
     fn absolute_wide_tables_of_an_old_kernel() {
         check(Options { relative: false, wide: true, after: false }, 77, 1200);
+    }
+
+    #[test]
+    fn a_base_the_loader_fills_in_reads_as_offsets() {
+        // 4.14 keeps the relative base in `.rela`: the slot is zero in the file.
+        let (mut image, want) = table(Options { relative: true, wide: true, after: false }, 0, 1200);
+        let at = image.windows(8).position(|w| w == BASE.to_le_bytes()).unwrap();
+        image[at..at + 8].fill(0);
+        let got = Table::parse(&image).unwrap();
+        assert_eq!(got.relative_base, Some(0));
+        assert_eq!(got.syms.len(), want.len());
+        assert_eq!(got.syms[0].name, "_text");
+        for (g, (a, _, _)) in got.syms.iter().zip(&want) {
+            assert_eq!(g.addr, a - BASE);
+        }
     }
 
     #[test]

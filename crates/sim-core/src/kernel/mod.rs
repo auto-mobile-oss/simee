@@ -73,53 +73,74 @@ mod tests {
     }
 
     /// Every `kernel-ranchu` in the local SDK (`$ANDROID_HOME` or `$ANDROID_SDK_ROOT`, else
-    /// `~/Library/Android/sdk`) reads: symbols always, and on an image whose config sets
-    /// `DEBUG_INFO_BTF` the offsets `processes` needs. Run it with
+    /// `~/Library/Android/sdk`), or every file in `$SIMEE_KERNEL_DIR`, reads: symbols always, and
+    /// on an image whose config sets `DEBUG_INFO_BTF` the offsets `processes` needs. Run it with
     /// `cargo test -p simee-core --lib kernel::tests::sdk_kernels -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs an Android SDK with system images"]
     fn sdk_kernels_read() {
         use std::io::Read;
-        let sdk = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-            .iter()
-            .find_map(std::env::var_os)
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Library/Android/sdk")))
-            .expect("no SDK");
-        let mut found = 0;
-        for api in std::fs::read_dir(sdk.join("system-images")).expect("no system-images").flatten() {
-            for tag in std::fs::read_dir(api.path()).into_iter().flatten().flatten() {
-                for abi in std::fs::read_dir(tag.path()).into_iter().flatten().flatten() {
-                    let path = abi.path().join("kernel-ranchu");
-                    let Ok(mut bytes) = std::fs::read(&path) else { continue };
-                    if bytes.starts_with(&[0x1f, 0x8b]) {
-                        let mut raw = Vec::new();
-                        flate2::read::MultiGzDecoder::new(&bytes[..]).read_to_end(&mut raw).unwrap();
-                        bytes = raw;
+        let mut paths = Vec::new();
+        if let Some(dir) = std::env::var_os("SIMEE_KERNEL_DIR") {
+            paths.extend(std::fs::read_dir(dir).expect("SIMEE_KERNEL_DIR").flatten().map(|e| e.path()));
+        } else {
+            let sdk = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+                .iter()
+                .find_map(std::env::var_os)
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Library/Android/sdk")))
+                .expect("no SDK");
+            for api in std::fs::read_dir(sdk.join("system-images")).expect("no system-images").flatten() {
+                for tag in std::fs::read_dir(api.path()).into_iter().flatten().flatten() {
+                    for abi in std::fs::read_dir(tag.path()).into_iter().flatten().flatten() {
+                        paths.push(abi.path().join("kernel-ranchu"));
                     }
-                    if image::Header::parse(&bytes).is_err() {
-                        println!("{}: not an arm64 Image, skipped", path.display());
-                        continue;
-                    }
-                    let l = layout::Layout::from_image(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                    println!(
-                        "{}: {} symbols, btf {}, {} offsets, va {:?}, notes {:?}",
-                        path.display(),
-                        l.symbols.len(),
-                        l.btf,
-                        l.offsets.len(),
-                        l.va_bits,
-                        l.notes
-                    );
-                    assert!(l.symbols.contains_key("init_task"), "{}: no init_task", path.display());
-                    assert!(l.symbols.contains_key("swapper_pg_dir"), "{}: no swapper_pg_dir", path.display());
-                    if l.config.get("DEBUG_INFO_BTF").is_some_and(|v| v == "y") {
-                        assert!(l.btf && l.offsets.contains_key("task_struct.tasks"), "{}: no BTF offsets", path.display());
-                    }
-                    found += 1;
                 }
             }
         }
-        assert!(found > 0, "no kernel-ranchu under {}", sdk.display());
+        paths.sort();
+        let mut found = 0;
+        let mut failures = Vec::new();
+        for path in paths {
+            let Ok(mut bytes) = std::fs::read(&path) else { continue };
+            if bytes.starts_with(&[0x1f, 0x8b]) {
+                let mut raw = Vec::new();
+                flate2::read::MultiGzDecoder::new(&bytes[..]).read_to_end(&mut raw).expect("gzip kernel");
+                bytes = raw;
+            }
+            if image::Header::parse(&bytes).is_err() {
+                println!("{}: not an arm64 Image, skipped", path.display());
+                continue;
+            }
+            let start = std::time::Instant::now();
+            let l = layout::Layout::from_image(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let table = kallsyms_image::Table::parse(&bytes).ok();
+            println!(
+                "{}: {} in {:?}; {} kallsyms, relative_base {}, init_task {:x?}, btf {}, {} offsets, va {:?}, notes {:?}",
+                path.display(),
+                image::release(&bytes).unwrap_or_default(),
+                start.elapsed(),
+                table.as_ref().map_or(0, |t| t.syms.len()),
+                table.as_ref().is_some_and(|t| t.relative_base.is_some()),
+                l.symbols.get("init_task"),
+                l.btf,
+                l.offsets.len(),
+                l.va_bits,
+                l.notes
+            );
+            // 4.14's kallsyms lacks the linker-script symbols such as `swapper_pg_dir`.
+            let needed: &[&str] = if l.symbols_are_offsets { &["init_task"] } else { &["init_task", "swapper_pg_dir"] };
+            for need in needed {
+                if !l.symbols.contains_key(*need) {
+                    failures.push(format!("{}: no {need}", path.display()));
+                }
+            }
+            if l.config.get("DEBUG_INFO_BTF").is_some_and(|v| v == "y") && !(l.btf && l.offsets.contains_key("task_struct.tasks")) {
+                failures.push(format!("{}: no BTF offsets", path.display()));
+            }
+            found += 1;
+        }
+        assert!(found > 0, "no kernel found");
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

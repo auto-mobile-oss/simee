@@ -289,7 +289,7 @@ and the per-app perf series name the same fields, with `backend` saying which pa
 
 ## Phased plan
 
-1. **Image readers** (pure; landed in `sim_core::kernel`, #2576, tested on synthetic images, and `sdk_kernels_read` (ignored) reads a local SDK's kernels; no real kernel has been read yet, so the kallsyms table layouts are from the kernel sources, not measured): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
+1. **Image readers** (pure; landed in `sim_core::kernel`, #2576, tested on synthetic images, and `sdk_kernels_read` (ignored; `SIMEE_KERNEL_DIR` points it at a directory of kernels) reads real ones: read on 2026-12-08 from the SDK's API 29, 31, 33, 35, 36 and 37.0 arm64 `google_apis` images, 68K to 155K symbols each in 0.2-0.5 s; API 29's 4.14 kernel has `kallsyms_relative_base` zero in the file (the loader fills it in), no `swapper_pg_dir` symbol and no BTF; 6.12 still emits `kallsyms_relative_base`): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
    layout cache. Unit tests plus the ignored SDK test. Also gives #186 kernel symbols on Play images.
 2. **Kernel reads with no vCPU**: `swapper_pg_dir` and the derived TCR through `mmu.rs`, checked
    against `kimage_voffset` and, on HVF, against a vCPU's registers.

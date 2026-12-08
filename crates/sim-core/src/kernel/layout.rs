@@ -18,7 +18,7 @@ use super::kallsyms_image::Table;
 use super::{hex, u64_at};
 
 /// Bumped when the JSON's meaning changes, so older cache files are recomputed.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// Symbols kept: the ones a reader starts from.
 pub const SYMBOLS: &[&str] = &[
@@ -116,6 +116,10 @@ pub struct Layout {
     pub va_bits: Option<u32>,
     /// The image has BTF (the types behind `offsets` and `sizes`).
     pub btf: bool,
+    /// `symbols` are offsets from `kallsyms_relative_base`, which the loader fills in at boot (4.14),
+    /// not link addresses.
+    #[serde(default)]
+    pub symbols_are_offsets: bool,
     /// Symbols of [`SYMBOLS`] the kallsyms tables list, by their link address.
     pub symbols: BTreeMap<String, u64>,
     pub offsets: BTreeMap<String, u64>,
@@ -145,6 +149,7 @@ impl Layout {
             page_shift: header.page_size().map(u64::trailing_zeros),
             va_bits: None,
             btf: false,
+            symbols_are_offsets: false,
             symbols: BTreeMap::new(),
             offsets: BTreeMap::new(),
             sizes: BTreeMap::new(),
@@ -174,6 +179,7 @@ impl Layout {
         let mut btf_range = None;
         match Table::parse(image) {
             Ok(table) => {
+                layout.symbols_are_offsets = table.relative_base == Some(0);
                 for (name, sym) in table.find_all(SYMBOLS) {
                     layout.symbols.insert(name, sym.addr);
                 }
@@ -399,7 +405,7 @@ mod tests {
         let img = image(false, true, &[5; 20]);
         let (l, _) = Layout::cached(&dir, &img).unwrap();
         let path = dir.join(format!("{}.json", l.key));
-        let stale = std::fs::read_to_string(&path).unwrap().replace("\"schema\": 1", "\"schema\": 0");
+        let stale = std::fs::read_to_string(&path).unwrap().replace(&format!("\"schema\": {SCHEMA}"), "\"schema\": 0");
         std::fs::write(&path, stale).unwrap();
         assert!(!Layout::cached(&dir, &img).unwrap().1);
         std::fs::write(&path, "{ not json").unwrap();
