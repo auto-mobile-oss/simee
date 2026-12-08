@@ -5,7 +5,7 @@
 //! process's scene, and only in a window that serves the API.
 
 use sim_api::scene::Refused;
-use sim_core::scene::record::{go, secs_of, steer};
+use sim_core::scene::record::steer;
 use sim_core::scene::{CameraPose, Edit, Scene, Turn as Posed};
 
 use super::View;
@@ -27,8 +27,7 @@ fn target(view: &View) -> (CameraPose, Posed) {
 /// only when its target changed, over the change's own `duration_ms` (else the scene's default; none at
 /// all for 0) along its own `ease`.
 pub fn apply(view: &mut View, scene: &Scene, device: Option<&str>, now: f64) {
-    steer(&mut view.camera, &mut view.flip, &mut view.spin, scene, device, now);
-    go(&mut view.studio, scene.studio, now, secs_of(scene), scene.ease);
+    steer(&mut view.camera, &mut view.flip, &mut view.spin, &mut view.studio, scene, device, now);
 }
 
 /// What the view has done that `scene` doesn't say: the camera it is going to (a yaw a whole turn
@@ -335,6 +334,14 @@ mod tests {
         let steps = [
             (0.0, Edit { device: Some("D".into()), flip: Some(true), duration_ms: Some(1000), ..Edit::default() }),
             (0.4, Edit { pitch: Some(30.0), duration_ms: Some(500), ..Edit::default() }),
+            (
+                0.5,
+                Edit {
+                    studio: sim_core::scene::StudioEdit { key: Some(3.0), ..Default::default() },
+                    duration_ms: Some(600),
+                    ..Edit::default()
+                },
+            ),
         ];
         let mut v = View::new(Preset::ThreeQuarter);
         let mut take = Track::new(Scene::default(), "D", None);
@@ -349,6 +356,7 @@ mod tests {
             let p = take.pose(t);
             assert_eq!(p.camera, v.camera.at(t), "camera at {t}");
             assert_eq!(p.turn, Turn { flip: v.flip.at(t), spin: v.spin.at(t) }, "turn at {t}");
+            assert_eq!(p.studio, v.studio.at(t), "studio at {t}");
         }
         assert!(v.flip.moving(0.9), "the flip keeps its own 1 s, not restarted to land at 0.9 s");
     }
