@@ -38,11 +38,13 @@ impl Session {
     }
 
     /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
+    /// `SIMEE_ANY_GUEST=1` turns the refusal off, for an `emu` that runs what this host's doesn't
+    /// and for tests that make AVDs of either architecture.
     pub(crate) fn checks_guest(&self) -> bool {
         #[cfg(test)]
         return self.check_guest;
         #[cfg(not(test))]
-        true
+        std::env::var_os("SIMEE_ANY_GUEST").is_none_or(|v| v.is_empty() || v == "0")
     }
 
     pub fn backend(&mut self) -> &Android {

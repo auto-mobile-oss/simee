@@ -537,6 +537,13 @@ types (`simctl pbinfo`: `Item <n>: <type>: Promised`, one line per item and type
   would lose the clipboard.
 - A failure to put the text back is an error, as before.
 
+## Android images this host can't run
+
+Android `create` refuses a system image this host can't boot, and `boot` refuses an AVD made from one
+before it starts `emu` (#2366): x86_64 images on Apple silicon, arm64 images on x86_64, API 28 and
+older. The error says why and gives the `emu -provision <api> -tag <tag> -abi <abi>` that fetches one
+that runs here. `SIMEE_ANY_GUEST=1` in simee's environment turns both refusals off.
+
 ## Android console ports
 
 Android boots pick their console/adb pair from 5554-5682 by default, or from `SIMEE_EMU_PORTS=<first>-<last>`
