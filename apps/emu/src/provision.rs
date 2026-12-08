@@ -441,6 +441,20 @@ mod tests {
         assert_eq!(super::abi_warning("36", "google_apis", "x86_64", None), None, "a host that boots nothing: no warning");
     }
 
+    #[test]
+    fn host_abi_is_what_this_host_boots() {
+        let want = if cfg!(soft) {
+            Some("x86_64")
+        } else if cfg!(any(hv_hvf, hv_kvm)) {
+            Some("arm64-v8a")
+        } else {
+            None
+        };
+        assert_eq!(super::HOST_ABI, want);
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!(super::HOST_ABI, Some("arm64-v8a"), "arm64 Linux boots arm64 guests under KVM");
+    }
+
     use super::*;
     use std::path::PathBuf;
 
