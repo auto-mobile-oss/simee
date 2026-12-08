@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::support::{xcode_app, xcode_version};
-use crate::xcode::{Candidate, Choice, Source, choose, not_found, simulator_kit_paths};
+use crate::xcode::{ApiHost, Candidate, Choice, Source, bundle_version, choose, not_found, simulator_kit_paths};
 
 /// Where `xcode-select -s` records the selected developer directory.
 pub const XCODE_SELECT_LINK: &str = "/var/db/xcode_select_link";
@@ -218,6 +218,34 @@ fn resolve_with(env: Option<String>, pin: Option<String>, probed: impl FnOnce() 
 /// The developer directory to use, or the message naming what was tried.
 pub fn developer_dir() -> Result<String, String> {
     resolve().chosen.map(|c| c.dir)
+}
+
+/// The error for `dir`, chosen by [`resolve`], whose SimulatorKit didn't load from any of `tried`
+/// ([`crate::xcode::no_simulator_kit`] with this host's environment and installed Xcodes).
+pub fn no_simulator_kit(dir: &str, tried: &[String]) -> String {
+    let env = std::env::var("DEVELOPER_DIR").ok().filter(|d| !d.is_empty());
+    let source = if env.as_deref().map(|d| d.trim_end_matches('/')) == Some(dir.trim_end_matches('/')) {
+        Source::Env
+    } else {
+        resolve().chosen.map_or(Source::Installed, |c| c.source)
+    };
+    crate::xcode::no_simulator_kit(dir, source, tried, &installed())
+}
+
+/// CoreSimulator's framework, which Xcode's first launch installs.
+pub const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
+
+/// What a missing-API message says about this host: the Xcode [`resolve`] chose, CoreSimulator's
+/// version and the installed Xcodes.
+pub fn api_host() -> ApiHost {
+    let chosen = resolve().chosen.ok();
+    let info = Path::new(CORE_SIMULATOR).with_file_name("Versions/A/Resources/Info.plist");
+    ApiHost {
+        developer_dir: chosen.as_ref().map(|c| c.dir.clone()),
+        xcode: chosen.and_then(|c| c.version),
+        core_simulator: std::fs::read_to_string(info).ok().and_then(|p| bundle_version(&p)),
+        installed: installed(),
+    }
 }
 
 /// Gives `cmd` the chosen `DEVELOPER_DIR`, when one was chosen: a child that runs `xcrun`,

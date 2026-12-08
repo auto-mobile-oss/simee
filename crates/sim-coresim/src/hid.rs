@@ -531,7 +531,7 @@ impl Hid {
 
     /// Moves the head of an Apple Vision Pro to `pose` (world meters): the camera message
     /// Simulator.app's visionOS plugin sends for look-around, pan and orbit. Vision only, on a
-    /// runtime in [`vision::VERIFIED_RUNTIMES`] ([`Error::Unavailable`] otherwise).
+    /// runtime in [`vision::VERIFIED_RUNTIMES`] ([`Error::Unsupported`] otherwise).
     pub fn vision_camera(&self, pose: Pose) -> Result<()> {
         self.require(FormFactor::Vision, "the visionOS camera")?;
         self.require_vision_runtime()?;
@@ -554,7 +554,7 @@ impl Hid {
     /// The Paloma messages are written by simee, with no builder to compare against: a runtime
     /// they weren't checked on could parse them differently, so it is refused.
     fn require_vision_runtime(&self) -> Result<()> {
-        vision::refusal(&self.runtime_id).map_or(Ok(()), |why| Err(Error::Unavailable(why)))
+        vision::refusal(&self.runtime_id).map_or(Ok(()), |why| Err(Error::Unsupported(why)))
     }
 
     fn require(&self, form_factor: FormFactor, what: &str) -> Result<()> {
