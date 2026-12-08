@@ -24,7 +24,6 @@ pub mod audio_tee;
 pub mod autostart;
 pub mod backend;
 pub mod backoff;
-pub mod body;
 pub mod boot_watch;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
@@ -63,11 +62,9 @@ pub mod emu_help;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
-pub mod environment;
 pub mod exe;
 pub mod fault;
 pub mod ffmpeg;
-pub mod finish;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;
@@ -81,9 +78,7 @@ pub mod gesture;
 pub mod goldfish;
 pub mod gym;
 pub mod hang;
-pub mod headnav;
 pub mod hid;
-pub mod hinge;
 pub mod hinge_relay;
 pub mod hitches;
 pub mod hostfs;
@@ -110,7 +105,6 @@ pub mod log_stream;
 pub mod logcat;
 pub mod logline;
 pub mod logview;
-pub mod mark;
 pub mod media;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
@@ -145,9 +139,7 @@ pub mod route;
 pub mod runtime_label;
 pub mod runtime_why;
 pub mod safe_area;
-pub mod scene;
 pub mod screen_events;
-pub mod screen_hold;
 pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;

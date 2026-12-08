@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use crate::body::{self, Body, Colorway, Finish, colorways};
-use crate::form_factor::FormFactor;
+use sim_core::form_factor::FormFactor;
 
 /// The name of the body's own finish.
 pub const DEFAULT: &str = "default";

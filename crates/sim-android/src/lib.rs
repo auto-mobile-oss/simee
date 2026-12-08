@@ -1449,12 +1449,12 @@ impl Device {
     }
 
     /// What its AVD tells its 3D body: its profile and its own hinge (an unlisted foldable folds
-    /// the way `hw.sensor.hinge.*` says). Read through [`sim_core::body::for_listed`], by the
+    /// the way `hw.sensor.hinge.*` says). Read through [`sim_body::body::for_listed`], by the
     /// desktop's 3D view and `device_finish` alike (#1515).
-    pub fn body_live(&self) -> Result<sim_core::body::Live, String> {
+    pub fn body_live(&self) -> Result<sim_body::body::Live, String> {
         let avd = self.avd()?;
         let hinge = sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned));
-        Ok(sim_core::body::Live { profile: avd.profile(), hinge })
+        Ok(sim_body::body::Live { profile: avd.profile(), hinge })
     }
 
     /// Sends console commands in one session; returns the reply lines.

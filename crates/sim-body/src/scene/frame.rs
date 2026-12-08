@@ -10,7 +10,7 @@
 use super::camera::{self, Camera, FOVY, Framing, Mat4, Turn};
 use crate::body::{Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
 use crate::hinge::rigid_inverse;
-use crate::rotation::Rotation;
+use sim_core::rotation::Rotation;
 
 /// Which screen of the body shows the frame, and how the body lies so it reads upright.
 #[derive(Clone, Copy, Debug, PartialEq)]

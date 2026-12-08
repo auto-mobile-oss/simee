@@ -380,7 +380,7 @@ pub fn all() -> Result<Vec<Asset>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::png_size;
+    use sim_core::frame::png_size;
     use std::path::Path;
 
     fn brand_dir() -> std::path::PathBuf {

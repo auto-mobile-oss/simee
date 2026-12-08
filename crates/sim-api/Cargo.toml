@@ -35,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 emu-proto.workspace = true
 sim-a11y.workspace = true
+sim-body.workspace = true
 sim-core.workspace = true
 sim-recording.workspace = true
 sim-apple-tooling.workspace = true

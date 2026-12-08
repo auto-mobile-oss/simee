@@ -1,7 +1,7 @@
 //! Moving a headset's head from a desktop pointer and keyboard (#1135): which key turns or moves
 //! it how far, how far a drag turns it, and the steps that pile up while the device is still busy
 //! with the last one. Platform-neutral: a Vision Pro sends a step as the API's `vision look` and
-//! `vision move` ([`crate::vision::Head`]'s frame), Android XR could send it as `xr rotate` and
+//! `vision move` ([`sim_core::vision::Head`]'s frame), Android XR could send it as `xr rotate` and
 //! `xr move`.
 //!
 //! Turns are degrees (yaw positive turns left, pitch positive looks up); moves are meters in the
@@ -78,12 +78,12 @@ impl Step {
     /// This step for Android XR's `xr` (`XrCommand`): a turn as `rotate` in radians (about +x
     /// looks up, about +y turns left, as here), else a move. A step that does both is two
     /// calls; [`Pending`] never hands one out.
-    pub fn xr(&self) -> crate::xr::XrCommand {
+    pub fn xr(&self) -> sim_core::xr::XrCommand {
         if self.turns() {
-            crate::xr::XrCommand::Rotate { x: self.pitch.to_radians(), y: self.yaw.to_radians(), z: 0.0 }
+            sim_core::xr::XrCommand::Rotate { x: self.pitch.to_radians(), y: self.yaw.to_radians(), z: 0.0 }
         } else {
             let [x, y, z] = self.by;
-            crate::xr::XrCommand::Move { x, y, z }
+            sim_core::xr::XrCommand::Move { x, y, z }
         }
     }
 
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_step_for_android_xr_is_a_rotate_in_radians_or_a_move() {
-        use crate::xr::XrCommand;
+        use sim_core::xr::XrCommand;
         let XrCommand::Rotate { x, y, z } = Step { yaw: 90.0, pitch: -45.0, by: [0.0; 3] }.xr() else { panic!("a rotate") };
         assert!((y - std::f32::consts::FRAC_PI_2).abs() < 1e-6 && (x + std::f32::consts::FRAC_PI_4).abs() < 1e-6 && z == 0.0);
         assert_eq!(NavKey::Forward.step().xr(), XrCommand::Move { x: 0.0, y: 0.0, z: -MOVE_STEP });

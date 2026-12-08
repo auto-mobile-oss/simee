@@ -459,7 +459,7 @@ pub struct PaneScene {
     pub mark: u32,
     /// It is the focused pane mid-gesture: the window's own scene.
     pub focused: bool,
-    pub body: std::sync::Arc<sim_core::body::Body>,
+    pub body: std::sync::Arc<sim_body::body::Body>,
     pub size: (u32, u32),
     pub turn: Rotation,
     pub device: String,
@@ -468,7 +468,7 @@ pub struct PaneScene {
 
 /// Pane `p`'s body and screen, when it draws a scene of its own: a 3D pane, split, that isn't the
 /// window's stage (unfocused, or focused mid-gesture), whose device is connected and has a body.
-fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
+fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_body::body::Body>, (u32, u32), Rotation)> {
     let own = p.id != s.split.tree.focus || s.split.gesture == Some(p.id);
     if !(s.split.tree.is_split() && p.view3d && own && s.scene.view3d.supported) {
         return None;
@@ -1084,7 +1084,7 @@ pub trait Host: crate::vision_nav::Host + Sized + 'static {
         None
     }
     /// The environment `udid`'s 3D pane is lit by, if any (#1460).
-    fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
+    fn lit(&self, udid: &str) -> Option<&sim_body::environment::Resolved> {
         self.sv().envs.resolved(udid)
     }
     /// A drag on pane `id`'s flat screen: its press focuses the pane, and it goes to its device.
@@ -1190,7 +1190,7 @@ impl Host for State {
         crate::scene::companion_for(self, udid)
     }
 
-    fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
+    fn lit(&self, udid: &str) -> Option<&sim_body::environment::Resolved> {
         crate::scene::pane_env::resolved_for(self, udid)
     }
 
@@ -1418,7 +1418,7 @@ fn platform_of<S: Host>(s: &S, p: &Pane) -> Option<&'static str> {
 }
 
 /// The environment a 3D pane's device is lit by (#1460), if it is in 3D.
-fn lit_of<'a, S: Host>(s: &'a S, p: &Pane) -> Option<&'a sim_core::environment::Resolved> {
+fn lit_of<'a, S: Host>(s: &'a S, p: &Pane) -> Option<&'a sim_body::environment::Resolved> {
     p.device.as_deref().filter(|_| p.view3d).and_then(|u| s.lit(u))
 }
 
@@ -1633,7 +1633,7 @@ pub fn why_not<S: Host>(s: &S, id: PaneId, udid: &str, t: Theme) -> El {
 
 /// A pane's 3D stage, as the window's 3D stage is laid out (`view::screen`): the flat screen in
 /// margins the body's bleed takes, and over it the pane's own slot, drawn by its own scene.
-pub fn scene_stage<S: Host>(s: &S, p: &Pane, flat: El, body: std::sync::Arc<sim_core::body::Body>, size: (u32, u32), turn: Rotation) -> El {
+pub fn scene_stage<S: Host>(s: &S, p: &Pane, flat: El, body: std::sync::Arc<sim_body::body::Body>, size: (u32, u32), turn: Rotation) -> El {
     let id = p.id;
     let ratio = size.0 as f32 / size.1.max(1) as f32;
     let placement = crate::scene::place(&body, size, turn).expect("pane_body placed it");
@@ -2013,7 +2013,7 @@ pub fn split_3d_4_scene(s: &mut State) {
 /// `split-3d-4-env` (#1460): the same four panes, each lit by its own device's environment: the
 /// iPhone in daylight, the Pixel in the noon sun, the iPad in rain and the Pixel Tablet in none.
 pub fn split_3d_4_env_scene(s: &mut State) {
-    use sim_core::environment::{Quality, Settings, Weather};
+    use sim_body::environment::{Quality, Settings, Weather};
     split_3d_4_scene(s);
     let lit = |name: &str| Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() };
     s.scene.envfx.fix(&Settings { time_of_day: Some(16.2), heading: Some(31.0), ..lit("daylight") });
@@ -2067,7 +2067,7 @@ pub fn bench_panes(s: &mut State, n: usize) {
 /// `split-narrow` (#1545): four 3D panes side by side, two lit by an environment, so each title is
 /// narrower than all it has: the names truncate and the rest goes into the pane menu.
 pub fn split_narrow_scene(s: &mut State) {
-    use sim_core::environment::Settings;
+    use sim_body::environment::Settings;
     split_2_scene(s);
     s.split.tree.split(2, Edge::Right, Some("D4".into()), true);
     s.split.tree.split(3, Edge::Right, Some("pixel_tablet".into()), true);

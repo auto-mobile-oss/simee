@@ -20,7 +20,7 @@
 
 use super::table::{GENERIC, Spec};
 use super::*;
-use crate::form_factor::{ANDROID_GLASSES_SCREEN, is_glasses_tag};
+use sim_core::form_factor::{ANDROID_GLASSES_SCREEN, is_glasses_tag};
 
 /// Headsets and glasses have bodies ([`super::has_body`]).
 pub(super) const ENABLED: bool = true;
@@ -350,7 +350,7 @@ pub(super) fn generic(g: &Spec) -> Option<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form_factor::{Density, Kind};
+    use sim_core::form_factor::{Density, Kind};
 
     fn row(id: &str) -> Arc<Body> {
         get(id).unwrap_or_else(|| panic!("{id} is a row"))

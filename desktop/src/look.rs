@@ -1,7 +1,7 @@
 //! The 3D view's look (#1471): the case color of the device on the stage and the environment it is
 //! lit by, picked from a panel over the stage's bottom-right corner while the 3D view shows.
 //!
-//! - **Case:** a swatch for each finish the body is sold in (`sim_core::finish`), the body's own
+//! - **Case:** a swatch for each finish the body is sold in (`sim_body::finish`), the body's own
 //!   (`Default`) and a `#rrggbb` field. The choice is the API's `device_finish`, saved per device
 //!   under `<state dir>/finish/`, so the CLI, an agent and this panel set the same thing, and it
 //!   survives a relaunch. [`styled`] is the one call the scene's job makes: the body with that
@@ -23,9 +23,9 @@ use std::time::SystemTime;
 use rune::tok::{self, radius, type_};
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use sim_api::{EnvironmentStore, FinishStore};
-use sim_core::body::Body;
-use sim_core::environment::{self, Quality, Settings};
-use sim_core::finish::{self, Choice};
+use sim_body::body::Body;
+use sim_body::environment::{self, Quality, Settings};
+use sim_body::finish::{self, Choice};
 use sim_core::form_factor::FormFactor;
 
 use crate::{Scene, State};
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn the_scenes_name_real_finishes() {
         for f in ["black", "white", "lavender"] {
-            let b = sim_core::body::get("iPhone-17").expect("the demo phone");
+            let b = sim_body::body::get("iPhone-17").expect("the demo phone");
             finish::resolve(&b, &Choice::parse(f).expect("parse")).unwrap_or_else(|e| panic!("{f}: {e}"));
         }
     }
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(drawn.finish, peony);
         assert_ne!(drawn.finish, pane.body.finish);
         let selected = s.selected.clone().expect("a selected device");
-        let own = sim_core::body::get("iPhone-17").expect("phone");
+        let own = sim_body::body::get("iPhone-17").expect("phone");
         assert_eq!(styled_for(&s, &selected, Arc::clone(&own)).finish, own.finish, "the selected device chose nothing");
         // The dressed body is built once and shared.
         assert!(Arc::ptr_eq(&drawn, &styled_for(&s, &pane.device, pane.body.clone())));
@@ -840,9 +840,9 @@ mod tests {
         let mut s = crate::init();
         s.look.fixed = true;
         s.look.finishes.set("A1".into(), Choice::Custom([200, 10, 10]));
-        let unit = sim_core::body::get(crate::scene::CARPLAY_BODY).expect("head unit");
+        let unit = sim_body::body::get(crate::scene::CARPLAY_BODY).expect("head unit");
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&unit)), &unit));
-        let phone = sim_core::body::get("iPhone-17").expect("phone");
+        let phone = sim_body::body::get("iPhone-17").expect("phone");
         assert_eq!(styled_for(&s, "A1", Arc::clone(&phone)).finish.frame_color, finish::linear_rgb([200, 10, 10]));
     }
 
@@ -851,7 +851,7 @@ mod tests {
     fn a_color_the_body_is_not_sold_in_draws_the_default() {
         let mut s = crate::init();
         s.look.finishes.set("A1".into(), Choice::Named("peony".into()));
-        let phone = sim_core::body::get("iPhone-17").expect("phone");
+        let phone = sim_body::body::get("iPhone-17").expect("phone");
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&phone)), &phone));
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&phone)), &phone));
     }

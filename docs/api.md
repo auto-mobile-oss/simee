@@ -2720,7 +2720,7 @@ scene). The window draws what the scene says, and its own drags and keys write b
   target), `out_cubic` (leaves at speed) or `in_cubic` (leaves gently, arrives at speed). Without
   it the window picks: in-out from rest, out-cubic when the change interrupts a motion. The scene
   keeps both with the change (`scene_get` answers them), and the window and `scene_render {at_ms}`
-  share one curve set (`sim_core::scene::ease`). `reset` returns the default scene first.
+  share one curve set (`sim_body::scene::ease`). `reset` returns the default scene first.
 - `revision` rises with each change that changes something, so a poller knows when to look again.
 
 `scene_describe` and `scene_render` answer for one device what the window would draw in a slot of
@@ -2733,12 +2733,12 @@ scene). The window draws what the scene says, and its own drags and keys write b
   matrix (column-major, world millimeters to clip space with depth 0 to 1), the eye, the vertical
   field of view, where the flat view draws the screen (`flat_screen`) and where the live screen's
   corners land (`screen_corners`, null when the screen faces away). The camera, placement and stage
-  layout are `sim_core::scene`'s, the code the desktop's 3D view draws with, so for a body alone in
+  layout are `sim_body::scene`'s, the code the desktop's 3D view draws with, so for a body alone in
   a window's slot of the same size the numbers are the window's.
 - `scene_render`: that scene as a PNG, written to `path` or returned as base64 `png` like
   `screenshot`. The device's own screenshot goes on its screen while it runs; otherwise the screen
   is dark glass and `frame_error` says why. `transparent` leaves the background clear. It is a
-  software render (`sim_core::scene::raster`): the body's own mesh in its finish under a studio
+  software render (`sim_body::scene::raster`): the body's own mesh in its finish under a studio
   light set, with depth testing and 2x2 supersampling. It does not draw the environment's glare,
   reflections or weather, and its pixels are not the desktop GPU compositor's. Every host draws
   the same picture (up to the last bit of a host's `sin` and `powf`), so a test can compare a
@@ -2759,7 +2759,7 @@ A point of that picture is a point on the device's screen (#156):
 
 - `scene_locate {device, x, y}`: `x` and `y` are pixels of the slot from its top-left, as in
   `scene_render`'s picture of the same `width` and `height`. The point becomes a ray from the eye,
-  cast at the drawn body's own triangles (`sim_core::scene::pick`, which the desktop's pointer
+  cast at the drawn body's own triangles (`sim_body::scene::pick`, which the desktop's pointer
   casts through too), so a tilted, turned, spun or half-folded device needs no case of its own.
   On the live screen it answers `uv` (0 to 1 across and down the upright frame), `x` and `y` in
   the device's pixels (what `tap` takes; the frame's size as `screen` reports it, else the
@@ -2782,7 +2782,7 @@ picture itself.
 
 `scene_play` plays a timeline of `scene_set` changes, so a device rotates, flips, folds to hinge
 angles and flips while it folds, the way a product demo does. The format and its planner are
-`sim_core::scene::timeline`, pure and tested without a window: the plan is a function of the script
+`sim_body::scene::timeline`, pure and tested without a window: the plan is a function of the script
 alone, and the runner makes each call at its planned time on one clock started at the first call,
 so a script plays, and records, the same way twice.
 
@@ -2817,14 +2817,14 @@ so a script plays, and records, the same way twice.
 
 `scene_record` renders a `scene_play` timeline to a video in software: no window, no GPU, no
 ffmpeg, on any host that has an H.264 encoder. The script or demo is `scene_play`'s, and so is its
-plan (`sim_core::scene::timeline`). What differs is the clock: a take's frame `i` is at `i / fps`,
+plan (`sim_body::scene::timeline`). What differs is the clock: a take's frame `i` is at `i / fps`,
 each planned change is applied at its own planned time over its own duration and ease
-(`sim_core::scene::motion`'s `Motion` and `Ease`), and the frame is what
-`scene_render` draws for that camera, turn and hinge (`sim_core::scene::record::Track`). So a take
+(`sim_body::scene::motion`'s `Motion` and `Ease`), and the frame is what
+`scene_render` draws for that camera, turn and hinge (`sim_body::scene::record::Track`). So a take
 is a function of its script, the scene it started from, the device and the source, and renders the
 same on any host however slowly it draws: two takes of one script are byte-identical PNGs.
 
-A take moves as the desktop window does, by one rule (`sim_core::scene::record::steer`, which the
+A take moves as the desktop window does, by one rule (`sim_body::scene::record::steer`, which the
 window's `follow::apply` calls too): a motion restarts only when its target changes, over that
 change's own duration and ease, so a camera step leaves a flip that is already turning alone. A 1 s
 flip with a 400 ms pitch step after it lands at 1.0 s in the window and in a take (#2309).

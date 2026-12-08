@@ -2458,6 +2458,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-a11y",
+ "simee-body",
  "simee-bundle",
  "simee-core",
  "simee-coresim",
@@ -2483,6 +2484,7 @@ dependencies = [
  "simee-android",
  "simee-apple-tooling",
  "simee-audio",
+ "simee-body",
  "simee-bundle",
  "simee-camera",
  "simee-core",
@@ -2519,6 +2521,17 @@ dependencies = [
  "serde",
  "serde_json",
  "simee-apple-tooling",
+ "simee-core",
+]
+
+[[package]]
+name = "simee-body"
+version = "0.4.0"
+dependencies = [
+ "allocation-counter",
+ "png",
+ "serde",
+ "serde_json",
  "simee-core",
 ]
 

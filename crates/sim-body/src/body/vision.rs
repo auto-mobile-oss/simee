@@ -21,7 +21,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::{Body, Detail, FormFactor, Mesh, Part, Role};
-use crate::platform::Platform;
+use sim_core::platform::Platform;
 
 type V3 = [f32; 3];
 

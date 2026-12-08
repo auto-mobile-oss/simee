@@ -1,7 +1,7 @@
 //! Highway drive (#1382) in the 3D view: the drive's block of the uniform for
 //! `environment_highway.wgsl`, and the scenes pinned at a moment of the drive.
 
-use sim_core::environment::{Quality, Resolved, Settings, Weather};
+use sim_body::environment::{Quality, Resolved, Settings, Weather};
 
 use super::contrast_text;
 use crate::State;
