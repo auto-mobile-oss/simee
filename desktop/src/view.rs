@@ -932,7 +932,7 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 /// Whether `k` is one of Windows' own window shortcuts that the device would otherwise be sent:
 /// Alt alone with a digit, Ctrl (with or without Shift) with Tab, F1 or F11. False off Windows, so
 /// macOS's Option+letter and every other host's keys still reach the device.
-fn windows_window_key(k: &KeyEvent) -> bool {
+pub(crate) fn windows_window_key(k: &KeyEvent) -> bool {
     use rune::Key;
     if crate::shortcut_label::host() != crate::host_terms::Host::Windows {
         return false;
