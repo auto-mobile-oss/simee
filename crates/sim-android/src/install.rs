@@ -238,6 +238,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn stock_runs_adb_install_with_the_flags_and_explains_a_refusal() {
         let rig = crate::testing::AdbRig::new("stock");
