@@ -16,7 +16,7 @@ Per release, each with a `.sha256` in `shasum -a 256` format:
 | --- | --- | --- |
 | `simee-v<version>-<target>.tar.gz` / `.zip` | every target | the CLI, unchanged: `simee`, `emu`, `emulator/emu` (and `simee-desktop.exe` in the Windows zip, for Scoop, when the desktop job's Windows leg succeeds) |
 | `simee-desktop-v<version>-<target>.tar.gz` | `aarch64-apple-darwin`, `x86_64-apple-darwin` | `simee.app/` at the root |
-| `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 | `simee-desktop` at the root |
+| `simee-desktop-v<version>-<target>.tar.gz` | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | `simee-desktop` at the root |
 | `simee-desktop-v<version>-x86_64-pc-windows-msvc.zip` | Windows | `simee-desktop.exe` at the root |
 | `simee-v<version>-<target>.dmg` | both macOS targets | `simee.app` and an `Applications` link (`scripts/release/make-dmg.sh`, `hdiutil -format UDZO`) |
 | `simee-v<version>-x86_64-pc-windows-msvc.msi` | Windows | per-user install of `simee.exe`, `emu.exe`, `emulator\emu.exe`, `simee-desktop.exe` ([simee.wxs](../packaging/windows/simee.wxs)) |
@@ -97,7 +97,7 @@ with the CLI from the release's desktop archive, as a `resource` per platform an
 so the CLI tarball stays as it is. On macOS `simee.app` goes into the keg's prefix
 (`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui` checks first,
 since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `libexec` beside
-`simee`; there is no Linux arm64 desktop yet. The change to `Formula/simee.rb`:
+`simee`; the formula has no Linux arm64 desktop resource yet (`simee ui` downloads that one). The change to `Formula/simee.rb`:
 
 ```ruby
   on_macos do
