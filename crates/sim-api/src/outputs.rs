@@ -420,7 +420,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null"),
+    ("shutdown", "null | {swept: number, killed: number}"),
     ("erase", "null"),
     ("link", "{link: @link}"),
     ("unlink", "{unlinked: [string], teardown: [{id: string, watch?: string, shut_down?: boolean, error?: string}]}"),

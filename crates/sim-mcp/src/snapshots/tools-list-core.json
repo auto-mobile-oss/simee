@@ -519,10 +519,12 @@
       },
       "name": "shutdown",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
-            "type": "boolean"
+          "killed": {
+            "type": "number"
+          },
+          "swept": {
+            "type": "number"
           }
         },
         "type": "object"
