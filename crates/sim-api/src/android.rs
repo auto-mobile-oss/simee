@@ -19,14 +19,29 @@ use crate::params::{
 };
 
 /// The SDK and AVD home, read from the environment on first use.
-#[derive(Default)]
 pub struct Session {
     android: Option<Android>,
+    /// Whether `create` and `boot` refuse an image this host can't run. A session over a chosen SDK
+    /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
+    /// architecture on any host, so it doesn't.
+    check_guest: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session { android: None, check_guest: true }
+    }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session { android: Some(android) }
+        Session { android: Some(android), check_guest: false }
+    }
+
+    /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
+    /// `SIMEE_ANY_GUEST=1` turns the refusal off, for an `emu` that runs what this host's doesn't.
+    pub(crate) fn checks_guest(&self) -> bool {
+        self.check_guest && std::env::var_os("SIMEE_ANY_GUEST").is_none_or(|v| v.is_empty() || v == "0")
     }
 
     pub fn backend(&mut self) -> &Android {
@@ -615,6 +630,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "boot" => {
             reject_ios_boot_params(method, p)?;
             let (timeout, audio) = boot_options(p)?;
+            // An emulator already running is waited on; only a launch needs a guest this host runs.
+            if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
+                return Err(format!("{} can't boot on this host: {why}", d.info.name));
+            }
             let note = d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
@@ -978,6 +997,33 @@ mod tests {
         p["device"] = json!("phone");
         p["platform"] = json!("android");
         call(s, method, &p)
+    }
+
+    /// An image this host can't boot: x86_64 on Apple silicon and arm64 Linux, arm64 elsewhere.
+    fn foreign_abi() -> &'static str {
+        if cfg!(target_arch = "aarch64") { "x86_64" } else { "arm64-v8a" }
+    }
+
+    #[test]
+    fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-foreign-{}", std::process::id()));
+        let abi = foreign_abi();
+        let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let mut s = Session::with_android(android.clone());
+        s.android.check_guest = true;
+        let id = format!("system-images;android-36;google_apis;{abi}");
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "foreign", "system_image": id})).expect_err("refused");
+        assert!(err.contains("can't boot on this host") && err.contains("emu -provision 36 -tag google_apis -abi"), "{err}");
+        assert!(android.device("foreign").is_err(), "nothing was created");
+        // An AVD that exists anyway (made by another tool) is refused at boot, before emu starts.
+        android.create("foreign", &id, None).expect("made directly");
+        let err = call(&mut s, "boot", &json!({"platform": "android", "device": "foreign"})).expect_err("refused");
+        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{err}");
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// The parameters a dispatch test calls a two-backend method with (beside `device`).

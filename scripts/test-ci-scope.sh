@@ -2,7 +2,8 @@
 # scripts/ci-scope.py's `changes` on this tree: which ci.yml jobs a path reaches. Docs, other
 # workflows and macOS-only files skip the `linux` job; a docs-only change runs no scoped job; a
 # script that names its repository root (`$repo/target`) isn't an unresolved name (it was, and
-# every pull request ran every job). One scope pass over all the paths (about ten seconds).
+# every pull request ran every job); a merge queue group is scoped by its own base and head. One
+# scope pass over all the paths (about ten seconds).
 set -euo pipefail
 command -v python3 >/dev/null 2>&1 || {
   echo "test-ci-scope: skipped: python3 not installed"
@@ -54,6 +55,20 @@ expect("no unresolved names: %s" % unresolved[:3], not unresolved)
 for p, want in cases:
     got = {k for k in cs.JOBS if p in need[k]}
     expect("%s: want %s, got %s" % (p, sorted(want), sorted(got)), got == want)
+# The change each Actions event spans (`range`): a pull request's merge commit against its first
+# parent, a merge queue group's own base and head (several pull requests can be queued ahead of
+# it), and everything for any other event or a payload without both SHAs.
+base, head = "a" * 40, "b" * 40
+expect("pull_request: the merge commit's first parent", cs.event_range("pull_request", None) == ("HEAD^1", "HEAD"))
+expect("merge_group: the group's base and head",
+       cs.event_range("merge_group", {"merge_group": {"base_sha": base, "head_sha": head}}) == (base, head))
+expect("merge_group without a head: everything", cs.event_range("merge_group", {"merge_group": {"base_sha": base}}) is None)
+expect("merge_group with no payload: everything", cs.event_range("merge_group", None) is None)
+expect("merge_group with a ref, not a SHA: everything",
+       cs.event_range("merge_group", {"merge_group": {"base_sha": "main", "head_sha": head}}) is None)
+for ev in ("push", "schedule", "workflow_dispatch", ""):
+    expect("%s: everything" % (ev or "no event"), cs.event_range(ev, None) is None)
+
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)
 if fails:

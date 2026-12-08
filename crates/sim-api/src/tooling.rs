@@ -955,11 +955,13 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item
             };
             item.extra.insert("loaded".into(), json!(is_loaded));
             if !is_loaded {
-                item.note = Some(if emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some() {
-                    "not loaded: emu loads the SDK's own emulator/lib64 while that package is installed".into()
-                } else {
-                    "not loaded: a newer revision is installed".into()
-                });
+                item.note = Some(
+                    if let Some(c) = emu_sdk::renderer::choose_from_env(sdk).filter(|c| c.source != emu_sdk::renderer::Source::Simee) {
+                        format!("not loaded: emu loads {} ({})", c.lib64.display(), c.reason)
+                    } else {
+                        "not loaded: a newer revision is installed".into()
+                    },
+                );
             }
             item
         })
@@ -1009,7 +1011,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
-    let loaded = emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some();
+    let loaded = emu_sdk::renderer::choose_from_env(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
     let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
     let mut item = Item {
         kind: "sdk_emulator",

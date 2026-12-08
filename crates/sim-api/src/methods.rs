@@ -13,7 +13,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
-use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
+use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
@@ -372,8 +372,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
          `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
-         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take restarts a motion only when its target changes; the desktop window restarts every motion on \
-         each scene change, so steps that overlap can land at different times in the window and in a take (#2309). One take at a time \
+         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
+         One take at a time \
          per process",
     ),
     (
@@ -3596,24 +3596,32 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     }
     let launch = std::sync::Arc::new(std::sync::Mutex::new(Launch::default()));
     let (theirs, undo, ask) = (fleet.clone(), vec![udid.clone()], launch.clone());
-    let got = interruptible("boot", move |h: &Handoff<Result<Value, String>>| {
-        let hook = {
-            let ask = ask.clone();
-            move || {
-                let mut st = lock(&ask);
-                if st.canceled {
-                    return Err("not booted: boot was canceled".to_owned());
+    // The boot's own steps (#2380: service, boot requested, ...) come back here for the caller.
+    let (steps, stepped) = std::sync::mpsc::channel();
+    let relay = || stepped.try_iter().for_each(|p| crate::progress::relay(&p));
+    let got = interruptible_watching(
+        "boot",
+        move |h: &Handoff<Result<Value, String>>| {
+            let hook = {
+                let ask = ask.clone();
+                move || {
+                    let mut st = lock(&ask);
+                    if st.canceled {
+                        return Err("not booted: boot was canceled".to_owned());
+                    }
+                    st.launched = true;
+                    Ok(())
                 }
-                st.launched = true;
-                Ok(())
+            };
+            let r = crate::progress::with_relay(steps, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)));
+            // Came up after its caller left: shut down if this call booted it.
+            if h.give(r).is_some() && lock(&ask).launched {
+                theirs.shut_down(platform, &undo);
             }
-        };
-        let r = crate::progress::with_launch_hook(hook, || theirs.run("boot", &q));
-        // Came up after its caller left: shut down if this call booted it.
-        if h.give(r).is_some() && lock(&ask).launched {
-            theirs.shut_down(platform, &undo);
-        }
-    })?;
+        },
+        relay,
+    )?;
+    relay();
     if let Some(r) = got {
         return r;
     }
@@ -3931,6 +3939,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         );
                     }
                     let device = crate::params::str_param(p, "device");
+                    // Refused here, not left to fail inside emu at the first boot (#2366).
+                    if let Some(why) =
+                        sim_android::Android::create_blocker(need_str(p, "system_image")?).filter(|_| s.android.checks_guest())
+                    {
+                        return Err(format!("{} can't boot on this host: {why}", need_str(p, "system_image")?));
+                    }
                     let info = s.android.backend().create_device(
                         need_str(p, "name")?,
                         need_str(p, "system_image")?,
