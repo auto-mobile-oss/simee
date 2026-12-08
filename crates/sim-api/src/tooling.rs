@@ -163,11 +163,18 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let o = setup::options(p)?;
             let state = state_dir()?;
             let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
-            if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) }
+            // Setup installs and selects Xcodes: look at the host again before and after.
+            sim_core::xcode_host::invalidate();
+            let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
+            sim_core::xcode_host::invalidate();
+            out
         }
         "tooling_xcode" => {
             let (developer_dir, unpin) = xcode::options(p)?;
-            xcode::xcode(&state_dir()?, developer_dir, unpin)
+            sim_core::xcode_host::invalidate();
+            let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
+            sim_core::xcode_host::invalidate();
+            out
         }
         _ => Err(format!("unknown tooling method {method}")),
     }

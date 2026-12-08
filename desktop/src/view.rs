@@ -79,6 +79,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         cx.caption_color(ink);
     }
     let root = root.children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)));
+    // Windows' app icon at the band's left (#2017).
+    let root = root.children(crate::window_frame::app_icon());
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,

@@ -2020,7 +2020,7 @@ mod tests {
     }
 
     /// #2017: on Windows the top areas are the title band: no traffic-light inset (the list's
-    /// toggle [`TOGGLE_INSET`] from the left edge), the caption buttons' 138 pt kept clear at the
+    /// toggle [`TOGGLE_INSET`] past the app icon's room), the caption buttons' 138 pt kept clear at the
     /// right (the panel's toggle and the docked toolbar end before them), and every top area's
     /// blank part drags the window and maximizes it on a double press.
     #[test]
@@ -2032,7 +2032,8 @@ mod tests {
         for (scene, size) in [(crate::demo as fn(&mut State), (1240.0, 870.0)), (panes_hidden_scene, (1240.0, 870.0))] {
             let mut rt = host_runtime(Host::Windows, scene, size);
             let (left, right) = toggles(&rt);
-            assert!((left[0] - TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {left:?}");
+            let lead = crate::window_frame::band_leading_on(Host::Windows) + TOGGLE_INSET;
+            assert!((left[0] - lead).abs() < 0.5, "no traffic-light inset, past the app icon: {left:?}");
             assert!((right[0] + right[2] - (size.0 - caption - TOGGLE_INSET)).abs() < 0.5, "left of the caption buttons: {right:?}");
             let caption_x = size.0 - caption;
             let all = rt.elements();

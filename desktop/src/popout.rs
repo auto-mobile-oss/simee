@@ -124,11 +124,17 @@ pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
 }
 
 /// The narrowest title band on `h` that keeps its window controls and two toolbar buttons (pop
-/// back in and the … menu, [`Bar`]): the traffic lights' room (macOS), the bar's leading gap,
+/// back in and the … menu, [`Bar`]): the traffic lights' room (macOS) or the app icon's
+/// (Windows), the bar's leading gap,
 /// the buttons, and the caption buttons' room (Windows). The last button takes the bar's
 /// trailing gap, as at a phone's fitted width.
 pub fn band_min_w(h: crate::host_terms::Host) -> f32 {
-    crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET + TITLE_MIN + 2.0 * TOOL_W + crate::window_frame::trailing_on(h)
+    crate::window_frame::leading_on(h)
+        + crate::window_frame::app_icon_room_on(h)
+        + crate::panes::TOGGLE_INSET
+        + TITLE_MIN
+        + 2.0 * TOOL_W
+        + crate::window_frame::trailing_on(h)
 }
 
 /// The largest a watch's pop-out gets (#849): its fit, the screen [`android::SCREEN_POINTS`]
@@ -2628,6 +2634,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         .children(crate::split_view::ghost(w, t))
         // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
         .children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)))
+        // Windows' app icon at the band's left (#2017).
+        .children(crate::window_frame::app_icon())
 }
 
 /// One of a pop-out's panes (#1459): its title over its device's screen (flat, or in 3D under its
@@ -3719,7 +3727,7 @@ mod tests {
     }
 
     /// #2017: a pop-out's frame per host. macOS: the title just past the traffic lights and the
-    /// toolbar to the window's right edge. Windows: no traffic-light inset, the toolbar ending
+    /// toolbar to the window's right edge. Windows: the title past the app icon, the toolbar ending
     /// before the caption buttons' 138 pt, and the band's blank part moving the window.
     #[test]
     fn a_pop_out_band_keeps_clear_of_each_hosts_window_controls() {
@@ -3736,7 +3744,7 @@ mod tests {
             settle_window(&mut win);
             let all = win.elements();
             let title = all.iter().find(|e| e.key.as_deref() == Some("popout-title")).expect("the title").rect;
-            let lead = crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET;
+            let lead = crate::window_frame::band_leading_on(h) + crate::panes::TOGGLE_INSET;
             assert!((title[0] - lead).abs() < 0.5, "{h:?}: the title starts at {lead}: {title:?}");
             let end = size.0 - crate::window_frame::trailing_on(h) - crate::panes::TOGGLE_INSET;
             let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h()).collect();
@@ -3769,7 +3777,9 @@ mod tests {
         let bar = rect(&win, "popout-controls");
         assert_eq!((bar[1], bar[3]), (0.0, band), "Windows' 48-pt band: {bar:?}");
         let title = rect(&win, "popout-title");
-        assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
+        // The app icon at the left, 16 in and centered, and the title 16 pt past it (#2017).
+        assert_eq!(rect(&win, "app-icon-glyph"), [16.0, 16.0, 16.0, 16.0], "the app icon");
+        assert!((title[0] - (32.0 + 16.0)).abs() < 0.5, "no traffic-light inset, the title past the icon: {title:?}");
         if crate::host_terms::HOST != Host::Windows {
             assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, band]);
         }

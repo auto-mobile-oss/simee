@@ -1,0 +1,121 @@
+name: adb for arm64 Linux
+
+# Google ships no platform-tools for arm64 Linux, so simee builds adb and fastboot from AOSP's
+# sources (scripts/adb-build.sh, pinned in crates/emu-sdk/adb-pin.txt) and publishes the archive
+# as a release asset that `emu -provision` installs on that host (#2238). Run it by hand after a
+# version bump; it publishes the asset and prints the size, SHA-256 and SHA-1 to put in the pin.
+# A scheduled job also asks whether Google has a newer stable platform-tools and opens one issue.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the archive to the release named by the pin (else only build and test it)
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - scripts/adb-build.sh
+      - crates/emu-sdk/adb-pin.txt
+      - .github/workflows/adb-arm64.yml
+
+concurrency:
+  group: adb-arm64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: write # the release asset, on a dispatch only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git pkg-config zip golang-go perl \
+            libprotobuf-dev protobuf-compiler libabsl-dev libbrotli-dev liblz4-dev libzstd-dev libgtest-dev libpcre2-dev libusb-1.0-0-dev
+      - id: build
+        run: scripts/adb-build.sh "$RUNNER_TEMP/adb" | tee "$RUNNER_TEMP/adb.log"
+      - name: Pin lines
+        run: |
+          {
+            echo '### Pin lines for crates/emu-sdk/adb-pin.txt'
+            echo '```'
+            grep -E '^(size|sha256|sha1)=' "$RUNNER_TEMP/adb.log"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Built twice, same archive
+        run: |
+          first=$(sha256sum "$RUNNER_TEMP"/adb/*.zip | cut -d' ' -f1)
+          scripts/adb-build.sh "$RUNNER_TEMP/adb2" >/dev/null
+          second=$(sha256sum "$RUNNER_TEMP"/adb2/*.zip | cut -d' ' -f1)
+          if [ "$first" != "$second" ]; then
+            echo "the build isn't reproducible: $first vs $second"
+            for n in adb adb2; do
+              d=$RUNNER_TEMP/cmp-$n
+              mkdir -p "$d"
+              unzip -q "$RUNNER_TEMP/$n"/*.zip -d "$d"
+              (cd "$d" && find . -type f | LC_ALL=C sort | xargs sha256sum >"$RUNNER_TEMP/members-$n.txt")
+            done
+            diff "$RUNNER_TEMP/members-adb.txt" "$RUNNER_TEMP/members-adb2.txt" || true
+            exit 1
+          fi
+      - name: adb starts a server and lists no devices
+        run: |
+          unzip -q "$RUNNER_TEMP"/adb/*.zip -d "$RUNNER_TEMP/sdk"
+          "$RUNNER_TEMP/sdk/platform-tools/adb" start-server
+          "$RUNNER_TEMP/sdk/platform-tools/adb" devices
+          "$RUNNER_TEMP/sdk/platform-tools/adb" kill-server
+      - name: Publish the release asset
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sed -n 's/^release=//p' crates/emu-sdk/adb-pin.txt)
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --latest=false --title "adb $tag (arm64 Linux)" \
+            --notes "adb and fastboot for arm64 Linux, built from AOSP platform-tools sources by .github/workflows/adb-arm64.yml. Apache-2.0; third-party licenses are in the archive."
+          gh release upload "$tag" "$RUNNER_TEMP"/adb/*.zip --clobber
+
+  newer:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the pin with Google's newest stable platform-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pinned=$(sed -n 's/^version=//p' crates/emu-sdk/adb-pin.txt)
+          latest=$(curl -fsSL https://dl.google.com/android/repository/repository2-3.xml |
+            python3 -I -c '
+          import re, sys, xml.etree.ElementTree as ET
+          root = ET.fromstring(sys.stdin.read())
+          best = None
+          for p in root.iter("remotePackage"):
+              if p.get("path") != "platform-tools" or p.find("channelRef").get("ref") != "channel-0":
+                  continue
+              rev = p.find("revision")
+              v = tuple(int((rev.find(k).text if rev.find(k) is not None else 0)) for k in ("major", "minor", "micro"))
+              best = max(best or v, v)
+          print(".".join(map(str, best)))
+          ')
+          echo "pinned $pinned, Google's newest stable $latest"
+          [ "$pinned" = "$latest" ] && exit 0
+          title="adb for arm64 Linux: platform-tools $latest is out (pinned $pinned)"
+          if [ -z "$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --title "$title" --body "Bump \`version\`, \`android_tools\` and \`release\` in crates/emu-sdk/adb-pin.txt, run the \"adb for arm64 Linux\" workflow, and put the size and hashes from its summary in the pin."
+          fi
