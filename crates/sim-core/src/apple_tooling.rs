@@ -472,7 +472,8 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
             item["bytes"] = json!(b);
         }
         if r.state != "Ready" {
-            item["note"] = json!(format!("simctl says the runtime is {}", r.state));
+            let os = r.os.map_or("iOS", AppleOs::label);
+            item["note"] = json!(format!("simctl says the runtime is {}: {}", r.state, crate::runtime_why::image_fix(os)));
         }
         items.push(item);
     }
@@ -1003,6 +1004,22 @@ mod tests {
         let readable = inventory(&fixture_inventory(false), None);
         assert!(readable.get("notes").is_none());
         assert!(readable["items"].as_array().expect("items").iter().any(|i| i["kind"] == "sim_device" && i["in_use"] == json!(false)));
+    }
+
+    /// #2379: a runtime simctl calls Unusable says how to get it back.
+    #[test]
+    fn an_unusable_runtime_names_the_fix() {
+        let mut inv = fixture_inventory(false);
+        let rts = inv.runtimes.as_mut().expect("runtimes");
+        let tv = rts.iter_mut().find(|r| r.runtime_id.ends_with("tvOS-27-2")).expect("tv");
+        tv.state = "Unusable".into();
+        let v = inventory(&inv, Some("sim_runtime"));
+        let items = v["items"].as_array().expect("items");
+        let note = items.iter().find(|i| i["id"] == "com.apple.CoreSimulator.SimRuntime.tvOS-27-2").expect("tv")["note"].clone();
+        let note = note.as_str().expect("a note");
+        assert!(note.starts_with("simctl says the runtime is Unusable: restart the simulator service"), "{note}");
+        assert!(note.contains("simee tooling setup --runtime tvOS"), "{note}");
+        assert!(items.iter().filter(|i| i["state"] == "Ready").all(|i| i.get("note").is_none()));
     }
 
     #[test]
