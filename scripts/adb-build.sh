@@ -49,6 +49,7 @@ cmake -S "$src" -B "$work/build" -G Ninja \
 	-DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
 	-DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
 	-DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
+	-DCMAKE_FIND_LIBRARY_SUFFIXES=.a \
 	-DBUILD_SHARED_LIBS=OFF
 cmake --build "$work/build" --target adb fastboot
 
