@@ -38,7 +38,7 @@ pub fn options(p: &Value) -> Result<Options, String> {
     match str_param(p, "platform") {
         None | Some("ios") => {}
         Some("android") => {
-            return Err("guided setup is Apple's: Android's SDK is provisioned by `emu -provision` (docs/android.md)".into());
+            return Err("guided setup is Apple's: Android's SDK is provisioned by `emu -provision 36` (docs/android.md)".into());
         }
         Some(other) => return Err(format!("`platform` is ios, not '{other}'")),
     }

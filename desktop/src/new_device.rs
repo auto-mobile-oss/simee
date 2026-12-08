@@ -203,7 +203,7 @@ impl Form {
             return None;
         }
         let hint = match self.platform {
-            Platform::Android => "Install one with `emu -provision`, or choose another hardware profile",
+            Platform::Android => "Install one with `emu -provision 36`, or choose another hardware profile",
             Platform::Ios => "Install the runtime in Xcode's Settings, Components, or choose another device type",
         };
         let what = if self.platform == Platform::Android { "image" } else { "runtime" };

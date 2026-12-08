@@ -179,7 +179,7 @@ fn build(env: &Env, opts: &Opts, avd: &Avd, say: &mut dyn FnMut(&str)) -> emu_av
     }
     cmd.env("ANDROID_AVD_HOME", &env.avd_home);
     if let Some(sdk) = &env.sdk_root {
-        cmd.env("ANDROID_SDK_ROOT", sdk);
+        cmd.env("ANDROID_HOME", sdk).env("ANDROID_SDK_ROOT", sdk);
     }
     let mut child = cmd
         .stdin(Stdio::null())
@@ -286,7 +286,10 @@ fn drive(
     match &adb {
         Some(adb) => settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?,
         None => {
-            say(&format!("no adb in the SDK (emu -provision installs it): giving the guest {} s instead", NO_ADB_DWELL.as_secs()));
+            say(&format!(
+                "no adb in the SDK (`emu -provision-package platform-tools` installs it): giving the guest {} s instead",
+                NO_ADB_DWELL.as_secs()
+            ));
             std::thread::sleep(NO_ADB_DWELL);
         }
     }
