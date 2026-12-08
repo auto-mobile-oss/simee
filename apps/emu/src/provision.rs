@@ -43,7 +43,7 @@ fn routes_to_platform_tools(name: &str) -> bool {
 
 /// `-provision-package`: install one package from the main repository.
 pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     // platform-tools has its own path: simee's pinned adb where Google ships none (arm64 Linux).
     if routes_to_platform_tools(name) {
