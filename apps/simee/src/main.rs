@@ -1903,6 +1903,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
             let timed = call("boot", params)?;
+            // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
+            if let Some(note) = timed["note"].as_str() {
+                writeln!(err, "{note}")?;
+            }
             for c in timed["companions"].as_array().into_iter().flatten() {
                 match c["error"].as_str() {
                     Some(why) => writeln!(err, "companion {} ({}) did not boot: {why}", text(&c["name"]), text(&c["role"]))?,
@@ -2938,6 +2942,11 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
     for d in items(&r["devices"]).iter().filter(|d| d["settled"] == json!(false)) {
         writeln!(err, "{}", not_settled_line(d))?;
     }
+    for d in items(&r["devices"]) {
+        if let Some(note) = d["note"].as_str() {
+            writeln!(err, "simee: {}: {note}", text(&d["device"]))?;
+        }
+    }
     if !json {
         for d in items(&r["devices"]) {
             if d.get("parked").is_some() {
@@ -3398,6 +3407,82 @@ fn drag_path_params(
 
 #[cfg(test)]
 mod tests {
+    /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
+    /// (comments skipped), with the file it came from.
+    fn backticked_commands(prog: &str) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "tests" | "node_modules")) {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for d in ["crates", "apps", "desktop/src"] {
+            walk(&root.join(d), &mut files);
+        }
+        let needle = format!("`{prog} ");
+        let mut found = Vec::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            // Test modules quote bad commands on purpose; the shipped code is what's checked.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in shipped.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains('"')) {
+                let mut rest = line;
+                while let Some(i) = rest.find(&needle) {
+                    let after = &rest[i + 1..];
+                    let Some(end) = after.find('`') else { break };
+                    found.push((after[..end].to_string(), f.display().to_string()));
+                    rest = &after[end..];
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_simee_command_in_an_error_parses() {
+        use clap::Parser;
+        let cmds = backticked_commands("simee");
+        assert!(cmds.len() >= 2, "found {cmds:?}");
+        for (cmd, file) in cmds {
+            // Alternatives (`a|b`) and format holes (`{}`) are patterns, not commands.
+            if cmd.contains(['|', '{', '[', '…']) {
+                continue;
+            }
+            // A `<name>` is a usage template: it stands for one argument.
+            let mut inside = false;
+            let cmd: String = cmd
+                .chars()
+                .filter_map(|c| match c {
+                    '<' => {
+                        inside = true;
+                        None
+                    }
+                    '>' => {
+                        inside = false;
+                        None
+                    }
+                    ' ' if inside => Some('_'),
+                    c => Some(c),
+                })
+                .collect();
+            let argv = cmd.split_whitespace().map(|a| a.trim_matches('"').to_string());
+            if let Err(e) = Cli::try_parse_from(argv)
+                && matches!(e.kind(), clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand)
+            {
+                panic!("{file}: `{cmd}` does not parse: {e}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -4426,6 +4511,16 @@ mod tests {
         failed["failed"] = json!(1);
         let e = print_boot_many(&failed, 2, true, &mut Vec::new(), &mut Vec::new()).expect_err("a failed boot fails");
         assert_eq!(e.to_string(), "1 of 2 devices failed to boot");
+    }
+
+    #[test]
+    fn a_boot_many_device_that_waited_out_an_anr_says_so() {
+        let note = "System UI ANR after boot: waited it out; its \"isn't responding\" dialog cleared after 8.2s";
+        let r = json!({"concurrency": 1, "all_s": 90.0, "failed": 0, "unsettled": 0,
+            "devices": [{"device": "A", "boot_s": 90.0, "note": note}, {"device": "B", "boot_s": 80.0}]});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        print_boot_many(&r, 2, false, &mut out, &mut err).expect("a note is no failure");
+        assert_eq!(String::from_utf8(err).expect("utf-8"), format!("simee: A: {note}\n"));
     }
 
     #[test]

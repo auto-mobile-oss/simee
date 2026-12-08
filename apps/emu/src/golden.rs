@@ -286,7 +286,10 @@ fn drive(
     match &adb {
         Some(adb) => settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?,
         None => {
-            say(&format!("no adb in the SDK (emu -provision installs it): giving the guest {} s instead", NO_ADB_DWELL.as_secs()));
+            say(&format!(
+                "no adb in the SDK (`emu -provision-package platform-tools` installs it): giving the guest {} s instead",
+                NO_ADB_DWELL.as_secs()
+            ));
             std::thread::sleep(NO_ADB_DWELL);
         }
     }
