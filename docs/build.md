@@ -114,6 +114,18 @@ change (runs 48019618245, 48023394385, 48034375095), each step after the last. I
 GitHub runner, not quiet-host. The after numbers are the first three warm main runs after the
 merge, compared as "Comparing a CI change" below says.
 
+## Install, a third Linux job and hosted macOS threads (2026-12-08)
+
+- **ffmpeg** (#2631): `apt-get install ffmpeg` was 88 packages, 40-48 s per Linux job, of which
+  3 s was the download; the rest was unpacking, triggers and a 9 s needrestart scan. The Linux jobs
+  now fetch a pinned static build (`scripts/ci/ffmpeg-fetch.sh`, BtbN's LGPL 8.1, checked against
+  its SHA-256 and for the `libvpx-vp9` and `libopus` encoders) and fall back to the package. Every
+  other `apt-install.sh` install skips dpkg's fsyncs, needrestart and man-db's trigger.
+- **`linux-tls-off`** (#2630): `linux`'s second test run (`tls` and `inspect` off; 56 s of
+  compile, 88 s in all) is its own job, restoring `linux`'s cache entry without saving one.
+- **Hosted macOS** (#2628): `lint-test` runs 8 tests at once on a hosted runner (3 CPUs), as the
+  Linux jobs do; its tests took 481 s at nextest's default of one per CPU.
+
 ## CI linker
 
 The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust
