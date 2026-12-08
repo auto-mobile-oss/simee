@@ -25,7 +25,7 @@ simee's alone. The license applies to every file under the directories below.
 
 Third-party assets inside `playground/`: `design/assets` carries the Shantell Sans font
 (`shantell_sans.ttf`; upstream's license is the SIL Open Font License 1.1, and AutoMobile ships no
-separate notice for it). The two `.webm` clips, the QR code and the launcher art are AutoMobile's.
+separate notice for it). The two `.webm` clips, the QR code, the launcher art and `art/` (the playground README's screenshots) are AutoMobile's.
 
 ## What changed from upstream
 
