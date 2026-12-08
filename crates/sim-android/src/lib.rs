@@ -35,6 +35,7 @@ pub mod net;
 pub mod notify;
 pub mod procs;
 pub mod profile;
+pub mod settings;
 pub mod settle;
 pub mod state;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.

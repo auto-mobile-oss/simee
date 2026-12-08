@@ -743,6 +743,28 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
             (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
         ),
+        // The settings provider (#2444). Two backends (#2428): native, the guest channel's
+        // provider call, is missing; stock is `adb shell settings`.
+        "settings" => crate::backend::run(
+            "settings",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native settings path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native settings path yet".into()) },
+            ),
+            (
+                |_: &mut ()| {
+                    let req = crate::android_settings_provider::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    adb.binary()?;
+                    Ok((req, adb))
+                },
+                |_: &mut (), (req, adb)| crate::android_settings_provider::run(&adb, &req),
+            ),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -1055,6 +1077,7 @@ mod tests {
     fn backend_params(method: &str) -> Value {
         match method {
             "screenshot" => json!({}),
+            "settings" => json!({"action": "list", "namespace": "system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
@@ -1084,6 +1107,23 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `settings` (#2444) has only a stock path: auto runs it and says why, native is refused, and
+    /// a bad namespace is refused before adb is asked.
+    #[test]
+    fn settings_runs_stock_until_a_native_path_exists() {
+        let (mut s, root, adb, _emulator) = session("settings");
+        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
+        assert_eq!(list["backend_used"], "stock", "{list}");
+        assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{list}");
+        assert_eq!((&list["count"], &list["user"], &list["settings"]["font_scale"]), (&json!(2), &json!(0), &json!("1.0")));
+        assert!(adb.calls().contains(&"shell settings --user 0 list global".to_owned()), "{:?}", adb.calls());
+        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
+        assert!(e.contains("backend native"), "{e}");
+        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
+        assert!(e.contains("system|secure|global"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
