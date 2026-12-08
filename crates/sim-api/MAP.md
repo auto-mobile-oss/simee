@@ -6,6 +6,7 @@ the JSON-lines unix socket API:
 
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)
 - `backend.rs` (two backends per capability, #2428: `DECLARED`, each method's native and stock paths per platform; `check_param` for `backend`; `run`, which a method calls with its two closures and which stamps `backend_used` and `fallback_reason`; `help`'s `backends`; the parity harness's per-method ignored fields)
+- `idle.rs` (`wait_idle`'s options for both platforms, and Android's two paths, #2448: emu's frame count over its console or the app's `dumpsys gfxinfo` count, polled through `sim_core::idle::Counted`; the pick runs through `backend::run`, the wait after it)
 - `METHODS` table and dispatcher (`methods.rs`)
 - parameter parsing (`params.rs`)
 - `observe.rs` (`observe` and `watch`, #2121, and `act`, `global_action` and `hit_test`, #2115 (Android's UiAutomation server only; `hit_test` reads one observe frame, so it works on iOS too): the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS's in `observe_ios.rs` (`unsupported` off macOS); `automation: "assert"`; `observe_stop`; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
