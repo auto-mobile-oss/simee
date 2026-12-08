@@ -487,6 +487,22 @@ archive that differs is deleted and never unpacked, and a version that isn't pin
 naming those that are. `jni/<abi>/` is unpacked into `<sdk>/simee/tracing-perfetto/<version>/` and
 moved in whole. `$SIMEE_MAVEN_BASE_URL` points at a mirror (the pin still applies).
 
+**adb on arm64 Linux** ([#2238](https://github.com/kaeawc/simee/issues/2238)). Google ships no
+platform-tools for arm64 Linux. `.github/workflows/adb-arm64.yml` (on `ubuntu-24.04-arm`) runs
+`scripts/adb-build.sh`, which builds `adb` and `fastboot` from AOSP's platform-tools sources
+(the nmeum/android-tools CMake build, Apache-2.0 with the third-party licenses shipped in the
+archive), statically linked, and uploads `platform-tools_r<version>-linux-arm64.zip` to a simee
+release. `emu -provision` installs it as the `platform-tools` package on that host, through the
+usual stage, rollback copy and history, after checking its size and SHA-256 against
+`crates/emu-sdk/adb-pin.txt`; an archive that differs is deleted. Google's archive always wins
+where the repository has one. The pin file is the one place a version bump edits (`version`,
+`android_tools`, `release`, then the size and hashes the workflow prints); a weekly job compares it
+with Google's newest stable platform-tools and opens an issue when they differ.
+`$SIMEE_ADB_BASE_URL` points at a mirror (the pin still applies). The android-tools project lags Google (its newest tag was 37.0.1 against Google's 37.0.3 when this was pinned), so the build's `adb version` can trail the stock release until it tags a newer one. Not yet: the first build is
+unpublished until the workflow has run, so until the pin carries a SHA-256 `emu -provision` says
+it has no build for the host. Not yet measured on an arm64 Linux host: `adb devices` and
+`adb install` against an emu device.
+
 `crates/emu-sdk` reads Google's repository manifests (`repository2-3.xml`, and
 `sys-img/<tag>/sys-img2-3.xml` per tag), picks the newest stable archive for the host
 (platform-tools for the machine it runs on; system images are host-independent; the renderer is

@@ -216,6 +216,111 @@ job, so the first comparison waits for the third night on one model. The 2026-12
 cancelled at the job's 120-minute limit during the benchmark step, and recorded nothing. The stock
 arm enters the history from the first run after this change.
 
+## The matrix: emu against the stock emulator across configurations
+
+`.github/workflows/bench-linux-matrix.yml` ("Bench Linux matrix") runs emu and the stock emulator
+(37.3.10, the release `software-mode.yml` pins) over a matrix of configurations, many rounds each.
+It runs on `workflow_dispatch` and on a push to `bench/linux-matrix`, never nightly and never on a
+pull request. It writes no history and opens no issues: the nightly workflow above keeps the
+history. Every number it prints is labeled "GitHub runner, nested KVM, x86_64, not publishable".
+
+**One job per cell, both arms in it.** Each cell is one configuration. Its job runs
+`scripts/bench/linux-kvm.sh --arms "emu stock"` with `--api`, `--tag`, `--cores`, `--ram` and,
+in the renderer cells, `--gpu`. Every round gives each arm a new AVD of its own: cold boot, warm
+boot (the stock emulator with `-no-snapshot-load`), then the settled measures above. The order of
+the arms alternates from round to round (emu then stock, then stock then emu), so drift on the
+runner falls on both arms alike. Both arms read one image through the stock emulator's SDK, which
+links the provisioned image, platform-tools and renderer. Each arm's result columns are `emu-kvm`
+and `SDK emulator`. `simee screenshot` reads emu's display socket, so it is measured on emu only.
+`adb exec-out screencap -p` is measured on both. The cell table also sets simee's screenshot
+beside stock's adb screencap, since each is that tool's own way to take one.
+
+**Default cells (15).** These come from `python3 -I scripts/bench/linux-matrix.py plan`:
+
+| Axis | Values |
+| --- | --- |
+| API | 34, 35, 36 |
+| image tag | `default`, `google_apis` |
+| vCPUs x RAM | 2 x 2048 MB, 4 x 4096 MB |
+| renderer | each tool's default; also `-gpu swiftshader_indirect` on both arms, `default` tag at 4 x 4096 only |
+
+That is 3 x 2 x 2 = 12 cells, plus 3 renderer cells. The workflow input `filter` narrows them, for
+example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are refused.
+
+**Left out, and why:**
+
+- **API 30 and 33.** Google publishes x86_64 `default` and `google_apis` images for both. But emu's
+  software mode, the path that runs on Linux with KVM, gives the guest graphics over virtio-gpu
+  only. The goldfish pipe in `crates/emu-vmm/src/soft.rs` serves no `opengles` channel. API 29 to
+  33 draw over that channel (`docs/android.md`), so no boot to `sys.boot_completed` is expected.
+  Only API 36 is documented as booting in software mode. `filter` with `api=30` or `api=33` runs
+  them anyway as probes.
+- **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
+  mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
+  against `swiftshader_indirect`, so one tag and shape per API is enough.
+- **No image cache.** Ten images are 10 to 15 GB. That is past the repository's cache budget
+  ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` fails at 9.5 GB), so
+  each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
+  workflow only restores QEMU's entry (`actions/cache/restore`); the build job hands QEMU to the
+  cells as an artifact.
+
+**Cost.** A `build` job builds emu and simee once and uploads them. It builds or restores QEMU
+under `bench-linux.yml`'s cache key. Each cell job then:
+
+- downloads that QEMU;
+- downloads the binaries;
+- provisions its image and the renderer;
+- installs the stock emulator;
+- waits for the runner to settle;
+- runs the benchmark.
+
+The default is 15 rounds per arm, with a 30 s settle and idle window, 20 screenshots, and frame
+pacing in the first 3 rounds only (`--jank 3`). Those are shorter than the nightly's 60 s, 60 s
+and every round. The first full run (run
+[47713627778](https://github.com/kaeawc/simee/actions/runs/47713627778), 2026-12-06, 15 rounds
+requested) measured a round of both arms: 6.3 minutes in `api36-google_apis-2x2048` (15 rounds in
+95 minutes), and in the five other 2x2048 cells the 4-hour job limit came first: `api35-default` hung
+in `simee screenshot` of round 5 (no timeout on the call) and `api34-default` and the others spent
+their time in rounds of about 21 minutes, two 10-minute boot timeouts of emu's boots that never
+completed at API 34. Nothing was written for a cancelled cell. Three changes answer that
+(#2267):
+
+- **Partial results.** `linux-kvm.sh` writes the result file (JSON, host record and
+  `linux-kvm-summary.md`) after every finished round and again at the end, one file overwritten, so
+  a cell that is canceled or times out keeps its rounds, and the cell summary and `summarize.py
+  check` judge them (a result with fewer than 3 rounds is not publishable, as ever). A partial
+  result's note says `PARTIAL: n of N rounds finished`.
+- **A time budget instead of a guessed round time.** The workflow passes `--budget 200` (minutes). A
+  round starts only when the time used plus the longest round so far fits in the budget, so each
+  cell ends at the rounds its own measured round time allows, at most `rounds`, and well inside the
+  job's 240 minutes (the budget leaves the last round's overrun, setup and the summaries). A cell
+  at 9 minutes a round runs all 15; at 21 minutes, 9. The first round always runs. The rounds
+  that ran are in the result (`rounds`) and the note says why the run stopped early.
+- **No hung call.** `simee screenshot`, `adb screencap` and the frame-pacing run are killed after
+  `BENCH_CALL_TIMEOUT` seconds (60; the jank run 300), and a series of calls stops after three
+  failures in a row.
+
+A cell where emu never boots (API 34 above) is a finding, not a timing problem: its rounds are
+`failed` samples and the cell still ends in time.
+
+With `max-parallel: 10`, the 15 cells run in two waves: about 3.5 hours of wall
+time and about 25 runner hours. A push run is canceled by a newer push to the branch. A manual
+run is never canceled.
+
+**Output.** Each cell's job summary has its table: per measure and arm, the median, p95 and number
+of rounds, and simee's median over stock's. It also has `summarize.py check`'s verdict and the
+runner's profile (CPU model, CPUs, memory, hypervisor, kernel, image, load). Each cell's artifact
+is `bench-linux-matrix-cell-<id>`: the `linux-kvm.sh` result and the cell's JSON. The `aggregate`
+job reads every cell that finished and writes one table, cells by measures. Each entry is
+`simee / stock (ratio)`, and a ratio below 1 means simee is lower: faster, smaller or cheaper. The
+table goes in its job summary and in the `bench-linux-matrix` artifact (Markdown and JSON). The
+runner CPU model can differ between cells of one run. Compare a cell's two arms, which shared a
+runner, before comparing cells.
+
+The first run is described above; the run that shows the changes of #2267 working is not made yet
+(`gh workflow run bench-linux-matrix.yml --ref <branch> -f filter="shape=2x2048"`: all six 2x2048
+cells, each with at least 3 finished rounds in `summarize.py check`'s reasons).
+
 ## A section for docs/benchmarks.md
 
 The issue's "done when" asks for a "Linux with KVM (GitHub runner)" section in
@@ -270,8 +375,10 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
 ## Verification
 
 On a host without `/dev/kvm`: `shellcheck` and `shfmt` over `scripts/bench/linux-kvm.sh`,
-`scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals), the runner-profile and summary
-steps run on their own, the percentile helper against `seq`, and `scripts/bench/test-linux-history.sh`.
+`scripts/bench/linux-kvm.sh --dry-run` (the plan, the port refusals; with `--arms "emu stock" --api 35 --tag google_apis` for a matrix cell),
+`python3 -I scripts/bench/linux-matrix.py test` (the plan, the filter and the cell and aggregate tables on fixtures), the runner-profile and summary
+steps run on their own, the percentile helper against `seq`, `scripts/bench/test-linux-history.sh`, and `scripts/bench/test-checkpoint.sh` (the partial result of
+a run killed between rounds, the round budget and the call timeout).
 The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
 [46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669) (2026-11-28, manual) and
 [46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445) (2026-11-30, scheduled)

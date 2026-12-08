@@ -48,6 +48,17 @@ for both is to match the stock tools exactly and then exceed them.
   Callers gate their use the same way (`sim-api`'s `ios.rs` vs `ios_unavailable.rs`).
 - The CLI is a thin front over `sim-api`'s method table: a new device command is an API method
   first, then a CLI subcommand that calls it.
+- Two backends per device capability (owner decision, milestone 21). Every method that does platform
+  work has both:
+  - a stock-tool path: `adb` on Android, `xcrun simctl` on iOS simulators, `devicectl` on physical
+    iOS. It stays working through yearly platform releases.
+  - a native path that needs none of them: emu's console and guest channels, CoreSimulator
+    directly, HID and the framebuffer, simee's own on-device helpers. It gives control and speed.
+
+  Both sit behind one method with `backend: auto|native|stock`. `auto` prefers native and falls
+  back to stock where native is unavailable on that device or OS version. The result says which
+  path ran. A test runs the method both ways and checks they agree. A method missing one path says
+  so in its `help` and has an issue for the other.
 - The MCP server (`crates/sim-mcp`) is another thin front over the method table: a new API method
   is a tool with no code in `sim-mcp`. Give a new parameter name its type in `sim-api`'s
   `schema.rs` (a test names the ones missing), put a method that can run for many seconds in
@@ -176,6 +187,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
+- `ondevice`: what runs inside a device: the Android Gradle build and the iOS xcodegen project, MIT; modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
@@ -183,6 +195,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
-  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).
+  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),
+  `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`).
   Android: `docs/android.md` (status, provisioning, benchmarks, performance notes),
   `docs/reference/stock-board.md`, `docs/design/desktop-and-display.md`, `docs/roadmap-android.md`.
