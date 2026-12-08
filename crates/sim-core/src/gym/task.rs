@@ -11,6 +11,17 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use serde_saphyr::Spanned;
 
+use crate::form_factor::{FormFactor, Kind};
+use crate::platform::Platform;
+
+/// The most words a `sentence` draws, parameters a task declares, values a `choice` lists and checks
+/// a task has. A task file is data from outside; these keep one line from making generation or
+/// evaluation allocate without bound.
+pub const MAX_WORDS: u32 = 100;
+pub const MAX_PARAMS: usize = 64;
+pub const MAX_CHOICES: usize = 1000;
+pub const MAX_CHECKS: usize = 100;
+
 /// A parse or validation failure, with the 1-based position it is about (0 when unknown).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskError {
@@ -27,20 +38,13 @@ impl fmt::Display for TaskError {
 
 impl std::error::Error for TaskError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Platform {
-    Android,
-    Ios,
-}
-
 /// The broker's requirement model, as far as a task states it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
     pub platform: Option<Platform>,
     pub api: Option<u32>,
-    pub form_factor: Option<String>,
+    pub form_factor: Option<FormFactor>,
 }
 
 /// How a parameter's value is drawn from the episode's seed.
@@ -308,7 +312,7 @@ struct Raw {
     id: Spanned<String>,
     platforms: Spanned<Vec<Platform>>,
     #[serde(default)]
-    requirements: Requirements,
+    requirements: Option<Spanned<Requirements>>,
     #[serde(default)]
     params: BTreeMap<String, ParamSpec>,
     goal: Spanned<String>,
@@ -355,8 +359,28 @@ impl Raw {
         if self.platforms.value.is_empty() {
             return Err(at(&self.platforms, "a task names at least one platform"));
         }
+        // Each platform the task names must have a device of the form factor it asks for
+        // (phone unless `requirements` says), as `Kind::new` explains.
+        let requirements = self.requirements.as_ref().map(|r| r.value.clone()).unwrap_or_default();
+        let form_factor = requirements.form_factor.unwrap_or(FormFactor::Phone);
+        for platform in &self.platforms.value {
+            if let Err(e) = Kind::new(*platform, form_factor) {
+                return Err(match &self.requirements {
+                    Some(r) => at(r, e.to_string()),
+                    None => at(&self.platforms, e.to_string()),
+                });
+            }
+        }
+        if let (Some(p), Some(r)) = (requirements.platform, &self.requirements)
+            && !self.platforms.value.contains(&p)
+        {
+            return Err(at(r, format!("requirements name {}, which `platforms` doesn't list", p.as_str())));
+        }
         if self.budget.steps == 0 || self.budget.seconds == 0 {
             return Err(at(&self.goal, "budget steps and seconds must be above zero"));
+        }
+        if self.params.len() > MAX_PARAMS {
+            return Err(at(&self.goal, format!("a task declares at most {MAX_PARAMS} parameters")));
         }
         for (name, spec) in &self.params {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -405,13 +429,16 @@ impl Raw {
         if self.success.value.is_empty() {
             return Err(at(&self.success, "a task has at least one success check"));
         }
+        if self.success.value.len() + self.precondition.len() > MAX_CHECKS {
+            return Err(at(&self.success, format!("a task has at most {MAX_CHECKS} checks")));
+        }
         let success = parse_checks(&self.success.value)?;
         let precondition = parse_checks(&self.precondition)?;
 
         Ok(Task {
             id: self.id.value,
             platforms: self.platforms.value,
-            requirements: self.requirements,
+            requirements,
             params: self.params,
             goal: self.goal.value,
             fixture: Fixture { base, apps: self.fixture.apps, steps },
@@ -425,11 +452,14 @@ impl Raw {
 
 fn validate_spec(name: &str, spec: &ParamSpec) -> Result<(), String> {
     match spec {
+        ParamSpec::Sentence { words } if words[1] > MAX_WORDS => Err(format!("parameter `{name}`: words has at most {MAX_WORDS} words")),
         ParamSpec::Sentence { words } if words[0] == 0 || words[0] > words[1] => {
             Err(format!("parameter `{name}`: words is [min, max] with 1 <= min <= max"))
         }
         ParamSpec::Int { range } if range[0] > range[1] => Err(format!("parameter `{name}`: range is [lo, hi] with lo <= hi")),
-        ParamSpec::Choice { values } if values.is_empty() => Err(format!("parameter `{name}`: choice needs values")),
+        ParamSpec::Choice { values } if values.is_empty() || values.len() > MAX_CHOICES => {
+            Err(format!("parameter `{name}`: choice has 1 to {MAX_CHOICES} values"))
+        }
         _ => Ok(()),
     }
 }
@@ -528,10 +558,23 @@ impl Params {
         Params { values }
     }
 
-    /// Params from fixed values (a replayed episode, or a test): each name maps to its text.
+    /// Params as `to_json` recorded them: `name` for a parameter's text, `name.field` for a
+    /// person's `name` and `phone`. A replayed episode renders exactly what the first did.
     pub fn from_texts<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Params {
-        let values = texts.into_iter().map(|(k, v)| (k.to_string(), BTreeMap::from([(String::new(), v.to_string())]))).collect();
+        let mut values: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for (key, text) in texts {
+            let (name, field) = key.split_once('.').unwrap_or((key, ""));
+            values.entry(name.to_string()).or_default().insert(field.to_string(), text.to_string());
+        }
         Params { values }
+    }
+
+    /// [`from_texts`](Params::from_texts) over a recorded `to_json` object; `None` when it isn't
+    /// an object of strings.
+    pub fn from_json(v: &Value) -> Option<Params> {
+        let m = v.as_object()?;
+        let texts: Vec<(&str, &str)> = m.iter().map(|(k, v)| v.as_str().map(|t| (k.as_str(), t))).collect::<Option<_>>()?;
+        Some(Params::from_texts(texts))
     }
 
     /// `{name}` as the text of every parameter, with a person's fields as `name.field`: what an

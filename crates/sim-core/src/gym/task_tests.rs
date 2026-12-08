@@ -159,3 +159,40 @@ fn render_handles_braces_and_values() {
     assert_eq!(p.render_value(&v).unwrap(), serde_json::json!({"a": ["1", 2], "b": {"c": "11"}}));
     assert_eq!(p.to_json(), serde_json::json!({"x": "1"}));
 }
+
+#[test]
+fn recorded_params_replay_to_the_same_texts() {
+    let t = Task::parse(SMS).unwrap();
+    let drawn = Params::generate(&t, 11);
+    let recorded = drawn.to_json();
+    assert!(recorded["contact.phone"].is_string());
+    let replay = Params::from_json(&recorded).unwrap();
+    for template in ["{contact}", "{contact.name}", "{contact.phone}", "{body}"] {
+        assert_eq!(replay.render(template).unwrap(), drawn.render(template).unwrap(), "{template}");
+    }
+    assert_eq!(replay.to_json(), recorded);
+    assert_eq!(Params::from_json(&serde_json::json!({"x": [1]})), None);
+}
+
+#[test]
+fn platforms_and_form_factor_are_checked_as_a_kind() {
+    let e = err(&SMS.replace("form_factor: phone", "form_factor: flipbook"));
+    assert!(e.line > 0, "{e}");
+    let e = err(&SMS.replace("platform: android", "platform: ios").replace("[android, ios]", "[android]"));
+    assert!(e.message.contains("doesn't list"), "{e}");
+    assert!(Task::parse(&SMS.replace("form_factor: phone", "form_factor: tablet")).is_ok());
+    // Without `requirements` the task needs phones, which both platforms have.
+    assert!(Task::parse(&SMS.replace("requirements: {platform: android, api: 36, form_factor: phone}\n", "")).is_ok());
+}
+
+#[test]
+fn sizes_are_capped() {
+    let e = err(&SMS.replace("words: [3, 8]", "words: [3, 4000000000]"));
+    assert!(e.message.contains("at most 100 words"), "{e}");
+    let many: String = (0..=MAX_CHOICES).map(|i| format!("v{i},")).collect();
+    let e = err(&SMS.replace("body: {kind: sentence, words: [3, 8]}", &format!("body: {{kind: choice, values: [{many}]}}")));
+    assert!(e.message.contains("1 to 1000 values"), "{e}");
+    let params: String = (0..=MAX_PARAMS).map(|i| format!("  p{i}: {{kind: int, range: [0, 1]}}\n")).collect();
+    let e = err(&SMS.replace("  body: {kind: sentence, words: [3, 8]}\n", &params));
+    assert!(e.message.contains("at most 64 parameters"), "{e}");
+}

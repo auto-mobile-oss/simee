@@ -50,5 +50,7 @@ Each check is an object with one key, its kind. Every kind maps to an existing r
 | `answer` | exactly one of `equals`, `matches` | the agent's final text |
 | `judge` | `rubric` | an LLM; reported apart from the rest |
 
-Unknown keys are errors. Fixture steps are a method name plus its arguments; the plan format
+Unknown keys are errors. `requirements.form_factor` is a form factor name, checked with `Kind::new` against each listed platform. Caps: a sentence has at most 100 words, a task 64 parameters, a choice 1000 values and 100 checks.
+
+A replayed episode: `Params::from_json` takes the `params` an episode recorded and renders the same texts. Fixture steps are a method name plus its arguments; the plan format
 (#2467) will run them through the dispatcher once it exists.
