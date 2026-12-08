@@ -679,3 +679,110 @@ fn automation_rides_on_every_ios_frame_and_is_absent_on_android() {
     assert!(!serde_json::to_value(&android).expect("json").as_object().expect("object").contains_key("automation"));
     assert!(!serde_json::to_value(base().observe().expect("typed")).expect("json").as_object().expect("object").contains_key("automation"));
 }
+
+// ---- Generated frames -------------------------------------------------------------------------
+
+/// A xorshift64 stream: the generated tests need no dependency and replay from their seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A tree of up to 24 nodes drawn from a pool of 30 keys, so two draws share keys that moved,
+/// changed or went. Each node's parent is an earlier node, so it is a tree.
+fn random_tree(rng: &mut Rng) -> Value {
+    let count = 1 + rng.below(24) as usize;
+    let mut keys: Vec<u64> = (0..30).collect();
+    for i in (1..keys.len()).rev() {
+        keys.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for i in 1..count {
+        kids[rng.below(i as u64) as usize].push(i);
+    }
+    fn build(i: usize, keys: &[u64], kids: &[Vec<usize>], rng: &mut Rng) -> Value {
+        let label = format!("L{}", rng.below(3));
+        let y = rng.below(4) as i32 * 10;
+        let children = kids[i].iter().map(|&k| build(k, keys, kids, rng)).collect();
+        node(&format!("k{}", keys[i]), &label, y, children)
+    }
+    build(0, &keys, &kids, rng)
+}
+
+/// A frame of one to three windows, some of which have no tree, and a focus on the first window's root or none.
+fn random_frame(rng: &mut Rng, seq: u64) -> Frame {
+    let kinds = ["app", "system", "keyboard"];
+    let mut ids: Vec<i64> = vec![3, 5, 8, 13];
+    for i in (1..ids.len()).rev() {
+        ids.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    let count = 1 + rng.below(3) as usize;
+    let windows: Vec<Value> = ids[..count]
+        .iter()
+        .map(|&id| {
+            let root = (rng.below(5) != 0).then(|| random_tree(rng));
+            window(id, kinds[rng.below(3) as usize], rng.below(4) as i64, root)
+        })
+        .collect();
+    let root_key = windows[0]["root"]["key"].clone();
+    let focus = if rng.below(2) == 0 || root_key.is_null() { Value::Null } else { json!({ "window": ids[0], "node": root_key }) };
+    Frame::new(&frame_value(seq, windows, focus)).expect("generated frame")
+}
+
+/// Where two values first differ, as a path with both sides: a failing generated round names it.
+fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => x
+            .keys()
+            .chain(y.keys())
+            .find_map(|k| first_difference(&format!("{path}/{k}"), x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null))),
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            x.iter().zip(y).enumerate().find_map(|(i, (p, q))| first_difference(&format!("{path}/{i}"), p, q))
+        }
+        _ => (a != b).then(|| format!("{path}: {a} != {b}")),
+    }
+}
+
+#[test]
+fn any_diff_applied_to_its_base_gives_the_target() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for round in 0..60 {
+        let (a, b) = (random_frame(&mut rng, 1), random_frame(&mut rng, 2));
+        let d = a.diff(&b);
+        // As it travels.
+        let sent: DiffFrame = serde_json::from_str(&serde_json::to_string(&d).expect("json")).expect("parse");
+        let mut got = a.clone();
+        got.apply(&sent).unwrap_or_else(|e| panic!("round {round}: {e}"));
+        if let Some(at) = first_difference("", &got.to_value(), &b.to_value()) {
+            panic!("round {round}: {at}");
+        }
+        got.verify().unwrap_or_else(|e| panic!("round {round}: {e}"));
+        assert!(b.diff(&got).is_empty(), "round {round}: nothing left to send");
+    }
+}
+
+#[test]
+fn any_diff_is_refused_by_a_receiver_holding_another_read() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for round in 0..100 {
+        let (a, b) = (random_frame(&mut rng, 1), random_frame(&mut rng, 2));
+        let d = a.diff(&b);
+        let mut wrong = DiffFrame { base_seq: d.base_seq + 1, ..d.clone() };
+        let mut held = a.clone();
+        assert!(held.apply(&wrong).is_err(), "round {round}: a base_seq it doesn't hold");
+        same(&held, &a);
+        wrong = DiffFrame { epoch: "other".into(), ..d };
+        assert!(held.apply(&wrong).is_err(), "round {round}: another epoch");
+        same(&held, &a);
+    }
+}
