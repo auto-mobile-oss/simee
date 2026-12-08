@@ -4,7 +4,6 @@ plugins {
 
 android {
   namespace = "dev.simee.ondevice.placeholder"
-  compileSdk = libs.versions.android.compileSdk.get().toInt()
 
   defaultConfig {
     applicationId = "dev.simee.ondevice.placeholder"

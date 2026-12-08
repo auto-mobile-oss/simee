@@ -4,7 +4,8 @@
 #   scripts/ondevice-build.sh [--out DIR] [android] [ios]   # default: every platform this host can build
 #
 #   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
-#            DIR/android/. Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
+#            DIR/android/<module path, / as ->-debug.apk (playground/app: playground-app-debug.apk).
+#            Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
 #            ANDROID_SDK_ROOT, or the SDK Android Studio installs).
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
 #            simulator; DerivedData goes to DIR/ios/DerivedData, and the host app, the UI-test
@@ -65,10 +66,15 @@ build_android() {
   fi
   (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain assembleDebug) >&2
   mkdir -p "$out/android"
-  local apk
+  # <module path with / as ->-debug.apk, so `playground/app` is playground-app-debug.apk and no two
+  # modules' `app-debug.apk` collide.
+  local apk module name
   while IFS= read -r apk; do
-    cp "$apk" "$out/android/"
-    echo "android-apk $out/android/$(basename "$apk")"
+    module=${apk#"$root/ondevice/android/"}
+    module=${module%/build/outputs/apk/debug/*}
+    name=${module//\//-}-debug.apk
+    cp "$apk" "$out/android/$name"
+    echo "android-apk $out/android/$name"
   done < <(find "$root/ondevice/android" -path '*/build/outputs/apk/debug/*.apk' -type f | sort)
 }
 

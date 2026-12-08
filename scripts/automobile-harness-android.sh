@@ -9,6 +9,12 @@
 # The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile, and runs from source (bun src/index.ts).
 # HARNESS_ONLY=<regex> limits the run to matching tool lines.
 #
+# Fixture apps (ondevice/android, docs/development.md "On-device projects"): an attached device
+# gets the APKs `scripts/ondevice-build.sh android` wrote to $SIMEE_FIXTURES_DIR (default
+# ondevice/out/android) whose names match HARNESS_FIXTURES (an extended regex, default
+# `^playground-app-`; `.` installs every one). No APKs there is a note, never a failure; an install
+# that fails is a note too, since a fixture can need a form factor this device isn't (wear, tv).
+#
 # The audio tools (captureAudio, injectAudioInput) need emu's gRPC service, which is off unless
 # asked for: a device AutoMobile boots here gets SIMEE_EMU_GRPC=1; a running one must have been
 # started with `-grpc <port>` or SIMEE_EMU_GRPC=1 (its running-instance file then has grpc.port).
@@ -37,6 +43,30 @@ else
     echo "note: $target advertises no gRPC service; captureAudio and injectAudioInput need emu started with -grpc <port> or SIMEE_EMU_GRPC=1" >&2
   fi
 fi
+
+# Installs the built fixture APKs on an attached device, through adb: the one stock-tool step here,
+# for a device AutoMobile hasn't acquired yet (an @avd target has no serial until it boots).
+install_fixtures() {
+  local serial=$1 dir=${SIMEE_FIXTURES_DIR:-$repo/ondevice/out/android} want=${HARNESS_FIXTURES:-^playground-app-}
+  local adb=${ADB:-} apk n=0
+  [ -n "$adb" ] || adb=$(command -v adb || echo "${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb")
+  [ -x "$adb" ] || {
+    echo "note: no adb: fixtures not installed" >&2
+    return 0
+  }
+  for apk in "$dir"/*.apk; do
+    [ -e "$apk" ] || continue
+    [[ "$(basename "$apk")" =~ $want ]] || continue
+    n=$((n + 1))
+    if "$adb" -s "$serial" install -r -t "$apk" >/dev/null 2>&1; then
+      echo "fixture: installed $(basename "$apk")"
+    else
+      echo "note: $(basename "$apk") did not install on $serial" >&2
+    fi
+  done
+  [ "$n" -gt 0 ] || echo "note: no fixture APKs matching $want in $dir (scripts/ondevice-build.sh android)" >&2
+}
+[[ "$target" == @* ]] || install_fixtures "$target"
 
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
 # shellcheck source=automobile-daemon.sh

@@ -18,7 +18,7 @@ __pycache__/
 /ondevice/android/.kotlin
 /ondevice/android/local.properties
 /ondevice/android/build
-/ondevice/android/*/build
+/ondevice/android/**/build
 /ondevice/ios/*.xcodeproj
 /ondevice/ios/DerivedData
 /ondevice/ios/build
