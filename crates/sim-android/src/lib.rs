@@ -2412,7 +2412,7 @@ enum Probe {
 }
 
 /// Whether a running instance has finished booting.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn booted(r: &Running, adb: Option<&Path>) -> bool {
     probe(r, adb, ADB_PROBE_LIMIT) == Probe::Booted
 }

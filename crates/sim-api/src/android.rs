@@ -19,32 +19,29 @@ use crate::params::{
 };
 
 /// The SDK and AVD home, read from the environment on first use.
-#[derive(Default)]
 pub struct Session {
     android: Option<Android>,
-    /// Whether `create` and `boot` refuse an image this host can't run. Tests make AVDs of either
-    /// architecture on any host, so only a test of the refusal turns this on.
-    #[cfg(test)]
-    pub(crate) check_guest: bool,
+    /// Whether `create` and `boot` refuse an image this host can't run. A session over a chosen SDK
+    /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
+    /// architecture on any host, so it doesn't.
+    check_guest: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session { android: None, check_guest: true }
+    }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session {
-            android: Some(android),
-            #[cfg(test)]
-            check_guest: false,
-        }
+        Session { android: Some(android), check_guest: false }
     }
 
     /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
-    /// `SIMEE_ANY_GUEST=1` turns the refusal off, for an `emu` that runs what this host's doesn't
-    /// and for tests that make AVDs of either architecture.
+    /// `SIMEE_ANY_GUEST=1` turns the refusal off, for an `emu` that runs what this host's doesn't.
     pub(crate) fn checks_guest(&self) -> bool {
-        #[cfg(test)]
-        return self.check_guest;
-        #[cfg(not(test))]
-        std::env::var_os("SIMEE_ANY_GUEST").is_none_or(|v| v.is_empty() || v == "0")
+        self.check_guest && std::env::var_os("SIMEE_ANY_GUEST").is_none_or(|v| v.is_empty() || v == "0")
     }
 
     pub fn backend(&mut self) -> &Android {
