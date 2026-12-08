@@ -485,7 +485,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",

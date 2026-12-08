@@ -84,7 +84,8 @@ pub fn refuse_on_bypass(method: &str, p: &Value, why: &str) -> Result<(), String
 /// Runs `method` on a `platform` device by the `backend` its parameters ask for. `native` and
 /// `stock` are its two paths, each a `(check, act)` pair given `ctx` (`sim_core::backend::run`):
 /// the check looks before anything reaches the device, and only its error lets a mutating method
-/// fall back. `os` gives the device's OS major version, read only when a declared path has a
+/// fall back. A `check` must therefore do no device work: only that convention keeps the fallback
+/// of a mutating method safe, since a check that touched the device could act and then fail. `os` gives the device's OS major version, read only when a declared path has a
 /// minimum. An object result carries `backend_used` and, after a fallback, `fallback_reason`. A
 /// method not declared on `platform` runs native only.
 #[allow(clippy::type_complexity)]
