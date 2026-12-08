@@ -1,7 +1,8 @@
 //! `app_info {device, bundle_id}` (#2443): one installed app's version and build, install time,
 //! SDK levels, debuggability, signing, entry points and deep links. Two backends (#2428):
-//! Android's stock path is adb (`dumpsys package` and the base APK's signing block, read in three
-//! small ranges); its native path (the APK read over emu's guest channel) doesn't exist yet. iOS's
+//! Android's read the same things (`dumpsys package`, `pm path`, and the base APK's signing block
+//! in three small `exec-out` ranges), native over simee's own adb client (no `adb` binary, no adb
+//! server; only for a device simee's emu runs), stock through the `adb` binary. iOS's
 //! native path finds the app's bundle container on the host by its metadata, its stock path asks
 //! `xcrun simctl get_app_container`; both then read the same bundle ([`ios_bundle`]). The
 //! parsing is `sim_core::app_info`'s, `apk_sign`'s and `codesign`'s. The iOS half is called only
@@ -14,10 +15,6 @@ use serde_json::{Value, json};
 use crate::params::need_str;
 use crate::prefs::plist::Plist;
 
-/// Why Android has no native path yet: what `backend: native` answers.
-pub(crate) const ANDROID_NATIVE_MISSING: &str =
-    "app_info has no native path on Android yet (the APK read over emu's guest channel); use backend stock or auto";
-
 /// The package `p` names (`bundle_id`, or `package` as `app_export` takes it).
 pub(crate) fn package(p: &Value) -> Result<&str, String> {
     match p.get("bundle_id").and_then(Value::as_str) {
@@ -26,9 +23,10 @@ pub(crate) fn package(p: &Value) -> Result<&str, String> {
     }
 }
 
-/// Android's stock path: what adb reads, parsed.
-pub(crate) fn android_stock(android: &sim_android::Android, d: &sim_android::Device, package: &str) -> Result<Value, String> {
-    let sources = d.adb(android)?.app_sources(package)?;
+/// Android's answer from what `adb` reads, parsed: either path's ([`sim_android::Device::adb_native`]
+/// or [`sim_android::Device::adb_stock`]).
+pub(crate) fn android(adb: &sim_android::apps::Adb, package: &str) -> Result<Value, String> {
+    let sources = adb.app_sources(package)?;
     let pkg = sim_core::app_info::parse_dumpsys_package(&sources.dumpsys, package)
         .ok_or_else(|| format!("`dumpsys package {package}` has no section for it"))?;
     let signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();

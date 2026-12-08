@@ -386,7 +386,9 @@ fn a_device_without_shell_v2_gets_the_old_shell_service() {
 #[test]
 fn exec_returns_raw_output() {
     let adbd = FakeAdbd::start(Opts::default());
-    assert_eq!(adbd.client().exec_out("echo raw", LIMIT).expect("exec"), b"raw\n");
+    assert_eq!(adbd.client().exec_out("echo raw", 64, LIMIT).expect("exec"), b"raw\n");
+    let e = adbd.client().exec_out("echo raw", 2, LIMIT).expect_err("over its cap");
+    assert!(matches!(&e, OpError::Failed(m) if m.contains("more than the 2 bytes")), "{}", e.message());
 }
 
 #[test]
