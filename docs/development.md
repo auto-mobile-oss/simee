@@ -714,6 +714,17 @@ as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
 
+**Merge queue.** `ci.yml` also runs on `merge_group`, so main can require `ci-ok` through a
+ruleset with the merge queue on. A group runs what its pull requests would: `ci-scope.py range`
+gives the `changes` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
+pull requests queued ahead put it more than a commit back), and the macOS `lint-test` runs as on a
+pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
+group's payload names no author to check). A group's run is never canceled by a newer one (the
+queue drops groups itself), saves no cache entry (its ref is the group's, not main) and starts no
+`cache-prune.yml` run. The other workflows keep their `paths` filters, which `merge_group` doesn't
+support, so they don't run on it; they run again on main after the merge, and none of them is a
+required check.
+
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
 (about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
@@ -760,8 +771,11 @@ dependencies (#1768). The rules:
   `target/debug`, which rust-cache saved beside `target/ci`: a quarter of a desktop entry
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
-- A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
-  build (769 MB, 13 min cold, 2 min warm) runs only in the nightly run, and
+- A build that runs rarely and is cheap enough cold gets no entry: `lint-intel` (nightly and
+  manual runs only) restores and saves nothing, neither its `macos-x86_64` rust-cache entry nor
+  the rust-toolchain action's Intel `rustup-*` entry (Apple silicon only), since the nightly-only
+  entries evicted pull requests' with the cache at 9.6 to 11.3 GB (2026-12-08); its Intel desktop
+  build (769 MB, 13 min cold, 2 min warm) had none before that, and
   `release.yml`'s desktop builds run every few days, at a version bump. Add an
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
