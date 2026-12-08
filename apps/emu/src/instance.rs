@@ -439,6 +439,11 @@ impl Instance {
         if let Some(Err(why)) = &plan.system_ca {
             eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
         }
+        if hda_ignores_host_audio(plan.hda, opts) {
+            eprintln!(
+                "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
+            );
+        }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
@@ -923,6 +928,12 @@ pub struct BootPlan {
 
 impl BootPlan {
     pub fn new(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>) -> BootPlan {
+        Self::with_hda_override(avd, opts, renderer, std::env::var("EMU_INTEL_HDA").ok().as_deref())
+    }
+
+    /// [`BootPlan::new`] with the `EMU_INTEL_HDA` override passed in (tests inject it instead of
+    /// reading the shell's).
+    fn with_hda_override(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, hda_override: Option<&str>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
         let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
@@ -958,7 +969,7 @@ impl BootPlan {
             screen: avd.lcd(),
             renderer,
             sound: virtio_snd,
-            hda: intel_hda(avd, virtio_snd),
+            hda: intel_hda(avd, virtio_snd, hda_override),
             xr,
             car,
             sensor_mask: avd.sensor_mask(),
@@ -1222,15 +1233,21 @@ fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
     api == Some(30) && !hda
 }
 
+/// Whether `-allow-host-audio` asks for something the Intel HDA card can't do yet: its capture
+/// stream has no host microphone source (#2269), only injected audio or silence.
+fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
+    hda && opts.allow_host_audio && !opts.no_audio
+}
+
 /// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
 /// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
 /// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
 /// it out, `1` adds it to any other arm64 image without virtio-snd.
-fn intel_hda(avd: &Avd, virtio_snd: bool) -> bool {
+fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     let fits = !avd.is_x86_64() && !virtio_snd;
-    match std::env::var("EMU_INTEL_HDA").as_deref() {
-        Ok("0" | "off" | "no") => false,
-        Ok("1" | "on" | "yes") => fits,
+    match hda_override {
+        Some("0" | "off" | "no") => false,
+        Some("1" | "on" | "yes") => fits,
         _ => fits && matches!(avd.api_level(), Some(29 | 30)),
     }
 }
@@ -1773,7 +1790,8 @@ mod tests {
         add_image(&s, "r", 30, "");
         add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
         add_image(&s, "u", 34, "VirtioSndCard = on\n");
-        let p = |name: &str| plan(&s, name);
+        // The shell's EMU_INTEL_HDA must not reach the test: the override is injected.
+        let p = |name: &str| BootPlan::with_hda_override(&s.env.load(name).expect("load"), &Opts::default(), None, None);
         assert_eq!((p("q").hda, p("r").hda), (true, true));
         for name in ["s", "u", "phone", "car", "glasses"] {
             let plan = p(name);
@@ -1786,9 +1804,20 @@ mod tests {
         assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
         assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
         assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
+        let off = |name: &str| BootPlan::with_hda_override(&s.env.load(name).expect("load"), &Opts::default(), None, Some("0"));
+        assert!(!off("q").hda && !off("r").hda, "EMU_INTEL_HDA=0 leaves the card out");
         // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
         assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
         assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");
+    }
+
+    #[test]
+    fn hda_notice_only_when_host_audio_is_asked_for_on_the_card() {
+        let ask = Opts { allow_host_audio: true, ..Opts::default() };
+        assert!(hda_ignores_host_audio(true, &ask));
+        assert!(!hda_ignores_host_audio(false, &ask), "no card, no notice");
+        assert!(!hda_ignores_host_audio(true, &Opts::default()), "host audio not asked for");
+        assert!(!hda_ignores_host_audio(true, &Opts { no_audio: true, ..ask }), "-no-audio wins");
     }
 
     #[test]
