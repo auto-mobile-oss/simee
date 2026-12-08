@@ -1810,6 +1810,12 @@ fn screenshot_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> 
     if let Some(path) = str_param(p, "path") {
         crate::params::shot_path_ready(path)?;
     }
+    booted_with_simctl(s, p)
+}
+
+/// The device `p` names, booted, and an `xcrun` that has `simctl` (the Command Line Tools have
+/// none): what a stock path (#2428) needs before it runs.
+fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
     let d = s.device(p)?;
     if d.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", d.info().name));
@@ -1823,6 +1829,24 @@ fn screenshot_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> 
             .into());
     }
     Ok(d)
+}
+
+/// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
+/// device's own set), then the bundle it names read as the native path reads it.
+fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
+    let id = need_str(p, "bundle_id")?;
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd.args(["get_app_container", &d.info().udid, id, "app"]);
+    let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
+    if out.code != Some(0) {
+        return Err(format!("simctl get_app_container: {}", out.stderr.trim()));
+    }
+    crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
 }
 
 /// `screenshot`'s stock path (#2428): `xcrun simctl io <udid> screenshot --type=png` (in the
@@ -4330,6 +4354,16 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
     Ok(import_json(&udid, from, &done.manifest, &done.applied, &done.skipped, done.installed, None))
 }
 
+/// `runtimes` with the next step for each unavailable one (#2379): another installed Xcode that
+/// runs it, a service restart for an image that isn't mounted, or a download. Apple's reason is
+/// always there (in-process); the fix asks simctl under each installed Xcode, so only when `detail`
+/// (`explain: true`, or an error naming the runtime) or nothing is usable
+/// ([`sim_core::runtime_why::explain`]).
+fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> Vec<sim_core::device::RuntimeInfo> {
+    sim_core::runtime_why::explain(&mut runtimes, detail, crate::tooling::apple::runtime_hints);
+    runtimes
+}
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
@@ -4340,7 +4374,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s.ctx()?.devices().map_err(err)?.iter().map(Device::info).filter(|d| !booted || d.state == DeviceState::Booted).collect();
             serde_json::to_value(list).map_err(err)
         }
-        "runtimes" => serde_json::to_value(s.ctx()?.runtimes().map_err(err)?).map_err(err),
+        "runtimes" => {
+            let detail = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+            serde_json::to_value(explained(s.ctx()?.runtimes().map_err(err)?, detail)).map_err(err)
+        }
         "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
             let device_type = need_str(p, "device_type")?;
@@ -4365,7 +4402,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 Some(query) => {
                     let os = ios_family(ff);
                     let found = sim_core::device::resolve_runtime(&runtimes, query, os)
-                        .ok_or_else(|| sim_core::device::runtime_not_installed(&runtimes, query))?;
+                        .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone(), true), query))?;
                     (
                         found.identifier.clone(),
                         (!found.identifier.eq_ignore_ascii_case(query) && !found.name.eq_ignore_ascii_case(query))
@@ -4376,11 +4413,25 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     let found = sim_core::device::default_runtime(&runtimes, ff).ok_or_else(|| {
                         let list: Vec<String> =
                             runtimes.iter().filter(|r| r.available).map(|r| format!("{} ({})", r.name, r.identifier)).collect();
+                        let fits = |r: &&sim_core::device::RuntimeInfo| {
+                            sim_core::form_factor::runtime_fits(
+                                sim_core::platform::Platform::Ios,
+                                ff.unwrap_or(sim_core::form_factor::FormFactor::Phone),
+                                &r.identifier,
+                            )
+                        };
+                        let off: Vec<String> = explained(runtimes.clone(), true)
+                            .iter()
+                            .filter(|r| !r.available)
+                            .filter(fits)
+                            .map(sim_core::runtime_why::describe)
+                            .collect();
                         format!(
-                            "no installed {} runtime runs `{device_type}`; installed: {}. `simee runtimes` lists them; \
+                            "no installed {} runtime runs `{device_type}`; installed: {}{}. `simee runtimes` lists them; \
                              `simee tooling setup` or Xcode's Settings > Components downloads one",
                             ios_family(ff),
-                            if list.is_empty() { "none".to_owned() } else { list.join(", ") }
+                            if list.is_empty() { "none".to_owned() } else { list.join(", ") },
+                            if off.is_empty() { String::new() } else { format!("; installed but unavailable: {}", off.join(", ")) }
                         )
                     })?;
                     (found.identifier.clone(), Some(found.name.clone()))
@@ -4520,6 +4571,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "import" => import(s, p),
         "app_export" | "app_import" => app_bundle(s, method, p),
+        // Two backends (#2428, #2443): native finds the bundle container on the host, stock asks
+        // `simctl get_app_container`; both read the same bundle.
+        "app_info" => crate::backend::run(
+            "app_info",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (
+                |s: &mut Session| {
+                    need_str(p, "bundle_id")?;
+                    let data = s.device(p)?.data_path();
+                    crate::app_info::ios_native_find(Path::new(&data), p)
+                },
+                |_: &mut Session, app: std::path::PathBuf| crate::app_info::ios_bundle(&app, need_str(p, "bundle_id")?),
+            ),
+            (
+                |s: &mut Session| {
+                    need_str(p, "bundle_id")?;
+                    booted_with_simctl(s, p)
+                },
+                |_: &mut Session, d: Device| app_info_stock(&d, p),
+            ),
+        ),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
         "shutdown" | "erase" => {
             let d = s.device(p)?;

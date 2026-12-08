@@ -881,6 +881,19 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
+        // One app's version, SDKs, signing, filters and deep links (#2443): adb's path only so far.
+        "app_info" => crate::backend::run(
+            "app_info",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
+                |_: &mut (), ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
+            ),
+            (|_: &mut ()| crate::app_info::package(p), |_: &mut (), package: &str| crate::app_info::android_stock(&android, &d, package)),
+        ),
         "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
@@ -910,6 +923,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
@@ -1128,7 +1142,9 @@ mod tests {
             "screenshot" => json!({}),
             "settings" => json!({"action": "list", "namespace": "system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
+            "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
+            "connectivity" => json!({}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1139,7 +1155,9 @@ mod tests {
     fn every_declared_android_method_says_which_backend_ran() {
         let (mut s, root, _adb, _emulator) = session("backends");
         for (method, platform, native, stock) in crate::backend::DECLARED {
-            if *platform != sim_core::platform::Platform::Android {
+            // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
+            // `connectivity_answers_by_either_backend` covers it.
+            if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
                 continue;
             }
             let both = native.exists() && stock.exists();
@@ -1174,6 +1192,24 @@ mod tests {
         assert!(e.contains("backend native"), "{e}");
         let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
         assert!(e.contains("system|secure|global"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `connectivity` (#2445) answers through `backend::run` on the stock path (the fake adb's shell
+    /// has no `svc`, so every reading is null), names the path that ran, and refuses a bad toggle
+    /// before the device; the native path is simee's adb client, which the fake emulator runs no
+    /// adbd for, so it fails reaching the guest rather than answering from another path.
+    #[test]
+    fn connectivity_answers_by_either_backend() {
+        let (mut s, root, _adb, _emulator) = session("connectivity");
+        let out = run(&mut s, "connectivity", json!({"backend": "stock"})).expect("stock");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["airplane"], Value::Null, "the fake guest has no settings: {out}");
+        assert_eq!(out["commands"], json!([]));
+        let e = run(&mut s, "connectivity", json!({"wifi": "on"})).expect_err("not a boolean");
+        assert_eq!(e, "`wifi` must be true or false, not \"on\"");
+        let e = run(&mut s, "connectivity", json!({"backend": "fast"})).expect_err("not a backend");
+        assert!(e.contains("auto|native|stock") || e.contains("backend"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1221,6 +1257,37 @@ mod tests {
         assert!(e.contains("`hold_ms`") && e.contains("android_keycode"), "{e}");
         let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
         assert!(e.contains("not both"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_info` (#2443) over adb: `dumpsys package` and the base APK's signing block, read in
+    /// three ranges; `backend: native` is refused until it exists, and auto runs stock.
+    #[test]
+    fn app_info_reads_dumpsys_and_the_signing_block() {
+        let (mut s, root, adb, _emulator) = session("appinfo");
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(
+            tools.join("dumpsys.package"),
+            "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n        8e1f2a3 com.example.app/.MainActivity filter 5a6b7c8\n          Action: \"android.intent.action.MAIN\"\n          Category: \"android.intent.category.LAUNCHER\"\n\nPackages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=42 minSdk=24 targetSdk=34\n    versionName=1.4.2\n    flags=[ DEBUGGABLE HAS_CODE ]\n    lastUpdateTime=2026-12-02 11:30:00\n",
+        )
+        .expect("dumpsys");
+        std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("auto");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
+        assert_eq!(out["debuggable"], true);
+        assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
+        assert_eq!(out["signing"]["scheme"], "v3");
+        assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
+        let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
+        assert_eq!(reads, 3, "the end record, the footer and the block: {:?}", adb.calls());
+
+        let e = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+        let e = run(&mut s, "app_info", json!({"bundle_id": "com.missing.app"})).expect_err("not installed");
+        assert!(e.contains("isn't installed"), "{e}");
+        let e = run(&mut s, "app_info", json!({"bundle_id": "x; reboot"})).expect_err("refused name");
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

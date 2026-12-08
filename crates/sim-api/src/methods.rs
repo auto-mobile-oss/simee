@@ -50,7 +50,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
         "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it)",
     ),
-    ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
+    (
+        "runtimes",
+        "platform?; iOS: explain?, set?",
+        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most)",
+    ),
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
@@ -997,6 +1001,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
+    (
+        "app_info",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. \
+         Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, \
+         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's \
+         v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
+         activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
+         `*`); adb only so far (`backend: native` is refused). iOS: the bundle's Info.plist (version, build, name, \
+         executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind \
+         adhoc|certificate|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated \
+         domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, \
+         `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks \
+         `simctl get_app_container` (a booted device)",
+    ),
     ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
@@ -1068,6 +1087,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          stock is `adb shell settings`; native (the guest channel's provider call) isn't built yet, so auto runs stock. A value \
          of null reads as no key; in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly). Not on iOS",
+    ),
+    (
+        "connectivity",
+        "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
+        "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
+         (`svc bluetooth`), NFC (`svc nfc`), airplane mode (`cmd connectivity airplane-mode`) and location services (`cmd \
+         location set-location-enabled`) to true or false, and every one of the six is read back: {wifi, data, bluetooth, nfc, \
+         airplane, location: boolean|null (null: no such radio), commands, backend_used}. Airplane mode is applied first, so a \
+         radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
+         asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
+         devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
         "clipboard_get",
@@ -2204,6 +2234,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "terminate",
     "startup_time",
     "apps",
+    // One app's version, signing, filters and deep links (#2443).
+    "app_info",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
@@ -2319,6 +2351,7 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    "connectivity",
     "phone_call",
     "sms",
     "sensor",
@@ -3937,7 +3970,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "runtimes" => {
             let platform = opt_platform(p)?;
-            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) { Vec::new() } else { ios_list(s, method)? };
+            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
+                Vec::new()
+            } else {
+                // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
+                let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+                serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({ "explain": explain }))?).map_err(|e| e.to_string())?
+            };
             if platform != Some(Platform::Ios) {
                 list.extend(s.android.backend().runtimes());
             }
@@ -6727,6 +6766,10 @@ pub(crate) mod tests {
             "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
         ),
         ("accessibility_reset", "it takes no parameters: android_settings.rs runs it on a fake guest"),
+        (
+            "connectivity",
+            "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
         (
             "crash_reports",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",

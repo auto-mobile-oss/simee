@@ -763,6 +763,16 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// One installed app as JSON: version and build, install time, debuggable, signing (Android:
+    /// each certificate's SHA-256; iOS: team, cdhash, entitlements), launcher activities and intent
+    /// filters (Android), URL schemes and associated domains (iOS), and its deep links.
+    AppInfo {
+        device: String,
+        bundle_id: String,
+        /// Which path reads it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
     /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
@@ -823,6 +833,29 @@ enum Cmd {
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
+    /// Android: set any of Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location services
+    /// (each true or false), then print all six as read back; with none given, only read them.
+    Connectivity {
+        device: String,
+        #[arg(long)]
+        wifi: Option<bool>,
+        /// Mobile data.
+        #[arg(long)]
+        data: Option<bool>,
+        #[arg(long)]
+        bluetooth: Option<bool>,
+        #[arg(long)]
+        nfc: Option<bool>,
+        /// Airplane mode, which `network_state` reads as offline.
+        #[arg(long)]
+        airplane: Option<bool>,
+        /// Location services.
+        #[arg(long)]
+        location: Option<bool>,
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -1832,14 +1865,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Runtimes { json } => {
-            let runtimes = call("runtimes", json!({}))?;
+            // A person reading the rows gets each unavailable runtime's fix (#2379); `--json`, which
+            // scripts and farms repeat, stays one in-process listing unless nothing is usable.
+            let runtimes = call("runtimes", json!({"explain": !json}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&runtimes)?)?;
             } else {
                 for r in items(&runtimes) {
-                    let note = if r["available"] == true { "" } else { " (unavailable)" };
-                    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
-                    writeln!(out, "{name} ({version} - {build}) - {id}{note}")?;
+                    write!(out, "{}", runtime_text(r))?;
                 }
             }
         }
@@ -2340,6 +2373,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 r["runs"]
             )?
         }
+        Cmd::AppInfo { device, bundle_id, backend } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id});
+            if let Some(b) = backend {
+                params["backend"] = json!(b);
+            }
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
+        }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
@@ -2400,6 +2440,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
+        }
+        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend } => {
+            let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
         }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
@@ -3407,6 +3451,20 @@ fn pinch_line(r: &Value) -> String {
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
 /// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
 /// flags given are sent.
+/// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
+fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (radio, on) in sim_core::connectivity::ALL.iter().zip(toggles) {
+        if let Some(on) = on {
+            params[radio.name()] = json!(on);
+        }
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 fn key_params(
     device: &str,
     key: &str,
@@ -3503,6 +3561,19 @@ fn drag_path_params(
     Ok(params)
 }
 
+/// One `simee runtimes` row as simctl prints it (`iOS 27.2 (27.2 - 24C1) - <id>`), an unavailable
+/// one with CoreSimulator's reason (`(unavailable, <reason>)`, as simctl) and the fix on the next
+/// line (#2379).
+fn runtime_text(r: &Value) -> String {
+    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
+    if r["available"] == true {
+        return format!("{name} ({version} - {build}) - {id}\n");
+    }
+    let note = r["availability_error"].as_str().map_or_else(|| " (unavailable)".to_owned(), |e| format!(" (unavailable, {e})"));
+    let fix = r["availability_fix"].as_str().map(|f| format!("    fix: {f}\n")).unwrap_or_default();
+    format!("{name} ({version} - {build}) - {id}{note}\n{fix}")
+}
+
 #[cfg(test)]
 mod tests {
     /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
@@ -3543,6 +3614,21 @@ mod tests {
             }
         }
         found
+    }
+
+    /// #2379: an unavailable runtime gives CoreSimulator's reason as simctl does, and the fix.
+    #[test]
+    fn runtime_rows_say_why_one_is_unavailable() {
+        let ok = json!({"name": "iOS 26.5", "version": "26.5", "build": "23F77", "identifier": "rt.iOS-26-5", "available": true});
+        assert_eq!(runtime_text(&ok), "iOS 26.5 (26.5 - 23F77) - rt.iOS-26-5\n");
+        let off = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false,
+                         "availability_error": "runtime profile not found", "availability_fix": "`simee tooling xcode /Applications/Xcode-27.2.0.app`"});
+        assert_eq!(
+            runtime_text(&off),
+            "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable, runtime profile not found)\n    fix: `simee tooling xcode /Applications/Xcode-27.2.0.app`\n"
+        );
+        let bare = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false});
+        assert_eq!(runtime_text(&bare), "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable)\n");
     }
 
     #[test]
@@ -3933,6 +4019,24 @@ mod tests {
         assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
     }
 
+    /// #2445: `simee connectivity` sends only the toggles given.
+    #[test]
+    fn connectivity_sends_the_toggles_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend }) => {
+                connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["connectivity", "Pixel"]), json!({"device": "Pixel"}));
+        assert_eq!(
+            params(&["connectivity", "Pixel", "--wifi", "false", "--airplane", "true", "--backend", "stock"]),
+            json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
+        );
+        assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
+    }
+
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
@@ -4082,8 +4186,20 @@ mod tests {
         for m in ["devices", "runtimes", "device_types", "create", "delete", "boot", "shutdown", "erase", "screenshot", "tap", "swipe"] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
-        for m in ["button", "type", "key", "open_url", "install", "uninstall", "launch", "terminate", "startup_time", "apps", "appearance"]
-        {
+        for m in [
+            "button",
+            "type",
+            "key",
+            "open_url",
+            "install",
+            "uninstall",
+            "launch",
+            "terminate",
+            "startup_time",
+            "apps",
+            "app_info",
+            "appearance",
+        ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
         for m in [
