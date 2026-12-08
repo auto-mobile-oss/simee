@@ -35,6 +35,9 @@ git clone --quiet --depth 1 --branch "$tools" --recurse-submodules --shallow-sub
 	https://github.com/nmeum/android-tools.git "$src"
 git -C "$src" rev-parse HEAD | sed 's/^/android-tools commit /'
 
+# The sources' patches apply with `git am`, which wants an identity.
+export GIT_AUTHOR_NAME=simee GIT_AUTHOR_EMAIL=noreply@localhost GIT_COMMITTER_NAME=simee GIT_COMMITTER_EMAIL=noreply@localhost
+
 # Reproducible: no build paths or timestamps in the binaries.
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$src" log -1 --format=%ct)}
 cmake -S "$src" -B "$work/build" -G Ninja \
