@@ -861,6 +861,10 @@ says what an agent needs to choose and call it. The rest is here.
   `to` in moves at most 50 ms apart over `duration_ms` (300-2000, default 500), held `release_hold_ms` (100-3000, default 200)
   on the target, lifted there. Refused before any input when `from` and `to` are under 1 pixel apart or off the screen. It
   answers each phase's time and the distance.
+  A home-screen icon (#1841): on iOS 26.5 the defaults move it, as does a hold of 2000 ms (the longest measured); a first move between
+  about 740 and 1,770 ms after the press (while the icon's context menu is presenting) doesn't. On iOS 27.2 no hold moves
+  one, and XCUITest's `press(forDuration:thenDragTo:)` doesn't either: SpringBoard never starts the drag for a synthesized
+  touch. In-app drags work on both. The measurements are in docs/research/icon-lift.md.
 - `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
   bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
 - `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).
