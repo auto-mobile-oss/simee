@@ -5,6 +5,9 @@
 //! reported once with `-verbose`.
 
 mod args;
+// The policy and its steps build and test everywhere; only a hypervisor boot runs them.
+#[cfg_attr(not(hv), allow(dead_code))]
+mod authorize;
 // The VMM and everything that drives it exist only where a hypervisor backend does (`build.rs`:
 // Hypervisor.framework on Apple silicon, KVM on arm64 Linux); elsewhere `emu` still lists,
 // creates and provisions AVDs. The renderer is Apple silicon only so far.

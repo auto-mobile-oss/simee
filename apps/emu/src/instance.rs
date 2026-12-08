@@ -154,6 +154,10 @@ pub struct Instance {
     console_log: File,
     /// Where logcat's stream goes (`-logcat`, `-logcat-output`), for the life of the process.
     pub logcat: Option<emu_vmm::virtio::console::Spool>,
+    /// The first boot of an API 29/30 user image, which authorizes the host's adb key from a
+    /// debug boot (#2295, [`crate::authorize`]).
+    #[cfg_attr(not(hv), allow(dead_code))]
+    first_boot_key: Option<std::sync::Arc<crate::authorize::FirstBoot>>,
 }
 
 /// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
@@ -244,6 +248,19 @@ impl Instance {
         let userdata = dir.join("userdata.img");
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         let first_boot = !userdata.exists();
+        // Only the hypervisor's boots rebuild their machine on a guest reset, which the
+        // authorization's reboot relies on. Decided before user data exists: its marker
+        // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
+        let first_boot_key = if cfg!(hv) {
+            let mut env = emu_avd::Env::from_env();
+            if let Some(sdk) = &avd.sdk_root {
+                env.sdk_root = Some(sdk.clone());
+            }
+            let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: emu_avd::adbkey::android_dir() };
+            crate::authorize::decide(&avd.sysdir, &dir, first_boot, opts.read_only, opts.debug_boot, host)
+        } else {
+            None
+        };
         if first_boot && let Err(e) = create_userdata(&userdata, avd.data_partition_bytes()) {
             let _ = std::fs::remove_file(&userdata);
             return Err(e);
@@ -392,11 +409,14 @@ impl Instance {
             _port_claim: port_claim,
             console_log,
             logcat,
+            first_boot_key,
         })
     }
 
     pub fn plan(&self, opts: &Opts) -> BootPlan {
-        let mut plan = BootPlan::new(&self.avd, opts, self.gpu_lib64.clone());
+        // The first boot that authorizes the host's adb key is a debug boot until the key is in.
+        let debug = opts.debug_boot || self.first_boot_key.as_ref().is_some_and(|f| f.pending());
+        let mut plan = BootPlan::with_debug_boot(&self.avd, opts, self.gpu_lib64.clone(), debug);
         for (k, v) in &mut plan.boot_props {
             if k == WIFI_MAC_PREFIX {
                 *v = self.console_port.to_string();
@@ -499,8 +519,19 @@ impl Instance {
             on_guest_event: {
                 let started = std::time::Instant::now();
                 let verbose = opts.verbose;
+                // This boot is the debug one of a first boot that authorizes the host's key: its
+                // completion starts that, and `boot completed` waits for the normal boot after it.
+                if let Some(f) = &self.first_boot_key {
+                    f.boot_built();
+                }
+                let authorize = self.first_boot_key.clone().filter(|f| f.pending());
+                let serial = format!("emulator-{}", self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        if let Some(a) = &authorize {
+                            let _ = a.on_boot_completed(serial.clone(), started.elapsed());
+                            return;
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
@@ -928,12 +959,18 @@ pub struct BootPlan {
 
 impl BootPlan {
     pub fn new(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>) -> BootPlan {
-        Self::with_hda_override(avd, opts, renderer, std::env::var("EMU_INTEL_HDA").ok().as_deref())
+        BootPlan::with_debug_boot(avd, opts, renderer, opts.debug_boot)
     }
 
-    /// [`BootPlan::new`] with the `EMU_INTEL_HDA` override passed in (tests inject it instead of
-    /// reading the shell's).
-    fn with_hda_override(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, hda_override: Option<&str>) -> BootPlan {
+    /// [`BootPlan::new`], debug-booted when `debug_boot` (`-debug-boot`, or a first boot that
+    /// authorizes the host's adb key, [`crate::authorize`]).
+    pub fn with_debug_boot(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool) -> BootPlan {
+        Self::with_overrides(avd, opts, renderer, debug_boot, std::env::var("EMU_INTEL_HDA").ok().as_deref())
+    }
+
+    /// [`BootPlan::with_debug_boot`] with the `EMU_INTEL_HDA` override passed in (tests inject it
+    /// instead of reading the shell's).
+    fn with_overrides(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool, hda_override: Option<&str>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
         let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
@@ -980,7 +1017,7 @@ impl BootPlan {
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
-            debug_boot: opts.debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
+            debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             system_ca: system_ca(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
@@ -1308,8 +1345,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         bc.set(k, v);
     }
     // Pre-authorize the host's adb key, like the stock emulator.
-    if let Some(home) = std::env::var_os("HOME")
-        && let Ok(key) = std::fs::read_to_string(PathBuf::from(home).join(".android/adbkey.pub"))
+    if let Some(dir) = emu_avd::adbkey::android_dir()
+        && let Ok(key) = std::fs::read_to_string(dir.join("adbkey.pub"))
     {
         bc.set("androidboot.qemu.adb.pubkey", key.trim());
     }
@@ -1809,7 +1846,7 @@ mod tests {
         add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
         add_image(&s, "u", 34, "VirtioSndCard = on\n");
         // The shell's EMU_INTEL_HDA must not reach the test: the override is injected.
-        let p = |name: &str| BootPlan::with_hda_override(&s.env.load(name).expect("load"), &Opts::default(), None, None);
+        let p = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, None);
         assert_eq!((p("q").hda, p("r").hda), (true, true));
         for name in ["s", "u", "phone", "car", "glasses"] {
             let plan = p(name);
@@ -1822,7 +1859,7 @@ mod tests {
         assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
         assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
         assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
-        let off = |name: &str| BootPlan::with_hda_override(&s.env.load(name).expect("load"), &Opts::default(), None, Some("0"));
+        let off = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, Some("0"));
         assert!(!off("q").hda && !off("r").hda, "EMU_INTEL_HDA=0 leaves the card out");
         // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
         assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
@@ -2253,6 +2290,31 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let err = refused.initrd().expect_err("no match").to_string();
         assert!(err.contains("emu -provision 36 -tag google_apis -abi arm64-v8a"), "{err}");
         assert!(refused.to_string().contains("-debug-boot refused"));
+    }
+
+    #[test]
+    fn a_first_boot_that_authorizes_the_adb_key_is_a_debug_boot_without_the_flag() {
+        let s = sdk("authorize-plan");
+        let images = s.root.join("sdk/system-images/android-36");
+        std::fs::write(images.join("google_apis/arm64-v8a/build.prop"), "ro.build.type=userdebug\nro.build.version.sdk=36\n")
+            .expect("props");
+        let rel = "system-images/android-36/google_apis_playstore/arm64-v8a";
+        let play = s.root.join("sdk").join(rel);
+        std::fs::create_dir_all(&play).expect("image dir");
+        for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
+            std::fs::write(play.join(f), b"x").expect("image file");
+        }
+        std::fs::write(play.join("build.prop"), "ro.build.type=user\nro.build.version.sdk=36\n").expect("props");
+        s.env.create_avd(&NewAvd::for_image("play", rel)).expect("create");
+        let avd = s.env.load("play").expect("load");
+        // `Instance::plan` asks for the debug boot while the key is pending, with no -debug-boot.
+        let debug = BootPlan::with_debug_boot(&avd, &Opts::default(), None, true);
+        assert!(matches!(debug.debug_boot, Some(Ok(_))), "{debug}");
+        assert_eq!(debug.bootconfig.get("androidboot.verifiedbootstate"), Some("orange"));
+        // The boot after it, once the key is in: the plain plan, the same as `new`'s.
+        let normal = BootPlan::with_debug_boot(&avd, &Opts::default(), None, false);
+        assert!(normal.debug_boot.is_none());
+        assert_eq!(normal.to_string(), BootPlan::new(&avd, &Opts::default(), None).to_string());
     }
 
     #[test]

@@ -173,6 +173,7 @@ jobs:
       - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
+      - run: bash scripts/bench/test-checkpoint.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
