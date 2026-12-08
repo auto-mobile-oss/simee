@@ -354,7 +354,9 @@ write_result() {
   for arm in "${arm_list[@]}"; do columns="${columns:+$columns,}$(label_of "$arm")"; done
   if [ "$jank" -ge "$BENCH_ROUNDS" ]; then pacing="every round"; elif [ "$jank" = 0 ]; then pacing="no round"; else pacing="rounds 1 to $jank"; fi
   config="$IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $lcd, $cores vCPUs, $ram MB${gpu:+, -gpu $gpu}"
-  table=$(bench_checkpoint "$columns" "GitHub runner, Linux with KVM (-accel on); image $config; ${settle} s settle, ${window} s idle window, ${shots} screenshots per round, frame pacing in $pacing. Not comparable with a quiet-host row.${1:+ $1}")
+  # Not in a command substitution: that subshell would lose BENCH_RESULT, which names the file.
+  bench_checkpoint "$columns" "GitHub runner, Linux with KVM (-accel on); image $config; ${settle} s settle, ${window} s idle window, ${shots} screenshots per round, frame pacing in $pacing. Not comparable with a quiet-host row.${1:+ $1}" >"$BENCH_WORK/table.txt"
+  table=$(<"$BENCH_WORK/table.txt")
   result=$BENCH_RESULT
   python3 -I - "$result" "$profile" <<'EOF'
 import json, os, sys

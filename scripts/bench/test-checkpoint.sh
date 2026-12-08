@@ -72,6 +72,25 @@ check "a 3-round run left one result and one host record" "$([ "$(find "$work/ou
 ) 2>/dev/null
 check "bench_finish overwrites the checkpoint's file" "$([ "$(find "$work/out-final" -name '*.json' ! -name '*.host.json' | grep -c .)" = 1 ] && python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["record"]["rounds"] != 2)' "$(find "$work/out-final" -name 'checkpoint-test-*.json' ! -name '*.host.json')" && echo ok)"
 
+# Called the way linux-kvm.sh does (table to a file, not a command substitution), BENCH_RESULT
+# survives, and every checkpoint rewrites the one file.
+(
+  BENCH_OUT=$work/out-global
+  # shellcheck disable=SC1091
+  . "$here/lib.sh"
+  bench_log() { :; }
+  BENCH_QUIET_GATE=0
+  bench_start checkpoint-test
+  for n in 1 2; do
+    BENCH_ROUND=$n
+    bench_sample arm-a "boot, s" "$n"
+    bench_checkpoint "arm-a" "note" >"$BENCH_WORK/table.txt"
+    [ -f "$BENCH_RESULT" ] || exit 1
+    echo "$BENCH_RESULT" >"$work/global-result-$n"
+  done
+) 2>/dev/null
+check "BENCH_RESULT is set in the caller and the same file is rewritten" "$([ -s "$work/global-result-2" ] && cmp -s "$work/global-result-1" "$work/global-result-2" && [ "$(find "$work/out-global" -name '*.json' ! -name '*.host.json' | grep -c .)" = 1 ] && echo ok)"
+
 # A write that fails midway leaves the previous result whole and no temp file behind.
 atomic=$(
   python3 -I - "$here" "$work/atomic.json" <<'PY'
