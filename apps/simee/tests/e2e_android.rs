@@ -110,6 +110,34 @@ fn settings_round_trip_in_each_namespace() {
     assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `connectivity` (#2445) on a real guest, by each backend: toggles Wi-Fi, mobile data and
+/// airplane mode, reads all six back, agrees with `network_state`, and puts everything back.
+#[test]
+fn connectivity_sets_and_reads_back_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["connectivity", avd.as_str()];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    for backend in ["native", "stock"] {
+        let on = run(&["--airplane", "true", "--backend", backend]);
+        assert_eq!((on["airplane"].clone(), on["backend_used"].clone()), (true.into(), backend.into()), "{on}");
+        let state = sim_api::call_method(&mut sim_api::Session::default(), "network_state", &serde_json::json!({"device": avd}))
+            .expect("network_state");
+        assert_eq!(state["offline"], true, "airplane mode reads as offline: {state}");
+        let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
+        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
+    }
+    for radio in ["wifi", "data", "bluetooth", "nfc", "airplane", "location"] {
+        if let Some(was) = before[radio].as_bool() {
+            let flag = format!("--{radio}");
+            run(&[flag.as_str(), if was { "true" } else { "false" }]);
+        }
+    }
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.

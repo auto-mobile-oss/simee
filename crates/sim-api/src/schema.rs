@@ -197,6 +197,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "android_keycode" => Str,
         "modifiers" => Strings,
         "long_press" => Bool,
+        // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
+        "data" if method == "connectivity" => Bool,
+        "wifi" | "bluetooth" | "nfc" | "airplane" | "location" => Bool,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,

@@ -623,6 +623,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
             count?: number, settings?: {*: string|null}}"#,
     ),
+    (
+        "connectivity",
+        r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
+            location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
     (
