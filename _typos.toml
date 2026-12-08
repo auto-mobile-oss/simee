@@ -16,6 +16,8 @@ extend-exclude = [
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
   "crates/sim-core/testdata/a11y-axserver-*.json",
+  # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
+  "crates/sim-core/testdata/settings-list-*.txt",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]

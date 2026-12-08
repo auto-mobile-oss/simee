@@ -39,7 +39,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
-  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed)
+  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed);
+                    with -avd: skip the renderer check and boot even when there is none, a boot
+                    that stops short (refused otherwise)
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -58,6 +60,8 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -abi ABI          default arm64-v8a
   -dry-run          resolve and print URL, size and sha1 without downloading; with -avd, print
                     the boot plan (cmdline, bootconfig, boot props, disks, devices) instead of booting
+  -refresh          with -provision and -list-images: fetch the repository manifests again, not
+                    the copies cached for 24 hours
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
@@ -252,7 +256,7 @@ pub struct Opts {
     pub dhu_beta: bool,
     /// `-accept-licenses`: the user accepts the SDK license of what is being installed.
     pub accept_licenses: bool,
-    /// `-no-renderer`: `-provision` without the renderer.
+    /// `-no-renderer`: `-provision` without the renderer; a boot without one, on purpose.
     pub no_renderer: bool,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,
@@ -262,6 +266,8 @@ pub struct Opts {
     pub tag: Option<String>,
     pub abi: Option<String>,
     pub dry_run: bool,
+    /// `-refresh`: fetch the SDK manifests again whatever the age of the cached copies.
+    pub refresh: bool,
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
@@ -399,6 +405,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "refresh" => o.refresh = true,
             "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;

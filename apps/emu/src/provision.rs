@@ -16,8 +16,10 @@ const DEFAULT_TAG: &str = "google_apis";
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
-fn sdk(env: &Env) -> Result<Sdk> {
-    Ok(Sdk::new(env.sdk_or_default())?)
+fn sdk(env: &Env, opts: &Opts) -> Result<Sdk> {
+    let mut sdk = Sdk::new(env.sdk_or_default())?;
+    sdk.refresh = opts.refresh;
+    Ok(sdk)
 }
 
 /// The channels `-channel` allows: stable alone by default.
@@ -41,7 +43,7 @@ fn routes_to_platform_tools(name: &str) -> bool {
 
 /// `-provision-package`: install one package from the main repository.
 pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     // platform-tools has its own path: simee's pinned adb where Google ships none (arm64 Linux).
     if routes_to_platform_tools(name) {
@@ -51,7 +53,7 @@ pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
 }
 
 pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
     println!("{:<16} {:<28} {:>5} {:>9}  installed", "api", "tag", "rev", "size");
     let mut n = 0;
@@ -78,7 +80,7 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
 }
 
 pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
     // Refuse before a multi-gigabyte download, not after (also under -dry-run, which says so).
@@ -200,7 +202,7 @@ fn install(sdk: &Sdk, opts: &Opts, path: &str, resolve: impl FnOnce() -> emu_sdk
 
 /// `-provision-renderer`: install (or update to) the newest renderer.
 pub fn provision_renderer(env: &Env, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     renderer(&sdk, opts, true)
 }
@@ -306,7 +308,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
 /// fetched and under which license, and needs no acceptance.
 pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
     use emu_sdk::dhu;
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     let channel = if opts.dhu_beta { dhu::Channel::Beta } else { dhu::Channel::Stable };
     let plan = dhu::resolve(&sdk.manifest(&emu_sdk::repository_url())?, Host::current(), channel)?;
@@ -318,7 +320,7 @@ pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
 pub fn provision_tracing(env: &Env, version: &str, opts: &Opts) -> Result<()> {
     use emu_sdk::tracing;
     let plan = tracing::resolve(version, &tracing::maven_base())?;
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     let into = tracing::dir(sdk.root(), version);
     if opts.dry_run {

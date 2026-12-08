@@ -33,6 +33,7 @@ mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_settings;
+mod android_settings_provider;
 mod android_state;
 mod android_ui_updates;
 mod android_vm_profile;
