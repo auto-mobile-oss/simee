@@ -6,7 +6,7 @@
         "readOnlyHint": true,
         "title": "devices"
       },
-      "description": "List devices with platform, form factor, sub-platform and links. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot also has boot_blocker: why, and the emu -provision that fetches an image it runs. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {

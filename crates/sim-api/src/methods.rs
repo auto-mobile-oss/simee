@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links",
+        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot also has boot_blocker: why, and the emu -provision that fetches an image it runs",
     ),
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
