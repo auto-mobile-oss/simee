@@ -1183,15 +1183,44 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path; iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app. Android (#2441): an .apk (`paths`: the rest of one app's APKs; `downgrade`, `grant_all`, `test`, `user` as adb's -d -g -t --user; `existing` instead of `path`: `pm install-existing`), or an .aab through bundletool on the PATH, alone. Answers `{installed}` or `{existing, user}` and `backend_used`; docs/api.md has the rest. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
-          "path": {
+          "downgrade": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "existing": {
+            "description": "give one of `path`, `existing`",
             "type": "string"
+          },
+          "grant_all": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "give one of `path`, `existing`",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "platform": {
             "enum": [
@@ -1203,20 +1232,48 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "test": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "user": {
+            "description": "Android only",
+            "type": "string"
           }
         },
         "required": [
-          "device",
-          "path"
+          "device"
         ],
         "type": "object"
       },
       "name": "install",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
-            "type": "boolean"
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "existing": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "installed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"

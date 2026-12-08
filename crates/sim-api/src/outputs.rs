@@ -590,7 +590,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string}, elapsed_ms: number}"#,
     ),
     ("open_url", "null"),
-    ("install", "null"),
+    // Android (#2441): what was installed (an app's files, or the package another user's copy was installed from) and the path.
+    (
+        "install",
+        r#"null|{installed?: [string], existing?: string, user?: string|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("uninstall", "null"),
     ("launch", "{pid: number|null, activity?: string}"),
     ("terminate", "null"),

@@ -10,6 +10,7 @@
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `adb_wire.rs` (the adb wire protocol's host side, #2237: messages and checksums, the `CNXN`/`AUTH` handshake, one stream's `OPEN`/`OKAY`/`WRTE`/`CLSE`, `shell,v2` packets, `sync:` requests and replies, and the `adbkey.pub` public key structure; tests in `adb_wire_tests.rs`)
 - `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
+- `android_install.rs` (Android `install` options, #2441: `downgrade`, `grant_all`, `test`, `user` as `adb install` / `install-multiple` arguments, `pm install-existing`, and the `pm install-create`/`write`/`commit` session commands of the native path; pm's `Failure [CODE]` mapped to what to do, a refused downgrade first)
 - and `hprof.rs` (a heap dump's class histogram)
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)

@@ -206,7 +206,7 @@ impl Adb {
     }
 
     /// Runs the adb binary on the device with `args` after `-s <serial>`, for at most `limit`.
-    fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
+    pub(crate) fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
         let what = format!("adb -s {} {}", self.serial, args.join(" "));
         let (ok, mut text, stderr) = output_within(Command::new(self.binary()?).args(["-s", &self.serial]).args(args), limit, &what)?;
         text.push_str(&stderr);

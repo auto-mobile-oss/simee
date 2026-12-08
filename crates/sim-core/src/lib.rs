@@ -7,6 +7,7 @@ pub mod adb_server;
 pub mod adb_wire;
 pub mod agtrace;
 pub mod android_image;
+pub mod android_install;
 pub mod android_settings;
 pub mod androidmem;
 pub mod app_links;

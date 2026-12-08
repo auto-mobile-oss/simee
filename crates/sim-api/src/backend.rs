@@ -54,6 +54,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Missing, Support::All),
     ("app_links", Platform::Android, Support::Missing, Support::All),
+    // `install` options (#2441). Native: the files pushed over simee's own adb client and one `pm`
+    // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
+    // `pm install-existing`. iOS has one path.
+    ("install", Platform::Android, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
